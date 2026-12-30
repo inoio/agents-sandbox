@@ -1,0 +1,675 @@
+package braincheck
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func newFixtureBrain(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "brain")
+	for _, directory := range []string{
+		filepath.Join(root, ".operator-shared", "index"),
+		filepath.Join(root, ".operator-shared", "specs", "demo"),
+		filepath.Join(root, ".operator-shared", "guides"),
+		filepath.Join(root, ".operator-shared", "plans"),
+	} {
+		if err := os.MkdirAll(directory, 0o750); err != nil {
+			t.Fatalf("create %s: %v", directory, err)
+		}
+	}
+	writeFixtureFile(t, filepath.Join(root, ".operator-shared", "operator.md"), "# Operator\n")
+	writeFixtureFile(t, filepath.Join(root, ".operator-shared", "catalog.md"), fixtureCatalog())
+	writeFixtureFile(t, brainPath(root, "index/index.md"),
+		"---\ndescription: 'Demo index.'\nread_if: 'Navigating the demo.'\n---\n\n# Shared Project Index\n\n- `README.md` — Ditto.\n")
+	writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+		"---\ndescription: 'Demo contract.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n\n- See the guide at [`../../guides/demo.md`](../../guides/demo.md).\n")
+	writeFixtureFile(t, brainPath(root, "guides/demo.md"), "# Demo guide\n")
+	writeFixtureFile(t, brainPath(root, "plans/demo-plan.md"), "# Demo plan\n")
+	writeFixtureFile(t, filepath.Join(root, "README.md"), "# Repo\n")
+	return root
+}
+
+func fixtureCatalog() string {
+	return "# Catalog\n" +
+		"\n" +
+		"## Tree\n" +
+		"\n" +
+		"- `operator.md`\n" +
+		"  - Description: Instructions.\n" +
+		"  - Read If: Auto-injected.\n" +
+		"- `catalog.md`\n" +
+		"  - Description: This catalog.\n" +
+		"  - Read If: Auto-injected.\n" +
+		"\n" +
+		"### `specs/` - Contracts\n" +
+		"\n" +
+		"- `specs/demo/`\n" +
+		"  - Description: Demo contracts.\n" +
+		"  - Read If: Working on the demo.\n" +
+		"- `guides/demo.md`\n" +
+		"  - Description: Demo guide.\n" +
+		"  - Read If: Following the demo.\n" +
+		"- `plans/demo-plan.md`\n" +
+		"  - Description: Demo plan.\n" +
+		"  - Read If: Executing the demo plan.\n"
+}
+
+func brainPath(root, relative string) string {
+	return filepath.Join(root, ".operator-shared", filepath.FromSlash(relative))
+}
+
+func writeFixtureFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatalf("create parent of %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func appendFixtureFile(t *testing.T, path, content string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	if _, err := file.WriteString(content); err != nil {
+		file.Close()
+		t.Fatalf("append %s: %v", path, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close %s: %v", path, err)
+	}
+}
+
+func readFixtureFile(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(content)
+}
+
+func assertViolations(t *testing.T, root string, want []string) {
+	t.Helper()
+	got := Check(root)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Check() = %#v, want %#v", got, want)
+	}
+}
+
+func TestBrainCheckValidBrain(t *testing.T) {
+	t.Parallel()
+	assertViolations(t, newFixtureBrain(t), nil)
+}
+
+func TestBrainCheckMissingBrain(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "missing")
+	assertViolations(t, root, []string{filepath.Join(root, ".operator-shared") + ": no such directory"})
+}
+
+func TestBrainCheckFrontmatter(t *testing.T) {
+	t.Parallel()
+	t.Run("missing description and read_if in order", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "index/index.md"), "# Index without frontmatter\n")
+		assertViolations(t, root, []string{
+			"index/index.md: missing description",
+			"index/index.md: missing read_if",
+		})
+	})
+
+	t.Run("present but unquoted counts as present for rule one", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"---\ndescription: Demo.\nread_if: Working.\n---\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: description: the value must be a single-quoted string on the key line",
+			"specs/demo/contract.md: read_if: the value must be a single-quoted string on the key line",
+		})
+	})
+
+	t.Run("files and keys are ordered", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "index/index.md"), "---\nread_if: 'Reading.'\n---\n")
+		writeFixtureFile(t, brainPath(root, "specs/demo/alpha.md"), "# Alpha\n")
+		assertViolations(t, root, []string{
+			"index/index.md: missing description",
+			"specs/demo/alpha.md: missing description",
+			"specs/demo/alpha.md: missing read_if",
+		})
+	})
+}
+
+func TestBrainCheckFrontmatterYAML(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"guides/demo.md",
+		"plans/demo-plan.md",
+		"operator.md",
+		"catalog.md",
+	} {
+		t.Run("checks "+path, func(t *testing.T) {
+			t.Parallel()
+			root := newFixtureBrain(t)
+			file := brainPath(root, path)
+			writeFixtureFile(t, file, "---\ndescription: unquoted\n---\n"+readFixtureFile(t, file))
+			assertViolations(t, root, []string{
+				path + ": description: the value must be a single-quoted string on the key line",
+			})
+		})
+	}
+
+	t.Run("findings are ordered by sorted file path", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/b.md"),
+			"---\ndescription: unquoted\nread_if: 'Working.'\n---\n")
+		writeFixtureFile(t, brainPath(root, "specs/demo/a.md"),
+			"---\ndescription: 'Demo.'\nread_if: unquoted\n---\n")
+		assertViolations(t, root, []string{
+			"specs/demo/a.md: read_if: the value must be a single-quoted string on the key line",
+			"specs/demo/b.md: description: the value must be a single-quoted string on the key line",
+		})
+	})
+
+	t.Run("escaped quote passes", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"---\ndescription: 'It''s the demo.'\nread_if: 'Working.'\n---\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("continuation after valid key fails", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"---\ndescription: 'Demo.'\n  continued\nread_if: 'Working.'\n---\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: description: the value must be on the key line",
+		})
+	})
+
+	t.Run("closing delimiter stops scanning", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"---\ndescription: 'Demo.'\nread_if: 'Working.'\n---\ndescription: unquoted\n")
+		assertViolations(t, root, nil)
+	})
+}
+
+func TestBrainCheckLinks(t *testing.T) {
+	t.Parallel()
+	t.Run("broken relative link with fragment", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- [gone](../../guides/gone.md#part)\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: broken link ../../guides/gone.md",
+		})
+	})
+
+	t.Run("angle brackets fragments and external links pass", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "guides/demo.md"),
+			"\n- [guide](<demo.md>)\n"+
+				"- [self](#demo)\n"+
+				"- [http](http://example.com)\n"+
+				"- [https](https://example.com/x)\n"+
+				"- [mail](mailto:someone@example.com)\n"+
+				"- [empty]()\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("files and occurrences are ordered", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- [one](../missing-one.md) and [two](../missing-two.md)\n")
+		appendFixtureFile(t, brainPath(root, "guides/demo.md"), "\n- [gone](missing.md)\n")
+		assertViolations(t, root, []string{
+			"guides/demo.md: broken link missing.md",
+			"specs/demo/contract.md: broken link ../missing-one.md",
+			"specs/demo/contract.md: broken link ../missing-two.md",
+		})
+	})
+}
+
+func TestBrainCheckBrainReferences(t *testing.T) {
+	t.Parallel()
+	t.Run("valid references resolve against file dir brain and root", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- `../../guides/demo.md`, `specs/demo/contract.md#demo`, "+
+				"and `.operator-shared/guides/demo.md`.\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("missing references are deduplicated and sorted per file", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- `../guides/z.md` `../guides/a.md#part` `../guides/z.md` `./other.md`\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: missing reference ../guides/a.md",
+			"specs/demo/contract.md: missing reference ../guides/z.md",
+			"specs/demo/contract.md: missing reference ./other.md",
+		})
+	})
+
+	t.Run("missing root reference", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- See `.operator-shared/specs/demo/gone.md`.\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: missing reference .operator-shared/specs/demo/gone.md",
+		})
+	})
+
+	t.Run("skips placeholders spaces plans and non-markdown tokens", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"\n- `specs/<subsystem>/x.md` `specs/*/x.md` `../guides/gone file.md` "+
+				"`../guides/demo.txt` `README.md` `../guides/demo`\n")
+		appendFixtureFile(t, brainPath(root, "plans/demo-plan.md"), "\n- `../guides/gone.md`\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("files are ordered", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"), "\n- `../guides/gone-spec.md`\n")
+		appendFixtureFile(t, brainPath(root, "guides/demo.md"), "\n- `../guides/gone-guide.md`\n")
+		assertViolations(t, root, []string{
+			"guides/demo.md: missing reference ../guides/gone-guide.md",
+			"specs/demo/contract.md: missing reference ../guides/gone-spec.md",
+		})
+	})
+}
+
+func TestBrainCheckCatalog(t *testing.T) {
+	t.Parallel()
+	t.Run("missing file and directory entries", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/removed.md`\n"+
+				"- `specs/removed/`\n"+
+				"- `guides/demo.md/`\n")
+		assertViolations(t, root, []string{
+			"catalog.md: missing reference guides/removed.md",
+			"catalog.md: guides/removed.md: no such file",
+			"catalog.md: specs/removed/: no such directory",
+			"catalog.md: guides/demo.md/: no such directory",
+		})
+	})
+
+	t.Run("placeholder entries are ignored", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"\nEach `specs/<subsystem>/` and `guides/*/x.md` and `foo/missing.md` has an entry.\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("uncatalogued guides plans and subsystems are ordered", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "guides/orphan.md"), "# Orphan\n")
+		writeFixtureFile(t, brainPath(root, "plans/orphan-plan.md"), "# Orphan plan\n")
+		writeFixtureFile(t, brainPath(root, "specs/zeta/contract.md"),
+			"---\ndescription: 'Zeta.'\nread_if: 'Working.'\n---\n")
+		writeFixtureFile(t, brainPath(root, "specs/alpha/contract.md"),
+			"---\ndescription: 'Alpha.'\nread_if: 'Working.'\n---\n")
+		assertViolations(t, root, []string{
+			"catalog.md: guides/orphan.md: no catalog entry",
+			"catalog.md: plans/orphan-plan.md: no catalog entry",
+			"catalog.md: specs/alpha/: no catalog entry",
+			"catalog.md: specs/zeta/: no catalog entry",
+		})
+	})
+}
+
+func TestBrainCheckPlanCitations(t *testing.T) {
+	t.Parallel()
+	t.Run("reports line number and text", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+			"---\ndescription: 'Demo contract.'\nread_if: 'Working.'\n---\n\n# Demo\n\nSee plans/demo-plan.md.\n")
+		assertViolations(t, root, []string{
+			"specs/demo/contract.md: cites a plan (8:See plans/demo-plan.md.)",
+		})
+	})
+
+	t.Run("scans all spec files in sorted order with final unterminated line", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/demo/notes.txt"), "plans/one.md\n")
+		writeFixtureFile(t, brainPath(root, "specs/demo/alpha.md"),
+			"---\ndescription: 'Alpha.'\nread_if: 'Working.'\n---\nplans/two.md")
+		assertViolations(t, root, []string{
+			"specs/demo/alpha.md: cites a plan (5:plans/two.md)",
+			"specs/demo/notes.txt: cites a plan (1:plans/one.md)",
+		})
+	})
+}
+
+func TestBrainCheckReadIfStyle(t *testing.T) {
+	t.Parallel()
+	t.Run("reports matching lines with line number and text", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		catalog := brainPath(root, "catalog.md")
+		before := readFixtureFile(t, catalog)
+		firstLine := strings.Count(before, "\n") + 1
+		lines := []string{
+			"  - Read If: Implementing or reviewing the demo.",
+			"\t- Read If: Reviewing the demo.",
+			"  - Read If: Resuming the demo.",
+		}
+		appendFixtureFile(t, catalog, strings.Join(lines, "\n")+"\n")
+		assertViolations(t, root, []string{
+			"catalog.md: Read If restates the description (" + strconv.Itoa(firstLine) + ": " + lines[0] + ")",
+			"catalog.md: Read If restates the description (" + strconv.Itoa(firstLine+1) + ": " + lines[1] + ")",
+			"catalog.md: Read If restates the description (" + strconv.Itoa(firstLine+2) + ": " + lines[2] + ")",
+		})
+	})
+
+	t.Run("only the start of the value is checked", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"  - Read If: Working on Implementing.\n"+
+				"  - Read If: implementing the demo.\n"+
+				"- Note: implementing\n")
+		assertViolations(t, root, nil)
+	})
+}
+
+func TestBrainCheckPartitionIsolation(t *testing.T) {
+	t.Parallel()
+	t.Run("reports private references in sorted files", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		guide := brainPath(root, "guides/demo.md")
+		before := readFixtureFile(t, guide)
+		line := strings.Count(before, "\n") + 1
+		appendFixtureFile(t, guide, "\nSee `.operator/notes.md`.\n")
+		appendFixtureFile(t, brainPath(root, "specs/demo/contract.md"), "\n- `.operator/other.md`\n")
+		assertViolations(t, root, []string{
+			"guides/demo.md: private partition reference (" + strconv.Itoa(line+1) + ":See `.operator/notes.md`.)",
+			"specs/demo/contract.md: private partition reference (10:- `.operator/other.md`)",
+		})
+	})
+
+	t.Run("operator.md basename is excluded", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "operator.md"), "\n- `.operator/`\n")
+		writeFixtureFile(t, brainPath(root, "specs/demo/operator.md"),
+			"---\ndescription: 'Operator.'\nread_if: 'Reading.'\n---\n\n`.operator/`\n")
+		assertViolations(t, root, nil)
+	})
+}
+
+func TestBrainCheckInjectedBudget(t *testing.T) {
+	t.Parallel()
+	injected := []struct {
+		rel  string
+		size int
+	}{
+		{"catalog.md", maxCatalogBytes},
+		{"index/index.md", maxIndexBytes},
+		{"operator.md", maxOperatorBytes},
+	}
+	for _, entry := range injected {
+		t.Run(entry.rel+" exact ceiling passes", func(t *testing.T) {
+			t.Parallel()
+			root := newFixtureBrain(t)
+			file := brainPath(root, entry.rel)
+			writeFixtureFile(t, file, padToSize(t, readFixtureFile(t, file), entry.size))
+			assertViolations(t, root, nil)
+		})
+		t.Run(entry.rel+" one byte over fails", func(t *testing.T) {
+			t.Parallel()
+			root := newFixtureBrain(t)
+			file := brainPath(root, entry.rel)
+			writeFixtureFile(t, file, padToSize(t, readFixtureFile(t, file), entry.size+1))
+			assertViolations(t, root, []string{
+				entry.rel + ": " + strconv.Itoa(entry.size+1) + " bytes exceeds the " +
+					strconv.Itoa(entry.size) + "-byte injected-surface budget",
+			})
+		})
+	}
+
+	t.Run("missing index and operator files are reported", func(t *testing.T) {
+		t.Parallel()
+		for _, rel := range []string{"index/index.md", "operator.md"} {
+			root := newFixtureBrain(t)
+			if err := os.Remove(brainPath(root, rel)); err != nil {
+				t.Fatal(err)
+			}
+			assertViolations(t, root, []string{rel + ": missing injected file"})
+		}
+	})
+
+	t.Run("missing catalog is reported", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		if err := os.Remove(brainPath(root, "catalog.md")); err != nil {
+			t.Fatal(err)
+		}
+		got := Check(root)
+		want := "catalog.md: missing injected file"
+		if !slices.Contains(got, want) {
+			t.Fatalf("Check() = %#v, want it to contain %q", got, want)
+		}
+	})
+}
+
+func padToSize(t *testing.T, doc string, size int) string {
+	t.Helper()
+	padding := size - len(doc)
+	if padding < 0 {
+		t.Fatalf("fixture is %d bytes, already over the %d-byte target", len(doc), size)
+	}
+	return doc + strings.Repeat("x", padding)
+}
+
+func TestBrainCheckCatalogEntryBudget(t *testing.T) {
+	t.Parallel()
+	t.Run("description boundary", func(t *testing.T) {
+		t.Parallel()
+		for _, testCase := range []struct {
+			size    int
+			violate bool
+		}{{maxDescriptionBytes, false}, {maxDescriptionBytes + 1, true}} {
+			root := newFixtureBrain(t)
+			appendFixtureFile(t, brainPath(root, "catalog.md"),
+				"- `guides/demo.md`\n  - Description: "+strings.Repeat("x", testCase.size)+
+					"\n  - Read If: Following.\n")
+			var want []string
+			if testCase.violate {
+				want = []string{"catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+					strings.Repeat("x", 48) + "…)"}
+			}
+			assertViolations(t, root, want)
+		}
+	})
+
+	t.Run("read if boundary", func(t *testing.T) {
+		t.Parallel()
+		for _, testCase := range []struct {
+			size    int
+			violate bool
+		}{{maxReadIfBytes, false}, {maxReadIfBytes + 1, true}} {
+			root := newFixtureBrain(t)
+			appendFixtureFile(t, brainPath(root, "catalog.md"),
+				"- `guides/demo.md`\n  - Description: Demo.\n  - Read If: "+
+					strings.Repeat("y", testCase.size)+"\n")
+			var want []string
+			if testCase.violate {
+				want = []string{"catalog.md: Read If is 321 bytes, over the 320-byte limit (" +
+					strings.Repeat("y", 48) + "…)"}
+			}
+			assertViolations(t, root, want)
+		}
+	})
+
+	t.Run("truncation counts runes", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		value := strings.Repeat("é", 101)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+value+"\n  - Read If: Following.\n")
+		assertViolations(t, root, []string{
+			"catalog.md: Description is 202 bytes, over the 200-byte limit (" +
+				strings.Repeat("é", 48) + "…)",
+		})
+	})
+
+	t.Run("embedded label is measured from its own field", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		embedded := "Demo guide - Read If: " + strings.Repeat("x", 205-len("Demo guide - Read If: "))
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description: "+embedded+"\n  - Read If: Following.\n")
+		assertViolations(t, root, []string{
+			"catalog.md: Description is 205 bytes, over the 200-byte limit (" +
+				embedded[:48] + "…)",
+		})
+	})
+
+	t.Run("tab after label is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description:\t"+strings.Repeat("z", 201)+
+				"\n  - Read If: Following.\n")
+		assertViolations(t, root, []string{
+			"catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+				strings.Repeat("z", 48) + "…)",
+		})
+	})
+
+	t.Run("deep indentation is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n    - Description: "+strings.Repeat("z", 201)+"\n")
+		assertViolations(t, root, []string{
+			"catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+				strings.Repeat("z", 48) + "…)",
+		})
+	})
+
+	t.Run("continuation after blank lines", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"empty", "space-only", "tab-only"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				blank := map[string]string{"empty": "", "space-only": "  ", "tab-only": "\t"}[name]
+				root := newFixtureBrain(t)
+				appendFixtureFile(t, brainPath(root, "catalog.md"),
+					"- `guides/demo.md`\n  - Description: Demo.\n  - Read If: short\n"+blank+
+						"\n    continued\n  - Read If: Following.\n")
+				assertViolations(t, root, []string{
+					"catalog.md: Read If continues on a following line",
+				})
+			})
+		}
+	})
+
+	t.Run("same indent does not continue", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo.\n  - Read If: short\n  plain paragraph\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("empty value and continuation ordering", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n"+
+				"  - Description:\n  - Read If: Following.\n"+
+				"  - Description:\n    wrapped value\n"+
+				"  - Description: \n")
+		assertViolations(t, root, []string{
+			"catalog.md: Description has no value on its label line",
+			"catalog.md: Description continues on a following line",
+			"catalog.md: Description has no value on its label line",
+		})
+	})
+
+	t.Run("unterminated final line is measured", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description: Demo.\n  - Read If: "+strings.Repeat("y", 321))
+		assertViolations(t, root, []string{
+			"catalog.md: Read If is 321 bytes, over the 320-byte limit (" +
+				strings.Repeat("y", 48) + "…)",
+		})
+	})
+
+	t.Run("unterminated wrapped final line is refused", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `guides/demo.md`\n  - Description: short\n    "+strings.Repeat("x", 190))
+		assertViolations(t, root, []string{
+			"catalog.md: Description continues on a following line",
+		})
+	})
+}
+
+func TestBrainCheckDiagnosticOrder(t *testing.T) {
+	t.Parallel()
+	root := newFixtureBrain(t)
+	writeFixtureFile(t, brainPath(root, "index/index.md"), "# Index\n")
+	writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
+		"---\ndescription: unquoted\nread_if: 'Working.'\n---\n\n"+
+			"- [gone](../../guides/gone.md)\n"+
+			"- See `../guides/gone-ref.md` and `.operator/notes.md`.\n"+
+			"- cites plans/demo-plan.md\n")
+	writeFixtureFile(t, brainPath(root, "guides/orphan.md"), "# Orphan\n")
+	appendFixtureFile(t, brainPath(root, "catalog.md"),
+		"- `guides/removed.md`\n  - Read If: Implementing the demo.\n"+
+			"  - Description: "+strings.Repeat("x", 201)+"\n")
+	assertViolations(t, root, []string{
+		"index/index.md: missing description",
+		"index/index.md: missing read_if",
+		"specs/demo/contract.md: description: the value must be a single-quoted string on the key line",
+		"specs/demo/contract.md: broken link ../../guides/gone.md",
+		"catalog.md: missing reference guides/removed.md",
+		"specs/demo/contract.md: missing reference ../guides/gone-ref.md",
+		"catalog.md: guides/removed.md: no such file",
+		"catalog.md: guides/orphan.md: no catalog entry",
+		"specs/demo/contract.md: cites a plan (8:- cites plans/demo-plan.md)",
+		"catalog.md: Read If restates the description (24:   - Read If: Implementing the demo.)",
+		"specs/demo/contract.md: private partition reference (7:- See `../guides/gone-ref.md` and `.operator/notes.md`.)",
+		"catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+			strings.Repeat("x", 48) + "…)",
+	})
+}
