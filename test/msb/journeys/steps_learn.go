@@ -51,9 +51,16 @@ const exitDiscardKey = "d"
 // applyFindingKey answers one finding's Select with "a" (Apply), and
 // applyPromptMarker is the closing question that shows a finding was proposed.
 const (
-	applyFindingKey   = "a"
-	skipFindingKey    = "s"
-	applyPromptMarker = "Apply this change?"
+	applyFindingKey            = "a"
+	skipFindingKey             = "s"
+	applyPromptMarker          = "Apply this change?"
+	saveSelectionAcceptKey     = "a"
+	saveSelectionChangeKey     = "c"
+	saveSelectionNumbersMarker = "Numbers to switch"
+	saveSelectionPromptMarker  = "Save the session's changes to"
+	// saveSelectionLastChoiceMarker closes the selection prompt: the last
+	// choice it renders, after which output belongs to the answer.
+	saveSelectionLastChoiceMarker = "Save nothing"
 )
 
 // learnArtefactStartedUnix names the seeded artefact: channel.Save keys a
@@ -114,6 +121,138 @@ func StepChooseExit(key string) Step {
 		}
 		if code != 0 {
 			return fmt.Errorf("the launcher exited %d, want 0", code)
+		}
+		return nil
+	}}
+}
+
+// StepChooseExitWithSaveSelection answers the learn exit prompt and accepts the
+// managed-config selection it opens. changeNumbers, when non-empty, is switched
+// before Accept; expected text pins the lines the journey means to review.
+func StepChooseExitWithSaveSelection(key, changeNumbers string, expected ...string) Step {
+	return Step{
+		Name: "the user answers the exit prompt and accepts the managed config selection",
+		Run: func(c *Context) error {
+			return chooseExitAndAcceptManagedConfigSelection(c, key, changeNumbers, expected)
+		},
+	}
+}
+
+func chooseExitAndAcceptManagedConfigSelection(
+	c *Context, exitKey, changeNumbers string, expected []string,
+) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE,CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err = writeLine(c, exitKey); err != nil {
+		return err
+	}
+	budget := scaled(driver.ExitSaveTimeout)
+	if err = waitForSaveSelection(ses, 1, expected, budget); err != nil {
+		return err
+	}
+	if changeNumbers != "" {
+		if err = switchManagedConfigSelection(c, ses, changeNumbers, expected, budget); err != nil {
+			return err
+		}
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE,CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err = writeLine(c, saveSelectionAcceptKey); err != nil {
+		return err
+	}
+	return waitForLauncherExit(ses, budget)
+}
+
+func waitForLauncherExit(ses *driver.Session, budget time.Duration) error {
+	code, err := ses.WaitExit(budget)
+	if err != nil {
+		return fmt.Errorf("the launcher did not exit after managed-config selection: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("the launcher exited %d after managed-config selection, want 0", code)
+	}
+	return nil
+}
+
+func switchManagedConfigSelection(
+	c *Context, ses *driver.Session, numbers string, expected []string, budget time.Duration,
+) error {
+	// gomutants:disable-next-line BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := writeLine(c, saveSelectionChangeKey); err != nil {
+		return err
+	}
+	if err := ses.WaitForMarker(saveSelectionNumbersMarker, budget); err != nil {
+		return fmt.Errorf("the save selection did not ask for numbers to switch: %w", err)
+	}
+	// gomutants:disable-next-line CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := writeLine(c, numbers); err != nil {
+		return err
+	}
+	return waitForSaveSelection(ses, 2, expected, budget)
+}
+
+func waitForSaveSelection(ses *driver.Session, occurrence int, expected []string, budget time.Duration) error {
+	var prompt string
+	if err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		if ses.HasExited() {
+			// gomutants:disable-next-line RETURN_FALSE reason="pollUntil returns a non-nil check error before consulting done"
+			return true, errors.New("the launcher exited before the managed-config selection")
+		}
+		visible := driver.MarkerText(string(ses.Output()))
+		marker := driver.MarkerText(saveSelectionPromptMarker)
+		if strings.Count(visible, marker) < occurrence {
+			return false, nil
+		}
+		prompt = visible[strings.LastIndex(visible, marker):]
+		for _, text := range expected {
+			if !strings.Contains(prompt, driver.MarkerText(text)) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}, func() error {
+		return fmt.Errorf(
+			"managed-config selection %d did not show %q; output: %s",
+			occurrence,
+			expected,
+			ses.OutputTail(),
+		)
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// StepAcceptAllProposalsWithSaveSelection answers the per-finding prompts and
+// the managed-config selection with Accept, then checks the selection showed
+// the expected settings.
+func StepAcceptAllProposalsWithSaveSelection(expected ...string) Step {
+	return Step{Name: "the user accepts the managed config selection", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := answerPromptsUntilExit(ses, scaled(driver.ExitSaveTimeout), saveSelectionPromptMarker); err != nil {
+			return err
+		}
+		// The expected texts pin the selection's lines, so they are searched
+		// only in the block of the last selection: from its heading to its
+		// last choice, because output after the accept answer is not part of
+		// the prompt.
+		visible := driver.MarkerText(string(ses.Output()))
+		heading := driver.MarkerText(saveSelectionPromptMarker)
+		block := visible[strings.LastIndex(visible, heading):]
+		lastChoice := driver.MarkerText(saveSelectionLastChoiceMarker)
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_INCREMENT reason="the block starts with the heading marker, so the choice index is -1 or past it, never 0; >=0, >0 and >=1 agree"
+		if end := strings.LastIndex(block, lastChoice); end >= 0 {
+			block = block[:end]
+		}
+		for _, text := range expected {
+			if !strings.Contains(block, driver.MarkerText(text)) {
+				return fmt.Errorf("managed-config selection did not show %q; output: %s", text, ses.OutputTail())
+			}
 		}
 		return nil
 	}}
@@ -281,6 +420,10 @@ func StepAnswerApplyPrompts() Step {
 // show at least one per-finding apply prompt, so a replay that applies silently
 // is not accepted as success.
 func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
+	return answerPromptsUntilExit(ses, budget, applyPromptMarker)
+}
+
+func answerPromptsUntilExit(ses *driver.Session, budget time.Duration, requiredMarker string) error {
 	answer := []byte(applyFindingKey + "\n")
 	answerUntilExit := func() (bool, error) {
 		if ses.HasExited() {
@@ -313,9 +456,10 @@ func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
 	}
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="the output flush races the exit, so a test cannot tell a drained from an undrained output"
 	ses.DrainOutput(scaled(driver.QuitPressInterval))
-	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(applyPromptMarker)) {
+	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(requiredMarker)) {
 		return fmt.Errorf(
-			"the replay exited without showing an apply prompt; output: %s",
+			"the replay exited without showing %q; output: %s",
+			requiredMarker,
 			ses.OutputTail(),
 		)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -79,6 +80,9 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// SelectManagedConfig chooses parts of a strict agent-config write-back.
+	// The selection dialog itself is the user's acceptance of those parts.
+	SelectManagedConfig func(analyser.Finding) (analyser.Finding, bool, error)
 	// RememberDeclinesOnlyIfAccepted records the declines only when a finding
 	// was applied, so a review that is kept to be repeated asks them again.
 	RememberDeclinesOnlyIfAccepted bool
@@ -174,20 +178,20 @@ func (batch applyBatch) planning(finding analyser.Finding) applyBatch {
 func allSkipped(findings []analyser.Finding, note string) []ApplyResult {
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
-		results = append(results, newApplyResult(finding, OutcomeSkipped, note, ""))
+		results = append(results, newApplyResult(finding, OutcomeSkipped, note))
 	}
 	return results
 }
 
 // newApplyResult builds a result with every field set, so a partial literal
 // never reaches the linter's exhaustiveness check.
-func newApplyResult(finding analyser.Finding, outcome Outcome, note, errText string) ApplyResult {
+func newApplyResult(finding analyser.Finding, outcome Outcome, note string) ApplyResult {
 	return ApplyResult{
 		Finding:   finding,
 		Outcome:   outcome,
 		WroteDirs: nil,
 		Note:      note,
-		Err:       errText,
+		Err:       "",
 	}
 }
 
@@ -213,7 +217,7 @@ func SkipStatedElsewhere(note string) bool {
 // so the plan the user accepts is the one written: a cooperating launcher of
 // the same remote waits for the answer instead of changing what the plan read.
 func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch) ApplyResult {
-	result := newApplyResult(finding, "", "", "")
+	result := newApplyResult(finding, "", "")
 
 	if finding.EvidenceHash != "" {
 		declined, err := learnDeclined(opts.Slug, finding.EvidenceHash)
@@ -236,6 +240,11 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 	defer release()
+	finding, selectedByDialog := selectManagedConfigForApply(finding, opts, &result)
+	if result.Outcome != "" {
+		return result
+	}
+	result.Finding = finding
 	plans, refusal, err := planWrites(finding, opts, batch)
 	if stopped, ok := stopPlanning(result, refusal, err); ok {
 		return stopped
@@ -249,21 +258,76 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 
-	shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
-	accepted, err := askApplyOrAcceptAll(opts, shown)
+	if !selectedByDialog {
+		shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
+		accepted, err := askApplyOrAcceptAll(opts, shown)
+		if err != nil {
+			result.Outcome = OutcomeFailed
+			result.Err = err.Error()
+			return result
+		}
+		if !accepted {
+			result.Outcome = OutcomeDeclined
+			if !opts.RememberDeclinesOnlyIfAccepted {
+				rememberDecline(&result, opts.Slug)
+			}
+			return result
+		}
+	}
+	return writeAcceptedFinding(finding, plans, opts, batch, result)
+}
+
+func selectManagedConfigForApply(
+	finding analyser.Finding, opts ApplyOptions, result *ApplyResult,
+) (analyser.Finding, bool) {
+	if !needsManagedConfigSelection(finding, opts) {
+		return finding, false
+	}
+	finding = withManagedConfigSelectionWarning(finding, opts)
+	selected, accepted, err := opts.SelectManagedConfig(finding)
 	if err != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = err.Error()
-		return result
+		return finding, false
 	}
 	if !accepted {
 		result.Outcome = OutcomeDeclined
 		if !opts.RememberDeclinesOnlyIfAccepted {
-			rememberDecline(&result, opts.Slug)
+			rememberDecline(result, opts.Slug)
 		}
-		return result
+		return finding, false
 	}
-	return writeAcceptedFinding(finding, plans, opts, batch, result)
+	return selected, true
+}
+
+func needsManagedConfigSelection(finding analyser.Finding, opts ApplyOptions) bool {
+	if !hasManagedConfigSelection(finding, opts) {
+		return false
+	}
+	managed := managedConfigWrite(finding)
+	if !opts.AcceptAll {
+		return true
+	}
+	return slices.ContainsFunc(managed.SelectionSettings, func(setting transfer.ImportSetting) bool {
+		return setting.Asked
+	})
+}
+
+func hasManagedConfigSelection(finding analyser.Finding, opts ApplyOptions) bool {
+	if opts.SelectManagedConfig == nil {
+		return false
+	}
+	managed := managedConfigWrite(finding)
+	return managed != nil && len(managed.SelectionSettings) > 0
+}
+
+func managedConfigWrite(finding analyser.Finding) *analyser.ManagedConfigWrite {
+	for _, write := range finding.Writes {
+		if managed := write.ManagedConfig(); managed != nil {
+			return managed
+		}
+	}
+	return nil
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write

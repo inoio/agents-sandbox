@@ -265,9 +265,9 @@ Scenario: strict-config-write-back
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
-  When the user turns compaction off in the agent's config
+  When the user turns compaction off and adds an asked provider
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt and accepts the managed config selection
   # check
   Then the per-slug managed config holds only the changed setting
   And the old home holds a reset sentinel
@@ -517,7 +517,7 @@ Scenario: strict-claude-save
   When the user runs /model claude-opus-5-5
   And the user runs /effort high
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt and accepts the managed config selection
   # check
   Then the per-slug managed settings hold the model and its effort level
   And the old home holds a reset sentinel
@@ -676,7 +676,8 @@ Scenario: strict-codex-save
   Then the harness shows the stub's reply
   And the stub provider served the turn
   When the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Review and save
+  And the user accepts the managed config selection
   # check
   Then the per-slug config holds Codex's saved plain setting
   And the old home holds a reset sentinel

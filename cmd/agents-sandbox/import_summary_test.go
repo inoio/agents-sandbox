@@ -341,7 +341,7 @@ func TestImportSummaryShowsLongValuesWithoutRefusingTheImport(t *testing.T) {
 func TestImportSummaryRefusesWhatIsTooLongToRead(t *testing.T) {
 	t.Parallel()
 	var settings []string
-	for index := range maxSummaryLines {
+	for index := range transfer.SelectionMaxLines {
 		settings = append(settings, `"setting`+strings.Repeat("x", index%40)+string(rune('a'+index/40))+`":1`)
 	}
 
@@ -350,17 +350,30 @@ func TestImportSummaryRefusesWhatIsTooLongToRead(t *testing.T) {
 	require.Contains(t, answer.Refusal, "`/home/u/.claude/settings.json` are too many to show")
 }
 
-func TestParseNumbers(t *testing.T) {
+func TestImportSummaryDiscardsTypeAheadBeforeTheNumberQuestion(t *testing.T) {
 	t.Parallel()
-	for text, want := range map[string][]int{"1 5-7": {1, 5, 6, 7}, "2,2": {2}, "": nil} {
-		numbers, ok := parseNumbers(text, 7)
-		require.True(t, ok, text)
-		require.Equal(t, want, numbers, text)
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1"}
+	discardsAtInput, discardsAtSelect := -1, -1
+	choose := ui.SelectFn
+	ui.SelectFn = func(prompt string, choices []termio.Choice, fallback string) (string, error) {
+		if discardsAtSelect < 0 {
+			discardsAtSelect = ui.DiscardTypeAheadCalls
+		}
+		return choose(prompt, choices, fallback)
 	}
-	for _, text := range []string{"0", "8", "7-6", "x", "1-", "-1"} {
-		_, ok := parseNumbers(text, 7)
-		require.False(t, ok, text)
+	input := ui.InputFn
+	ui.InputFn = func(prompt, defaultValue string) (string, error) {
+		discardsAtInput = ui.DiscardTypeAheadCalls
+		return input(prompt, defaultValue)
 	}
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"model":"opus"}`))
+
+	// A discard must land between the selection answer and the number
+	// question, so buffered keys cannot switch a line without a fresh answer.
+	require.Greater(t, discardsAtInput, discardsAtSelect)
+	require.Len(t, answer.LeftOut, 1)
 }
 
 // opencode2Offer is the offer for host files of one opencode2 unit, given as
@@ -639,7 +652,7 @@ func TestImportSummaryFollowsAnAdviceThatOnlyAChoiceChanges(t *testing.T) {
 	summary := newImportSummary(offer)
 
 	require.True(t, summary.settle())
-	require.Equal(t, stateUndecided, summary.states[0])
+	require.Equal(t, stateUndecided, summary.selection.State(0))
 }
 
 func TestImportSummaryShowsAgainWhatAnAnswerChanged(t *testing.T) {
@@ -716,7 +729,7 @@ func TestImportSummaryNumbersASettingByNameOnlyWhileItIsTakenOver(t *testing.T) 
 		return []transfer.ImportSetting{advised("a", transfer.AdviseLeaveOut), harmless}
 	}))
 
-	require.Equal(t, []int{0, 1}, summary.numbered)
+	require.Equal(t, []int{0, 1}, summary.selection.Numbered())
 }
 
 func TestCollapsesOnlyWhatNeedsNoAttention(t *testing.T) {
@@ -794,7 +807,7 @@ func TestImportSummaryQuestionNamesTheLineWhereThereIsOne(t *testing.T) {
 		require.NoError(t, summary.askSetting(ui, 0))
 
 		require.Contains(t, ui.questions[0], where)
-		require.Equal(t, stateTake, summary.states[0])
+		require.Equal(t, stateTake, summary.selection.State(0))
 	}
 }
 

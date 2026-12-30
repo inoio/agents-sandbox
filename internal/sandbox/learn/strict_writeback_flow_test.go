@@ -250,17 +250,21 @@ func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testin
 				prompts++
 				require.Contains(t, prompt, "remote MCP server at https://mcp.context7.com/mcp")
 				require.Contains(t, prompt, "executable plugin @fro.bot/opencode-plugin@0.1.0")
-				require.Equal(t, choices[1].Key, defaultKey)
-				if tc.duringReview {
+				require.Equal(t, choices[0].Key, defaultKey)
+				if tc.duringReview && prompts == 1 {
 					tc.installNewer(t, paths, host, key)
 					provisionHostConfig = tc.location == "latent-drop-in"
 					want = string(load().Merged)
 				}
 				if tc.accept || tc.newer != "" {
+					if prompts == 1 {
+						return choices[1].Key, nil
+					}
 					return choices[0].Key, nil
 				}
 				return defaultKey, nil
 			}
+			ui.InputFn = func(string, string) (string, error) { return "1-2", nil }
 			//exhaustruct:ignore // a strict analysis of one changed config
 			summary, err := analyse(t.Context(), Analysis{
 				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: paths, Home: home, StrictTransfer: true,
@@ -283,22 +287,17 @@ func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testin
 					require.Contains(t, ui.WarnCalls[0], "current agent config already sets")
 				}
 			} else {
-				require.Equal(t, 1, prompts, "Save all still asks about the integration group")
+				wantPrompts := 1
+				if tc.accept || tc.newer != "" {
+					wantPrompts = 2 // Change, then accept the selected parts.
+				}
+				require.Equal(t, wantPrompts, prompts, "Save all still asks about the integration group")
 				require.Len(t, summary.Results, 1)
 			}
 			if tc.duringReview {
-				require.Equal(t, learnapply.OutcomeSkipped, summary.Results[0].Outcome)
-				note := summary.Results[0].Note
-				require.Contains(t, note, "changed since")
-				switch tc.location {
-				case "project", "home", "latent-drop-in":
-					require.Contains(t, note, "next provisioned agent config changed since review")
-				case "env":
-					require.Contains(t, note, "next provisioned agent config changed since review")
-					require.Contains(t, note, "Configure the integration in the OpenCode config you use")
-					require.Contains(t, note, "remove the override")
-					require.NotContains(t, note, tc.newer)
-				}
+				require.Equal(t, learnapply.OutcomeFailed, summary.Results[0].Outcome)
+				require.Contains(t, summary.Results[0].Err,
+					"the agent-written config changed while you were deciding")
 			}
 			if tc.accept && tc.newer == "" {
 				want = candidate
@@ -632,6 +631,141 @@ func newStrictSave(t *testing.T, agentName, baseline string, files map[string]st
 		return defaultKey, nil
 	}
 	return save
+}
+
+func TestManagedConfigSelectionLeavesOutADependentPartAndShowsSelectionAgain(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, map[string]string{
+		openCodeJSONC: `{"provider":{"custom":{"models":{"mymodel":{}}}},` +
+			`"model":"custom/mymodel","compaction":{"auto":true}}`,
+	})
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	var prompts []string
+	answers := []string{"c", "a", "a"}
+	save.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		if len(answers) == 0 {
+			return "", errors.New("unexpected selection prompt")
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	inputs := []string{"2"}
+	save.ui.InputFn = func(string, string) (string, error) {
+		if len(inputs) == 0 {
+			return "", errors.New("unexpected input prompt")
+		}
+		input := inputs[0]
+		inputs = inputs[1:]
+		return input, nil
+	}
+
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Len(t, prompts, 3)
+	require.Contains(t, prompts[2],
+		"`model` cannot stay without `provider.custom`, so it is left out too.")
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, string(managed.Content))
+}
+
+func TestManagedConfigSelectionLeavesOutEveryPartThatNeedsTheSameMissingPart(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, map[string]string{
+		openCodeJSONC: `{"provider":{"custom":{"models":{"m1":{},"m2":{}}}},` +
+			`"model":"custom/m1","small_model":"custom/m2","compaction":{"auto":true}}`,
+	})
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	var prompts []string
+	answers := []string{"c", "a", "a"}
+	save.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		if len(answers) == 0 {
+			return "", errors.New("unexpected selection prompt")
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+	inputs := []string{"2 4"}
+	save.ui.InputFn = func(string, string) (string, error) {
+		if len(inputs) == 0 {
+			return "", errors.New("unexpected input prompt")
+		}
+		input := inputs[0]
+		inputs = inputs[1:]
+		return input, nil
+	}
+
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Len(t, prompts, 3)
+	require.Contains(t, prompts[2],
+		"`model` cannot stay without `provider.custom`, so it is left out too.")
+	require.Contains(t, prompts[2],
+		"`small_model` cannot stay without `provider.custom`, so it is left out too.")
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, string(managed.Content))
+}
+
+func TestManagedConfigSelectionReDerivationPrintsWarningsOnce(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, map[string]string{
+		openCodeJSONC: `{"compaction":{"auto":true},"agents":{"review":{"prompt":"x"}}}`,
+	})
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.Len(t, save.ui.WarnCalls, 1)
+
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.NotNil(t, selected)
+	require.Len(t, save.ui.WarnCalls, 1)
+}
+
+func TestManagedConfigSelectionSaveAllKeepsAskedClaudeRuleOutByDefault(t *testing.T) {
+	save := newStrictSave(t, "claude-code", `{"model":"sonnet"}`, map[string]string{
+		claudeConfig: `{"model":"opus","permissions":{"allow":["Bash(npm test:*)"]}}`,
+	})
+	claudeScope := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+	}
+	claudeDir := claudeScope.AgentConfigDir("claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+	testutil.WriteFile(t, claudeDir, "settings.json", `{"model":"sonnet"}`)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	prompts := 0
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		prompts++
+		require.Contains(t, prompt, "model")
+		require.Contains(t, prompt, "permissions.allow")
+		require.Equal(t, choices[0].Key, defaultKey)
+		return defaultKey, nil
+	}
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Equal(t, 1, prompts)
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.JSONEq(t, `{"model":"opus"}`, string(managed.Content))
+	require.NotContains(t, string(managed.Content), "permissions")
 }
 
 // apply derives the findings and applies them, as the after-run does.

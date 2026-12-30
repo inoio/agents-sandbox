@@ -30,7 +30,7 @@ strand and names what the default needs. The import's selection, whose dialog th
 | Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; `CompareEndpoint` keeps an unreviewed endpoint path in the whole-save check |
 | What may be saved | On the row (`rule`, `compare`, `consent`); a deciding row without a rule is fixed |
 | Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
-| Consent on save | One yes/no question for the whole proposal |
+| Consent on save | One numbered selection shared with import; asked lines start out left out |
 
 ## The model
 
@@ -123,8 +123,9 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    validates the final result, in the live exit and in `config learn`. Today's question passes all of them and now lists the
    changed settings with import's redaction. Consents and integration checks stay. Files: `transfer/{writeback,setting_part,
    import_line}.go`, `analyser/managed_config_strict.go`. Tests: each subset; `mcp` as one part; no secret shown.
-8. **Selection on save (M, risk high).** The numbered lines replace the question. "Accept" saves only the preselected ones, also
-   when "Save all" opened the selection, which it does only for an asked line. End of input or an error saves nothing. A
+8. **Selection on save (M, risk high).** The numbered lines replace the question. "Accept" saves the lines currently
+   under Save, also when "Save all" opened the selection, which it does only for an asked line. End of input or an
+   error ends that config's selection without writing it; findings saved earlier in the run keep their writes. A
    decline is keyed on the full proposal with each secret's name, hosts and headers. Files: in
    `cmd/agents-sandbox/` `{import_summary,commands_cli,commands_config}.go`, `learn/{analyse,prompt}.go`, `learnapply/apply.go`. Tests: dialog,
    `cli_*_test.go` for replay and no-write gates, one journey per harness. Needs 6, 7.

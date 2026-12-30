@@ -54,6 +54,35 @@ func withSavedSecretWarning(finding analyser.Finding, plans []plannedWrite, opts
 	return finding
 }
 
+func withManagedConfigSelectionWarning(finding analyser.Finding, opts ApplyOptions) analyser.Finding {
+	if !hasManagedConfigSelection(finding, opts) {
+		return finding
+	}
+	warning := savedSecretWarning(opts)
+	if warning == "" {
+		return finding
+	}
+
+	selected := finding
+	selected.Writes = slices.Clone(finding.Writes)
+	for index := range selected.Writes {
+		managed := selected.Writes[index].ManagedConfig()
+		if managed == nil {
+			continue
+		}
+		managedCopy := *managed
+		managedCopy.SelectionSettings = slices.Clone(managed.SelectionSettings)
+		for settingIndex := range managedCopy.SelectionSettings {
+			if len(managedCopy.SelectionSettings[settingIndex].Secrets) > 0 {
+				managedCopy.SelectionSettings[settingIndex].Warning = "If selected: " + warning
+			}
+		}
+		selected.Writes[index].Action = &managedCopy
+		break
+	}
+	return selected
+}
+
 func addsSecret(write analyser.Write) bool {
 	return write.Secret() != nil && !write.Secret().Remove
 }

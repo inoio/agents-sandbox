@@ -620,8 +620,8 @@ offers four choices:
 
 | Choice | What it does |
 | --- | --- |
-| Review and save (the default) | Ask about each proposed change in turn |
-| Save all | Save proposals; keys whose host was learned from the session and config changes that need explicit consent still ask |
+| Review and save (the default) | Choose which changed strict agent-config lines to save; review other proposals one by one |
+| Save all | Save proposals; learned key scopes and strict agent-config lines that need explicit consent still require a choice |
 | Later | Write nothing and keep the session for [`config learn`](#review-a-session-later) |
 | Discard | Write nothing and forget the session; the sandbox home stays as it is |
 
@@ -631,6 +631,19 @@ With a recorded session, if you choose **Review and save** or **Save all** and a
 otherwise unresolved proposal keeps the session for `config learn`. A finding skipped only because its unchanged decline
 was saved earlier does not keep the session by itself. A failed write also keeps the session so you can retry it. A run
 without a recorded session keeps nothing for later.
+
+For a strict managed agent config, the numbered selection replaces its yes/no question. **Accept** writes only the lines
+under **Save**; **Change** switches the numbered lines, and **Save nothing** leaves the config unchanged. Lines that need
+explicit consent start under **Leave out**, including when **Save all** opens the selection; **Save all** opens it only
+when at least one changed line needs consent. Recognized credentials stay hidden, and their settings can still be
+selected when the full redacted value is safe to show. Agent-written text is escaped; a setting whose full redacted value
+cannot be shown safely is not offered and is named, without its value, in a warning. A selected setting that needs another
+line left out is left out with a note naming the needed line, and the selection is shown again.
+
+The selection has the same 200-line and 16 KiB bounds as import.
+
+End of input or a prompt error ends that config's selection without writing it; findings already saved in this run keep
+their writes. Without a terminal, in preview mode, or with `--yes`, learn mode writes nothing.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
@@ -702,10 +715,10 @@ so every clone of it shares the same settings. It proposes:
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
   deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
-  When the question appears, it lists the changed settings with the same redaction as the [import summary](#choosing-what-to-import);
+  The numbered selection lists changed settings with the same redaction as the [import summary](#choosing-what-to-import);
   stored credentials are noted, with their host shown only when it passes the import summary's display checks. The credential
-  value is never shown. It remains one Apply/Skip choice for the whole candidate.
-  Under **Save all**, the question appears when a change needs consent, names those additions, and defaults to **Skip**.
+  value is never shown. **Accept** saves the lines currently under **Save**, including lines the user switched on, and
+  **Save all** opens the selection only when one of its lines needs consent; those lines start under **Leave out**.
   The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
@@ -721,8 +734,8 @@ so every clone of it shares the same settings. It proposes:
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
-  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
-  of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so their selection lines
+  start under **Leave out** until you switch them on; a rule added to `ask` or `deny` and the `plan` mode need no choice. Nothing is saved if the
   session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table, including
   a base URL whose path import leaves for you to choose.
 
@@ -732,9 +745,8 @@ so every clone of it shares the same settings. It proposes:
   session to change it. For Codex, a model or review model also stays out when its `model_provider` or configured provider
   entry no longer matches the launch baseline.
 
-  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the setting
-  that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
-  no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
+  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the selected setting
+  that holds it: the selection line covers both, and a refused config or a line left out stores no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
