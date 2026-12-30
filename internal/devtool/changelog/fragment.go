@@ -23,7 +23,12 @@ type Options struct {
 	Repo        string
 }
 
-var makeDirectory = os.MkdirAll
+var (
+	makeDirectory   = os.MkdirAll
+	createTemporary = os.CreateTemp
+	chmodFile       = os.Chmod
+	linkFile        = os.Link
+)
 
 var (
 	positiveIntegerPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -89,7 +94,7 @@ func Run(
 		fmt.Fprintf(stderr, "new-changelog-fragment: %v\n", mkdirErr)
 		return 1
 	}
-	temporary, err := os.CreateTemp(directory, ".new-changelog-fragment.*")
+	temporary, err := createTemporary(directory, ".new-changelog-fragment.*")
 	if err != nil {
 		fmt.Fprintf(stderr, "new-changelog-fragment: %v\n", err)
 		return 1
@@ -103,12 +108,12 @@ func Run(
 		return 1
 	}
 	//nolint:gosec // G302: changelog fragments are committed source files, so 0644 is intended
-	err = os.Chmod(temporaryPath, 0o644)
+	err = chmodFile(temporaryPath, 0o644)
 	if err != nil {
 		fmt.Fprintf(stderr, "new-changelog-fragment: %v\n", err)
 		return 1
 	}
-	err = os.Link(temporaryPath, destination)
+	err = linkFile(temporaryPath, destination)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			writeAlreadyExists(stderr, destination)
@@ -154,7 +159,7 @@ func formatText(description, number string) string {
 	return description + " (#" + number + ")"
 }
 
-func writeFragment(file *os.File, text string) error {
+func writeFragment(file io.WriteCloser, text string) error {
 	if _, err := io.WriteString(file, text+"\n"); err != nil {
 		_ = file.Close()
 		return err

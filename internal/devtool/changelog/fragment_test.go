@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -149,6 +150,16 @@ func TestRunNextNumber(t *testing.T) {
 	})
 }
 
+func TestNextNumber(t *testing.T) {
+	ghRunner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+		return "41", nil
+	})
+	number, status, ok := nextNumber(context.Background(), ghRunner, io.Discard)
+	if number != "42" || status != 0 || !ok {
+		t.Fatalf("nextNumber = (%q, %d, %v), want (%q, 0, true)", number, status, ok, "42")
+	}
+}
+
 func TestRunExplicitNumber(t *testing.T) {
 	t.Run("explicit number skips gh", func(t *testing.T) {
 		root := t.TempDir()
@@ -265,7 +276,15 @@ func TestRunInvalidInput(t *testing.T) {
 	})
 
 	t.Run("unusable API response", func(t *testing.T) {
-		for _, response := range []string{"not-a-number", "", " 42", "42\n", "12.3"} {
+		for _, response := range []string{
+			"not-a-number",
+			"",
+			" 42",
+			"+42",
+			"42\n",
+			"12.3",
+			"999999999999999999999999999999",
+		} {
 			t.Run(fmt.Sprintf("%q", response), func(t *testing.T) {
 				root := t.TempDir()
 				var stdout, stderr strings.Builder
@@ -451,6 +470,172 @@ func TestRunDirectoryCreationFailure(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "changelog.d")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("changelog.d exists despite makeDirectory failure: %v", err)
 	}
+}
+
+func TestRunDestinationInspectionFailure(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "changelog.d"), []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatalf("write changelog.d file: %v", err)
+	}
+	result := run(t, root, "", Options{
+		Type:        "fixed",
+		Description: "Fix.",
+		Number:      "700",
+		Repo:        root,
+	}, unusedGHRunner(t))
+	if result.status != 1 {
+		t.Fatalf("status = %d, want 1", result.status)
+	}
+	if !strings.Contains(result.stderr, "lstat") {
+		t.Fatalf("stderr = %q, want lstat failure", result.stderr)
+	}
+}
+
+func TestRunFilesystemFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		stub func(t *testing.T)
+		want string
+	}{
+		{
+			name: "temporary creation failure",
+			stub: func(t *testing.T) {
+				previous := createTemporary
+				createTemporary = func(string, string) (*os.File, error) {
+					return nil, errors.New("temporary creation failed")
+				}
+				t.Cleanup(func() { createTemporary = previous })
+			},
+			want: "temporary creation failed",
+		},
+		{
+			name: "write failure",
+			stub: func(t *testing.T) {
+				previous := createTemporary
+				createTemporary = func(directory, pattern string) (*os.File, error) {
+					file, err := os.CreateTemp(directory, pattern)
+					if err != nil {
+						return nil, err
+					}
+					if err := file.Close(); err != nil {
+						return nil, err
+					}
+					return file, nil
+				}
+				t.Cleanup(func() { createTemporary = previous })
+			},
+			want: "file already closed",
+		},
+		{
+			name: "chmod failure",
+			stub: func(t *testing.T) {
+				previous := chmodFile
+				chmodFile = func(string, fs.FileMode) error {
+					return errors.New("chmod denied")
+				}
+				t.Cleanup(func() { chmodFile = previous })
+			},
+			want: "chmod denied",
+		},
+		{
+			name: "link failure",
+			stub: func(t *testing.T) {
+				previous := linkFile
+				linkFile = func(string, string) error {
+					return errors.New("link denied")
+				}
+				t.Cleanup(func() { linkFile = previous })
+			},
+			want: "link denied",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.stub(t)
+			root := t.TempDir()
+			result := run(t, root, "", Options{
+				Type:        "fixed",
+				Description: "Fix.",
+				Number:      "700",
+				Repo:        root,
+			}, unusedGHRunner(t))
+			if result.status != 1 {
+				t.Fatalf("status = %d, want 1; stderr = %q", result.status, result.stderr)
+			}
+			if !strings.Contains(result.stderr, "new-changelog-fragment: ") ||
+				!strings.Contains(result.stderr, tc.want) {
+				t.Fatalf("stderr = %q, want error containing %q", result.stderr, tc.want)
+			}
+			if result.stdout != "" {
+				t.Fatalf("stdout = %q, want empty", result.stdout)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "changelog.d"))
+			if err != nil {
+				t.Fatalf("read changelog.d: %v", err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("changelog.d entries = %v, want empty (no temporary file left)", entries)
+			}
+		})
+	}
+}
+
+type fakeWriteCloser struct {
+	writeErr error
+	closeErr error
+	written  strings.Builder
+	closed   bool
+}
+
+func (writer *fakeWriteCloser) Write(p []byte) (int, error) {
+	if writer.writeErr != nil {
+		return 0, writer.writeErr
+	}
+	return writer.written.Write(p)
+}
+
+func (writer *fakeWriteCloser) Close() error {
+	writer.closed = true
+	return writer.closeErr
+}
+
+func TestWriteFragment(t *testing.T) {
+	t.Run("writes text with newline and closes", func(t *testing.T) {
+		file := &fakeWriteCloser{}
+		if err := writeFragment(file, "Entry text."); err != nil {
+			t.Fatalf("writeFragment: %v", err)
+		}
+		if file.written.String() != "Entry text.\n" {
+			t.Fatalf("written = %q, want %q", file.written.String(), "Entry text.\n")
+		}
+		if !file.closed {
+			t.Fatal("file was not closed")
+		}
+	})
+
+	t.Run("write failure closes file and returns write error", func(t *testing.T) {
+		writeErr := errors.New("write failed")
+		file := &fakeWriteCloser{writeErr: writeErr}
+		err := writeFragment(file, "Entry text.")
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("err = %v, want %v", err, writeErr)
+		}
+		if !file.closed {
+			t.Fatal("file was not closed after write failure")
+		}
+	})
+
+	t.Run("close failure is returned", func(t *testing.T) {
+		closeErr := errors.New("close failed")
+		file := &fakeWriteCloser{closeErr: closeErr}
+		err := writeFragment(file, "Entry text.")
+		if !errors.Is(err, closeErr) {
+			t.Fatalf("err = %v, want %v", err, closeErr)
+		}
+		if !file.closed {
+			t.Fatal("file was not closed")
+		}
+	})
 }
 
 type runResult struct {

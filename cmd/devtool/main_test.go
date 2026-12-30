@@ -1290,6 +1290,30 @@ func TestRunRootHelp(t *testing.T) {
 	}
 }
 
+func TestRunDirectSubcommandHelp(t *testing.T) {
+	for _, command := range []string{
+		"journeys-summary",
+		"brain-check",
+		"rebase-status",
+		"upstream-drift",
+		"new-changelog-fragment",
+	} {
+		t.Run(command, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			status := runContext(context.Background(), []string{command, "--help"}, &stdout, &stderr, envMap())
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr = %q", status, stderr.String())
+			}
+			if stdout.Len() == 0 {
+				t.Fatal("stdout is empty, want help")
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
 func TestParsePullRequestNumber(t *testing.T) {
 	for _, test := range []struct {
 		value string
