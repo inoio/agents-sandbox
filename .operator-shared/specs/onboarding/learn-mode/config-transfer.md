@@ -95,8 +95,8 @@ The list uses import's 200-line and 16 KiB bounds; a selection over either limit
 `Save nothing` leaves the config unchanged. Lines requiring explicit consent start under `Leave out`, including when
 `Save all` opens the selection, and so do large lines. `Save all` opens it when a changed line needs consent or is large;
 otherwise it accepts the eligible changes without another question. The selection is the acceptance, except that each
-large line also needs its separate confirmation, and covers the per-slug effect on other clones. End of input or a prompt
-error writes nothing. No terminal, preview, and `--yes` write nothing. Unchanged settings do not prompt.
+large line also needs its separate confirmation, and covers the per-slug effect on other clones. End of input at that
+confirmation leaves the large value out; end of input at the selection, or a prompt error, writes nothing. No terminal, preview, and `--yes` write nothing. Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed

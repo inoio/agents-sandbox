@@ -649,7 +649,8 @@ config]({% link configuration/launcher.md %}#per-slug-configuration) by hand.
 
 The selection has the same 200-line and 16 KiB bounds as import.
 
-End of input or a prompt error ends that config's selection without writing it; findings already saved in this run keep
+End of input at a large value's confirmation leaves that value out. End of input at the selection, or a prompt
+error, ends that config's selection without writing it; findings already saved in this run keep
 their writes. Without a terminal, in preview mode, or with `--yes`, learn mode writes nothing.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This

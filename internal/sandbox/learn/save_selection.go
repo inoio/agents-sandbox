@@ -158,7 +158,8 @@ func switchManagedConfigSelection(
 		return false, nil
 	}
 	for _, index := range numbered {
-		if before[index] == transfer.SelectionTake || !settings[index].Large {
+		if before[index] == transfer.SelectionTake || selection.State(index) != transfer.SelectionTake ||
+			!settings[index].Large {
 			continue
 		}
 		confirmed, err := confirmLargeValue(ui, settings[index])

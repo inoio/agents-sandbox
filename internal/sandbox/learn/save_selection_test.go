@@ -329,6 +329,22 @@ func TestManagedConfigSelectionLeavesALargeValueOutWhenDeclined(t *testing.T) {
 		strings.Index(ui.calls[1].prompt, "Leave out:"))
 }
 
+func TestSwitchManagedConfigSelectionAsksOnlyForLinesSwitchedOn(t *testing.T) {
+	t.Parallel()
+	settings := []transfer.ImportSetting{
+		{Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true},
+		{Name: "permissions.deny", Value: "[]", Shown: "0 entries", Selectable: true, Large: true},
+	} //exhaustruct:ignore // the switch reads only names, values, and state
+	for _, numbers := range []string{"1", ""} {
+		ui := selectingManagedConfigUI()
+		ui.ConfirmErr = errors.New("unexpected question")
+
+		_, err := switchManagedConfigSelection(ui, settings, newManagedConfigSelection(settings), numbers)
+
+		require.NoError(t, err, "switching %q", numbers)
+	}
+}
+
 func TestManagedConfigSelectionDoesNotSaveALargeValueWithoutATerminalOrAtInputEnd(t *testing.T) {
 	for _, test := range []struct {
 		name      string
