@@ -444,6 +444,10 @@ func coderabbitAllowanceServe(args []string, dataDir string) (bool, string, stri
 	if handled, stdout, stderr, status := coderabbitAllowanceServeHead(args, dataDir); handled {
 		return true, stdout, stderr, status
 	}
+	if len(args) == 4 && args[0] == "repo" && args[1] == "view" &&
+		args[2] == "--json" && args[3] == "defaultBranchRef" {
+		return true, "{\"defaultBranchRef\":{\"name\":\"main\"}}\n", "", 0
+	}
 	if len(args) < 2 || args[0] != "api" {
 		return true, "", "fake gh: unexpected call: " + strings.Join(args, " ") + "\n", 1
 	}

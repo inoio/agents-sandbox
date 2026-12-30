@@ -44,22 +44,25 @@ type fakeCoderabbitGH struct {
 	checkRunsErr    error
 	prHeads         map[int]string
 	prHeadErr       error
+	defaultBranch   string
+	repoViewErr     error
 	calls           []string
 }
 
 func newFakeCoderabbitGH() *fakeCoderabbitGH {
 	return &fakeCoderabbitGH{
-		login:       "me",
-		pullAuthors: map[int]string{},
-		pullDrafts:  map[int]bool{},
-		pullBases:   map[int]string{},
-		prComments:  map[int][]gh.IssueComment{},
-		prReviews:   map[int][]gh.Review{},
-		prTimeline:  map[int][]timelineEvent{},
-		comments:    map[int][]gh.IssueComment{},
-		events:      map[int][]gh.IssueEvent{},
-		checkRuns:   map[string][]gh.CheckRun{},
-		prHeads:     map[int]string{},
+		login:         "me",
+		pullAuthors:   map[int]string{},
+		pullDrafts:    map[int]bool{},
+		pullBases:     map[int]string{},
+		prComments:    map[int][]gh.IssueComment{},
+		prReviews:     map[int][]gh.Review{},
+		prTimeline:    map[int][]timelineEvent{},
+		comments:      map[int][]gh.IssueComment{},
+		events:        map[int][]gh.IssueEvent{},
+		checkRuns:     map[string][]gh.CheckRun{},
+		prHeads:       map[int]string{},
+		defaultBranch: "main",
 	}
 }
 
@@ -71,6 +74,9 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 		}
 		if args[0] == "pr" {
 			return f.handlePR(args)
+		}
+		if args[0] == "repo" {
+			return f.handleRepo(args)
 		}
 		if args[0] != "api" {
 			return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
@@ -177,6 +183,19 @@ func serveCoderabbitSlurped[T any](records []T) (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+func (f *fakeCoderabbitGH) handleRepo(args []string) (string, error) {
+	if len(args) != 4 || args[1] != "view" || args[2] != "--json" || args[3] != "defaultBranchRef" {
+		return "", fmt.Errorf("unexpected repo call: %s", strings.Join(args, " "))
+	}
+	if f.repoViewErr != nil {
+		return "", f.repoViewErr
+	}
+	data, err := json.Marshal(map[string]any{
+		"defaultBranchRef": map[string]string{"name": f.defaultBranch},
+	})
+	return string(data), err
 }
 
 func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
@@ -954,27 +973,81 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 		return fake
 	}
 
-	t.Run("a draft pull request ignores label triggers", func(t *testing.T) {
+	t.Run("a draft pull request ignores pending label triggers", func(t *testing.T) {
 		fake := labelFake()
 		fake.pullDrafts[8] = true
 
 		_, status, stdout, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, config))
 
 		assertFreeAllowance(t, status, stdout)
-		if callsContain(fake.calls, "pulls/8/reviews") {
-			t.Errorf("calls = %v, should not read reviews for an excluded pull request", fake.calls)
-		}
 	})
 
-	t.Run("a non-matching base branch ignores label triggers", func(t *testing.T) {
+	t.Run("a non-matching base branch ignores pending label triggers", func(t *testing.T) {
 		fake := labelFake()
 		fake.pullBases[8] = "feature/topic"
 
 		_, status, stdout, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, config))
 
 		assertFreeAllowance(t, status, stdout)
-		if callsContain(fake.calls, "pulls/8/reviews") {
-			t.Errorf("calls = %v, should not read reviews for an excluded pull request", fake.calls)
+	})
+
+	t.Run("a filtered label trigger that ran a review still counts", func(t *testing.T) {
+		for _, testCase := range []struct {
+			name  string
+			setup func(*fakeCoderabbitGH)
+		}{
+			{
+				name:  "after the pull request becomes a draft",
+				setup: func(fake *fakeCoderabbitGH) { fake.pullDrafts[8] = true },
+			},
+			{
+				name:  "after the base branch is retargeted away from the filter",
+				setup: func(fake *fakeCoderabbitGH) { fake.pullBases[8] = "feature/topic" },
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				fake := newAllowanceFake()
+				testCase.setup(fake)
+				fake.events[1] = []gh.IssueEvent{
+					coderabbitLabelEvent(
+						"someone",
+						"review-ready",
+						older,
+						"https://example.test/pull/8#label",
+						true,
+					),
+				}
+				fake.prReviews[8] = []gh.Review{
+					coderabbitReview(
+						"COMMENTED",
+						"review body",
+						older.Add(5*time.Minute),
+						diffA,
+					),
+				}
+				fake.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						recent,
+						"https://example.test/pull/8#comment",
+					),
+				}
+
+				result, status, _ := runAllowanceForPullRequest(
+					t,
+					8,
+					allowanceDepsWithConfig(t, fake, now, config),
+				)
+
+				if status != 3 || result.URL != "https://example.test/pull/8#label" {
+					t.Fatalf(
+						"status = %d result = %+v, want spent on the reviewed label trigger",
+						status,
+						result,
+					)
+				}
+			})
 		}
 	})
 
@@ -989,6 +1062,106 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 		)
 
 		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("ignore_usernames is case-sensitive", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullAuthors[8] = "dependabot[bot]"
+		caseConfig := `reviews:
+  auto_review:
+    ignore_usernames:
+      - "Dependabot[bot]"
+`
+
+		result, status, _ := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, caseConfig),
+		)
+
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the label trigger", status, result)
+		}
+	})
+
+	t.Run("ignore_usernames is trimmed", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullAuthors[8] = "dependabot[bot]"
+		paddedConfig := `reviews:
+  auto_review:
+    ignore_usernames:
+      - "  dependabot[bot]  "
+`
+
+		_, status, stdout := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, paddedConfig),
+		)
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("empty base_branches allows only the default branch", func(t *testing.T) {
+		emptyConfig := `reviews:
+  auto_review:
+    base_branches: []
+`
+		fake := labelFake()
+		fake.pullBases[8] = "feature/topic"
+		_, status, stdout, _ := runAllowance(
+			t,
+			allowanceDepsWithConfig(t, fake, now, emptyConfig),
+		)
+		assertFreeAllowance(t, status, stdout)
+
+		fake = labelFake()
+		fake.pullBases[8] = "main"
+		result, status, _, _ := runAllowance(
+			t,
+			allowanceDepsWithConfig(t, fake, now, emptyConfig),
+		)
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the default branch", status, result)
+		}
+	})
+
+	t.Run("base_branches adds to the default branch", func(t *testing.T) {
+		releaseConfig := `reviews:
+  auto_review:
+    base_branches:
+      - "^release/.*$"
+`
+		for _, testCase := range []struct {
+			base   string
+			spent  bool
+			reason string
+		}{
+			{base: "main", spent: true, reason: "default branch"},
+			{base: "release/0.8", spent: true, reason: "matching base_branches"},
+			{base: "feature/topic", spent: false, reason: "non-matching branch"},
+		} {
+			t.Run(testCase.base, func(t *testing.T) {
+				fake := labelFake()
+				fake.pullBases[8] = testCase.base
+				result, status, stdout, _ := runAllowance(
+					t,
+					allowanceDepsWithConfig(t, fake, now, releaseConfig),
+				)
+				if !testCase.spent {
+					assertFreeAllowance(t, status, stdout)
+					return
+				}
+				if status != 3 || result.URL != "https://example.test/pull/8#a" {
+					t.Fatalf(
+						"status = %d result = %+v, want spent on the %s",
+						status,
+						result,
+						testCase.reason,
+					)
+				}
+			})
+		}
 	})
 
 	t.Run("a github-actions author's label triggers do not count", func(t *testing.T) {
@@ -2114,6 +2287,38 @@ func TestAllowanceErrors(t *testing.T) {
 				}}
 			},
 			stderr: "cannot parse the comments and events",
+		},
+		{
+			name: "repository default branch read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.events[1] = []gh.IssueEvent{
+					coderabbitLabelEvent(
+						"someone",
+						"review-ready",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/8#a",
+						true,
+					),
+				}
+				f.repoViewErr = errors.New("repo down")
+			},
+			stderr: "cannot read the repository default branch",
+		},
+		{
+			name: "empty repository default branch",
+			setup: func(f *fakeCoderabbitGH) {
+				f.events[1] = []gh.IssueEvent{
+					coderabbitLabelEvent(
+						"someone",
+						"review-ready",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/8#a",
+						true,
+					),
+				}
+				f.defaultBranch = ""
+			},
+			stderr: "cannot read the repository default branch",
 		},
 		{
 			name: "pull request author read failure",

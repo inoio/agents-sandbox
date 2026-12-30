@@ -352,11 +352,8 @@ func evaluatePullRequestTriggers(
 		if strings.TrimRight(metadata.author, "\r\n") != login {
 			continue
 		}
-		triggers, err := labelFilters.apply(
-			triggersByPullRequest[pullRequest],
-			metadata,
-			deps.RepoRoot,
-		)
+		triggers := triggersByPullRequest[pullRequest]
+		allowed, err := labelFilters.allows(ctx, runner, triggers, metadata, deps.RepoRoot)
 		if err != nil {
 			return AllowanceResult{}, err
 		}
@@ -372,6 +369,9 @@ func evaluatePullRequestTriggers(
 		)
 		if err != nil {
 			return AllowanceResult{}, err
+		}
+		if !allowed {
+			pullRequestPending = commentTriggers(pullRequestPending)
 		}
 		charged = append(charged, pullRequestCharged...)
 		charged = append(charged, pullRequestPending...)
@@ -547,16 +547,16 @@ func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
 	return filters, nil
 }
 
-func (filters labelReviewFilters) allows(metadata pullRequestMetadata) bool {
+func (filters labelReviewFilters) allows(metadata pullRequestMetadata, defaultBranch string) bool {
 	if !filters.includeDrafts && metadata.draft {
 		return false
 	}
 	for _, ignored := range filters.ignoredAuthors {
-		if strings.EqualFold(ignored, metadata.author) {
+		if strings.TrimSpace(ignored) == metadata.author {
 			return false
 		}
 	}
-	if len(filters.baseBranches) == 0 {
+	if metadata.baseRef == defaultBranch {
 		return true
 	}
 	for _, pattern := range filters.baseBranches {
@@ -567,31 +567,51 @@ func (filters labelReviewFilters) allows(metadata pullRequestMetadata) bool {
 	return false
 }
 
-type labelPathFilterState struct {
-	loaded  bool
-	filters labelReviewFilters
+func readDefaultBranch(ctx context.Context, runner gh.Runner) (string, error) {
+	var payload struct {
+		DefaultBranchRef struct {
+			Name string `json:"name"`
+		} `json:"defaultBranchRef"`
+	}
+	if err := gh.RunJSON(ctx, runner, &payload, "repo", "view", "--json", "defaultBranchRef"); err != nil {
+		return "", err
+	}
+	if payload.DefaultBranchRef.Name == "" {
+		return "", errors.New("repository has no default branch")
+	}
+	return payload.DefaultBranchRef.Name, nil
 }
 
-func (state *labelPathFilterState) apply(
+type labelPathFilterState struct {
+	loaded        bool
+	filters       labelReviewFilters
+	defaultBranch string
+}
+
+func (state *labelPathFilterState) allows(
+	ctx context.Context,
+	runner gh.Runner,
 	triggers []trigger,
 	metadata pullRequestMetadata,
 	repoRoot string,
-) ([]trigger, error) {
+) (bool, error) {
 	if !hasLabelTrigger(triggers) {
-		return triggers, nil
+		return true, nil
 	}
 	if !state.loaded {
 		filters, err := loadLabelReviewFilters(repoRoot)
 		if err != nil {
-			return nil, fmt.Errorf("cannot read the CodeRabbit configuration: %w", err)
+			return false, fmt.Errorf("cannot read the CodeRabbit configuration: %w", err)
+		}
+		defaultBranch, err := readDefaultBranch(ctx, runner)
+		if err != nil {
+			return false, fmt.Errorf("cannot read the repository default branch: %w", err)
 		}
 		state.filters = filters
+		state.defaultBranch = defaultBranch
 		state.loaded = true
 	}
-	if state.filters.allows(metadata) {
-		return triggers, nil
-	}
-	return commentTriggers(triggers), nil
+	return state.filters.allows(metadata, state.defaultBranch), nil
 }
 
 func hasLabelTrigger(triggers []trigger) bool {

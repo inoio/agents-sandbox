@@ -19,8 +19,9 @@ triggers from the last 24 hours on that author's pull requests - an
 @coderabbitai review or full review comment outside code (fenced or indented
 blocks and inline spans, which CodeRabbit ignores), or a review-ready label
 add the repository's .coderabbit.yaml label path accepts (not a draft when
-drafts is false, a base branch matching base_branches, and an author outside
-ignore_usernames) - and charges a trigger only when a CodeRabbit review ran for
+drafts is false, the repository default branch or a base branch matching
+base_branches, and an author outside ignore_usernames) - and charges a trigger
+only when a CodeRabbit review ran for
 it; a pending trigger counts until a review, head/base move, or no-review
 notice resolves it. Explicit review comments bypass the label filters.
 It prints one line:
