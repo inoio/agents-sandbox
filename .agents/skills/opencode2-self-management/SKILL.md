@@ -20,6 +20,14 @@ Delivery is `steer`: it fires at the next step boundary, so issue it as your las
 `"type":"compaction"` body means the request was admitted; the generated summary replaces the conversation
 afterwards. `$OPENCODE_SESSION_ID` is exported in the agent shell.
 
+## Measure a subagent's context and cache age
+
+`opencode2 api get /api/session/<id>/message` returns each message; the last assistant message's `tokens` gives the
+prompt as `input + cache.read + cache.write` and its generated turn as `output`. Context at the next resume is
+`input + cache.read + cache.write + output`; age is now minus that message's `time.completed`. `GET /api/session`
+lists sessions with `agent` and `time.idle`. The tokens show whether the last call was a cache hit, not whether the
+next will be — treat the provider's cache TTL (~5 min) as an assumption.
+
 ## Two servers, one database
 
 A VM commonly runs two `opencode2 serve` processes: the one the TUI attached to (started with
