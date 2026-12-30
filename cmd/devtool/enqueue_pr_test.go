@@ -55,6 +55,7 @@ func TestRunEnqueuePrHelp(t *testing.T) {
 		{"enqueue-pr", "-h"},
 		{"enqueue-pr", "--help"},
 		{"enqueue-pr", "--force", "--help"},
+		{"enqueue-pr", "--skip-review-gate", "--help"},
 		{"enqueue-pr", "--stack", "--help"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -74,10 +75,11 @@ func TestRunEnqueuePrHelp(t *testing.T) {
 			for _, want := range []string{
 				"devtool enqueue-pr",
 				"Usage:",
-				"devtool enqueue-pr [--force] <PR_NUMBER>",
+				"devtool enqueue-pr [--force] [--skip-review-gate] <PR_NUMBER>",
 				"devtool enqueue-pr [--force] --stack <PR_NUMBER> <PR_NUMBER>...",
 				"devtool enqueue-pr [--force] --native-stack <PR_NUMBER>",
 				"--force",
+				"--skip-review-gate",
 				"--stack",
 				"--native-stack",
 				"ENQUEUE_PR_RETRY_SECONDS",
@@ -126,6 +128,9 @@ func TestRunEnqueuePrSingleOptions(t *testing.T) {
 		if options.Force {
 			t.Error("force = true, want false")
 		}
+		if options.SkipReviewGate {
+			t.Error("skip review gate = true, want false")
+		}
 		if options.RetryDelay != enqueue.DefaultRetryDelay {
 			t.Errorf("retry delay = %s, want %s", options.RetryDelay, enqueue.DefaultRetryDelay)
 		}
@@ -154,6 +159,27 @@ func TestRunEnqueuePrSingleOptions(t *testing.T) {
 		}
 		if stdout.String() != "enqueue-out\n" || stderr.String() != "enqueue-err\n" {
 			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("single skip review gate", func(t *testing.T) {
+		var capture enqueueCapture
+		stubEnqueuePR(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"enqueue-pr", "--force", "--skip-review-gate", "42"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		if !capture.options.Force || !capture.options.SkipReviewGate {
+			t.Errorf("options = %+v, want force and skip review gate", capture.options)
+		}
+		if len(capture.options.PullRequests) != 1 || capture.options.PullRequests[0] != 42 {
+			t.Errorf("pull requests = %v, want [42]", capture.options.PullRequests)
 		}
 	})
 }
@@ -253,12 +279,16 @@ func TestRunEnqueuePrUsageErrors(t *testing.T) {
 		args    []string
 		message string
 	}{
-		"no arguments":              {args: []string{}, message: expectedPullRequestNumber},
-		"two PRs without stack":     {args: []string{"41", "42"}, message: expectedPullRequestNumber},
-		"stack without PRs":         {args: []string{"--stack"}, message: expectedPullRequestNumber},
-		"native stack without PRs":  {args: []string{"--native-stack"}, message: expectedPullRequestNumber},
-		"native stack with two PRs": {args: []string{"--native-stack", "41", "42"}, message: expectedPullRequestNumber},
-		"force without PR":          {args: []string{"--force"}, message: expectedPullRequestNumber},
+		"no arguments":             {args: []string{}, message: expectedPullRequestNumber},
+		"two PRs without stack":    {args: []string{"41", "42"}, message: expectedPullRequestNumber},
+		"stack without PRs":        {args: []string{"--stack"}, message: expectedPullRequestNumber},
+		"native stack without PRs": {args: []string{"--native-stack"}, message: expectedPullRequestNumber},
+		"native stack with two PRs": {
+			args:    []string{"--native-stack", "41", "42"},
+			message: expectedPullRequestNumber,
+		},
+		"force without PR":            {args: []string{"--force"}, message: expectedPullRequestNumber},
+		"skip review gate without PR": {args: []string{"--skip-review-gate"}, message: expectedPullRequestNumber},
 		"not a number": {
 			args:    []string{"--stack", "41", "x"},
 			message: "expected a pull request number: x",
@@ -330,11 +360,28 @@ func TestParseEnqueuePrArgs(t *testing.T) {
 			outcome: prReviewParseOK,
 			message: "",
 		},
+		{
+			name: "single skip review gate",
+			args: []string{"--skip-review-gate", "42"},
+			parsed: enqueuePrArgs{
+				mode: enqueue.ModeSingle, pullRequests: []int{42}, skipReviewGate: true,
+			},
+			outcome: prReviewParseOK,
+			message: "",
+		},
+		{
+			name:    "help keeps parsed skip review gate",
+			args:    []string{"--skip-review-gate", "--help"},
+			parsed:  enqueuePrArgs{mode: enqueue.ModeSingle, pullRequests: nil, skipReviewGate: true},
+			outcome: prReviewParseHelp,
+			message: "",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			parsed, outcome, message := parseEnqueuePrArgs(testCase.args)
 			if parsed.mode != testCase.parsed.mode || parsed.force != testCase.parsed.force ||
+				parsed.skipReviewGate != testCase.parsed.skipReviewGate ||
 				len(parsed.pullRequests) != len(testCase.parsed.pullRequests) {
 				t.Fatalf("parsed = %+v, want %+v", parsed, testCase.parsed)
 			}

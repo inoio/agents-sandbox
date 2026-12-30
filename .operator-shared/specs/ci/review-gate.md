@@ -162,7 +162,8 @@ exact revision rather than whatever the head is when the gate starts. An explici
 second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
 one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
 again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
-the gate's lines.
+the gate's lines. For a single PR, `--skip-review-gate` explicitly skips those gate calls and
+prints a warning; the conflict and `CHANGES_REQUESTED` checks still run.
 
 `scripts/devtool.sh wait-for-review <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -
