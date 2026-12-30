@@ -1670,6 +1670,7 @@ func sandboxSetupFor(
 		DaemonReadyTimeout: opts.DaemonReadyTimeout,
 		Seams: vm.SetupSeams{
 			ProjectVMLock:   opts.Seams.ProjectVMLock,
+			BootSetupLock:   opts.Seams.BootSetupLock,
 			HookInteractive: opts.Seams.HookInteractive,
 			DaemonHealth:    opts.Seams.DaemonHealth,
 		},

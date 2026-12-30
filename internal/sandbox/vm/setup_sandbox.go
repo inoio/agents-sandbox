@@ -28,6 +28,10 @@ import (
 // declare a shebang.
 const defaultHookInterpreter = "/bin/sh"
 
+// bootSetupLockWaitNotice is the one note a run that owes the boot setup prints
+// before it waits for another run to finish its boot setup.
+const bootSetupLockWaitNotice = "Waiting for another agents-sandbox run to finish the project VM's boot setup…"
+
 // hookFDIsTerminal is the terminal probe behind the production blocking-hook
 // interactivity default; a variable so a test can pin the two-fd requirement.
 var hookFDIsTerminal = term.IsTerminal
@@ -394,6 +398,19 @@ func setupProjectVMLock(seams SetupSeams) func(state.Key) (func(), error) {
 	return acquireProjectVMLock
 }
 
+// setupBootSetupLock returns the per-project boot-setup lock for this setup:
+// the injected seam when a test set one, else the shared host flock beside the
+// ensure-vm lock. It maps the state.Key to options.ProjectVMKey like
+// setupProjectVMLock.
+func setupBootSetupLock(
+	ctx context.Context, seams SetupSeams, k state.Key, onWait func(),
+) (func(), error) {
+	if seams.BootSetupLock != nil {
+		return seams.BootSetupLock(ctx, options.ProjectVMKey{Slug: k.Slug, Agent: k.Agent}, onWait)
+	}
+	return state.AcquireBootSetupLock(ctx, k, onWait)
+}
+
 // provisionWrittenHomeFiles performs the written-home-files handover under the
 // exclusive per-project lock: a boot-scoped run's record removal, this
 // provisioning's read of the record that decides the home files, and the
@@ -438,6 +455,21 @@ func SetUpSandbox(
 	// A run that owes the boot hooks writes their scripts again, whatever an
 	// interrupted setup or the agent left on the VM's /tmp.
 	dropSupersededPending(ui, &setup)
+
+	// A run that owes the boot setup serializes with every other boot-owing run
+	// from before it forgets or rewrites the home files through its ready hooks,
+	// so a second run cannot replace the hook scripts before the first runs
+	// them. Ordinary connects take no boot-setup lock and never wait here.
+	if owesBootHooks(setup) {
+		releaseBootSetup, lockErr := setupBootSetupLock(ctx, setup.Seams, setup.Key, func() {
+			ui.Info(bootSetupLockWaitNotice)
+		})
+		if lockErr != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="provisioning and setup never ran, so the outcome is the zero value"
+			return "", reprovision.ProvisionOutcome{}, fmt.Errorf("acquire boot setup lock: %w", lockErr)
+		}
+		defer releaseBootSetup()
+	}
 
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -1271,5 +1273,54 @@ func TestRunHooksInPhaseDetachedFailureWarnsAndContinues(t *testing.T) {
 			strings.Contains(call, "close boom")
 	}) {
 		t.Errorf("verbose calls = %v, want the close-handle failure", ui.VerboseCalls)
+	}
+}
+
+// TestSetupBootSetupLockSeamResolution pins the boot-setup lock seam: a nil
+// seam uses the production per-key lock beside ensure-vm.lock, and an injected
+// lock is called with the caller's context, the setup's own key, and the wait
+// callback, returning its release and error.
+func TestSetupBootSetupLockSeamResolution(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	release, err := setupBootSetupLock(context.Background(), SetupSeams{}, testVMKey(), nil)
+	if err != nil {
+		t.Fatalf("setupBootSetupLock with a nil seam: %v", err)
+	}
+	lockPath := filepath.Join(state.ProjectVMLockDir(testVMKey()), state.BootSetupLockName)
+	if _, statErr := os.Stat(lockPath); statErr != nil {
+		release()
+		t.Fatalf("the boot-setup lock file %s: %v", lockPath, statErr)
+	}
+	release()
+
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+	seamKey := options.ProjectVMKey{}
+	seamSawMarker := false
+	seam := func(
+		gotCtx context.Context, k options.ProjectVMKey, onWait func(),
+	) (func(), error) {
+		seamSawMarker = gotCtx.Value(ctxKey{}) == "marker"
+		seamKey = k
+		if onWait == nil {
+			t.Error("the wait callback was not passed to the injected seam")
+		}
+		return func() {}, nil
+	}
+	release, err = setupBootSetupLock(ctx, SetupSeams{BootSetupLock: seam}, testVMKey(), func() {})
+	if err != nil || release == nil {
+		t.Errorf(
+			"setupBootSetupLock with an injected seam = (releaseSet %v, %v), want the seam's release",
+			release != nil,
+			err,
+		)
+	} else {
+		release()
+	}
+	if !seamSawMarker {
+		t.Error("the injected seam did not receive the caller's context")
+	}
+	if seamKey != (options.ProjectVMKey{Slug: testVMKey().Slug, Agent: testVMKey().Agent}) {
+		t.Errorf("seam key = %+v, want the setup's own key", seamKey)
 	}
 }
