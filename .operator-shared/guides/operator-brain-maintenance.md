@@ -91,7 +91,7 @@ Do the retirement in the implementation PR before its final review and push, not
 
 ## Mechanical checks
 
-`make brain-check` (`./scripts/devtool.sh brain-check`, implemented in `internal/devtool/braincheck`) runs `devtool brain-check [ROOT]`: `ROOT` is the positional argument, else `DEVTOOL_REPO_ROOT`, else the current directory; diagnostics go to stdout and `brain-check: <n> violation(s)` to stderr with exit 1, while a clean run prints `brain-check: ok` and exits 0 (usage errors exit 2). It enforces the structural rules above: a non-empty `description`/`read_if`
+`make brain-check` (`./scripts/devtool.sh brain-check`, implemented in `internal/devtool/braincheck`) runs `devtool brain-check [ROOT]`: `ROOT` is the positional argument, else `DEVTOOL_REPO_ROOT`, else the current directory; diagnostics go to stdout and `brain-check: <n> violation(s)` to stderr with exit 1, while a clean run prints `brain-check: ok` and exits 0 (usage errors exit 2). `-h`/`--help` as the sole argument prints help to stdout and exits 0. A missing `.operator-shared` is reported as `<ROOT>/.operator-shared: no such directory` with exit 1, not an abort. `brain-check` must not be added to `cancellationAwareCommands`: it runs synchronously without signal interception. It enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans/research across
 the root catalog and its linked sub-catalogs, existence of every catalogued path, every non-root catalog linked from
 the root, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into the private
