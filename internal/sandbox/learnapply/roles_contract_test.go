@@ -17,7 +17,9 @@ func (minimalApplyUI) IsInteractive() bool { return false }
 func (minimalApplyUI) Select(string, []termio.Choice, string) (string, error) {
 	return "", nil
 }
-func (minimalApplyUI) Acknowledge(string) error { return nil }
+func (minimalApplyUI) Confirm(string, bool) (bool, error) { return false, nil }
+func (minimalApplyUI) DiscardTypeAhead()                  {}
+func (minimalApplyUI) Acknowledge(string) error           { return nil }
 
 type minimalSelectUI struct{}
 

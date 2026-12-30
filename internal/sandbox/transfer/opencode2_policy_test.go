@@ -2749,3 +2749,10 @@ func TestOpencode2DeclaredReferenceStatesNoHeaderLimit(t *testing.T) {
 	require.Equal(t, AuthorizedReference, decision.Disposition)
 	require.Empty(t, decision.Meaning)
 }
+
+func TestReviewedServerHostsBelongToOpencode2Alone(t *testing.T) {
+	require.Equal(t,
+		[]string{"mcp.context7.com", "api.githubcopilot.com", "api.githubcopilot.com"},
+		ReviewedServerHosts("opencode2"))
+	require.Empty(t, ReviewedServerHosts("codex"))
+}

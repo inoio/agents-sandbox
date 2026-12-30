@@ -242,6 +242,15 @@ structural and secrecy checks.
   `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
   write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
   path), and every credential without a usable baseline, remain the observation scan's.
+  Under the strict switch, every learned secret of every harness passes one gate (`analyser.SecretHostGate`): each
+  of its hosts is the catalogue host of its provider ID as spelled, the host of an endpoint the home holds exactly as
+  the baseline does (only agents with a write-back have such a baseline), or, for opencode2, the host of a reviewed
+  MCP server. A host none of these rules
+  trusts is asked about in the save dialog, in both the live exit and `config learn`, once per secret, naming the
+  variable and hosts quoted for the terminal and never the value, default No, after discarding type-ahead; Save all
+  does not answer it. Yes stores the secret bound to that host together with the finding's config write. No, end of
+  input, no terminal, or a non-interactive or preview run stores nothing: the finding, with its config write, is
+  skipped without recording a decline, so a live review that accepted nothing stays open, and the warning says to declare the secret by hand in `env.secret.yaml`.
   A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
