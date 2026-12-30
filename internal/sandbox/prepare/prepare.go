@@ -230,9 +230,7 @@ func PrepareSandbox(
 	skipVM bool,
 	ui termio.UI,
 ) (*Session, error) {
-	client := msb.Get()
-	dclient := docker.Get()
-	paths := configpaths.Get()
+	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
 	// The identity stage may adopt a legacy identity, destroying its VM, so a
 	// secret file the home stage would refuse must stop the run first.
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
@@ -336,8 +334,7 @@ func PrepareSandbox(
 		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
-	prepared.startupKeepAlive = startupKeepAlive
-	startupKeepAlive = nil
+	prepared.startupKeepAlive, startupKeepAlive = startupKeepAlive, nil
 	return prepared, nil
 }
 
