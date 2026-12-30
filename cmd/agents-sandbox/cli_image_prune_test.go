@@ -127,6 +127,33 @@ func TestImagePrune(t *testing.T) {
 			t.Error("expected the native image-data prune to still run")
 		}
 	})
+
+	// The runtime's sweep takes no age and drops every ref no sandbox holds, so
+	// it must wait while the launcher keeps one.
+	t.Run("defers the native prune while a kept image has no VM", func(t *testing.T) {
+		nativePruneRan := false
+		m := &msbtest.MockMsbClient{
+			Images: []sandboxmsb.ImageHandle{
+				msbtest.MockImageHandle{
+					Reference_:  "agents-sandbox/runner-idle-1mjusbm3wikhb0:opencode-latest",
+					LastUsedAt_: time.Now().Add(-time.Hour),
+				},
+			},
+			ImagePruneFn: func(context.Context) (*sandboxmsb.ImagePruneReport, error) {
+				nativePruneRan = true
+				return &sandboxmsb.ImagePruneReport{}, nil
+			},
+		}
+		cmd, _ := setupCommandFixtures(t, "image", "prune", "--yes")
+		msbtest.WithMsbMock(t, m)
+		dockertest.WithNoopDockerMock(t)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if nativePruneRan {
+			t.Error("the native image-data prune would reclaim the kept image")
+		}
+	})
 }
 
 func TestImagePruneFormatUnknown(t *testing.T) {

@@ -2,6 +2,7 @@ package pruning
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/moby/moby/api/types/image"
@@ -39,7 +40,9 @@ func imageStaleFor(imageHandle msb.ImageHandle) time.Duration {
 }
 
 // PruneImages prunes MSB runner-image references that the launcher no longer
-// needs, then asks microsandbox to reclaim unreferenced image data. Retained are
+// needs, then asks microsandbox to reclaim unreferenced image data, which is
+// skipped whenever it would take a retained ref with it (nativePruneSpares).
+// Retained are
 // the refs a kept sandbox still holds or, when a kept sandbox exposes no
 // reference at all, every ref of its key, plus the keys the current invocation is
 // about to use and any agent ref used within the prune age; a pruned key's refs,
@@ -64,6 +67,7 @@ func PruneImages(
 		return report, err
 	}
 	keptImageRefs := referencedImages(pruneState.ToKeep)
+	var retained []msb.ImageHandle
 	for _, imageHandle := range handles {
 		ref := imageHandle.Reference()
 		if !naming.IsRunnerImageRef(ref) {
@@ -71,11 +75,13 @@ func PruneImages(
 		}
 		imageArtifact := naming.ParseImageTag(ref)
 		if keepImage(imageHandle, imageArtifact, pruneState, keptImageRefs) {
+			retained = append(retained, imageHandle)
 			continue
 		}
 		if !dryRun {
 			if err := client.ImageRemove(ctx, ref, true); err != nil {
 				warnPhaseFailuref(ctx, ui, "failed to remove msb image %s: %v", ref, err)
+				retained = append(retained, imageHandle)
 				continue
 			}
 		}
@@ -93,7 +99,7 @@ func PruneImages(
 			Digest:   digest,
 		})
 	}
-	if !dryRun && pruneState.allowsNativeImagePrune() {
+	if !dryRun && pruneState.allowsNativeImagePrune() && nativePruneSpares(retained, keptImageRefs) {
 		nativeReport, err := client.ImagePrune(ctx)
 		if err != nil {
 			warnPhaseFailuref(ctx, ui, "failed to prune unused msb image data: %v", err)
@@ -108,6 +114,24 @@ func PruneImages(
 	report.DockerImagesPruned = dockerPruned
 	report.Details = append(report.Details, dockerDetails...)
 	return report, nil
+}
+
+// nativePruneSpares reports whether the runtime's image-data prune would leave
+// every retained ref in place. That prune takes no keep set and drops each ref
+// whose manifest no sandbox holds, so each retained ref must be held itself or
+// share the manifest of a held one.
+func nativePruneSpares(retained []msb.ImageHandle, keptImageRefs map[string]struct{}) bool {
+	heldManifests := make(map[string]struct{})
+	for _, imageHandle := range retained {
+		if _, held := keptImageRefs[imageHandle.Reference()]; held && imageHandle.ManifestDigest() != "" {
+			heldManifests[imageHandle.ManifestDigest()] = struct{}{}
+		}
+	}
+	return !slices.ContainsFunc(retained, func(imageHandle msb.ImageHandle) bool {
+		_, held := keptImageRefs[imageHandle.Reference()]
+		_, manifestHeld := heldManifests[imageHandle.ManifestDigest()]
+		return !held && !manifestHeld
+	})
 }
 
 // pruneDockerImages removes dangling (untagged) docker images created by us and

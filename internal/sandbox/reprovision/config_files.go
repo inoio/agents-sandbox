@@ -246,6 +246,9 @@ type ConfigFiles struct {
 	Mirror      map[string][]byte      // VM absolute path -> content (verbatim <agent> mirror)
 	Modes       map[string]os.FileMode // VM absolute path -> ordinary file permission bits
 	Remove      []string               // VM absolute paths to delete before writing
+	// BindMountTargets are configured guest bind mounts. Main-config reconciliation
+	// and stale-file cleanup skip paths at or beneath them because they may be host files.
+	BindMountTargets []string
 	// Retired are VM absolute paths earlier drop-in rules copied into the VM.
 	// Provision deletes them; Materialize does not, because its target is a
 	// machine where the agent itself may write them.
@@ -413,6 +416,7 @@ func LoadConfigFilesForHost(
 		Mirror:              mirror,
 		Modes:               modes,
 		Remove:              remove,
+		BindMountTargets:    nil,
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
 		HostHome:            hostHome,

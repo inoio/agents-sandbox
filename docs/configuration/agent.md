@@ -190,7 +190,8 @@ Run `agents-sandbox config agent` to print the merged config that would be provi
 > **Note:** the merged config is written to the agent's VM config path (for opencode, `opencode.jsonc`, the last file
 > opencode loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
 > files of the config-file family (for opencode: `config.json`, `opencode.json`, …) are removed from the VM so a stale
-> copy of any of them cannot shadow it.
+> copy of any of them cannot shadow it. Cleanup skips a main config or sibling covered by a configured bind mount,
+> since the mounted path may refer to a host file.
 
 ### Settings the agent writes itself
 
@@ -200,8 +201,9 @@ snippets the drop-in copy of your host file). Settings the agent saves there ins
 agents-sandbox sets every key it writes to its own value again — so a setting from a snippet, such as a
 `permissions.deny` entry or codex's `sandbox_mode`, cannot be changed from inside the VM for good — and removes a key
 it wrote last time but no longer writes. Every other key is left alone. When the file already holds the launcher's
-values, it is not touched at all, so its formatting and comments survive. A file that is not valid
-JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
+values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is at or
+beneath a configured bind mount, reconciliation leaves both untouched to protect the mounted host files. Outside configured
+bind mounts, a file that is not valid JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
 it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
@@ -248,7 +250,7 @@ The drop-in copy is scoped to the agent's settings and, for opencode, its creden
 
 - **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
   `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
-  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
+  the VM unless a configured bind mount covers it, or a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
   run reliably in the Linux VM. When `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run`
   warns that plugins importing them will not load; install them inside the VM as described in
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
@@ -316,7 +318,9 @@ provision-host-config: true
 With it on, the whole host-config copy runs (for opencode: `~/.config/opencode/**` and `auth.json`), while the snippet
 merge and `home:` mappings keep working. Leaving it off — the default — skips that copy entirely, so only the snippet
 merge and `home:` mappings apply. On the next run after turning provisioning off, previously drop-in-copied config and
-credential files are removed from existing home volumes so they cannot linger.
+credential files are removed from existing home volumes so they cannot linger. Main-config reconciliation is skipped
+when the config or its recorded base is covered by a configured bind mount, and sibling cleanup skips paths at or
+beneath a configured bind mount, since the mounted path may refer to a host file.
 
 ### Authentication: file copy vs. env-secret
 

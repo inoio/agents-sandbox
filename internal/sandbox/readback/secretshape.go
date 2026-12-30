@@ -70,7 +70,8 @@ func looksLikeSecretValue(value string) bool {
 			return true
 		}
 	}
-	if commandStringLeaksValue(value) {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="the command reading checks each word for the same pairs; the text rule is stated here on its own"
+	if commandStringLeaksValue(value) || schemelessUserinfoLeaks(value) {
 		return true
 	}
 	for _, pattern := range digitTokenPatterns {
@@ -83,60 +84,6 @@ func looksLikeSecretValue(value string) bool {
 		}
 	}
 	return false
-}
-
-// argumentsLeakValue reports whether a list of command arguments passes a
-// literal credential through a flag that names a secret: "--access-token abc"
-// as two elements, or "--client-secret=abc" as one. A flag naming where a
-// secret lives (--token-file, --password-stdin) passes none. A following
-// element that is not a string is judged on its raw form, so a native number
-// (a numeric token or password) is not cleared by the string rule. An
-// environment flag introduces an assignment the env-table rule judges, whether
-// it is separate ("-e", "API_KEY=abc") or joined ("--env=API_KEY=abc").
-func argumentsLeakValue(arguments []any) bool {
-	for index, argument := range arguments {
-		if argumentFlagLeaksValue(argument, arguments[index+1:]) {
-			return true
-		}
-	}
-	return false
-}
-
-// argumentFlagLeaksValue reports whether one argument leaks as a flag, judged by
-// the arguments that follow it: a secret-named flag with its value joined or in
-// the next element, or an environment flag introducing a NAME=value the env
-// rule does not clear.
-func argumentFlagLeaksValue(argument any, following []any) bool {
-	flag, _ := argument.(string)
-	if !strings.HasPrefix(flag, "-") {
-		return false
-	}
-	name, value, joined := strings.Cut(strings.TrimLeft(flag, "-"), "=")
-	switch {
-	case flagNamesASecret(name):
-		if joined {
-			return literalCredential(value)
-		}
-		return len(following) > 0 && argumentLeaksValue(following[0])
-	case isEnvironmentFlag(name):
-		if joined {
-			return assignmentLeaksValue(value)
-		}
-		return len(following) > 0 && assignmentLeaksValue(following[0])
-	}
-	return false
-}
-
-// argumentLeaksValue reports whether a separate list element following a
-// secret-named flag is a literal credential. A string is judged by the flag
-// rule; a non-string element (a native number: a numeric token or password) is
-// judged on its raw form, so it is not coerced to "" and cleared. A bare flag
-// value is always a literal, so a number under one has no token-count exemption.
-func argumentLeaksValue(argument any) bool {
-	if value, isString := argument.(string); isString {
-		return literalCredential(value)
-	}
-	return holdsRawSecretString(argument, false)
 }
 
 // flagNamesASecret reports whether a flag name names a secret itself, not a
@@ -171,7 +118,7 @@ func literalCredential(value string) bool {
 }
 
 // assignmentPattern matches an environment assignment NAME=value.
-var assignmentPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
+var assignmentPattern = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 
 // assignmentLeaksValue reports whether node is a NAME=value string (an env
 // array entry, a docker "-e" argument) whose value the env-table rule does not
@@ -190,45 +137,62 @@ func isEnvironmentFlag(name string) bool {
 	return name == "e" || name == envTableKey
 }
 
-// commandStringLeaksValue reports whether a single command string passes a
-// literal credential, so the string form agrees with the args list form: a flag
-// that names a secret with a separate following token ("--api_key hunter2pass"),
-// and an environment assignment after "-e"/"--env" ("-e API_KEY=hunter2pass").
-// The flag and assignment names are judged by the same predicates as the list
-// rule, so a name spelled with an underscore is not missed.
-func commandStringLeaksValue(value string) bool {
-	tokens := strings.Fields(value)
-	for index, token := range tokens {
-		if flagTokenLeaksValue(token, tokens[index+1:]) {
-			return true
-		}
-	}
-	return false
-}
+// schemelessUserinfo matches a user:password@host pair outside a URL scheme
+// (curl accepts "alice:pass@api.example.com"). The host is a domain whose last
+// label is letters only, an IPv4 address, or localhost, each with an optional
+// port, or a single label with a port (a compose service, "db:5432"). A digest
+// ("nginx:1.25@sha256:…") and a package version ("npm:preact@10.19.3",
+// "x@1.2.3-rc1") name no host, and a slash in the password would read
+// "github:org/repo@feature.branch" as one. The password is captured, a {file:/…}
+// reference in it included, since one that is a whole reference is no literal.
+var schemelessUserinfo = regexp.MustCompile(
+	userinfoBoundary + `[A-Za-z0-9._~%+-]+:((?:` + fileReference + `|[^\s/@'"` + "`" + `])+)@` +
+		`(?:(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost)(?::\d{1,5})?|` +
+		`[A-Za-z0-9-]+:\d{1,5})` +
+		`(?:[^A-Za-z0-9.:-]|\.(?:\s|$)|$)`,
+)
 
-// flagTokenLeaksValue reports whether one whitespace-separated command token
-// leaks a credential, given the tokens that follow it: a flag that names a
-// secret, or an environment flag introducing an assignment, whether the value
-// is joined ("--env=NAME=value") or a following token ("--env NAME=value").
-func flagTokenLeaksValue(token string, following []string) bool {
-	if !strings.HasPrefix(token, "-") {
+// fileReference is opencode's {env:…} or {file:…} reference, which may hold a
+// slash.
+const fileReference = `\{(?:env|file):[^{}\s]+\}`
+
+// userinfoBoundary is what may precede a user name: the start, a space, a
+// quote, an assignment, or an opening bracket, inline-code mark, or comma.
+const userinfoBoundary = "(?:^|[\\s'\"=(<,`\\[])"
+
+// schemesWithoutAuthority match the schemes written scheme:user@host
+// ("mailto:dev@example.com"), which name a user, not a user:password pair. A
+// scheme opens a value, so one inside a password ("alice:tel:pw@host") is not
+// one.
+var schemesWithoutAuthority = regexp.MustCompile(`(` + userinfoBoundary + `)(?i:mailto|sips?|xmpp|im|pres|tel):`)
+
+// schemelessUserinfoLeaks reports whether value holds a user:password@host pair
+// outside a URL scheme.
+func schemelessUserinfoLeaks(value string) bool {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="only skips work the pattern would do for nothing; it requires the '@'"
+	// gomutants:disable-next-line BRANCH_IF reason="only skips work the pattern would do for nothing; it requires the '@'"
+	if !strings.Contains(value, "@") {
 		return false
 	}
-	name, assigned, joined := strings.Cut(strings.TrimLeft(token, "-"), "=")
-	switch {
-	case flagNamesASecret(name):
-		if joined {
-			return literalCredential(assigned)
+	text := schemesWithoutAuthority.ReplaceAllString(value, "$1 ")
+	// Each search resumes at the '@' after the last password, which no user
+	// name contains, so a pair whose boundary the last match consumed is found.
+	for rest := text; ; {
+		match := schemelessUserinfo.FindStringSubmatchIndex(rest)
+		if match == nil {
+			return false
 		}
-		return len(following) > 0 && literalCredential(following[0])
-	case isEnvironmentFlag(name):
-		if joined {
-			return assignmentLeaksValue(assigned)
+		password := rest[match[2]:match[3]]
+		if !exactPlaceholder.MatchString(password) && !bareVariable.MatchString(password) {
+			return true
 		}
-		return len(following) > 0 && assignmentLeaksValue(following[0])
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="resuming at the password re-reads only a whole reference, where no user name can start"
+		rest = rest[match[3]:]
 	}
-	return false
 }
+
+// bareVariable is a whole $NAME reference.
+var bareVariable = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
 // nameValuePairLeaksValue reports whether a mapping is a {name, value} env
 // entry (the Kubernetes-style list form) whose value the env-table rule does
@@ -246,15 +210,27 @@ func nameValuePairLeaksValue(entry map[string]any) bool {
 	return holdsRawSecretString(entry["value"], !namesAStoredSecret(name))
 }
 
-// isPlaceholderReference reports whether value is an explicit reference to a
-// secret held elsewhere: a ${VAR} placeholder, or opencode's {env:VAR} and
-// {file:path} forms. A table that sets variables holds literals, so a bare
-// upper-case word there is a value, not a variable name.
+// isPlaceholderReference reports whether value is, as a whole, an explicit
+// reference to a secret held elsewhere: a ${NAME} placeholder, or opencode's
+// {env:NAME} and {file:path} forms, which the launcher or the agent substitutes
+// before use. Text after a reference is a literal, so "${KEY}hunter2" is no
+// reference; only the quotes and closing punctuation of the text it was read
+// from may follow (a raw config line ends "${KEY}\"}"). A table that sets
+// variables holds literals, so a bare upper-case word there is a value, not a
+// variable name.
 func isPlaceholderReference(value string) bool {
-	trimmed := strings.TrimSpace(value)
-	return strings.HasPrefix(trimmed, "${") || strings.HasPrefix(trimmed, "{env:") ||
-		strings.HasPrefix(trimmed, "{file:")
+	return wholePlaceholder.MatchString(strings.TrimSpace(value))
 }
+
+// placeholderForm is a ${NAME} placeholder, also as ${env:NAME} or with an
+// empty default (${NAME:-}), or opencode's {env:NAME} and {file:path} form.
+const placeholderForm = `(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-)?\}|\{(?:env|file):[^{}]+\})`
+
+var wholePlaceholder = regexp.MustCompile(`^` + placeholderForm + `["'\\,;)\]}]*$`)
+
+// exactPlaceholder matches a value that is one placeholder and nothing else,
+// for a value already parsed out of its text, such as a shell word.
+var exactPlaceholder = regexp.MustCompile(`^` + placeholderForm + `$`)
 
 // envTableKey is the config key whose table sets environment variables for the
 // agent or a server it starts (Claude Code's and Qwen Code's top-level table, an
