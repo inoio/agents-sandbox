@@ -108,7 +108,12 @@ func TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets(t *testing.T) {
 	)
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
+	env, fingerprints, err := loadEnvFingerprints(
+		context.Background(),
+		options.RunOptions{ConfigSlug: "widget-abc"},
+		nil,
+		&ui,
+	)
 	require.NoError(t, err)
 
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
@@ -147,7 +152,7 @@ func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testin
 	t.Cleanup(restore)
 
 	ui := termiotest.NewTestMock(t)
-	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
+	env, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
 	require.NoError(t, err)
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
 	require.NotContains(t, env.Vars, "PROJECT_ONLY")
@@ -178,7 +183,7 @@ func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing
 	derivedWhileHeld := false
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(slug, name string, _ func()) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, slug, name string, _ func()) (func(), error) {
 		locked = append(locked, slug+"/"+name)
 		held = true
 		return func() {
@@ -197,7 +202,7 @@ func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing
 		},
 	}
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(opts, nil, &ui)
+	env, fingerprints, err := loadEnvFingerprints(context.Background(), opts, nil, &ui)
 	require.NoError(t, err)
 
 	require.Equal(t, []string{slug + "/" + secretbinding.LockName}, locked)
@@ -215,13 +220,13 @@ func TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock(t *testing.T) {
 	slug := "widget-abc"
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(_, _ string, onWait func()) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, _, _ string, onWait func()) (func(), error) {
 		onWait()
 		return func() {}, nil
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
 	require.NoError(t, err)
 
 	require.Equal(t, []string{secretbinding.LockWaitNotice(slug)}, ui.InfoCalls)
@@ -239,12 +244,12 @@ func TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure(t *testing.T
 	released := 0
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(_, _ string, _ func()) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
 		return func() { released++ }, nil
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
 	require.ErrorContains(t, err, secretFile)
 	require.Equal(t, 1, released, "the lock was released after the failed load")
 }
@@ -262,12 +267,12 @@ func TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails(t *test
 	lockErr := errors.New("lock unavailable")
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(_, _ string, _ func()) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
 		return nil, lockErr
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
 	require.ErrorIs(t, err, lockErr)
 	require.NotContains(t, err.Error(), secretFile, "the secret file was read after the lock failure")
 }
@@ -4606,6 +4611,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
 			state.Key{Slug: "missing", Agent: "opencode2"},
 			options.RunOptions{ConfigSlug: testConfigSlug},
 			nil,
@@ -4626,7 +4632,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || !fresh {
 			t.Errorf("loadHomeInputs(unparsable) = (fresh %v, err %v), want (true, nil)", fresh, err)
 		}
@@ -4638,7 +4650,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(existing) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4650,7 +4668,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(unreadable) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4661,6 +4685,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		testutil.WritePath(t, secretFile, "API_KEY: [\n")
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
 			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui,
 		)
 		if err == nil {
