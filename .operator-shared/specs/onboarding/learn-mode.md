@@ -1,6 +1,6 @@
 ---
-description: 'Contract for learn mode - a session in which the user sets an agent up inside the sandbox and exercises it, after which the launcher reads the sandbox home back, derives what the session actually used, and proposes agents-sandbox managed configuration (agent config, static secrets, network posture) for the per-slug user scope; the three first-run choices, the four journeys, the invariants that bind the proposal, and the phasing. This is the hub; the observation channel, the home read-back, and the findings and apply contracts are subspecs.'
-read_if: 'Working on learn mode - the after-run analyser, a `run --learn` / `config learn` surface, the first-run choice between learning and self-configuration, proposing a learned network policy or secrets from a session, or folding `config harden` into run analysis.'
+description: 'Contract for learn mode - a session in which the user sets an agent up inside the sandbox and exercises it, after which the launcher reads the sandbox home back, derives what the session actually used, and proposes agents-sandbox managed configuration (agent config, static secrets, network posture) for the per-slug user scope; the three first-run choices, the copy-off gate at the learning starts, the four journeys, the invariants that bind the proposal, and the phasing. This is the hub; the observation channel, the home read-back, and the findings and apply contracts are subspecs.'
+read_if: 'Working on learn mode - the after-run analyser, a `run --learn` / `config learn` surface, the first-run choice between learning and self-configuration, the copy-off gate a learning start passes, proposing a learned network policy or secrets from a session, or folding `config harden` into run analysis.'
 ---
 
 # Learn mode
@@ -84,6 +84,22 @@ One mode, four entry points, one after-run analyser.
 | UC4 | New install with host agent config: **Learn from my host setup** | Seeded from the host config (static secrets already placeholdered), then used | Same as UC1 |
 
 UC1 and UC4 differ only in what seeds the sandbox. They are not separate flows.
+
+### The copy-off gate
+
+Every learning start requires the raw host-config copy off. While `provision-host-config` still resolves on,
+`run --learn`, a learning choice of the first-run menu, and the run that continues a recorded session ask once
+— the default no — to switch it off for this checkout, before any part of the learning choice is applied, so a
+refusal leaves no reservation, record, or seed behind. A yes writes `provision-host-config: false` to the
+per-slug user config and turns the copy off for this run; a no keeps learning off with the copy on. A copy the
+project config or `AGENTS_SANDBOX_PROVISION_HOST_CONFIG` sets refuses the ask without a question, because a
+per-slug write cannot override either layer; `config harden` and unsetting the variable switch them off. A run
+that starts no VM or serves only never reaches the ask; a non-interactive terminal — `--yes` included — is
+asked nothing and keeps learning off.
+
+Two surfaces stay outside the gate: `config learn` reviews a recorded session and is asked nothing, and the run
+that continues a recorded session is offered no new home volume, since replacing the volume would discard the
+recorded session ([the volume contract](../configuration/drop-in-provisioning.md#switching-the-copy-off)).
 
 ### UC2's detection bar
 

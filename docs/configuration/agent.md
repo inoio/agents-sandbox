@@ -318,7 +318,8 @@ merge and `home:` mappings apply.
 
 ### Switching the drop-in copy off again
 
-Turning provisioning off does not wipe an existing home volume. On each setup, the main config is reconciled unless it or
+Turning provisioning off does not wipe an existing home volume. The credentials copied in while provisioning was on stay
+in it: rotate them, or replace the volume. On each setup, the main config is reconciled unless it or
 its recorded base is covered by a configured bind mount. Other files in its config-file family are removed unless they are
 covered by a configured bind mount or targeted by your explicit `home:` mappings. Copied files outside that family may
 remain because the launcher keeps no inventory of the full host copy. Instead, `run` and `shell` offer a new home volume when the recorded one may hold a copy.
