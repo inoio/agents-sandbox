@@ -365,6 +365,9 @@ func (p parsedProjectDockerfile) render(
 	if err := p.reservedError(); err != nil {
 		return nil, err
 	}
+	if err := validateOwnedToolPaths(a); err != nil {
+		return nil, err
+	}
 	return p.renderValid(a, agentVersion, docker), nil
 }
 

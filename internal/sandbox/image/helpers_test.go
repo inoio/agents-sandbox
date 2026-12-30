@@ -378,3 +378,53 @@ func TestKeyCacheSpecAppendsVariantToTheKey(t *testing.T) {
 		})
 	}
 }
+
+// writeProbeDeniedWithPermission reports whether a dev write probe failed
+// specifically because the filesystem denied permission. A nil error means the
+// write succeeded, and any other failure (missing path, wrong file type, Docker
+// error) must not count as a denial.
+func writeProbeDeniedWithPermission(err error, output string) bool {
+	return err != nil && strings.Contains(output, "Permission denied")
+}
+
+func TestWriteProbeDeniedWithPermission(t *testing.T) {
+	probeErr := errors.New("exit status 1")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		output string
+		want   bool
+	}{
+		{
+			name:   "permission denied",
+			err:    probeErr,
+			output: "sh: 1: cannot create /opt/agents-sandbox/bin/.__write_probe: Permission denied",
+			want:   true,
+		},
+		{name: "write succeeded", err: nil, output: "", want: false},
+		{
+			name:   "not a directory",
+			err:    probeErr,
+			output: "sh: 1: cannot create /opt/agents-sandbox/bin/hermes/.__write_probe: Not a directory",
+			want:   false,
+		},
+		{
+			name:   "is a directory",
+			err:    probeErr,
+			output: "sh: 1: cannot create /opt/agents-sandbox/bin: Is a directory",
+			want:   false,
+		},
+		{
+			name:   "docker daemon permission error",
+			err:    probeErr,
+			output: "permission denied while trying to connect to the Docker daemon socket",
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := writeProbeDeniedWithPermission(tc.err, tc.output); got != tc.want {
+				t.Errorf("writeProbeDeniedWithPermission(%v, %q) = %v, want %v", tc.err, tc.output, got, tc.want)
+			}
+		})
+	}
+}

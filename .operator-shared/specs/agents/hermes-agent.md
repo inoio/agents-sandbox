@@ -1,6 +1,6 @@
 ---
-description: Contract for the Hermes Agent profile (Nous `hermes-agent`, MIT): a CLI-only, daemon-less integration whose install runs the official installer at a pinned release tag into a baked Python/Node tool store outside the home volume, whose state lives in `HERMES_HOME`, whose `config*.yaml` snippets merge as YAML, and whose build-only trees are pruned to trim its (largest) runner image.
-read_if: Adding or changing the `hermes` agent profile, its installer/tool-store stage, version pinning or the latest-release fetch, `HERMES_HOME` or tool-store placement, YAML config provisioning, the `OwnsToolTree` handover, or the Hermes harness smoke entry; or diagnosing a Hermes launch that fails before its REPL or a first-boot dependency sync.
+description: 'Contract for the Hermes Agent profile (Nous `hermes-agent`, MIT): a CLI-only, daemon-less integration whose install runs the official installer at a pinned release tag into a baked Python/Node tool store outside the home volume, whose state lives in `HERMES_HOME`, whose `config*.yaml` snippets merge as YAML, and whose build-only trees are pruned to trim its (largest) runner image.'
+read_if: 'Adding or changing the `hermes` agent profile, its installer/tool-store stage, version pinning or the latest-release fetch, `HERMES_HOME` or tool-store placement, YAML config provisioning, the `OwnedToolPaths` handover, or the Hermes harness smoke entry; or diagnosing a Hermes launch that fails before its REPL or a first-boot dependency sync.'
 ---
 
 # Hermes Agent integration
@@ -45,11 +45,13 @@ home volume must boot without network.
 - **Launcher shim:** the installer's published launcher is replaced by a small shim at `/opt/agents-sandbox/bin/hermes`
   that keeps user state in `$HERMES_HOME` (default `/home/dev/.hermes`) and symlinks `tools`, `cache`, and `installs`
   back to the baked store when absent, so a fresh home volume starts Hermes without reinstalling its dependencies.
-- **Ownership:** the tool tree is marked through `ImageSpec.OwnsToolTree`, so the runner's tool-tree `COPY` carries
-  `--chown=dev:dev` and hands it to the `dev` user at copy time (no separate chown layer). The name resolves because
-  `devUserBlock` guarantees a `dev` group for every base, even one that pre-creates a `dev` user without one and even when
-  `USER_GID` is taken. Hermes writes its dependency ledger and bytecode markers there, and git rejects a checkout owned by
-  another user.
+- **Ownership:** Hermes declares `ImageSpec.OwnedToolPaths` as its checkout `/opt/agents-sandbox/hermes` and tool store
+  `/opt/agents-sandbox/hermes-home`; the runner copies those two subtrees with `--chown=dev:dev` at copy time (no
+  separate chown layer), while `/opt/agents-sandbox/bin` and `bin/hermes` stay `root:root`, so `dev` cannot replace
+  launcher binaries. Hermes writes its dependency ledger and bytecode markers in the checkout, and git rejects a
+  checkout owned by another user. `bin/hermes` is only a shim that execs the checkout launcher and writes to
+  `$HERMES_HOME`, so it needs no dev ownership. The name resolves because `devUserBlock` guarantees a `dev` group for
+  every base.
 - **Version pin:** the one resolved semver is passed as `--commit v<version>`, the release tag that `git checkout
   --detach` and the installer's ancestry check both accept.
 

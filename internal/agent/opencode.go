@@ -65,10 +65,10 @@ func (opencodeProfile) ImageSpec() ImageSpec {
 			`curl -fsSL "` + opencodeReleaseAssetURL + `" | ` +
 			`tar -xz --no-same-owner -C /opt/agents-sandbox/bin opencode && ` +
 			`/opt/agents-sandbox/bin/opencode --version`,
-		RequiresNode:  false,
-		OwnsToolTree:  false,
-		RuntimeLibs:   nil,
-		RunnerCommand: "",
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
+		RuntimeLibs:    nil,
+		RunnerCommand:  "",
 	}
 }
 

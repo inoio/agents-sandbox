@@ -64,10 +64,10 @@ func (kimiCodeProfile) ImageSpec() ImageSpec {
 			`tar -xzf "$kimi_dir/$kimi_asset" -C "$kimi_dir" kimi && ` +
 			`install -m 0755 "$kimi_dir/kimi" /opt/agents-sandbox/bin/kimi && rm -rf "$kimi_dir" && ` +
 			kimiCodeNoAutoUpdate + `=1 /opt/agents-sandbox/bin/kimi --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// kimi downloads its managed rg/fd and keeps its update state under
 		// ~/.kimi-code on the home volume, so the tool tree stays root-owned.
-		OwnsToolTree: false,
 		// The embedded Node runtime links the C++ runtime beside glibc.
 		RuntimeLibs:   []string{"libstdc++.so.6", "libgcc_s.so.1"},
 		RunnerCommand: "",
