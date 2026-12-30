@@ -86,6 +86,7 @@ type sweepFake struct {
 	allowanceEvents   []gh.IssueEvent
 	readErrors        []sweepFakeError
 	postError         error
+	graphQLRaw        string
 	listOverride      string
 	onCall            func([]string)
 	calls             []string
@@ -233,6 +234,12 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 }
 
 func (f *sweepFake) handleGraphQL(args []string) (string, error) {
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "isInMergeQueue") ||
+		!strings.Contains(joined, "autoMergeRequest{enabledAt}") ||
+		!strings.Contains(joined, "n=") {
+		return "", fmt.Errorf("unexpected graphql query: %s", joined)
+	}
 	number := 0
 	for _, arg := range args {
 		if value, found := strings.CutPrefix(arg, "n="); found {
@@ -242,7 +249,10 @@ func (f *sweepFake) handleGraphQL(args []string) (string, error) {
 		}
 	}
 	if number == 0 {
-		return "", fmt.Errorf("unexpected graphql call: %s", strings.Join(args, " "))
+		return "", fmt.Errorf("unexpected graphql call: %s", joined)
+	}
+	if f.graphQLRaw != "" {
+		return f.graphQLRaw, nil
 	}
 	pull := map[string]any{
 		"isInMergeQueue":   f.queued[number],
@@ -2314,6 +2324,30 @@ func TestEvaluateCandidateErrorReturns(t *testing.T) {
 }
 
 func TestSweepHelpersErrorReturns(t *testing.T) {
+	t.Run("readLandingState fails on GraphQL errors", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.fake.graphQLRaw = `{"errors":[{"message":"Could not resolve to a PullRequest"}]}`
+		run := h.directRun()
+
+		landing, code := run.readLandingState(sweepCandidate{number: 42, head: "head42"})
+
+		if landing || code != 1 {
+			t.Fatalf("readLandingState = %v/%d, want false/1", landing, code)
+		}
+	})
+
+	t.Run("readLandingState fails on null pullRequest", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.fake.graphQLRaw = `{"data":{"repository":{"pullRequest":null}}}`
+		run := h.directRun()
+
+		landing, code := run.readLandingState(sweepCandidate{number: 42, head: "head42"})
+
+		if landing || code != 1 {
+			t.Fatalf("readLandingState = %v/%d, want false/1", landing, code)
+		}
+	})
+
 	t.Run("readLandingState reports false on failure", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{

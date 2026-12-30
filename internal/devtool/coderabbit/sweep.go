@@ -368,9 +368,12 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 
 func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 	var response struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 		Data struct {
 			Repository struct {
-				PullRequest struct {
+				PullRequest *struct {
 					IsInMergeQueue   bool `json:"isInMergeQueue"`
 					AutoMergeRequest *struct {
 						EnabledAt string `json:"enabledAt"`
@@ -394,7 +397,20 @@ func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 			firstLine(commandErrorText(err)),
 		))
 	}
+	if len(response.Errors) > 0 {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: %s",
+			candidate.number,
+			firstLine(response.Errors[0].Message),
+		))
+	}
 	pull := response.Data.Repository.PullRequest
+	if pull == nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: missing pullRequest",
+			candidate.number,
+		))
+	}
 	return pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
 }
 
