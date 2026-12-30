@@ -488,9 +488,11 @@ func readPullRequest(
 	}
 	path := fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pullRequest)
 	if err := gh.RunJSON(ctx, runner, &payload, "api", path); err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero pullRequestMetadata equals *new(pullRequestMetadata)"
 		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, err
 	}
 	if payload.User.Login == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero pullRequestMetadata equals *new(pullRequestMetadata)"
 		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, errors.New(
 			"pull request has no author login",
 		)
@@ -532,6 +534,7 @@ func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
 	path := filepath.Join(repoRoot, codeRabbitConfigFileName)
 	data, err := os.ReadFile(path)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero labelReviewFilters equals *new(labelReviewFilters)"
 		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
 			"cannot read %s: %w",
 			codeRabbitConfigFileName,
@@ -540,6 +543,7 @@ func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
 	}
 	var configuration codeRabbitConfiguration
 	if err := yaml.Unmarshal(data, &configuration); err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero labelReviewFilters equals *new(labelReviewFilters)"
 		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
 			"cannot parse %s: %w",
 			codeRabbitConfigFileName,
@@ -555,6 +559,7 @@ func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
 	for _, source := range autoReview.BaseBranches {
 		compiled, compileErr := regexp.Compile(source)
 		if compileErr != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero labelReviewFilters equals *new(labelReviewFilters)"
 			return labelReviewFilters{
 				includeDrafts:  false,
 				baseBranches:   nil,

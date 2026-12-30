@@ -2971,6 +2971,162 @@ func TestPullRequestAuthorRequiresLogin(t *testing.T) {
 	}
 }
 
+func TestLoadLabelReviewFiltersErrorsPreserveCauses(t *testing.T) {
+	t.Run("read failure", func(t *testing.T) {
+		_, err := loadLabelReviewFilters(t.TempDir())
+		if !errors.Is(err, os.ErrNotExist) ||
+			!strings.Contains(err.Error(), "cannot read .coderabbit.yaml") {
+			t.Fatalf("loadLabelReviewFilters error = %v, want wrapped read failure", err)
+		}
+	})
+
+	for _, testCase := range []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{
+			name:   "parse failure",
+			config: "reviews: [\n",
+			want:   "cannot parse .coderabbit.yaml",
+		},
+		{
+			name: "base branch pattern failure",
+			config: `reviews:
+  auto_review:
+    base_branches:
+      - "("
+`,
+			want: "cannot parse base_branches pattern",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(
+				filepath.Join(root, codeRabbitConfigFileName),
+				[]byte(testCase.config),
+				0o600,
+			); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := loadLabelReviewFilters(root)
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("loadLabelReviewFilters error = %v, want %q", err, testCase.want)
+			}
+			if errors.Unwrap(err) == nil {
+				t.Fatalf("loadLabelReviewFilters error = %v, want preserved cause", err)
+			}
+		})
+	}
+}
+
+func TestReadDefaultBranchPropagatesReadError(t *testing.T) {
+	sentinel := errors.New("repo read failed")
+	runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+		return "", sentinel
+	})
+	branch, err := readDefaultBranch(context.Background(), runner)
+	if branch != "" || !errors.Is(err, sentinel) ||
+		strings.Contains(err.Error(), "no default branch") {
+		t.Fatalf("readDefaultBranch = %q, %v, want propagated read error", branch, err)
+	}
+}
+
+func TestLabelPathFilterStateAllows(t *testing.T) {
+	ctx := context.Background()
+	metadata := pullRequestMetadata{author: "alice", draft: false, baseRef: "main"}
+	directRunner := func(t *testing.T) gh.Runner {
+		t.Helper()
+		return gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+			t.Fatal("unexpected gh call")
+			return "", nil
+		})
+	}
+
+	t.Run("no label trigger is allowed", func(t *testing.T) {
+		state := &labelPathFilterState{}
+		allowed, err := state.allows(
+			ctx,
+			directRunner(t),
+			[]trigger{{at: allowanceTestNow, url: "https://example.test/pull/1#a"}},
+			metadata,
+			t.TempDir(),
+		)
+		if err != nil || !allowed {
+			t.Fatalf("allows = %v, %v, want allowed without label triggers", allowed, err)
+		}
+	})
+
+	t.Run("configuration error returns false and preserves cause", func(t *testing.T) {
+		state := &labelPathFilterState{}
+		allowed, err := state.allows(
+			ctx,
+			directRunner(t),
+			[]trigger{{at: allowanceTestNow, label: true}},
+			metadata,
+			t.TempDir(),
+		)
+		if allowed || !errors.Is(err, os.ErrNotExist) ||
+			!strings.Contains(err.Error(), "cannot read the CodeRabbit configuration") {
+			t.Fatalf("allows = %v, %v, want configuration error", allowed, err)
+		}
+	})
+
+	t.Run("default branch error returns false and preserves cause", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(
+			filepath.Join(root, codeRabbitConfigFileName),
+			[]byte(labelPathFilterConfig),
+			0o600,
+		); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		sentinel := errors.New("repo view failed")
+		fake := newFakeCoderabbitGH()
+		fake.repoViewErr = sentinel
+		state := &labelPathFilterState{}
+		allowed, err := state.allows(
+			ctx,
+			fake.runner(),
+			[]trigger{{at: allowanceTestNow, label: true}},
+			metadata,
+			root,
+		)
+		if allowed || !errors.Is(err, sentinel) ||
+			!strings.Contains(err.Error(), "cannot read the repository default branch") {
+			t.Fatalf("allows = %v, %v, want default branch error", allowed, err)
+		}
+	})
+
+	t.Run("loaded filters are reused", func(t *testing.T) {
+		root := t.TempDir()
+		configPath := filepath.Join(root, codeRabbitConfigFileName)
+		if err := os.WriteFile(configPath, []byte(labelPathFilterConfig), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		fake := newFakeCoderabbitGH()
+		state := &labelPathFilterState{}
+		triggers := []trigger{{at: allowanceTestNow, label: true}}
+
+		allowed, err := state.allows(ctx, fake.runner(), triggers, metadata, root)
+		if err != nil || !allowed {
+			t.Fatalf("first allows = %v, %v, want allowed", allowed, err)
+		}
+		if err := os.Remove(configPath); err != nil {
+			t.Fatalf("remove config: %v", err)
+		}
+		calls := len(fake.calls)
+
+		allowed, err = state.allows(ctx, fake.runner(), triggers, metadata, root)
+		if err != nil || !allowed {
+			t.Fatalf("cached allows = %v, %v, want allowed", allowed, err)
+		}
+		if len(fake.calls) != calls {
+			t.Fatalf("cached allows made %d extra gh calls", len(fake.calls)-calls)
+		}
+	})
+}
+
 func TestPullRequestNumber(t *testing.T) {
 	if got, ok := pullRequestNumber("https://example.test/pull/42#c"); !ok || got != 42 {
 		t.Fatalf("pullRequestNumber(valid) = %d, %v", got, ok)
