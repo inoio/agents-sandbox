@@ -1,6 +1,8 @@
 package docsexamples
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -195,7 +197,8 @@ func TestExtractSkipsIgnoredAndNonYAMLFences(t *testing.T) {
 	writeFixture(t, root, "docs/_site/page.md", "```yaml\nsite: true\n```\n")
 	writeFixture(t, root, "docs/vendor/readme.md", "```yaml\nvendor: true\n```\n")
 	writeFixture(t, root, "docs/guide.md",
-		"```sh\necho hi\n```\n\n```json\n{\"json\": true}\n```\n")
+		"```sh\necho hi\n```\n\n```json\n{\"json\": true}\n```\n\n``\nnot a fence\n\n"+
+			"```ya`ml\nnot a fence either\n\n```\nplain\n```\n")
 	writeFixture(t, root, "README.md", "<!-- doc-example: config -->\n```yaml\nroot: true\n```\n")
 	writeFixture(t, root, "docs/page.md", "<!-- doc-example: yaml -->\n```yaml\ndocs: true\n```\n")
 
@@ -375,6 +378,33 @@ func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
 			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
 		}
 	})
+
+	t.Run("quoted fence with unquoted body line", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> <!-- doc-example: yaml -->\n"+
+				"> ```yaml\n"+
+				"> key: value\n"+
+				"lazy continuation\n"+
+				"> ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaYAML,
+			Body:   "key: value\nlazy continuation\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
 }
 
 func TestExtractListContainerExample(t *testing.T) {
@@ -401,6 +431,93 @@ func TestExtractListContainerExample(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(examples, want) {
 		t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+	}
+}
+
+func TestExtractReportsFilesystemErrors(t *testing.T) {
+	t.Run("missing root", func(t *testing.T) {
+		if _, _, err := Extract(filepath.Join(t.TempDir(), "missing")); err == nil {
+			t.Fatal("Extract() error = nil, want missing-root error")
+		}
+	})
+
+	t.Run("docs stat error", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Symlink("docs", filepath.Join(root, "docs")); err != nil {
+			t.Fatalf("symlink docs loop: %v", err)
+		}
+		if _, _, err := Extract(root); err == nil {
+			t.Fatal("Extract() error = nil, want docs stat error")
+		}
+	})
+
+	t.Run("markdown read error", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "README.md", "# Readme\n")
+		original := readFile
+		t.Cleanup(func() { readFile = original })
+		readFile = func(string) ([]byte, error) { return nil, errors.New("read failed") }
+		if _, _, err := Extract(root); err == nil || !strings.Contains(err.Error(), "read failed") {
+			t.Fatalf("Extract() error = %v, want read error", err)
+		}
+	})
+
+	t.Run("walk callback error", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md", "# Page\n")
+		original := walkDir
+		t.Cleanup(func() { walkDir = original })
+		walkDir = func(root string, walkFn fs.WalkDirFunc) error {
+			return walkFn(root, nil, errors.New("walk failed"))
+		}
+		if _, _, err := Extract(root); err == nil || !strings.Contains(err.Error(), "walk failed") {
+			t.Fatalf("Extract() error = %v, want walk error", err)
+		}
+	})
+
+	t.Run("walk relative path error", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md", "# Page\n")
+		original := walkDir
+		t.Cleanup(func() { walkDir = original })
+		walkDir = func(_ string, walkFn fs.WalkDirFunc) error {
+			return walkFn("unrelated", nil, nil)
+		}
+		if _, _, err := Extract(root); err == nil {
+			t.Fatal("Extract() error = nil, want relative-path error")
+		}
+	})
+}
+
+func TestExtractWithoutDocsDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "README.md", "# Readme\n")
+
+	examples, violations, err := Extract(root)
+	if err != nil {
+		t.Fatalf("Extract() error = %v", err)
+	}
+	if len(examples) != 0 || len(violations) != 0 {
+		t.Fatalf("Extract() = %v, %v; want no examples or violations", examples, violations)
+	}
+}
+
+func TestExtractOrdersViolationsByPathAndLine(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "docs/a.md", "```yaml\nkey: value\n```\n\n```yaml\nkey: other\n```\n")
+	writeFixture(t, root, "docs/b.md", "```yaml\nkey: value\n```\n")
+
+	_, violations, err := Extract(root)
+	if err != nil {
+		t.Fatalf("Extract() error = %v", err)
+	}
+	want := []Violation{
+		{Path: "docs/a.md", Line: 1, Message: "YAML example needs a <!-- doc-example: config|secret|yaml --> marker"},
+		{Path: "docs/a.md", Line: 5, Message: "YAML example needs a <!-- doc-example: config|secret|yaml --> marker"},
+		{Path: "docs/b.md", Line: 1, Message: "YAML example needs a <!-- doc-example: config|secret|yaml --> marker"},
+	}
+	if !reflect.DeepEqual(violations, want) {
+		t.Errorf("Extract() violations = %#v, want %#v", violations, want)
 	}
 }
 

@@ -1,6 +1,7 @@
 package docsexamples
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,24 @@ func TestCheckIgnoresLauncherEnvironment(t *testing.T) {
 			t.Errorf("violation Message = %q, want launcher config ports error", violation.Message)
 		}
 	})
+}
+
+func TestCheckReportsExtractError(t *testing.T) {
+	if _, err := Check(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("Check() error = nil, want extract error")
+	}
+}
+
+func TestCheckOrdersSamePathViolationsByLine(t *testing.T) {
+	violations := checkFixture(t, map[string]string{
+		"docs/page.md": "```yaml\nfirst: true\n```\n\n```yaml\nsecond: true\n```\n",
+	})
+	if len(violations) != 2 {
+		t.Fatalf("Check() violations = %v, want two", violations)
+	}
+	if violations[0].Line != 1 || violations[1].Line != 5 {
+		t.Errorf("violation lines = %d, %d, want 1 then 5", violations[0].Line, violations[1].Line)
+	}
 }
 
 func TestCheckReportsAllViolationsInOrder(t *testing.T) {

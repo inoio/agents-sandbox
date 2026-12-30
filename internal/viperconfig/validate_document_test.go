@@ -43,6 +43,34 @@ func TestValidateConfigDocumentRejectsInvalidHomeHook(t *testing.T) {
 	}
 }
 
+func TestValidateConfigDocumentRejectsMalformedYAML(t *testing.T) {
+	err := ValidateConfigDocument([]byte("ports: [\n"))
+	if err == nil || !strings.Contains(err.Error(), "launcher config") {
+		t.Fatalf("error = %v, want malformed YAML rejected with launcher config prefix", err)
+	}
+}
+
+func TestValidateConfigDocumentRejectsDecodeFailure(t *testing.T) {
+	err := ValidateConfigDocument([]byte("yes: not-a-bool\n"))
+	if err == nil || !strings.Contains(err.Error(), "decode launcher config") {
+		t.Fatalf("error = %v, want decode failure", err)
+	}
+}
+
+func TestValidateConfigDocumentRejectsInvalidMounts(t *testing.T) {
+	err := ValidateConfigDocument([]byte("mounts:\n  /home/dev/.m2: true\n"))
+	if err == nil || !strings.Contains(err.Error(), "decode launcher config") {
+		t.Fatalf("error = %v, want invalid mounts rejected", err)
+	}
+}
+
+func TestValidateConfigDocumentRejectsInvalidAgentNetwork(t *testing.T) {
+	err := ValidateConfigDocument([]byte("agents:\n  codex:\n    network:\n      egress-allow: 3\n"))
+	if err == nil || !strings.Contains(err.Error(), "agents.codex.network.egress-allow") {
+		t.Fatalf("error = %v, want invalid agent network rejected", err)
+	}
+}
+
 func TestValidateConfigDocumentIgnoresLauncherEnvironment(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_PORTS", "not-a-port")
 	if err := ValidateConfigDocument([]byte("ports:\n  - \"3000\"\n")); err != nil {

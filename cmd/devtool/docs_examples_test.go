@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,23 @@ func TestRunDocsExamplesDefaultsRootFromEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "docs/page.md:2: config example:") {
 		t.Errorf("stdout = %q, want the violation from DEVTOOL_REPO_ROOT", stdout.String())
+	}
+}
+
+func TestRunDocsExamplesReportsWorkingDirectoryFailure(t *testing.T) {
+	stub(t, &workingDirectory, func() (string, error) {
+		return "", errors.New("no working directory")
+	})
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"docs-examples"}, &stdout, &stderr, envMap())
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "docs-examples: working directory: no working directory") {
+		t.Errorf("stderr = %q, want working directory error", stderr.String())
 	}
 }
 

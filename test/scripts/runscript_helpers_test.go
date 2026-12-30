@@ -205,7 +205,10 @@ func TestListDevtoolGoInputsParsesStdoutSeparatelyFromStderr(t *testing.T) {
 	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake go: %v", err)
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")) //testenv:allow the fake go must shadow the developer's go on PATH
+	t.Setenv(
+		"PATH",
+		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow the fake go must shadow the developer's go on PATH
 	t.Setenv("FAKE_GO_LIST_OUTPUT", packageDir)
 
 	files, err := listDevtoolGoInputs(t.TempDir())
@@ -225,7 +228,10 @@ func TestListDevtoolGoInputsReportsStderrOnFailure(t *testing.T) {
 	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake go: %v", err)
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")) //testenv:allow the fake go must shadow the developer's go on PATH
+	t.Setenv(
+		"PATH",
+		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow the fake go must shadow the developer's go on PATH
 
 	_, err := listDevtoolGoInputs(t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "module lookup failed") {

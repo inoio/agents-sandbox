@@ -49,6 +49,8 @@ func (v Violation) String() string {
 var (
 	validMarkerPattern  = regexp.MustCompile(`^[ \t]*<!--[ \t]*doc-example:[ \t]*(config|secret|yaml)[ \t]*-->[ \t]*$`)
 	markerPrefixPattern = regexp.MustCompile(`^[ \t]*<!--[ \t]*doc-example:`)
+	readFile            = os.ReadFile
+	walkDir             = filepath.WalkDir
 )
 
 type markerStatus int
@@ -95,7 +97,7 @@ func Extract(root string) ([]Example, []Violation, error) {
 	var examples []Example
 	var violations []Violation
 	for _, rel := range files {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		data, err := readFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -155,7 +157,7 @@ func docsMarkdownFiles(root string) ([]string, error) {
 		return nil, statErr
 	}
 	var files []string
-	walkErr := filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, err error) error {
+	walkErr := walkDir(docsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -172,11 +174,7 @@ func docsMarkdownFiles(root string) ([]string, error) {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
 			return nil
 		}
-		rootRel, rootErr := filepath.Rel(root, path)
-		if rootErr != nil {
-			return rootErr
-		}
-		files = append(files, filepath.ToSlash(rootRel))
+		files = append(files, filepath.ToSlash(filepath.Join("docs", rel)))
 		return nil
 	})
 	if walkErr != nil {
