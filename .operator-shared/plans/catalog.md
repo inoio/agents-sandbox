@@ -38,6 +38,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
   - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
-- `plans/2026-12-30-1383-journeys-summary.md`, `plans/2026-12-30-1383-brain-check.md`, `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`
-  - Description: Seven #1383 devtool port specs: journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
+- `plans/2026-12-30-1383-brain-check.md`, `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`
+  - Description: Six #1383 devtool port specs: brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, classifier env cleanup

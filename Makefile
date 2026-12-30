@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached test-changed fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all compile-changed vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-changed coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached test-changed fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all compile-changed vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-changed coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
@@ -359,7 +359,7 @@ test-msb-startup-cold: msb-reuse-root
 # JOURNEY and HARNESS narrow test-msb-journeys to TestHarnessJourneys/<journey>/<harness>
 # (each an exact name; either may be left out); the suite prebuilds only those cells' images.
 # JOURNEYS_JSON names the file to write the run's test2json stream to, which
-# scripts/journeys-summary.sh renders; leave it unset for a local run that only
+# devtool journeys-summary renders; leave it unset for a local run that only
 # wants the readable output.
 JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURNEY),.*)$$/^$(or $(HARNESS),.*)$$')
 JOURNEYS_JSON ?=
@@ -619,23 +619,6 @@ surface-sweep-test:
 # Test the journeys report renderer itself (fixtures only: no VM, no real stream).
 journeys-summary-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run JourneysSummary
-
-# Render the renderer's fixtures with the jq the CI runner ships (ubuntu-24.04's
-# jq 1.7, older than a dev host's). jq's `//`-binding precedence and its
-# object-value grammar changed: a construct the newer jq accepts can be a syntax
-# error or a wrong value on the runner, which leaves the run with no report. Needs
-# docker; not part of `make check`.
-journeys-summary-jq-compat:
-	@docker run --rm -v "$$PWD":/w -w /w ubuntu:24.04 bash -lc '\
-		apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq jq >/dev/null 2>&1; \
-		jq --version; \
-		status=0; \
-		for fixture in test/scripts/testdata/journeys-summary/*.jsonl; do \
-			./scripts/journeys-summary.sh --markdown --html /tmp/report.html "$$fixture" >/tmp/report.md || status=1; \
-			if [ ! -s /tmp/report.md ] || [ ! -s /tmp/report.html ]; then echo "no report for $$fixture"; status=1; fi; \
-		done; \
-		if [ "$$status" -eq 0 ]; then echo "the renderer runs on this jq"; fi; \
-		exit "$$status"'
 
 # Run the default suite in a hermetic envelope: a module copy outside any git
 # checkout and a scrubbed environment, with the host-figure sentinel pass (which

@@ -225,6 +225,7 @@ const (
 	waitForChecksTest     = "wait-for-checks-test"
 	enqueuePRTest         = "enqueue-pr-test"
 	coveragePatchTest     = "coverage-patch-test"
+	journeysSummaryTest   = "journeys-summary-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -255,7 +256,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/cleanup_merged_branches_test.go":  {"cleanup-branches-test"},
 	"scripts/surface-sweep.sh":                      {"surface-sweep-test"},
 	"test/scripts/surface_sweep_test.go":            {"surface-sweep-test"},
-	"scripts/journeys-summary.sh":                   {"journeys-summary-test"},
 	"test/scripts/journeys_summary_test.go":         {"journeys-summary-test"},
 	"scripts/hermetic-envelope.sh":                  {"envelope-test"},
 	"test/scripts/envelope_test.go":                 {"envelope-test"},
@@ -301,6 +301,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	}
 	switch {
+	case shellMatch("internal/devtool/journeys/*", path),
+		path == "cmd/devtool/journeys_summary.go",
+		path == "cmd/devtool/journeys_summary_test.go":
+		add(journeysSummaryTest)
+		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
 			"backport-audit-test",
