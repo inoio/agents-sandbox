@@ -94,7 +94,14 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("keeps a failing sibling test out of the cells", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunDevtool(t, fixtures, nil, "journeys-summary", "--markdown", fixture("package-sibling-failure.jsonl"))
+		result := RunDevtool(
+			t,
+			fixtures,
+			nil,
+			"journeys-summary",
+			"--markdown",
+			fixture("package-sibling-failure.jsonl"),
+		)
 
 		assertStatus(t, result, 0)
 		if result.Stdout != packageSiblingFailureReport {
@@ -237,7 +244,15 @@ func TestJourneysSummary(t *testing.T) {
 		t.Parallel()
 
 		reportPath := filepath.Join(t.TempDir(), "journeys-report.html")
-		result := RunDevtool(t, fixtures, nil, "journeys-summary", "--html", reportPath, fixture("suite-setup-failure.jsonl"))
+		result := RunDevtool(
+			t,
+			fixtures,
+			nil,
+			"journeys-summary",
+			"--html",
+			reportPath,
+			fixture("suite-setup-failure.jsonl"),
+		)
 
 		assertStatus(t, result, 0)
 		report, err := os.ReadFile(reportPath)

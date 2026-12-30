@@ -267,7 +267,7 @@ jobs:
             echo "No journeys stream was produced." > journeys-summary.md
             exit 0
           fi
-          scripts/journeys-summary.sh --markdown --html journeys-report.html journeys.json > journeys-summary.md
+          ./scripts/devtool.sh journeys-summary --markdown --html journeys-report.html journeys.json > journeys-summary.md
 
       # A single unarchived file, so the artifact URL serves the report itself
       # (the file name is the artifact name with `archive: false`) and the

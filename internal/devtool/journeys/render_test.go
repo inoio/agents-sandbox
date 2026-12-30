@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-func floatPointer(value float64) *float64 { return &value }
-
 func TestStatusHelpers(t *testing.T) {
 	t.Parallel()
 	if got := statusText("pass"); got != "✅ passed" {
@@ -68,7 +66,7 @@ func TestRenderMarkdownEscaping(t *testing.T) {
 	t.Parallel()
 	report := Report{
 		Suite: Suite{Action: "fail"},
-		Wall:  floatPointer(65),
+		Wall:  new(float64(65)),
 		Cells: []Cell{
 			{Journey: "alpha", Harness: "harness|pipe\nnewline", Action: "pass", Duration: "1s", Step: "ok|step\nnext"},
 			{Journey: "alpha", Harness: "codex", Action: "fail", Duration: "1s", Step: "fails", Body: "body line\n"},
@@ -110,7 +108,7 @@ func TestRenderHTMLStandaloneAndEscaping(t *testing.T) {
 	report := Report{
 		Incomplete:  true,
 		BuildOutput: []string{"build <failure> & more\n"},
-		Wall:        floatPointer(18*60 + 13),
+		Wall:        new(float64(18*60 + 13)),
 		WallText:    "18m 13s",
 		Cells: []Cell{
 			{
@@ -170,7 +168,7 @@ func TestRenderSummary(t *testing.T) {
 	report := Report{
 		Incomplete:  true,
 		BuildOutput: []string{"build line\n"},
-		Wall:        floatPointer(61),
+		Wall:        new(float64(61)),
 		WallText:    "1m 1s",
 		Cells: []Cell{
 			{Journey: "alpha", Harness: "codex", Action: "fail", Step: "Then it works"},
@@ -206,7 +204,10 @@ func TestRenderSummary(t *testing.T) {
 	if got := RenderSummary(Report{}, ""); got != "journeys: no journey cell ran\n" {
 		t.Errorf("empty summary = %q", got)
 	}
-	if got := RenderSummary(Report{Cells: []Cell{{Journey: "j", Harness: "h", Action: "pass"}}, Wall: floatPointer(5), WallText: "5s"}, ""); got != "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 5s\n" {
+	if got := RenderSummary(
+		Report{Cells: []Cell{{Journey: "j", Harness: "h", Action: "pass"}}, Wall: new(float64(5)), WallText: "5s"},
+		"",
+	); got != "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 5s\n" {
 		t.Errorf("single summary = %q", got)
 	}
 }

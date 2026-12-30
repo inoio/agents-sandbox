@@ -12,6 +12,13 @@ import (
 
 const suiteRoot = "TestHarnessJourneys"
 
+const (
+	actionPass    = "pass"
+	actionFail    = "fail"
+	actionSkip    = "skip"
+	actionPending = "pending"
+)
+
 // Report is the parsed view of a harness-journeys test2json stream.
 type Report struct {
 	Incomplete  bool
@@ -55,8 +62,10 @@ func (e event) outputType() string {
 	return *e.OutputType
 }
 
-var journeyLine = regexp.MustCompile(`journey "([^"]*)": (.*)`)
-var goFilePrefix = regexp.MustCompile(`^    (?:[A-Za-z0-9_./-]+\.go:[0-9]+: )?`)
+var (
+	journeyLine  = regexp.MustCompile(`journey "([^"]*)": (.*)`)
+	goFilePrefix = regexp.MustCompile(`^    (?:[A-Za-z0-9_./-]+\.go:[0-9]+: )?`)
+)
 
 type cellGroup struct {
 	test   string
@@ -75,16 +84,11 @@ func Parse(reader io.Reader) (Report, error) {
 		}
 		if line != "" {
 			lineNumber++
-			trimmed := strings.TrimSpace(line)
-			if trimmed != "" {
-				var decoded event
-				if unmarshalErr := json.Unmarshal([]byte(trimmed), &decoded); unmarshalErr != nil {
-					context := trimmed
-					if len(context) > 200 {
-						context = context[:200] + "..."
-					}
-					return Report{}, fmt.Errorf("line %d: invalid JSON (%v): %s", lineNumber, unmarshalErr, context)
-				}
+			decoded, ok, parseErr := decodeLine(line, lineNumber)
+			if parseErr != nil {
+				return Report{}, parseErr
+			}
+			if ok {
 				events = append(events, decoded)
 			}
 		}
@@ -95,6 +99,26 @@ func Parse(reader io.Reader) (Report, error) {
 	return aggregate(events), nil
 }
 
+func decodeLine(line string, lineNumber int) (event, bool, error) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return event{
+			Action: "", Package: "", Test: nil, Output: "", OutputType: nil, Elapsed: nil,
+		}, false, nil
+	}
+	var decoded event
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		context := trimmed
+		if len(context) > 200 {
+			context = context[:200] + "..."
+		}
+		return event{
+			Action: "", Package: "", Test: nil, Output: "", OutputType: nil, Elapsed: nil,
+		}, false, fmt.Errorf("line %d: invalid JSON: %w: %s", lineNumber, err, context)
+	}
+	return decoded, true, nil
+}
+
 func isCell(test *string) bool {
 	if test == nil || !strings.HasPrefix(*test, suiteRoot+"/") {
 		return false
@@ -102,126 +126,172 @@ func isCell(test *string) bool {
 	return strings.Count(*test, "/") == 2
 }
 
-func aggregate(events []event) Report {
-	var buildOutput []string
-	var outsideEvents []event
-	var cellOrder []string
-	groups := map[string]*cellGroup{}
-	lastPackageIndex := -1
-	lastSuiteIndex := -1
-	lastRootPassFailIndex := -1
+type aggregatedEvents struct {
+	buildOutput           []string
+	outsideEvents         []event
+	cellOrder             []string
+	groups                map[string]*cellGroup
+	lastPackageIndex      int
+	lastSuiteIndex        int
+	lastRootPassFailIndex int
+}
 
+func collectEvents(events []event) aggregatedEvents {
+	collected := aggregatedEvents{
+		buildOutput:           nil,
+		outsideEvents:         nil,
+		cellOrder:             nil,
+		groups:                map[string]*cellGroup{},
+		lastPackageIndex:      -1,
+		lastSuiteIndex:        -1,
+		lastRootPassFailIndex: -1,
+	}
 	for index := range events {
 		current := events[index]
 		if current.Action == "build-output" {
-			buildOutput = append(buildOutput, current.Output)
+			collected.buildOutput = append(collected.buildOutput, current.Output)
 		}
-		if isCell(current.Test) {
-			name := *current.Test
-			group, exists := groups[name]
-			if !exists {
-				group = &cellGroup{test: name}
-				groups[name] = group
-				cellOrder = append(cellOrder, name)
-			}
-			group.events = append(group.events, current)
-		} else {
-			outsideEvents = append(outsideEvents, current)
-		}
-		if current.Test == nil && (current.Action == "pass" || current.Action == "fail") {
-			lastPackageIndex = index
-		}
-		if current.Test != nil && *current.Test == suiteRoot {
-			if current.Action == "pass" || current.Action == "fail" || current.Action == "skip" {
-				lastSuiteIndex = index
-			}
-			if current.Action == "pass" || current.Action == "fail" {
-				lastRootPassFailIndex = index
-			}
-		}
+		collectCellEvent(&collected, current)
+		collected.recordVerdict(index, current)
 	}
+	return collected
+}
 
-	cells := make([]Cell, 0, len(cellOrder))
-	pendingCell := false
-	for _, name := range cellOrder {
-		group := groups[name]
-		segments := strings.Split(name, "/")
-		verdict := event{}
-		hasVerdict := false
-		for _, current := range group.events {
-			if current.Action == "pass" || current.Action == "fail" || current.Action == "skip" {
-				verdict = current
-				hasVerdict = true
-			}
-		}
-		action := "pending"
-		var elapsed *float64
-		if hasVerdict {
-			action = verdict.Action
-			elapsed = verdict.Elapsed
-		}
-		if action == "pending" {
-			pendingCell = true
-		}
-		detail := ""
-		for _, current := range group.events {
-			if current.Action != "output" {
-				continue
-			}
-			if match := journeyLine.FindStringSubmatch(current.Output); match != nil {
-				detail = match[2]
-			}
-		}
-		step := detail
-		if action == "fail" {
-			step = strings.Split(detail, ": ")[0]
-		}
-		cells = append(cells, Cell{
-			Journey:  segments[1],
-			Harness:  segments[2],
-			Action:   action,
-			Duration: formatDuration(elapsed),
-			Detail:   detail,
-			Step:     step,
-			Body:     body(group.events),
-		})
+func collectCellEvent(collected *aggregatedEvents, current event) {
+	if !isCell(current.Test) {
+		collected.outsideEvents = append(collected.outsideEvents, current)
+		return
 	}
-
-	suiteAction := "none"
-	if lastPackageIndex >= 0 {
-		suiteAction = events[lastPackageIndex].Action
-	} else if lastSuiteIndex >= 0 {
-		suiteAction = events[lastSuiteIndex].Action
+	name := *current.Test
+	group, exists := collected.groups[name]
+	if !exists {
+		group = &cellGroup{test: name, events: nil}
+		collected.groups[name] = group
+		collected.cellOrder = append(collected.cellOrder, name)
 	}
+	group.events = append(group.events, current)
+}
 
-	var wall *float64
-	switch {
-	case lastRootPassFailIndex >= 0 && events[lastRootPassFailIndex].Elapsed != nil:
-		value := *events[lastRootPassFailIndex].Elapsed
-		wall = &value
-	case lastPackageIndex >= 0 && events[lastPackageIndex].Elapsed != nil:
-		value := *events[lastPackageIndex].Elapsed
-		wall = &value
+func (collected *aggregatedEvents) recordVerdict(index int, current event) {
+	if current.Test == nil && (current.Action == actionPass || current.Action == actionFail) {
+		collected.lastPackageIndex = index
 	}
+	if current.Test == nil || *current.Test != suiteRoot {
+		return
+	}
+	if current.Action == actionPass || current.Action == actionFail || current.Action == actionSkip {
+		collected.lastSuiteIndex = index
+	}
+	if current.Action == actionPass || current.Action == actionFail {
+		collected.lastRootPassFailIndex = index
+	}
+}
 
-	incomplete := lastPackageIndex < 0 ||
+func aggregate(events []event) Report {
+	collected := collectEvents(events)
+	cells, pendingCell := buildCells(collected.cellOrder, collected.groups)
+	action := suiteAction(events, collected.lastPackageIndex, collected.lastSuiteIndex)
+	wall := wallTime(events, collected.lastRootPassFailIndex, collected.lastPackageIndex)
+	incomplete := collected.lastPackageIndex < 0 ||
 		pendingCell ||
-		(len(buildOutput) == 0 &&
-			lastPackageIndex >= 0 &&
-			events[lastPackageIndex].Action == "fail" &&
-			lastSuiteIndex < 0)
+		(len(collected.buildOutput) == 0 &&
+			collected.lastPackageIndex >= 0 &&
+			events[collected.lastPackageIndex].Action == actionFail &&
+			collected.lastSuiteIndex < 0)
 
 	return Report{
 		Incomplete:  incomplete,
-		BuildOutput: buildOutput,
+		BuildOutput: collected.buildOutput,
 		Suite: Suite{
-			Action: suiteAction,
-			Body:   body(outsideEvents),
+			Action: action,
+			Body:   body(collected.outsideEvents),
 		},
 		Wall:     wall,
 		WallText: formatDuration(wall),
 		Cells:    cells,
 	}
+}
+
+func buildCells(cellOrder []string, groups map[string]*cellGroup) ([]Cell, bool) {
+	cells := make([]Cell, 0, len(cellOrder))
+	pendingCell := false
+	for _, name := range cellOrder {
+		cell := buildCell(name, groups[name])
+		if cell.Action == actionPending {
+			pendingCell = true
+		}
+		cells = append(cells, cell)
+	}
+	return cells, pendingCell
+}
+
+func buildCell(name string, group *cellGroup) Cell {
+	segments := strings.Split(name, "/")
+	verdict := event{
+		Action: "", Package: "", Test: nil, Output: "", OutputType: nil, Elapsed: nil,
+	}
+	hasVerdict := false
+	for _, current := range group.events {
+		if current.Action == actionPass || current.Action == actionFail || current.Action == actionSkip {
+			verdict = current
+			hasVerdict = true
+		}
+	}
+	action := actionPending
+	var elapsed *float64
+	if hasVerdict {
+		action = verdict.Action
+		elapsed = verdict.Elapsed
+	}
+	detail := cellDetail(group.events)
+	step := detail
+	if action == actionFail {
+		step = strings.Split(detail, ": ")[0]
+	}
+	return Cell{
+		Journey:  segments[1],
+		Harness:  segments[2],
+		Action:   action,
+		Duration: formatDuration(elapsed),
+		Detail:   detail,
+		Step:     step,
+		Body:     body(group.events),
+	}
+}
+
+func cellDetail(events []event) string {
+	detail := ""
+	for _, current := range events {
+		if current.Action != "output" {
+			continue
+		}
+		if match := journeyLine.FindStringSubmatch(current.Output); match != nil {
+			detail = match[2]
+		}
+	}
+	return detail
+}
+
+func suiteAction(events []event, lastPackageIndex, lastSuiteIndex int) string {
+	if lastPackageIndex >= 0 {
+		return events[lastPackageIndex].Action
+	}
+	if lastSuiteIndex >= 0 {
+		return events[lastSuiteIndex].Action
+	}
+	return "none"
+}
+
+func wallTime(events []event, lastRootPassFailIndex, lastPackageIndex int) *float64 {
+	if lastRootPassFailIndex >= 0 && events[lastRootPassFailIndex].Elapsed != nil {
+		value := *events[lastRootPassFailIndex].Elapsed
+		return &value
+	}
+	if lastPackageIndex >= 0 && events[lastPackageIndex].Elapsed != nil {
+		value := *events[lastPackageIndex].Elapsed
+		return &value
+	}
+	return nil
 }
 
 func body(events []event) string {

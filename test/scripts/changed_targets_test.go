@@ -192,6 +192,30 @@ func TestChangedTargets(t *testing.T) {
 				"wait-for-review-test",
 			},
 		},
+		{
+			"modified journeys-summary Go source",
+			"internal/devtool/journeys/stream.go",
+			"package journeys // x",
+			[]string{"compile-all", "docs-linkcheck", "journeys-summary-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified journeys-summary command",
+			"cmd/devtool/journeys_summary.go",
+			"package main // x",
+			[]string{"compile-all", "docs-linkcheck", "journeys-summary-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified journeys-summary command test",
+			"cmd/devtool/journeys_summary_test.go",
+			"package main // x",
+			[]string{"compile-all", "docs-linkcheck", "journeys-summary-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified journeys-summary Go harness",
+			"test/scripts/journeys_summary_test.go",
+			"# x",
+			[]string{"compile-all", "journeys-summary-test", "lint-changed", "test", "validate-fmt"},
+		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
 		{
 			"modified check Go harness",

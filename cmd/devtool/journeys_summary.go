@@ -110,7 +110,7 @@ func runJourneysSummary(
 		return status
 	}
 
-	var reader io.Reader = stdin
+	reader := stdin
 	if options.StreamPath != "" {
 		content, err := os.ReadFile(options.StreamPath)
 		if err != nil {
@@ -136,7 +136,8 @@ func runJourneysSummary(
 		return 1
 	}
 	if options.HTMLPath != "" {
-		if err := os.WriteFile(options.HTMLPath, []byte(journeys.RenderHTML(report, options.Note)), 0o644); err != nil {
+		//nolint:gosec // G703: the HTML report path is an operator-supplied CLI path
+		if err := os.WriteFile(options.HTMLPath, []byte(journeys.RenderHTML(report, options.Note)), 0o600); err != nil {
 			fmt.Fprintf(stderr, "journeys-summary: cannot write the HTML report: %v\n", err)
 			return 1
 		}

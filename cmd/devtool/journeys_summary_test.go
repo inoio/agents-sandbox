@@ -24,13 +24,18 @@ func TestJourneysSummaryArgs(t *testing.T) {
 	}{
 		{"empty", nil, journeysSummaryOptions{}},
 		{"markdown", []string{"--markdown"}, journeysSummaryOptions{Markdown: true}},
-		{"all options", []string{"--markdown", "--html", "out.html", "--note", "hello", "stream.jsonl"}, journeysSummaryOptions{
-			Markdown: true, HTMLPath: "out.html", Note: "hello", StreamPath: "stream.jsonl",
-		}},
+		{
+			"all options",
+			[]string{"--markdown", "--html", "out.html", "--note", "hello", "stream.jsonl"},
+			journeysSummaryOptions{
+				Markdown: true, HTMLPath: "out.html", Note: "hello", StreamPath: "stream.jsonl",
+			},
+		},
 		{"empty note value", []string{"--note", ""}, journeysSummaryOptions{Note: ""}},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			var stderr bytes.Buffer
 			got, status := parseJourneysSummaryArgs(testCase.args, &stderr)
 			if status != 0 {
@@ -61,6 +66,7 @@ func TestJourneysSummaryArgs(t *testing.T) {
 func TestJourneysSummaryOutput(t *testing.T) {
 	t.Parallel()
 	t.Run("default stdin compact summary", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary(nil, strings.NewReader(journeysSummarySampleStream), &stdout, &stderr, false)
 		if status != 0 {
@@ -74,6 +80,7 @@ func TestJourneysSummaryOutput(t *testing.T) {
 	})
 
 	t.Run("terminal stdout gets markdown", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary(nil, strings.NewReader(journeysSummarySampleStream), &stdout, &stderr, true)
 		if status != 0 {
@@ -85,8 +92,15 @@ func TestJourneysSummaryOutput(t *testing.T) {
 	})
 
 	t.Run("markdown flag selects markdown", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
-		status := runJourneysSummary([]string{"--markdown"}, strings.NewReader(journeysSummarySampleStream), &stdout, &stderr, false)
+		status := runJourneysSummary(
+			[]string{"--markdown"},
+			strings.NewReader(journeysSummarySampleStream),
+			&stdout,
+			&stderr,
+			false,
+		)
 		if status != 0 {
 			t.Fatalf("status = %d, stderr=%q", status, stderr.String())
 		}
@@ -96,6 +110,7 @@ func TestJourneysSummaryOutput(t *testing.T) {
 	})
 
 	t.Run("html writes a file and still prints stdout", func(t *testing.T) {
+		t.Parallel()
 		htmlPath := filepath.Join(t.TempDir(), "report.html")
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary(
@@ -116,12 +131,16 @@ func TestJourneysSummaryOutput(t *testing.T) {
 		if !strings.Contains(string(report), "⚠️ attempt note") {
 			t.Errorf("html missing note:\n%s", report)
 		}
-		if !strings.Contains(string(report), "Rendered from the suite's test2json stream by devtool journeys-summary.") {
+		if !strings.Contains(
+			string(report),
+			"Rendered from the suite's test2json stream by devtool journeys-summary.",
+		) {
 			t.Errorf("html missing footer:\n%s", report)
 		}
 	})
 
 	t.Run("note appears in all formats", func(t *testing.T) {
+		t.Parallel()
 		const note = "the note"
 		htmlPath := filepath.Join(t.TempDir(), "report.html")
 		var stdout, stderr bytes.Buffer
@@ -159,6 +178,7 @@ func TestJourneysSummaryOutput(t *testing.T) {
 	})
 
 	t.Run("reads a named stream file", func(t *testing.T) {
+		t.Parallel()
 		streamPath := filepath.Join(t.TempDir(), "stream.jsonl")
 		if err := os.WriteFile(streamPath, []byte(journeysSummarySampleStream), 0o600); err != nil {
 			t.Fatal(err)
@@ -177,6 +197,7 @@ func TestJourneysSummaryOutput(t *testing.T) {
 func TestJourneysSummaryErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("unreadable stream", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary([]string{"missing.jsonl"}, strings.NewReader(""), &stdout, &stderr, false)
 		if status != 2 {
@@ -188,6 +209,7 @@ func TestJourneysSummaryErrors(t *testing.T) {
 	})
 
 	t.Run("usage errors", func(t *testing.T) {
+		t.Parallel()
 		for _, args := range [][]string{
 			{"--html"},
 			{"--note"},
@@ -206,6 +228,7 @@ func TestJourneysSummaryErrors(t *testing.T) {
 	})
 
 	t.Run("malformed json is operational error", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary(nil, strings.NewReader("not json\n"), &stdout, &stderr, false)
 		if status != 1 {
@@ -217,6 +240,7 @@ func TestJourneysSummaryErrors(t *testing.T) {
 	})
 
 	t.Run("html write failure", func(t *testing.T) {
+		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		status := runJourneysSummary(
 			[]string{"--html", t.TempDir()},
@@ -232,13 +256,15 @@ func TestJourneysSummaryErrors(t *testing.T) {
 	})
 
 	t.Run("help", func(t *testing.T) {
+		t.Parallel()
 		for _, arg := range []string{"-h", "--help"} {
 			var stdout, stderr bytes.Buffer
 			status := runJourneysSummary([]string{arg}, strings.NewReader(""), &stdout, &stderr, false)
 			if status != 0 {
 				t.Fatalf("%s status = %d, want 0", arg, status)
 			}
-			if !strings.Contains(stdout.String(), "devtool journeys-summary") || !strings.Contains(stdout.String(), "Usage:") {
+			if !strings.Contains(stdout.String(), "devtool journeys-summary") ||
+				!strings.Contains(stdout.String(), "Usage:") {
 				t.Errorf("%s stdout = %q", arg, stdout.String())
 			}
 			if stderr.Len() != 0 {

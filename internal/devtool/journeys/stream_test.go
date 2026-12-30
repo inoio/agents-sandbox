@@ -92,8 +92,15 @@ func TestParseBodySelection(t *testing.T) {
 	}
 	// Without error outputs, take the last 12 log outputs (prefix stripped).
 	lines := []string{}
-	for index := 0; index < 14; index++ {
-		lines = append(lines, `{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    runner.go:`+string(rune('0'+index%10))+`: line `+string(rune('a'+index))+`\n"}`)
+	for index := range 14 {
+		lines = append(
+			lines,
+			`{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    runner.go:`+string(
+				rune('0'+index%10),
+			)+`: line `+string(
+				rune('a'+index),
+			)+`\n"}`,
+		)
 	}
 	lines = append(lines, `{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`)
 	lastLog := parseStream(t, lines...)
@@ -115,7 +122,8 @@ func TestParseVerdictsAndWall(t *testing.T) {
 		`{"Action":"pass","Elapsed":6}`,
 		`{"Action":"fail","Test":"TestHarnessJourneys","Elapsed":7}`,
 	}...)
-	if len(report.BuildOutput) != 2 || report.BuildOutput[0] != "build one\n" || report.BuildOutput[1] != "build two\n" {
+	if len(report.BuildOutput) != 2 || report.BuildOutput[0] != "build one\n" ||
+		report.BuildOutput[1] != "build two\n" {
 		t.Errorf("build output = %q", report.BuildOutput)
 	}
 	if report.Suite.Action != "pass" {
@@ -231,7 +239,8 @@ func TestParseSkipsSiblingTests(t *testing.T) {
 	if len(report.Cells) != 1 || report.Cells[0].Journey != "a" || report.Cells[0].Harness != "b" {
 		t.Fatalf("cells = %+v", report.Cells)
 	}
-	if !strings.Contains(report.Suite.Body, "sibling failure\n") || !strings.Contains(report.Suite.Body, "journey-level\n") {
+	if !strings.Contains(report.Suite.Body, "sibling failure\n") ||
+		!strings.Contains(report.Suite.Body, "journey-level\n") {
 		t.Errorf("suite body = %q, want sibling and journey-level outputs", report.Suite.Body)
 	}
 }
