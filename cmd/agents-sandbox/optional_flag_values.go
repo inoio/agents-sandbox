@@ -85,6 +85,7 @@ func isBoolLiteral(token string) bool {
 // left untouched. The = form, a bare flag (whose NoOptDefVal still applies), and
 // everything after a bare -- are left alone.
 func normalizeOptionalFlagValues(args []string) []string {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="with a single argument the loop has no lookahead token to rewrite, so completion cannot change the result"
 	completion := len(args) > 0 &&
 		(args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
 	normalized := make([]string, 0, len(args))

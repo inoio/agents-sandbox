@@ -168,6 +168,16 @@ func TestNormalizeOptionalFlagValues(t *testing.T) {
 			want: []string{"__complete", "run", "--notify=of"},
 		},
 		{
+			name: "a no-description completion request rewrites a partial notify value",
+			args: []string{"__completeNoDesc", "run", "--notify", "of"},
+			want: []string{"__completeNoDesc", "run", "--notify=of"},
+		},
+		{
+			name: "a completion request leaves a non-matching notify token positional",
+			args: []string{"__complete", "run", "--notify", "zzz"},
+			want: []string{"__complete", "run", "--notify", "zzz"},
+		},
+		{
 			name: "a non-completion partial notify token stays positional",
 			args: []string{"run", "--notify", "of"},
 			want: []string{"run", "--notify", "of"},

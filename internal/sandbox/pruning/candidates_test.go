@@ -894,14 +894,24 @@ func TestEnumerateCandidatesReadOnlyReadsAllSources(t *testing.T) {
 		t.Fatalf("EnumerateCandidatesReadOnly() error = %v", err)
 	}
 	var slugs []string
+	keysBySlug := map[string][]state.Key{}
 	for _, candidate := range candidates {
 		slugs = append(slugs, candidate.Slug)
+		keysBySlug[candidate.Slug] = candidate.Keys
 	}
 	slices.Sort(slugs)
 	want := []string{imageSlug, sandboxSlug, volumeSlug}
 	slices.Sort(want)
 	if !slices.Equal(slugs, want) {
 		t.Errorf("candidate slugs = %v, want %v", slugs, want)
+	}
+	wantKeys := map[string][]state.Key{
+		imageSlug:   {{Slug: imageSlug, Agent: "opencode"}},
+		sandboxSlug: {{Slug: sandboxSlug, Agent: "opencode"}},
+		volumeSlug:  {{Slug: volumeSlug, Agent: "opencode"}},
+	}
+	if diff := cmp.Diff(wantKeys, keysBySlug); diff != "" {
+		t.Errorf("candidate keys = %v, want %v (-want +got):\n%s", keysBySlug, wantKeys, diff)
 	}
 }
 

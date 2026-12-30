@@ -267,7 +267,7 @@ func completePruneTarget(
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
 	target, _ := cmd.Flags().GetString(flagPurge)
-	if len(args) > 0 || !cmd.Flags().Changed(flagPurge) || target != purgeCwdTarget {
+	if len(args) > 0 || target != purgeCwdTarget {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return completeProjectTargets(cmd, args, toComplete)
