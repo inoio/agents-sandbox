@@ -1,0 +1,131 @@
+package projecttrust
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configread"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
+)
+
+func writeGroupFile(t *testing.T, groupDir, name, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(groupDir, name), []byte(content), 0o600))
+}
+
+// TestComputeGroupProjectsOnlyConsumedInputs pins that the group projection
+// covers env, env.secret, and env.secret.yaml, never secret values, and ignores
+// config files the slice does not consume yet.
+func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP_ENV=group-value\n")
+	writeGroupFile(t, groupDir, configpaths.EnvSecretFileName, "LEGACY=legacy-secret@legacy.example\n")
+	writeGroupFile(
+		t,
+		groupDir,
+		configpaths.EnvSecretFileName+".yaml",
+		"GROUP_SECRET:\n  value: super-secret-value\n  host: api.example\n",
+	)
+	writeGroupFile(t, groupDir, configpaths.DockerFileName, "FROM scratch\n")
+	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, "opencode2"), 0o750))
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, projection.Inputs)
+	for _, input := range projection.Inputs {
+		require.Contains(t, []InputKind{KindEnv, KindSecrets}, input.Kind)
+	}
+	var lines []string
+	for _, input := range projection.Inputs {
+		lines = append(lines, input.Entries...)
+	}
+	rendered := strings.Join(lines, "\n")
+	require.Contains(t, rendered, "GROUP_ENV=group-value")
+	require.Contains(t, rendered, "GROUP_SECRET")
+	require.NotContains(t, rendered, "super-secret-value")
+	require.NotContains(t, rendered, "legacy-secret")
+}
+
+func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
+	cwd := t.TempDir()
+	writeGroupFile(t, cwd, configpaths.EnvFileName, "CWD_ENV=must-not-be-read\n")
+	t.Chdir(cwd)
+	projection, err := ComputeGroup("")
+	require.NoError(t, err)
+	require.Empty(t, projection.Inputs)
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	file, err := os.Create(filepath.Join(groupDir, configpaths.EnvFileName))
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(configread.MaxBytes+1))
+	require.NoError(t, file.Close())
+	_, err = ComputeGroup(groupDir)
+	require.ErrorIs(t, err, configread.ErrTooLarge)
+}
+
+// TestComputeGroupPropagatesStatErrors pins that an unsearchable group config
+// dir is an error rather than an empty projection.
+func TestComputeGroupPropagatesStatErrors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search a directory without search permission")
+	}
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	require.NoError(t, os.Chmod(groupDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(groupDir, 0o750) })
+
+	_, err := ComputeGroup(groupDir)
+	require.ErrorIs(t, err, fs.ErrPermission)
+}
+
+// TestComputeGroupKeepsMissingAndNonRegularInputsAbsent pins that missing and
+// non-regular inputs still project as absent; only other stat failures error.
+func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	projection, err := ComputeGroup(missing)
+	require.NoError(t, err)
+	require.True(t, projection.Empty())
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, configpaths.EnvFileName), 0o750))
+	projection, err = ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.True(t, projection.Empty())
+
+	loopDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(loopDir, 0o750))
+	require.NoError(t, os.Symlink(
+		filepath.Join(loopDir, configpaths.EnvFileName),
+		filepath.Join(loopDir, configpaths.EnvFileName),
+	))
+	_, err = ComputeGroup(loopDir)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the
+// fallback for a manually built projection: the identity is still recorded so
+// replacing the group directory afterwards is refused.
+func TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	other := filepath.Join(base, "other")
+	writeGroupFile(t, other, configpaths.EnvFileName, "GROUP=1\n")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, Projection{}))
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+
+	err := projectguard.Missing(filepath.Join(groupDir, configpaths.EnvFileName))
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}

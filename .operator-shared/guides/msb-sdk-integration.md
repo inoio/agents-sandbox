@@ -424,8 +424,7 @@ the seam would collapse the mapping and its unknown branch.
 
 - The v0.8 migration (#906): `07c2cd1b` (bump to 0.8.3), `f00c5e11` (adapter migration),
   `5dd99c90` (error-path tests).
-- `.operator-shared/specs/architecture/msb-seam.md` — the `#906` status bullet and the
-  "SDK line" paragraph.
+- `.operator-shared/specs/architecture/msb-seam.md` — the seam contract and the "SDK line" paragraph.
 - `.operator-shared/specs/vm/live-mount-readback.md` — the mounts/ports/env read-back contract
   and its non-goal.
 - `.operator-shared/specs/vm/reconfig-decision.md` — the live env and extra-mount reconfiguration

@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
@@ -67,8 +70,8 @@ func TestMergeEnvMapsProjectOverridesUser(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	got := MergeEnvMaps(BuildEnvMap(userFile, &ui), BuildEnvMap(projectFile, &ui))
 	want := map[string]string{"FOO": "project", "BAR": "user"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -168,8 +171,8 @@ func TestLoadEnvAndSecretsMergesUserAndProject(t *testing.T) {
 	}
 
 	wantEnv := map[string]string{"A": "user", "B": "project", "SHARED": "project"}
-	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
-		t.Errorf("env = %#v, want %#v", loaded.Vars, wantEnv)
+	if diff := cmp.Diff(wantEnv, loaded.Vars); diff != "" {
+		t.Errorf("env = %#v, want %#v (-want +got):\n%s", loaded.Vars, wantEnv, diff)
 	}
 
 	secrets := loaded.Secrets
@@ -312,8 +315,8 @@ func TestLoadEnvAndSecretsForwardsEveryPlaceholder(t *testing.T) {
 	if len(loaded.Secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d: %#v", len(loaded.Secrets), loaded.Secrets)
 	}
-	if !slices.Equal(loaded.Secrets[0].Passthrough, []string{"*"}) {
-		t.Errorf("Passthrough = %v, want [*]", loaded.Secrets[0].Passthrough)
+	if diff := cmp.Diff([]string{"*"}, loaded.Secrets[0].Passthrough, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Passthrough = %v, want [*] (-want +got):\n%s", loaded.Secrets[0].Passthrough, diff)
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "allow-placeholder-for") {
 		t.Errorf("WarnCalls = %v, want the retired key's deprecation warning", ui.WarnCalls)
@@ -360,8 +363,8 @@ func TestLoadEnvAndSecretsPerSlugPrecedence(t *testing.T) {
 		"B":      "slug",
 		"C":      "project",
 	}
-	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
-		t.Errorf("env = %#v, want %#v", loaded.Vars, wantEnv)
+	if diff := cmp.Diff(wantEnv, loaded.Vars); diff != "" {
+		t.Errorf("env = %#v, want %#v (-want +got):\n%s", loaded.Vars, wantEnv, diff)
 	}
 }
 
@@ -408,6 +411,137 @@ func TestLoadEnvAndSecretsPerSlugSecretFormats(t *testing.T) {
 	}
 	if got := byVar["OTHER"].Allow; !slices.Equal(got, []string{"project-other.example"}) {
 		t.Errorf("OTHER Allow = %v, want [project-other.example]", got)
+	}
+}
+
+// TestLoadEnvAndSecretsGroupScopePrecedenceAndTiering pins that a group scope
+// layers between generic user and per-slug user: env later scopes win, and
+// secret tiering stays global so a group YAML entry beats a per-slug or project
+// legacy entry while per-slug and project YAML still win within the YAML tier.
+func TestLoadEnvAndSecretsGroupScopePrecedenceAndTiering(t *testing.T) {
+	genericDir := t.TempDir()
+	groupDir := t.TempDir()
+	slugDir := t.TempDir()
+	projectDir := t.TempDir()
+	scopes := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: genericDir},
+		{Kind: configpaths.ScopeGroup, Dir: groupDir},
+		{Kind: configpaths.ScopePerSlugUser, Dir: slugDir},
+		{Kind: configpaths.ScopeProject, Dir: projectDir},
+	}
+
+	testutil.WritePath(t, scopes[0].EnvFile(), "SHARED=generic\nGENERIC_ONLY=generic\n")
+	testutil.WritePath(
+		t,
+		scopes[1].EnvFile(),
+		"SHARED=group\nGROUP_ONLY=group\nGROUP_THEN_SLUG=group\nGROUP_THEN_PROJECT=group\n",
+	)
+	testutil.WritePath(t, scopes[2].EnvFile(), "SHARED=slug\nGROUP_THEN_SLUG=slug\n")
+	testutil.WritePath(t, scopes[3].EnvFile(), "SHARED=project\nGROUP_THEN_PROJECT=project\n")
+
+	testutil.WritePath(t, scopes[0].EnvSecretFile(), "TIER=generic-legacy@generic.example\n")
+	testutil.WritePath(t, scopes[1].EnvSecretFile(), "GROUP_LEGACY=group-legacy@group.example\n")
+	testutil.WritePath(t, scopes[2].EnvSecretFile(), "SLUG_LEGACY=slug-legacy@slug.example\n")
+	testutil.WritePath(
+		t,
+		scopes[3].EnvSecretFile(),
+		"TIER=project-legacy@project.example\nPROJECT_LEGACY=project-legacy@project.example\n",
+	)
+	testutil.WritePath(
+		t,
+		scopes[1].EnvSecretYAMLFile(),
+		"TIER:\n  value: group-yaml\n  host: group-yaml.example\n"+
+			"GROUP_YAML:\n  value: group-yaml-only\n  hosts: [group.example]\n"+
+			"GROUP_THEN_SLUG:\n  value: group-yaml\n  host: group.example\n"+
+			"GROUP_THEN_PROJECT:\n  value: group-yaml\n  host: group.example\n",
+	)
+	testutil.WritePath(
+		t,
+		scopes[2].EnvSecretYAMLFile(),
+		"GROUP_THEN_SLUG:\n  value: slug-yaml\n  host: slug.example\n",
+	)
+	testutil.WritePath(
+		t,
+		scopes[3].EnvSecretYAMLFile(),
+		"GROUP_THEN_PROJECT:\n  value: project-yaml\n  host: project.example\n",
+	)
+
+	ui := termiotest.NewTestMock(t)
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets: %v", err)
+	}
+
+	wantEnv := map[string]string{
+		"SHARED":             "project",
+		"GENERIC_ONLY":       "generic",
+		"GROUP_ONLY":         "group",
+		"GROUP_THEN_SLUG":    "slug",
+		"GROUP_THEN_PROJECT": "project",
+	}
+	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
+		t.Errorf("env = %#v, want %#v", loaded.Vars, wantEnv)
+	}
+
+	byVar := make(map[string]msb.SecretEntry, len(loaded.Secrets))
+	for _, secret := range loaded.Secrets {
+		byVar[secret.EnvVar] = secret
+	}
+	wantValues := map[string]string{
+		"GROUP_LEGACY":       "group-legacy",
+		"SLUG_LEGACY":        "slug-legacy",
+		"PROJECT_LEGACY":     "project-legacy",
+		"TIER":               "group-yaml",
+		"GROUP_YAML":         "group-yaml-only",
+		"GROUP_THEN_SLUG":    "slug-yaml",
+		"GROUP_THEN_PROJECT": "project-yaml",
+	}
+	for envVar, want := range wantValues {
+		secret, ok := byVar[envVar]
+		if !ok {
+			t.Errorf("secret %s missing from %#v", envVar, loaded.Secrets)
+			continue
+		}
+		if secret.Value != want {
+			t.Errorf("%s value = %q, want %q", envVar, secret.Value, want)
+		}
+	}
+}
+
+// TestLoadEnvAndSecretsRefusesMalformedGroupYAML pins that a malformed group
+// secret file fails validation and loading, naming the file and leaking no value.
+func TestLoadEnvAndSecretsRefusesMalformedGroupYAML(t *testing.T) {
+	scopes := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: t.TempDir()},
+		{Kind: configpaths.ScopeGroup, Dir: t.TempDir()},
+		{Kind: configpaths.ScopePerSlugUser, Dir: t.TempDir()},
+		{Kind: configpaths.ScopeProject, Dir: t.TempDir()},
+	}
+	brokenFile := scopes[1].EnvSecretYAMLFile()
+	const secretValue = "group-super-secret-value"
+	testutil.WritePath(t, brokenFile, "API_KEY: "+secretValue+"\n")
+
+	err := ValidateSecretFiles(scopes)
+	if err == nil {
+		t.Fatal("ValidateSecretFiles error = nil, want the malformed group file")
+	}
+	if !strings.Contains(err.Error(), brokenFile) {
+		t.Errorf("ValidateSecretFiles error = %q, want it to name %s", err, brokenFile)
+	}
+	if strings.Contains(err.Error(), secretValue) {
+		t.Errorf("ValidateSecretFiles error = %q, want no secret value", err)
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, err = LoadEnvAndSecrets(&ui, scopes, nil)
+	if err == nil {
+		t.Fatal("LoadEnvAndSecrets error = nil, want the malformed group file")
+	}
+	if !strings.Contains(err.Error(), brokenFile) {
+		t.Errorf("LoadEnvAndSecrets error = %q, want it to name %s", err, brokenFile)
+	}
+	if strings.Contains(err.Error(), secretValue) {
+		t.Errorf("LoadEnvAndSecrets error = %q, want no secret value", err)
 	}
 }
 

@@ -16,7 +16,7 @@ func TestWithCreatedSecretsScopesEachSecretAsOfferedAndLeavesTheInputUntouched(t
 	declared := envsecret.TransferDeclarations{
 		Hosts:               map[string][]string{"OLD": {"old.example.com"}},
 		HeaderBound:         map[string]envsecret.HeaderScope{},
-		LiteralPlaceholders: nil, ProjectOwned: nil, AnyHost: nil,
+		LiteralPlaceholders: nil, GroupOwned: nil, AnyHost: nil,
 	}
 
 	result := withCreatedSecrets(declared, []transfer.MissingSecret{
@@ -88,4 +88,98 @@ func TestOfferableSecretsLeavesOutANameTwoReferencesScopeDifferently(t *testing.
 	require.Equal(t, []transfer.MissingSecret{first}, offer(first))
 	require.Empty(t, offer(otherHost))
 	require.Empty(t, offer(otherHeaders))
+}
+
+func TestOwnershipRefusalNamesAProjectGroupDeclaration(t *testing.T) {
+	declared := envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}}
+
+	require.Contains(t, ownershipRefusal(declared, "SHARED"), "declared by a project group")
+	require.Empty(t, ownershipRefusal(declared, "OTHER"))
+}
+
+func TestAddCreatedSecretsRefusesANameAProjectGroupDeclares(t *testing.T) {
+	var file admittedTransfer
+	file.result.Dependencies = []string{"SHARED"}
+	secret := transfer.MissingSecret{
+		EnvVar: "SHARED", Host: "a.example.com", HeaderFields: nil, Path: nil,
+	}
+	declared := envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}}
+
+	names, refusal := (seedRun{}).addCreatedSecrets(
+		[]transfer.MissingSecret{secret}, []admittedTransfer{file}, declared,
+	)
+
+	require.Nil(t, names)
+	require.Contains(t, refusal, "SHARED is declared by a project group")
+}
+
+func TestOfferableSecretsSkipsANameAProjectGroupOwns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	//exhaustruct:ignore // the offer filter reads only the paths and the environment
+	run := seedRun{
+		paths: configpaths.Get(), slug: "widget-abc",
+		lookupEnv: hostEnvironment(map[string]string{"SHARED": hostSecretValue}),
+	}
+	secret := transfer.MissingSecret{
+		EnvVar: "SHARED", Host: "a.example.com", HeaderFields: nil, Path: nil,
+	}
+
+	offer := run.offerableSecrets(
+		[]transfer.MissingSecret{secret},
+		envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}},
+	)
+
+	require.Empty(t, offer)
+}
+
+// Every ownership or scope declaration keeps a matching name from being
+// offered as a created secret.
+func TestOfferableSecretsSkipsANameADeclarationForbids(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	//exhaustruct:ignore // the offer filter reads only the paths and the environment
+	run := seedRun{
+		paths: configpaths.Get(), slug: "widget-abc",
+		lookupEnv: hostEnvironment(map[string]string{"SHARED": hostSecretValue}),
+	}
+	secret := transfer.MissingSecret{
+		EnvVar: "SHARED", Host: "a.example.com", HeaderFields: nil, Path: nil,
+	}
+	for name, declared := range map[string]envsecret.TransferDeclarations{
+		"header bound": {
+			HeaderBound: map[string]envsecret.HeaderScope{
+				"SHARED": {Hosts: []string{"a.example.com"}, Fields: []string{"authorization"}},
+			},
+		},
+		"group owned": {GroupOwned: map[string]bool{"SHARED": true}},
+		"any host":    {AnyHost: map[string]bool{"SHARED": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Empty(t, run.offerableSecrets([]transfer.MissingSecret{secret}, declared))
+		})
+	}
+}
+
+func TestOfferableSecretsDoesNotOfferAnAlreadyRestrictedName(t *testing.T) {
+	cases := map[string]envsecret.TransferDeclarations{
+		"header-bound": {
+			HeaderBound: map[string]envsecret.HeaderScope{
+				"KEY": {Hosts: []string{"api.example.com"}, Fields: []string{"authorization"}},
+			},
+		},
+		"any-host": {AnyHost: map[string]bool{"KEY": true}},
+	}
+	for name, declared := range cases {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			run := seedRun{
+				paths: configpaths.Get(), slug: "widget-abc",
+				lookupEnv: hostEnvironment(map[string]string{"KEY": hostSecretValue}),
+			}
+			missing := transfer.MissingSecret{
+				EnvVar: "KEY", Host: "api.example.com", HeaderFields: []string{"authorization"}, Path: nil,
+			}
+
+			require.Empty(t, run.offerableSecrets([]transfer.MissingSecret{missing}, declared))
+		})
+	}
 }

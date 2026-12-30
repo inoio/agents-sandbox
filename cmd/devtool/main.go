@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -29,9 +36,24 @@ var (
 
 	releaseLatestBranch = release.LatestBranch
 
-	backportAudit = backport.RunAudit
-	backportOpen  = backport.RunOpen
+	backportAudit = backport.RunAuditContext
+	backportOpen  = backport.RunOpenContext
 	nowEpoch      = func() int64 { return time.Now().Unix() }
+
+	prReviewState   = prreview.State
+	prReviewRecord  = prreview.Record
+	prReviewResolve = prreview.Resolve
+	prReviewGate    = prreview.Gate
+
+	coderabbitAllowance               = coderabbit.Allowance
+	coderabbitAllowanceForPullRequest = coderabbit.AllowanceForPullRequest
+	coderabbitRequest                 = coderabbit.Request
+	requestCoderabbitReview           = coderabbit.RequestReview
+
+	waitForChecks   = checks.Wait
+	waitForReview   = prreview.WaitReview
+	waitForGreptile = prreview.WaitGreptile
+	enqueuePR       = enqueue.Run
 
 	workingDirectory = os.Getwd
 )
@@ -157,6 +179,18 @@ Subcommands:
   release-branch      Print the highest release branch as "major minor ref name".
   backport-audit      Report merged needs-backport PRs missing from the newest release line.
   open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
+  pr-review-state     Snapshot a pull request's review state to a table and JSON file.
+  pr-review-record    Post a review record marker at the current head.
+  pr-review-resolve   Reply to and resolve a pull request review thread.
+  pr-review-gate      Decide whether a pull request may enter the merge queue.
+  coderabbit-allowance  Report whether a pull request author's hourly CodeRabbit allowance is free or spent
+                        (with no PR: the gh account's own pool).
+  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
+  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
+  wait-for-checks           Wait for a pull request's checks to settle at one head.
+  wait-for-review           Wait, bounded, for a review at one head.
+  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
+  enqueue-pr                Enqueue a pull request or stack into the merge queue.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -201,15 +235,104 @@ could not be renamed and pushed, or another gh/git failure propagates its stderr
 and exit status.
 `
 
+var cancellationAwareCommands = map[string]struct{}{
+	"backport-audit":            {},
+	"open-backport-pr":          {},
+	"pr-review-state":           {},
+	"pr-review-record":          {},
+	"pr-review-resolve":         {},
+	"pr-review-gate":            {},
+	"coderabbit-allowance":      {},
+	"request-coderabbit":        {},
+	"request-coderabbit-review": {},
+	"wait-for-checks":           {},
+	"wait-for-review":           {},
+	"wait-for-greptile":         {},
+	"enqueue-pr":                {},
+}
+
+func commandHonorsCancellation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	_, known := cancellationAwareCommands[args[0]]
+	return known
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	os.Exit(runEntry(
+		os.Args[1:], os.Stdout, os.Stderr, os.Getenv,
+		signal.Notify, signal.Stop,
+	))
+}
+
+func runEntry(
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+	notify func(chan<- os.Signal, ...os.Signal),
+	stop func(chan<- os.Signal),
+) int {
+	if !commandHonorsCancellation(args) {
+		return run(args, stdout, stderr, getenv)
+	}
+	return runCancellationAware(args, stdout, stderr, getenv, notify, stop)
+}
+
+func runCancellationAware(
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+	notify func(chan<- os.Signal, ...os.Signal),
+	stop func(chan<- os.Signal),
+) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the function handles one signal and returns, so a second queued slot is never read"
+	signals := make(chan os.Signal, 1)
+	notify(signals, syscall.SIGTERM, os.Interrupt, syscall.SIGHUP)
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="one goroutine sends exactly one result and every select path receives it, so the buffer capacity only changes blocking timing"
+	results := make(chan int, 1)
+	go func() {
+		results <- runContext(ctx, args, stdout, stderr, getenv)
+	}()
+	select {
+	case receivedSignal := <-signals:
+		cancel()
+		<-results
+		return signalExitStatus(receivedSignal)
+	case status := <-results:
+		stop(signals)
+		select {
+		case receivedSignal := <-signals:
+			return signalExitStatus(receivedSignal)
+		default:
+		}
+		return status
+	}
+}
+
+func signalExitStatus(receivedSignal os.Signal) int {
+	if number, ok := receivedSignal.(syscall.Signal); ok {
+		return int(number) + 128
+	}
+	return 1
 }
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	return runContext(context.Background(), args, stdout, stderr, getenv)
+}
+
+func runContext(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr",
 		)
 		return 2
 	}
@@ -226,16 +349,38 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	case "release-branch":
 		return runReleaseBranch(args[1:], stdout, stderr)
 	case "backport-audit":
-		return runBackportAudit(args[1:], stdout, stderr, getenv)
+		return runBackportAudit(ctx, args[1:], stdout, stderr, getenv)
 	case "open-backport-pr":
-		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
+		return runOpenBackportPR(ctx, args[1:], stdout, stderr, getenv)
+	case "pr-review-state":
+		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
+	case "pr-review-record":
+		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
+	case "pr-review-resolve":
+		return runPrReviewResolve(ctx, args[1:], stdout, stderr)
+	case "pr-review-gate":
+		return runPrReviewGate(ctx, args[1:], stdout, stderr, getenv)
+	case "coderabbit-allowance":
+		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit":
+		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit-review":
+		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-checks":
+		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-review":
+		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-greptile":
+		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
+	case "enqueue-pr":
+		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
 	}
 }
 
-func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runBackportAudit(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	for _, argument := range args {
 		switch argument {
 		case helpShort, helpLong:
@@ -270,10 +415,10 @@ func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(strin
 		NowEpoch:      now,
 		PageLimit:     pageLimit,
 	}
-	return backportAudit(options, stdout, stderr)
+	return backportAudit(ctx, options, stdout, stderr)
 }
 
-func runOpenBackportPR(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runOpenBackportPR(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 1 && (args[0] == helpShort || args[0] == helpLong) {
 		fmt.Fprint(stdout, openBackportPRHelp)
 		return 0
@@ -293,7 +438,7 @@ func runOpenBackportPR(args []string, stdout, stderr io.Writer, getenv func(stri
 		BranchPrefix:  environmentOrDefault(getenv, "BACKPORT_BRANCH_PREFIX", "backport/"),
 		TrackerIssue:  getenv("BACKPORT_TRACKER_ISSUE"),
 	}
-	return backportOpen(options, number, stdout, stderr)
+	return backportOpen(ctx, options, number, stdout, stderr)
 }
 
 func environmentOrDefault(getenv func(string) string, name, fallback string) string {

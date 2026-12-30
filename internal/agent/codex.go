@@ -49,15 +49,16 @@ func (codexProfile) Experimental() bool    { return false }
 // names use the same architecture names as `uname -m`.
 func (codexProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: codexName,
 		VersionArg: versionArgFor(codexName),
 		AgentEnv:   nil,
 		InstallCommand: `mkdir -p /opt/agents-sandbox/codex && ` +
 			`curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-package-$(uname -m)-unknown-linux-musl.tar.gz" | ` +
 			`tar -xz -C /opt/agents-sandbox/codex && ` +
 			`ln -s ../codex/bin/codex /opt/agents-sandbox/bin/codex`,
-		RequiresNode: false,
-		OwnsToolTree: false,
-		RuntimeLibs:  nil,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
+		RuntimeLibs:    nil,
 	}
 }
 

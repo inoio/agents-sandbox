@@ -1,8 +1,10 @@
 package main
 
 import (
-	"slices"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func TestNonNilStrings(t *testing.T) {
@@ -19,8 +21,8 @@ func TestNonNilStrings(t *testing.T) {
 	t.Run("non-nil is returned unchanged", func(t *testing.T) {
 		values := []string{"first", "second"}
 		got := nonNilStrings(values)
-		if !slices.Equal(got, values) {
-			t.Errorf("nonNilStrings(%v) = %v, want %v", values, got, values)
+		if diff := cmp.Diff(values, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("nonNilStrings(%v) = %v, want %v (-want +got):\n%s", values, got, values, diff)
 		}
 	})
 }

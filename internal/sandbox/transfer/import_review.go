@@ -7,11 +7,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
-// ImportSetting is one setting of the import summary: a part of a unit file,
-// which an import takes over or leaves out as a whole.
+// ImportSetting is one redacted setting line for an import part or strict
+// write-back part.
 type ImportSetting struct {
 	File string
-	// Paths are the members that leaving the setting out removes.
+	// Paths are the members this part holds; import leaves them out together.
 	Paths [][]string
 	// Name spells the paths, and Line is where the setting starts in File, 0
 	// where the format gives none.

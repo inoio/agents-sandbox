@@ -87,6 +87,21 @@ func TestCodexSeedImportsTheHooksOfBothFiles(t *testing.T) {
 	require.Equal(t, map[string]any{"model": "gpt-5"}, settings, "neither hooks nor their trust travel in the config")
 }
 
+func TestCodexSeedWritesNoHookScriptThroughASymlinkedHooksDirectory(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":    codexTOMLHooks,
+		".codex/hooks/guard.sh": codexGuard,
+	})
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(host.slugDir, "codex"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(host.slugDir, "codex", "hooks")))
+
+	_, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(outside, "guard.sh"))
+}
+
 func TestCodexSeedSaysWhenTheHostTurnedHooksOff(t *testing.T) {
 	for enabled, turnedOff := range map[string]bool{"false": true, "true": false} {
 		t.Run(enabled, func(t *testing.T) {
@@ -730,4 +745,22 @@ func TestCodexSeedLeavesOutAHookWhoseScriptTheProjectReplaces(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, result.CodexHooks.Imported)
 	require.NoFileExists(t, host.managed("hooks/guard.sh"))
+}
+
+// TestCodexSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead pins that a secret
+// file that cannot be parsed keeps the codex hook offer from being made with
+// wrong needs: the hooks are left out and the problem says why.
+func TestCodexSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks.json": codexStopHooks,
+	})
+	writeHostFile(t, host.paths.UserConfigDir(), "env.secret.yaml", "BROKEN: [unclosed\n")
+	var offers []HookOffer
+
+	result, err := host.seed(t, true, SeedOptions{SelectHooks: recordOffers(&offers)})
+
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
+	require.Len(t, result.CodexHooks.Problems, 1)
+	require.Contains(t, result.CodexHooks.Problems[0], "could not read the configured env and secret files")
 }

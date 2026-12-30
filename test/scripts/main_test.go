@@ -24,10 +24,8 @@ var (
 
 func TestMain(m *testing.M) {
 	Register("gh", fakeGhHandler)
-	Register("pr-review-gate", fakeReviewGateHandler)
 	Register("asb", surfaceSweepAsbHandler)
 	Register("docker", surfaceSweepDockerHandler)
-	Register("sleep", waitForChecksFakeSleep)
 	Register("faketool", func(args []string) (string, string, int) {
 		return "out:" + strings.Join(args, ","), "err\n", 3
 	})
@@ -75,14 +73,14 @@ func devtoolBinary(tb testing.TB) string {
 	return testDevtoolBinary
 }
 
-// TestTrackScriptInputs makes every tracked shell script, every jq program a
-// script runs, and the Makefile part of this package's test-cache key. The
-// harnesses run their scripts as subprocesses, whose file opens the test process
-// cannot observe (RunScript reads the script under test for the same reason), so
-// without this a change to an invoked script, a jq program it runs, or to the
-// Makefile a harness drives could replay a cached result. Reading them here
-// records each through internal/testlog; a change to any input invalidates the
-// whole package, and a deleted one merely re-runs rather than failing.
+// TestTrackScriptInputs makes every tracked shell script and the Makefile part
+// of this package's test-cache key. The harnesses run their scripts as
+// subprocesses, whose file opens the test process cannot observe (RunScript
+// reads the script under test for the same reason), so without this a change to
+// an invoked script or to the Makefile a harness drives could replay a cached
+// result. Reading them here records each through internal/testlog; a change to
+// any input invalidates the whole package, and a deleted one merely re-runs
+// rather than failing.
 func TestTrackScriptInputs(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
@@ -105,7 +103,7 @@ func TestTrackScriptInputs(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") ||
+		if strings.HasSuffix(entry.Name(), ".sh") ||
 			(strings.HasSuffix(entry.Name(), ".go") &&
 				(strings.HasPrefix(relative, "cmd/devtool/") || strings.HasPrefix(relative, "internal/devtool/"))) {
 			inputs = append(inputs, path)

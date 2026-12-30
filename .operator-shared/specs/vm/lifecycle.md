@@ -215,6 +215,10 @@ failure/cancellation keeps the `built` marker, writing no offered mark either wa
 `--no-rebuild` keeps its reuse path for a helper-compatible current image. Only an explicit don't-offer choice returns an offered mark, persisted later in
 `ensure-image`. See `specs/runner-image/image-build.md`.
 
+**Host-copy question.** `ensure-image` ends by settling an earlier host copy on the home volume
+(`specs/configuration/drop-in-provisioning.md`), which may replace the home volume and remove the stopped project VM
+before `plan-reconfig`, which then plans for a project without a VM.
+
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the
 per-key build lock and fails closed on an inspection error) only when the disposition is `now` and the plan still
 needs a build; the absent-image target was already materialized by `plan-image`, and `background`/`keep` keep the
@@ -283,7 +287,12 @@ restart included. While the record exists, a run writes no home file, names thos
 from it, and leaves them out of `ConfigFiles.LauncherHomeFiles`. The record, rather than the boot kind, decides so that
 a failed or interrupted first provisioning is retried by the next run. A run that executes the boot hooks (a booted VM
 or a pending mount record it still owns) removes the record before provisioning, and fails when it cannot, so every
-home file is written: the hook scripts are among them and `/tmp` is writable by the agent. No home target is in `ConfigFiles.Remove`, since
+home file is written: the hook scripts are among them and `/tmp` is writable by the agent. The record's handover —
+the boot's removal, the provisioning's read that decides the home files, and the provisioning's record write — runs
+under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWrittenHomeFiles`), which releases before
+provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM cannot write the
+record in between the removal and the read and make the boot skip its home files and run its hooks against the
+attaching client's host snapshot (#1500). No home target is in `ConfigFiles.Remove`, since
 nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
 pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
 hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including

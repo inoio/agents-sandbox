@@ -25,6 +25,7 @@ func (piProfile) Experimental() bool    { return false }
 
 func (piProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "pi",
 		VersionArg: versionArgFor(piName),
 		// pi checks pi.dev for updates at startup; the sandbox pins the baked
 		// version and resolves upgrades itself, so disable the in-agent check.
@@ -34,9 +35,9 @@ func (piProfile) ImageSpec() ImageSpec {
 		InstallCommand: "npm install -g --ignore-scripts --prefix /opt/agents-sandbox @earendil-works/pi-coding-agent@$PI_VERSION",
 		// The published package is a #!/usr/bin/env node bundle, so pi needs
 		// node at install and runtime; it is the only agent that does.
-		RequiresNode: true,
-		OwnsToolTree: false,
-		RuntimeLibs:  nil,
+		RequiresNode:   true,
+		OwnedToolPaths: nil,
+		RuntimeLibs:    nil,
 	}
 }
 

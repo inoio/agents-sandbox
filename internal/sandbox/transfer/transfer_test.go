@@ -60,10 +60,6 @@ func (fixturePolicy) StaticSegment(path []string) bool {
 	return false
 }
 
-func (p fixturePolicy) DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	return p.Decides(path, node, ctx)
-}
-
 func (fixturePolicy) Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	allow := Decision{Disposition: Allow}
 	unreviewed := Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath}
@@ -105,6 +101,21 @@ func fixtureAPIKeyDecision(node *configdecode.TransferValue, ctx *PolicyContext)
 	return Decision{Disposition: Refuse, Reason: ReasonUnauthorizedReference}
 }
 
+// tierOnlyPolicy is a test policy for the user-authorized path tier without a
+// harness-specific review.
+type tierOnlyPolicy struct{}
+
+func (tierOnlyPolicy) Name() string                 { return "" }
+func (tierOnlyPolicy) HarnessVersion() string       { return "" }
+func (tierOnlyPolicy) FileSupported(string) bool    { return true }
+func (tierOnlyPolicy) UnitMember(string) bool       { return false }
+func (tierOnlyPolicy) SpellingPairs() [][2]string   { return nil }
+func (tierOnlyPolicy) StaticSegment([]string) bool  { return false }
+func (tierOnlyPolicy) Compare([]string) CompareMode { return CompareNone }
+func (tierOnlyPolicy) Decides([]string, *configdecode.TransferValue, *PolicyContext) Decision {
+	return unreviewed()
+}
+
 func patterns(t *testing.T, raw ...string) []keypattern.Pattern {
 	t.Helper()
 	compiled := make([]keypattern.Pattern, 0, len(raw))
@@ -131,7 +142,7 @@ func seedFixture(t *testing.T, content string, userPatterns ...string) TransferR
 func seedUnsupported(t *testing.T, content string, userPatterns ...string) TransferResult {
 	t.Helper()
 	return Transfer(TransferRequest{
-		Path: ".config/other/settings.json", Content: []byte(content), Policy: nil,
+		Path: ".config/other/settings.json", Content: []byte(content), Policy: tierOnlyPolicy{},
 		Direction: TransferSeed, UserPatterns: patterns(t, userPatterns...),
 	})
 }
@@ -157,7 +168,6 @@ func TestTransferRunsTierOnlyForAHarnessWithoutAPolicy(t *testing.T) {
 
 	result := seedUnsupported(t, `{"theme":"dark","editor":"vim"}`, "theme")
 
-	require.False(t, result.Automatic)
 	require.Equal(t, [][]string{{"theme"}}, result.Approved)
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
 	require.Empty(t, result.Content)
@@ -212,7 +222,7 @@ func TestTransferWalksATOMLDocumentThroughTheUserTier(t *testing.T) {
 	t.Parallel()
 
 	result := Transfer(TransferRequest{
-		Path: ".config/other/config.toml", Content: []byte(`theme = "dark"`), Policy: nil,
+		Path: ".config/other/config.toml", Content: []byte(`theme = "dark"`), Policy: tierOnlyPolicy{},
 		Direction: TransferSeed, UserPatterns: patterns(t, "theme"),
 	})
 
@@ -332,7 +342,7 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 
 func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 	const token = "sk-live-abcdefghijklmnopqrstuvwxyz0123456789"
-	walk := walkTransfer(fixturePolicy{}, true, TransferRequest{
+	walk := walkTransfer(fixturePolicy{}, TransferRequest{
 		Path: ".config/fixture/fixture.json", Direction: TransferSeed,
 		Content: []byte(`{"provider":{"x":{"options":{"apiKey":"` + token + `"}}}}`),
 	})
@@ -358,7 +368,6 @@ func TestTransferAppliesTheTierOnlyToUnreviewedLeaves(t *testing.T) {
 	result := seedFixture(t, `{"name":"a","editor":"vim"}`, "editor")
 
 	require.Empty(t, result.Refusals)
-	require.True(t, result.Automatic)
 	require.Equal(t, [][]string{{"editor"}}, result.Approved)
 	require.JSONEq(t, `{"name":"a","editor":"vim"}`, string(result.Content))
 }
@@ -410,7 +419,7 @@ func TestTransferRefusesAFileItCannotWalk(t *testing.T) {
 	t.Parallel()
 	request := func(path, content string) TransferRequest {
 		return TransferRequest{
-			Path: path, Content: []byte(content), Policy: nil, Direction: TransferSeed,
+			Path: path, Content: []byte(content), Policy: tierOnlyPolicy{}, Direction: TransferSeed,
 			UserPatterns: nil, DeclaredEnvVars: nil,
 		}
 	}
@@ -1054,7 +1063,8 @@ func buildTransferMatrixCells(t *testing.T) []transferMatrixCell {
 func transferMatrixOutcome(t *testing.T, path, content string) (TransferReason, []TransferRefusal) {
 	t.Helper()
 	result := Transfer(TransferRequest{
-		Path: path, Content: []byte(content), Direction: TransferSeed, UserPatterns: transferMatrixPatterns,
+		Path: path, Content: []byte(content), Policy: tierOnlyPolicy{},
+		Direction: TransferSeed, UserPatterns: transferMatrixPatterns,
 	})
 	if len(result.Refusals) > 0 {
 		require.Nil(t, result.Content, "a refused cell installs nothing")

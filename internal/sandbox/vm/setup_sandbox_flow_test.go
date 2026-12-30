@@ -9,9 +9,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -22,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -2071,8 +2076,8 @@ func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
 		want := []string{"/home/dev/.startup.sh", "/home/dev/.docker.sh", "/home/dev/.ready.sh"}
-		if !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want %v", events, want)
+		if diff := cmp.Diff(want, events); diff != "" {
+			t.Errorf("hook commands = %v, want %v (-want +got):\n%s", events, want, diff)
 		}
 		if slices.ContainsFunc(
 			ui.InfoCalls,
@@ -2211,8 +2216,13 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
-		if want := []string{"/home/dev/.startup.sh"}; !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want only %v after losing ownership", events, want)
+		if diff := cmp.Diff([]string{"/home/dev/.startup.sh"}, events); diff != "" {
+			t.Errorf(
+				"hook commands = %v, want only %v after losing ownership (-want +got):\n%s",
+				events,
+				[]string{"/home/dev/.startup.sh"},
+				diff,
+			)
 		}
 		if len(*daemonCalls) != 0 {
 			t.Errorf("daemon launches = %d, want no forced restart after losing pending ownership", len(*daemonCalls))
@@ -2287,8 +2297,13 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
-		if want := []string{"/home/dev/.docker.sh"}; !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want only %v after losing ownership in the docker hook", events, want)
+		if diff := cmp.Diff([]string{"/home/dev/.docker.sh"}, events); diff != "" {
+			t.Errorf(
+				"hook commands = %v, want only %v after losing ownership in the docker hook (-want +got):\n%s",
+				events,
+				[]string{"/home/dev/.docker.sh"},
+				diff,
+			)
 		}
 		if len(*daemonCalls) != 0 {
 			t.Errorf(
@@ -2459,8 +2474,8 @@ func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
 		"daemon-health",
 		"ready-hook",
 	}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -2689,5 +2704,439 @@ func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
 	}
 	if daemonProbes == 0 {
 		t.Error("daemon health was never probed after the detached hook")
+	}
+}
+
+// writtenHomeFilesRecordPath is the record of the VM start's provisioned home
+// files; the record-handover tests below pull its three operations (remove,
+// read, write) apart.
+const writtenHomeFilesRecordPath = "/tmp/agents-sandbox-home-files.json"
+
+// recordHandoverFS shares one mocked sandbox filesystem between two
+// SetUpSandbox invocations: both wrappers hold the same TestFS behind one
+// mutex, and provisioning writes reach Contents, so a read sees what the other
+// client wrote. The record's remove, read, and write fire their hooks with the
+// mutex released, so a hook may park on a channel and block its own client's
+// operation without stapling the other client. The read hook fires before both
+// Exists and Read of the record path, since deciding the home files probes the
+// path before reading it.
+type recordHandoverFS struct {
+	*msbtest.TestFS
+
+	mu             *sync.Mutex
+	onRecordRemove func()
+	onRecordRead   func()
+	onRecordWrite  func()
+}
+
+func (f *recordHandoverFS) Exists(ctx context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	if path == writtenHomeFilesRecordPath && f.onRecordRead != nil {
+		hook := f.onRecordRead
+		f.mu.Unlock()
+		hook()
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
+	return f.TestFS.Exists(ctx, path)
+}
+
+func (f *recordHandoverFS) ReadString(ctx context.Context, path string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.ReadString(ctx, path)
+}
+
+func (f *recordHandoverFS) Mkdir(ctx context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.Mkdir(ctx, path)
+}
+
+func (f *recordHandoverFS) Read(ctx context.Context, path string) ([]byte, error) {
+	f.mu.Lock()
+	if path == writtenHomeFilesRecordPath && f.onRecordRead != nil {
+		hook := f.onRecordRead
+		f.mu.Unlock()
+		hook()
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
+	return f.TestFS.Read(ctx, path)
+}
+
+func (f *recordHandoverFS) Write(ctx context.Context, path string, data []byte) error {
+	f.mu.Lock()
+	f.Contents[path] = data
+	err := f.TestFS.Write(ctx, path, data)
+	f.mu.Unlock()
+	if path == writtenHomeFilesRecordPath && err == nil && f.onRecordWrite != nil {
+		f.onRecordWrite()
+	}
+	return err
+}
+
+func (f *recordHandoverFS) List(ctx context.Context, path string) ([]msb.FsEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.List(ctx, path)
+}
+
+func (f *recordHandoverFS) Remove(ctx context.Context, path string) error {
+	f.mu.Lock()
+	err := f.TestFS.Remove(ctx, path)
+	f.mu.Unlock()
+	if path == writtenHomeFilesRecordPath && err == nil && f.onRecordRemove != nil {
+		f.onRecordRemove()
+	}
+	return err
+}
+
+func (f *recordHandoverFS) RemoveDir(ctx context.Context, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.RemoveDir(ctx, path)
+}
+
+func (f *recordHandoverFS) Rename(ctx context.Context, source, destination string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.Rename(ctx, source, destination)
+}
+
+func (f *recordHandoverFS) CopyFromHost(ctx context.Context, hostPath, guestPath string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.CopyFromHost(ctx, hostPath, guestPath)
+}
+
+func (f *recordHandoverFS) CopyToHost(ctx context.Context, guestPath, hostPath string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.TestFS.CopyToHost(ctx, guestPath, hostPath)
+}
+
+// TestSetUpSandboxWritesTheBootingRunHomeFilesWhenASecondClientAttaches pins
+// the written-home-files record race: a client that attaches while another one
+// boots the VM drives its own provisioning, and without mutual exclusion it
+// writes the record in between the boot's removal of it and the boot's
+// provisioning read — the boot then skips its home files and runs its hooks
+// against the attaching client's host snapshot. The exclusive per-project lock
+// closes that window: the choreography below lets the booting run park in its
+// record removal and catch out only two possible interleavings — either the
+// attaching client waits at the lock while the boot's window is open (the
+// fixed order), or its record write landed in the window and its snapshot
+// ended up in the VM home (the race), which the assertions make the test fail
+// on. The choreography's waits also fail with either run's setup error or a
+// bounded timeout instead of hanging, and its cleanup releases both parked
+// runs and waits (bounded) for their SetUpSandbox calls to return, so no run
+// can outlive the test's fixtures.
+func TestSetUpSandboxWritesTheBootingRunHomeFilesWhenASecondClientAttaches(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const hookPath = "/home/dev/.hook.sh"
+	const bootingSnapshot = "#!/bin/sh\necho booting-$HOST\n"
+	const attachingSnapshot = "#!/bin/sh\necho attaching-client-snapshot\n"
+
+	sharedFS := newSetupTestFS(nil)
+	storage := new(sync.Mutex)
+	bootUI := termiotest.NewTestMock(t)
+	attachUI := termiotest.NewTestMock(t)
+
+	var lockHeld atomic.Bool
+	var acquisitions atomic.Int32
+	var forgetHeldUnderLock, readHeldUnderLock, writeHeldUnderLock bool
+
+	forgetIssued := make(chan struct{})       // the boot removed the record; its provisioning read has not happened yet
+	resumeProvisioning := make(chan struct{}) // the boot edged out of its removal park
+	bootRecorded := make(chan struct{})       // the booting run's record write completed
+	attachRecorded := make(chan struct{})     // the attaching client's record write completed
+	attachStalled := make(chan struct{})      // the attaching client's provisioning waits at the per-project lock
+	attachProceed := make(chan struct{})      // the boot freed the lock; the attaching client may provision
+	bootLockReleased := make(chan struct{})
+	var releaseBootLockOnce sync.Once
+
+	bootFS := &recordHandoverFS{
+		TestFS: sharedFS, mu: storage,
+		onRecordRemove: func() {
+			forgetHeldUnderLock = lockHeld.Load()
+			close(forgetIssued)
+			<-resumeProvisioning
+		},
+		onRecordRead: func() { readHeldUnderLock = lockHeld.Load() },
+		onRecordWrite: func() {
+			writeHeldUnderLock = lockHeld.Load()
+			close(bootRecorded)
+		},
+	}
+	attachFS := &recordHandoverFS{
+		TestFS: sharedFS, mu: storage,
+		onRecordWrite: func() { close(attachRecorded) },
+	}
+
+	lockSeam := func(options.ProjectVMKey) (func(), error) {
+		if acquisitions.Add(1) > 1 {
+			// The attaching client: it must not get past the lock while the
+			// booting run's removal-to-read window is open.
+			close(attachStalled)
+			<-attachProceed
+		}
+		lockHeld.Store(true)
+		return func() {
+			lockHeld.Store(false)
+			releaseBootLockOnce.Do(func() { close(bootLockReleased) })
+		}, nil
+	}
+
+	bootSeams := healthyOpencodeDaemon(t)
+	bootSeams.HookInteractive = func() bool { return false }
+	bootSeams.ProjectVMLock = lockSeam
+	attachSeams := healthyOpencodeDaemon(t)
+	attachSeams.ProjectVMLock = lockSeam
+
+	bootFailed, bootSettled := make(chan error, 1), make(chan struct{})
+	attachFailed, attachSettled := make(chan error, 1), make(chan struct{})
+
+	// The choreography must not hang on a failing run: every wait also watches
+	// the runs' failure channels and carries a timeout, and the cleanup
+	// releases both parked runs and waits (bounded) for both SetUpSandbox
+	// calls to return, so a reported failure cannot leave a goroutine running
+	// past the fixture restoration. A run reports a failure through its failed
+	// channel or closes its settled channel on success, never both, so no wait
+	// can mistake them.
+	const choreographyTimeout = 5 * time.Second
+	var unparkBoot, unparkAttach sync.Once
+	var setupRuns sync.WaitGroup
+	t.Cleanup(func() {
+		unparkBoot.Do(func() { close(resumeProvisioning) })
+		unparkAttach.Do(func() { close(attachProceed) })
+		settled := make(chan struct{})
+		go func() {
+			setupRuns.Wait()
+			close(settled)
+		}()
+		select {
+		case <-settled:
+		case <-time.After(choreographyTimeout):
+			t.Errorf(
+				"the two SetUpSandbox runs did not settle within %s after the choreography released them, so their goroutines may race the fixture restoration",
+				choreographyTimeout,
+			)
+		}
+	})
+	awaitStep := func(step <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-step:
+		case err := <-bootFailed:
+			t.Fatalf("the booting run's SetUpSandbox failed (%v) while the choreography awaited %s", err, what)
+		case err := <-attachFailed:
+			t.Fatalf("the attaching client's SetUpSandbox failed (%v) while the choreography awaited %s", err, what)
+		case <-time.After(choreographyTimeout):
+			t.Fatalf("the choreography did not reach %s within %s", what, choreographyTimeout)
+		}
+	}
+	awaitResult := func(failed chan error, settled chan struct{}, run string) error {
+		t.Helper()
+		select {
+		case err := <-failed:
+			return err
+		case <-settled:
+			return nil
+		case <-time.After(choreographyTimeout):
+			t.Fatalf("%s's SetUpSandbox did not settle within %s", run, choreographyTimeout)
+			return nil
+		}
+	}
+
+	setupRuns.Go(func() {
+		_, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:     testVMKey(),
+			Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: bootFS},
+			Agent:   opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{
+				HomeFiles: map[string][]byte{hookPath: []byte(bootingSnapshot)},
+				Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "boot", HasShebang: true}},
+			},
+			UI:                 &bootUI,
+			Boot:               VMBootStarted,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              bootSeams,
+		})
+		if err != nil {
+			bootFailed <- err
+			return
+		}
+		close(bootSettled)
+	})
+
+	awaitStep(forgetIssued, "the booting run's record removal")
+
+	setupRuns.Go(func() {
+		_, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:     testVMKey(),
+			Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: attachFS},
+			Agent:   opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{
+				HomeFiles: map[string][]byte{hookPath: []byte(attachingSnapshot)},
+			},
+			UI:                 &attachUI,
+			Boot:               VMBootConnected,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              attachSeams,
+		})
+		if err != nil {
+			attachFailed <- err
+			return
+		}
+		close(attachSettled)
+	})
+
+	raceReproduced := false
+	select {
+	case <-attachStalled: // the boot's window was defended: the attaching client never entered the record region
+		unparkBoot.Do(func() { close(resumeProvisioning) })
+		// The boot rewrote the record inside its own open window and freed the
+		// per-project lock first; only then may the attaching client proceed.
+		awaitStep(bootRecorded, "the booting run's record write")
+		awaitStep(bootLockReleased, "the booting run's release of the project lock")
+		unparkAttach.Do(func() { close(attachProceed) })
+	case <-attachRecorded: // the race: a record write landed inside the boot's open window
+		raceReproduced = true
+		unparkBoot.Do(func() { close(resumeProvisioning) })
+	case err := <-bootFailed:
+		t.Fatalf(
+			"the booting run's SetUpSandbox failed (%v) before the choreography reached the attaching client's lock park or its record write",
+			err,
+		)
+	case err := <-attachFailed:
+		t.Fatalf(
+			"the attaching client's SetUpSandbox failed (%v) before the choreography reached its lock park or its record write",
+			err,
+		)
+	case <-time.After(choreographyTimeout):
+		t.Fatalf(
+			"the choreography did not reach the attaching client's lock park or its record write within %s",
+			choreographyTimeout,
+		)
+	}
+
+	if err := awaitResult(bootFailed, bootSettled, "the booting run"); err != nil {
+		t.Errorf("the booting run's SetUpSandbox = %v, want nil", err)
+	}
+	if err := awaitResult(attachFailed, attachSettled, "the attaching client"); err != nil {
+		t.Errorf("the attaching client's SetUpSandbox = %v, want nil", err)
+	}
+
+	if raceReproduced {
+		t.Errorf(
+			"the attaching client wrote the written-home-files record while the booting run was parked between its removal and its provisioning read, so the booting run skipped its own home files and runs its hooks against the attaching client's host snapshot",
+		)
+	}
+	if !forgetHeldUnderLock || !readHeldUnderLock || !writeHeldUnderLock {
+		t.Errorf(
+			"the written-home-files handover did not run under the per-project lock; removal/read/write held = %v/%v/%v, want all true",
+			forgetHeldUnderLock,
+			readHeldUnderLock,
+			writeHeldUnderLock,
+		)
+	}
+	if lockHeld.Load() {
+		t.Error("the project lock is still held after both SetUpSandbox calls returned")
+	}
+	if got := string(sharedFS.Writes[hookPath]); got != bootingSnapshot {
+		t.Errorf("the VM home hook script = %q, want the booting run's snapshot %q", got, bootingSnapshot)
+	}
+}
+
+// TestSetUpSandboxFailsWhenTheProjectLockCannotBeAcquired pins the fail-closed
+// guard: a failed per-project flock acquisition fails the setup and provisions
+// nothing, so the written-home-files handover never runs without the lock.
+func TestSetUpSandboxFailsWhenTheProjectLockCannotBeAcquired(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	lockErr := errors.New("lock held elsewhere")
+	fs := newSetupTestFS(nil)
+	seams := healthyOpencodeDaemon(t)
+	seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) { return nil, lockErr }
+
+	_, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		UI:          &termiotest.Mock{},
+		Boot:        VMBootConnected,
+		GuestCWD:    mounts.WorkspaceMountPath,
+		Seams:       seams,
+	})
+
+	if !errors.Is(err, lockErr) || !strings.Contains(err.Error(), "acquire project flock") {
+		t.Errorf("SetUpSandbox error = %v, want the wrapped lock acquire failure", err)
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("writes = %q, want the provisioning to be skipped", fs.Writes)
+	}
+}
+
+// placement of the same contract: the record's removal (a boot-scoped run
+// starts rewriting every home file), the provisioning's read of the record
+// that decides them, and the provisioning's write of the record at the end
+// each run while the exclusive per-project lock is held, so a client
+// attaching during another's boot cannot write the record in between
+// (TestSetUpSandboxWritesTheBootingRunHomeFilesWhenASecondClientAttaches).
+func TestSetUpSandboxProvisionsTheWrittenHomeFilesUnderTheProjectLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const hookPath = "/home/dev/.hook.sh"
+	const snapshot = "#!/bin/sh"
+
+	ui := termiotest.NewTestMock(t)
+	var lockHeld atomic.Bool
+	heldAt := map[string]bool{}
+	fs := &recordHandoverFS{
+		TestFS: newSetupTestFS(nil), mu: new(sync.Mutex),
+		onRecordRemove: func() { heldAt["remove"] = lockHeld.Load() },
+		onRecordRead:   func() { heldAt["read"] = lockHeld.Load() },
+		onRecordWrite:  func() { heldAt["write"] = lockHeld.Load() },
+	}
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		lockHeld.Store(true)
+		return func() { lockHeld.Store(false) }, nil
+	}
+
+	if _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:     testVMKey(),
+		Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:   opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{
+			HomeFiles: map[string][]byte{hookPath: []byte(snapshot)},
+			Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "x", HasShebang: true}},
+		},
+		UI:                 &ui,
+		Boot:               VMBootStarted,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+
+	for _, op := range []string{"remove", "read", "write"} {
+		if !heldAt[op] {
+			t.Errorf("the written-home-files record %s ran outside the exclusive per-project lock", op)
+		}
+	}
+	if lockHeld.Load() {
+		t.Error("the project lock is still held after SetUpSandbox returned")
+	}
+	if string(fs.Writes[hookPath]) != snapshot {
+		t.Errorf("the VM home hook script = %q, want %q", fs.Writes[hookPath], snapshot)
 	}
 }

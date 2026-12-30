@@ -3,8 +3,9 @@ package reprovision
 import (
 	"cmp"
 	"path/filepath"
-	"slices"
 	"testing"
+
+	gocmp "github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -86,8 +87,8 @@ func TestUnchangedHostConfig(t *testing.T) {
 			for _, file := range test.want {
 				want = append(want, filepath.Join(hostHome, file))
 			}
-			if !slices.Equal(got, want) {
-				t.Errorf("UnchangedHostConfig = %v, want %v", got, want)
+			if diff := gocmp.Diff(want, got); diff != "" {
+				t.Errorf("UnchangedHostConfig = %v, want %v (-want +got):\n%s", got, want, diff)
 			}
 		})
 	}

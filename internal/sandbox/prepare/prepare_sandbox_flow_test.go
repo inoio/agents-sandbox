@@ -16,6 +16,8 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -71,21 +73,30 @@ func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
 
 // TestPrepareSandboxReusesStoredOpenCodeVersion verifies that a normal run
 // falls back to the opencode version recorded in updater.yaml instead of
-// re-resolving "latest" from the network. Passing the stored version keeps the
-// image identity (and thus the microsandbox load decision) stable across runs.
+// re-resolving "latest" from the network for the build. Passing the stored
+// version keeps the image identity (and thus the microsandbox load decision)
+// stable across runs.
 func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	// The resolver records the requested version and returns it, so the test
-	// observes exactly what PrepareSandbox passed instead of a network lookup.
-	var requested string
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, req string) (string, error) {
-		requested = req
-		return req, nil
-	})
-	withMockAgentLatestVersion(t, "1.5.0")
+	latestLookups := 0
+	latest := func(context.Context, agent.Agent) (string, error) {
+		latestLookups++
+		return "1.5.0", nil
+	}
 
-	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
+	var builtVersion string
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				builtVersion = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:abc123", Config: opencodeImageConfig("PATH=/usr/bin")}, nil
+		},
+	})
 
 	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
@@ -95,7 +106,10 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent: "opencode2",
+			Seams: options.Seams{AgentLatestVersion: latest},
+		}),
 		false,
 		&ui,
 	)
@@ -107,8 +121,14 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	if requested != "1.5.0" {
-		t.Errorf("resolver requested = %q, want stored version %q", requested, "1.5.0")
+	if builtVersion != "1.5.0" {
+		t.Errorf("built version = %q, want stored version 1.5.0", builtVersion)
+	}
+	if latestLookups != 1 {
+		t.Errorf(
+			"latest-version lookups = %d, want 1 (upgrade check only; the build reuses stored version 1.5.0)",
+			latestLookups,
+		)
 	}
 }
 
@@ -528,6 +548,70 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxBakesGroupEnvAndSecrets pins the full run flow for a
+// project under a directory group: the group env and secret are baked into the
+// created VM and its fingerprint, project values still win, and a sibling
+// group's secret does not leak.
+func TestPrepareSandboxBakesGroupEnvAndSecrets(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	home := filepath.Dir(filepath.Dir(groupConfigDir))
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ENV=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, "env.secret.yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(t, filepath.Join(projectConfigDir, configpaths.EnvFileName), "PROJECT_ENV=project\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, "env.secret.yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "sibling", configpaths.ProjectConfigDir), 0o750))
+	testutil.WritePath(
+		t,
+		filepath.Join(home, "sibling", configpaths.ProjectConfigDir, "env.secret.yaml"),
+		"SIBLING_SECRET:\n  value: sibling-secret\n  host: api.example.com\n",
+	)
+
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+	seedPrepareHomeState(t, key, "1.5.0")
+
+	var loaded []msb.SecretEntry
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent: "opencode2",
+			SecretsLoaded: func(secrets []msb.SecretEntry) {
+				loaded = secrets
+			},
+		}),
+		false,
+		&ui,
+	)
+	require.NoError(t, err)
+	defer sess.Cleanup()
+
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+	spec := mock.CreatedSandboxCalls[0].Spec
+	require.Equal(t, "group", spec.Env["GROUP_ENV"])
+	require.Equal(t, "project", spec.Env["PROJECT_ENV"])
+	byVar := make(map[string]msb.SecretEntry, len(spec.Secrets))
+	for _, secret := range spec.Secrets {
+		byVar[secret.EnvVar] = secret
+	}
+	require.Equal(t, "group-secret", byVar["GROUP_SECRET"].Value)
+	require.Equal(t, "project-secret", byVar["PROJECT_SECRET"].Value)
+	require.NotContains(t, byVar, "SIBLING_SECRET")
+	require.Equal(t, spec.Secrets, loaded)
+}
+
 // TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv pins the one-load
 // agreement for a freshly created VM: the env and secrets read from the host
 // files are exactly what the VM is configured with and what its persisted
@@ -581,8 +665,8 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	if len(spec.Secrets) != 1 || spec.Secrets[0].EnvVar != "TOKEN" || spec.Secrets[0].Value != "value-a" {
 		t.Errorf("created VM secrets = %#v, want the TOKEN secret from the host file", spec.Secrets)
 	}
-	if !reflect.DeepEqual(loaded, spec.Secrets) {
-		t.Errorf("handed-over secrets = %#v, want the ones the VM is created with", loaded)
+	if diff := cmp.Diff(spec.Secrets, loaded); diff != "" {
+		t.Errorf("handed-over secrets = %#v, want the ones the VM is created with (-want +got):\n%s", loaded, diff)
 	}
 
 	st, err := state.ReadState(key)
@@ -669,8 +753,8 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	require.NoError(t, err)
 
 	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
-	if !slices.Equal(got, want) {
-		t.Errorf("host defaults received scopes %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("host defaults received scopes %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -969,8 +1053,82 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	if st.MountState.Hash != mounts.Fingerprint(mnts) {
 		t.Errorf("MountState.Hash = %q, want %q", st.MountState.Hash, mounts.Fingerprint(mnts))
 	}
-	if !slices.Equal(st.MountState.Entries, mounts.Describe(mnts)) {
-		t.Errorf("MountState.Entries = %v, want %v", st.MountState.Entries, mounts.Describe(mnts))
+	if diff := cmp.Diff(mounts.Describe(mnts), []string(st.MountState.Entries)); diff != "" {
+		t.Errorf(
+			"MountState.Entries = %v, want %v (-want +got):\n%s",
+			st.MountState.Entries,
+			mounts.Describe(mnts),
+			diff,
+		)
+	}
+}
+
+func TestPrepareSandboxLeavesAgentConfigInConfiguredBindMountUntouched(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	if err := os.MkdirAll(snippetDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll snippet dir: %v", err)
+	}
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-test.jsonc"), `{"theme":"dark"}`)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	created, ok := mock.CreatedSandbox.(*msbtest.MockSandbox)
+	if !ok {
+		t.Fatalf("created sandbox is %T, want *msbtest.MockSandbox", mock.CreatedSandbox)
+	}
+	mainConfig := "/home/dev/.config/opencode/opencode.jsonc"
+	mainConfigBase := "/home/dev/.local/state/agents-sandbox/config-base/.config/opencode/opencode.jsonc"
+	siblingConfig := "/home/dev/.config/opencode/opencode.json"
+	mainContent := `{"model":"host","theme":"light"}`
+	baseContent := `{"model":"previous"}`
+	siblingContent := `{"legacy":"host"}`
+	fs := newPrepareTestFS(map[string][]byte{
+		mainConfig:     []byte(mainContent),
+		mainConfigBase: []byte(baseContent),
+		siblingConfig:  []byte(siblingContent),
+	})
+	created.FSValue_ = fs
+	msbtest.WithMsbMock(t, mock)
+	seedPrepareHomeState(t, key, "1.5.0")
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent:  "opencode2",
+			Mounts: mounts.Mounts{"/home/dev/.config/opencode": {Source: t.TempDir()}},
+		}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if got := string(fs.Contents[mainConfig]); got != mainContent {
+		t.Errorf("main config = %q, want mounted host config %q unchanged", got, mainContent)
+	}
+	if _, written := fs.Writes[mainConfig]; written {
+		t.Error("the mounted main config was rewritten")
+	}
+	if got := string(fs.Contents[mainConfigBase]); got != baseContent {
+		t.Errorf("base = %q, want %q unchanged", got, baseContent)
+	}
+	if _, written := fs.Writes[mainConfigBase]; written {
+		t.Error("the base was rewritten")
+	}
+	if got := string(fs.Contents[siblingConfig]); got != siblingContent {
+		t.Errorf("sibling = %q, want mounted host config %q unchanged", got, siblingContent)
+	}
+	if slices.Contains(fs.Removed, siblingConfig) {
+		t.Error("the mounted sibling config was removed")
 	}
 }
 
@@ -1050,24 +1208,24 @@ func TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation(t *testing
 	want.NetworkState = fingerprints.Network
 	want.MountState = fingerprints.Mount
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want fresh fingerprints and cleared pending record %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want fresh fingerprints and cleared pending record %+v (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
 // TestPrepareSandboxRecordsBakedAgentVersion verifies that a run records the
 // release baked into the runner image as this project's upgrade baseline. The
-// image label is the authority: the resolver's own release deliberately differs,
+// image label is the authority: the pinned build version deliberately differs,
 // so a baseline taken from the build resolution would record the wrong value.
 // This is the writer of record for profiles without an in-VM version probe
 // (opencode2), whose boot-time provenance cannot fill the baseline.
 func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
-		return "9.9.9", nil
-	})
-	withMockAgentLatestVersion(t, "")
 
 	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{
 		Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "2.0.0"},
@@ -1085,7 +1243,7 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", AgentVersion: "9.9.9"}),
 		false,
 		&ui,
 	)
@@ -1691,13 +1849,14 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 			arrange: func(t *testing.T, cause error) arrangement {
 				t.Chdir(testutil.InitRepo(t))
 				msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
-				withMockBuildVersionResolver(
-					t,
-					func(context.Context, agent.Agent, string) (string, error) { return "", cause },
-				)
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
-					ui:   nonInteractiveUI(t),
+					opts: sandboxRunOptions(t, options.RunOptions{
+						Agent: "opencode2",
+						Seams: options.Seams{AgentLatestVersion: func(context.Context, agent.Agent) (string, error) {
+							return "", cause
+						}},
+					}),
+					ui: nonInteractiveUI(t),
 				}
 			},
 			wantLastStage: lifecycle.PlanImage,
@@ -2233,15 +2392,6 @@ func sandboxRunOptions(t *testing.T, opts options.RunOptions) options.RunOptions
 	return resolvedRunOptions(t, opts)
 }
 
-// withMockBuildVersionResolver overrides the release resolver PrepareSandbox
-// injects into the image build, so a test can observe the requested version.
-func withMockBuildVersionResolver(t *testing.T, resolve image.AgentVersionResolver) {
-	t.Helper()
-	orig := buildVersionResolver
-	buildVersionResolver = resolve
-	t.Cleanup(func() { buildVersionResolver = orig })
-}
-
 // TestPrepareSandboxServeOnlyPortExhausted covers the PlanReconfig stage's
 // resolveServeHostPort error: a serve-only run whose user mappings claim the
 // whole probe range aborts before any VM work rather than publishing the agent
@@ -2281,14 +2431,20 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
 	require.NoError(t, err)
 
-	if !reflect.DeepEqual(generic.Env, withSlug.Env) {
-		t.Errorf("env fingerprint changed with an absent per-slug env file: %#v vs %#v", generic.Env, withSlug.Env)
-	}
-	if !reflect.DeepEqual(generic.Secret, withSlug.Secret) {
+	if diff := cmp.Diff(withSlug.Env, generic.Env); diff != "" {
 		t.Errorf(
-			"secret fingerprint changed with absent per-slug secret files: %#v vs %#v",
+			"env fingerprint changed with an absent per-slug env file: %#v vs %#v (-want +got):\n%s",
+			generic.Env,
+			withSlug.Env,
+			diff,
+		)
+	}
+	if diff := cmp.Diff(withSlug.Secret, generic.Secret); diff != "" {
+		t.Errorf(
+			"secret fingerprint changed with absent per-slug secret files: %#v vs %#v (-want +got):\n%s",
 			generic.Secret,
 			withSlug.Secret,
+			diff,
 		)
 	}
 }
@@ -2299,10 +2455,6 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 // project VM. The home volume's prefill sandbox carries no project input.
 func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
-		return "9.9.9", nil
-	})
-	withMockAgentLatestVersion(t, "")
 	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{})
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
@@ -2335,7 +2487,12 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			_, err := PrepareSandbox(
 				context.Background(),
-				sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+				sandboxRunOptions(t, options.RunOptions{
+					Agent: "opencode2",
+					Seams: options.Seams{AgentLatestVersion: func(context.Context, agent.Agent) (string, error) {
+						return "9.9.9", nil
+					}},
+				}),
 				false,
 				&ui,
 			)
@@ -3581,8 +3738,14 @@ func backgroundAbsentVMAdoptionCase(t *testing.T) {
 			images = append(images, call.Spec.Image)
 		}
 	}
-	if !slices.Equal(images, []string{fixture.oldRef, fixture.newRef}) {
-		t.Errorf("created project VM images = %v, want [%s %s]", images, fixture.oldRef, fixture.newRef)
+	if diff := cmp.Diff([]string{fixture.oldRef, fixture.newRef}, images, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"created project VM images = %v, want [%s %s] (-want +got):\n%s",
+			images,
+			fixture.oldRef,
+			fixture.newRef,
+			diff,
+		)
 	}
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after adoption = %v, want cleared", err)
@@ -5374,8 +5537,8 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 	if want := map[string]string{"HOST_ENV": "new"}; !reflect.DeepEqual(modify.Env, want) {
 		t.Errorf("Modify Env = %v, want %v (image-defined keys preserved and unchanged keys omitted)", modify.Env, want)
 	}
-	if want := []string{"GONE"}; !slices.Equal(modify.EnvRemove, want) {
-		t.Errorf("Modify EnvRemove = %v, want %v", modify.EnvRemove, want)
+	if diff := cmp.Diff([]string{"GONE"}, modify.EnvRemove); diff != "" {
+		t.Errorf("Modify EnvRemove = %v, want %v (-want +got):\n%s", modify.EnvRemove, []string{"GONE"}, diff)
 	}
 	if len(*daemonCalls) != 1 {
 		t.Fatalf("daemon launches = %d, want one force-restart launch", len(*daemonCalls))
@@ -5390,8 +5553,13 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 	}
 	want := f.seeded
 	want.EnvState = f.fingerprints.Env
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only EnvState updated to %+v and pending record cleared", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want only EnvState updated to %+v and pending record cleared (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -5576,11 +5744,11 @@ func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
 		"/data":  msb.Mount.Bind(newSource, msb.MountOptions{}),
 		"/added": msb.Mount.Bind(addedSource, msb.MountOptions{}),
 	}
-	if !reflect.DeepEqual(modify.Mounts, wantMounts) {
-		t.Errorf("Modify Mounts = %+v, want %+v", modify.Mounts, wantMounts)
+	if diff := cmp.Diff(wantMounts, modify.Mounts); diff != "" {
+		t.Errorf("Modify Mounts = %+v, want %+v (-want +got):\n%s", modify.Mounts, wantMounts, diff)
 	}
-	if want := []string{"/removed"}; !slices.Equal(modify.MountsRemove, want) {
-		t.Errorf("Modify MountsRemove = %v, want %v", modify.MountsRemove, want)
+	if diff := cmp.Diff([]string{"/removed"}, modify.MountsRemove); diff != "" {
+		t.Errorf("Modify MountsRemove = %v, want %v (-want +got):\n%s", modify.MountsRemove, []string{"/removed"}, diff)
 	}
 	if wantSB.ExecStreamUser != "root" || wantSB.ExecStreamCmd != "/home/dev/.vpn/connect.sh" {
 		t.Errorf(
@@ -5598,8 +5766,13 @@ func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
 	}
 	want := f.seeded
 	want.MountState = f.fingerprints.Mount
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only MountState updated to %+v and pending record cleared", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want only MountState updated to %+v and pending record cleared (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -5681,8 +5854,13 @@ func TestPrepareSandboxMixedEnvAndMountChangesRecreateVM(t *testing.T) {
 	want.NetworkState = f.fingerprints.Network
 	want.MountState = f.fingerprints.Mount
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want all desired fingerprints persisted and pending record cleared: %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want all desired fingerprints persisted and pending record cleared: %+v (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -5752,8 +5930,13 @@ func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
 	want.SecretState = f.fingerprints.Secret
 	want.NetworkState = f.fingerprints.Network
 	want.MountState = f.fingerprints.Mount
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want all desired fingerprints persisted after recreate: %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want all desired fingerprints persisted after recreate: %+v (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -5857,8 +6040,8 @@ func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *
 	want.NetworkState = fingerprints.Network
 	want.MountState = fingerprints.Mount
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want retried completion committing fingerprints %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want retried completion committing fingerprints %+v (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -5960,8 +6143,8 @@ func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) 
 	}
 	want := f.seeded
 	want.PendingLiveModify = got.PendingLiveModify
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want old fingerprints with durable env record %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want old fingerprints with durable env record %+v (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -6029,8 +6212,13 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		}
 		want := f.seeded
 		want.EnvState = f.fingerprints.Env
-		if !reflect.DeepEqual(*got, want) {
-			t.Errorf("state = %+v, want the stale EnvState repaired to %+v and the rest preserved", *got, want)
+		if diff := cmp.Diff(want, *got); diff != "" {
+			t.Errorf(
+				"state = %+v, want the stale EnvState repaired to %+v and the rest preserved (-want +got):\n%s",
+				*got,
+				want,
+				diff,
+			)
 		}
 	})
 
@@ -6099,8 +6287,13 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		}
 		want := f.seeded
 		want.MountState = f.fingerprints.Mount
-		if !reflect.DeepEqual(*got, want) {
-			t.Errorf("state = %+v, want the stale MountState repaired to %+v and the rest preserved", *got, want)
+		if diff := cmp.Diff(want, *got); diff != "" {
+			t.Errorf(
+				"state = %+v, want the stale MountState repaired to %+v and the rest preserved (-want +got):\n%s",
+				*got,
+				want,
+				diff,
+			)
 		}
 	})
 }
@@ -6336,8 +6529,8 @@ func runBackgroundUpgradeFailureCase(t *testing.T, cancel bool) {
 	}
 	want := *before
 	want.OfferedVersions = nil
-	if !reflect.DeepEqual(*after, want) {
-		t.Errorf("failed background task changed state:\n got %+v\nwant %+v", *after, want)
+	if diff := cmp.Diff(want, *after); diff != "" {
+		t.Errorf("failed background task changed state:\n got %+v\nwant %+v (-want +got):\n%s", *after, want, diff)
 	}
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after failed build = %v, want not found", err)
@@ -6784,8 +6977,13 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 	}
 	want := f.seeded
 	want.MountState = f.fingerprints.Mount
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only MountState repaired to %+v and no pending live-modify record", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want only MountState repaired to %+v and no pending live-modify record (-want +got):\n%s",
+			*got,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -6850,8 +7048,8 @@ func TestPrepareSandboxPendingEnvRecordResumesLiveRestart(t *testing.T) {
 	}
 	want := f.seeded
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v after resumed restart cleared the record", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want %+v after resumed restart cleared the record (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -6913,8 +7111,13 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 			got.PendingLiveModify,
 		)
 	}
-	if !reflect.DeepEqual(got.MountState, f.seeded.MountState) {
-		t.Errorf("MountState = %+v, want old verified %+v before setup completes", got.MountState, f.seeded.MountState)
+	if diff := cmp.Diff(f.seeded.MountState, got.MountState); diff != "" {
+		t.Errorf(
+			"MountState = %+v, want old verified %+v before setup completes (-want +got):\n%s",
+			got.MountState,
+			f.seeded.MountState,
+			diff,
+		)
 	}
 
 	// Second launch: live mounts already match desired, but the pending record
@@ -6960,8 +7163,8 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 	want := f.seeded
 	want.MountState = f.fingerprints.Mount
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state after second launch = %+v, want %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state after second launch = %+v, want %+v (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -7033,8 +7236,8 @@ func TestPrepareSandboxConnectedLaunchHonorsPendingMountRecord(t *testing.T) {
 	}
 	want := f.seeded
 	want.PendingLiveModify = nil
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v after pending mount setup completed", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want %+v after pending mount setup completed (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -7122,8 +7325,13 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 	if after1.PendingLiveModify == nil || after1.PendingLiveModify.Kind != state.PendingLiveModifyMount {
 		t.Fatalf("state after launch 1 pending = %+v, want durable mount record", after1.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(after1.MountState, f.seeded.MountState) {
-		t.Fatalf("MountState after failed save = %+v, want old %+v", after1.MountState, f.seeded.MountState)
+	if diff := cmp.Diff(f.seeded.MountState, after1.MountState); diff != "" {
+		t.Fatalf(
+			"MountState after failed save = %+v, want old %+v (-want +got):\n%s",
+			after1.MountState,
+			f.seeded.MountState,
+			diff,
+		)
 	}
 
 	// Launch 2: config reverted to the old mounts, so the persisted fingerprint
@@ -7182,8 +7390,8 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 	}
 	want2 := f.seeded
 	want2.PendingLiveModify = nil
-	if !reflect.DeepEqual(*after2, want2) {
-		t.Errorf("state after launch 2 = %+v, want %+v", *after2, want2)
+	if diff := cmp.Diff(want2, *after2); diff != "" {
+		t.Errorf("state after launch 2 = %+v, want %+v (-want +got):\n%s", *after2, want2, diff)
 	}
 }
 
@@ -7267,8 +7475,13 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 	if after1.PendingLiveModify == nil || after1.PendingLiveModify.Kind != state.PendingLiveModifyEnv {
 		t.Fatalf("state after launch 1 pending = %+v, want durable env record", after1.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(after1.EnvState, f.fingerprints.Env) {
-		t.Fatalf("EnvState after failed save = %+v, want old %+v", after1.EnvState, f.fingerprints.Env)
+	if diff := cmp.Diff(f.fingerprints.Env, after1.EnvState); diff != "" {
+		t.Fatalf(
+			"EnvState after failed save = %+v, want old %+v (-want +got):\n%s",
+			after1.EnvState,
+			f.fingerprints.Env,
+			diff,
+		)
 	}
 
 	// Revert the host env back to old so the persisted EnvState matches desired.
@@ -7319,8 +7532,8 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 	}
 	want2 := f.seeded
 	want2.PendingLiveModify = nil
-	if !reflect.DeepEqual(*after2, want2) {
-		t.Errorf("state after launch 2 = %+v, want %+v", *after2, want2)
+	if diff := cmp.Diff(want2, *after2); diff != "" {
+		t.Errorf("state after launch 2 = %+v, want %+v (-want +got):\n%s", *after2, want2, diff)
 	}
 }
 
@@ -7392,8 +7605,13 @@ func TestPrepareSandboxFailedProvisioningLeavesPendingRecordAndOldFingerprint(t 
 		got.PendingLiveModify.Token == "" {
 		t.Fatalf("state pending record = %+v, want durable env record after provisioning failed", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.EnvState, f.seeded.EnvState) {
-		t.Errorf("EnvState = %+v, want old verified %+v after provisioning failed", got.EnvState, f.seeded.EnvState)
+	if diff := cmp.Diff(f.seeded.EnvState, got.EnvState); diff != "" {
+		t.Errorf(
+			"EnvState = %+v, want old verified %+v after provisioning failed (-want +got):\n%s",
+			got.EnvState,
+			f.seeded.EnvState,
+			diff,
+		)
 	}
 }
 
@@ -7460,8 +7678,13 @@ func TestPrepareSandboxFailedDaemonRestartLeavesPendingRecordAndOldFingerprint(t
 		got.PendingLiveModify.Token == "" {
 		t.Fatalf("state pending record = %+v, want durable env record after failed restart", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.EnvState, f.seeded.EnvState) {
-		t.Errorf("EnvState = %+v, want old verified %+v after failed restart", got.EnvState, f.seeded.EnvState)
+	if diff := cmp.Diff(f.seeded.EnvState, got.EnvState); diff != "" {
+		t.Errorf(
+			"EnvState = %+v, want old verified %+v after failed restart (-want +got):\n%s",
+			got.EnvState,
+			f.seeded.EnvState,
+			diff,
+		)
 	}
 }
 
@@ -7547,8 +7770,8 @@ func TestPrepareSandboxPendingRecordWriteFailureDefersWithoutMutation(t *testing
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, f.seeded) {
-		t.Errorf("state = %+v, want unchanged %+v after failed record write", *got, f.seeded)
+	if diff := cmp.Diff(f.seeded, *got); diff != "" {
+		t.Errorf("state = %+v, want unchanged %+v after failed record write (-want +got):\n%s", *got, f.seeded, diff)
 	}
 }
 

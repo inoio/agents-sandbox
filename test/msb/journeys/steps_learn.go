@@ -26,22 +26,35 @@ import (
 // waits for this line rather than for the process to exit.
 const learnExitPromptMarker = "Save what agents-sandbox learned from this session?"
 
+// exitReviewKey answers the learn exit prompt with "r" (Review and save): the
+// exit step takes a plain string, so the key is named here rather than imported
+// from learn, whose exit keys are unexported.
+const exitReviewKey = "r"
+
 // exitSaveAllKey answers the learn exit prompt with "s" (Save all): the exit
 // step takes a plain string, so the key is named here rather than imported from
 // learn, whose exit keys are unexported.
 const exitSaveAllKey = "s"
 
-// exitDiscardKey answers the learn exit prompt with "d" (Discard): the
-// preliminary `config learn` journey run reaches the TUI, quits, writes nothing
-// and forgets its session, leaving the home volume and VM-derived state it
-// created for the replay. The key is named here for the same reason as
-// exitSaveAllKey.
+// exitLaterKey answers the learn exit prompt with "l" (Later): the run keeps
+// its recorded session and capture for `config learn` instead of reviewing it
+// now. The key is named here for the same reason as exitSaveAllKey.
+const exitLaterKey = "l"
+
+// exitDiscardKey answers the learn exit prompt with "d" (Discard): the run
+// writes nothing and forgets its session. The key is named here for the same
+// reason as exitSaveAllKey.
 const exitDiscardKey = "d"
 
-// The applier's per-finding prompt belongs to analyser's unexported
-// applyFindingKey, so it is named here like the exit keys: applyFindingKey
-// answers one finding's Select with "a" (Apply).
-const applyFindingKey = "a"
+// The applier's per-finding prompt belongs to learnapply's unexported
+// applyFindingKey and applyPrompt, so they are named here like the exit keys:
+// applyFindingKey answers one finding's Select with "a" (Apply), and
+// applyPromptMarker is the closing question that shows a finding was proposed.
+const (
+	applyFindingKey   = "a"
+	skipFindingKey    = "s"
+	applyPromptMarker = "Apply this change?"
+)
 
 // learnArtefactStartedUnix names the seeded artefact: channel.Save keys a
 // session's artefact by its start time, and config learn loads it back through
@@ -70,8 +83,12 @@ func StepQuit() Step {
 // exitChoiceLabel names a learn exit prompt key as the prompt shows it.
 func exitChoiceLabel(key string) string {
 	switch key {
+	case exitReviewKey:
+		return "Review and save"
 	case exitSaveAllKey:
 		return "Save all"
+	case exitLaterKey:
+		return "Later"
 	case exitDiscardKey:
 		return "Discard"
 	}
@@ -100,6 +117,82 @@ func StepChooseExit(key string) Step {
 		}
 		return nil
 	}}
+}
+
+// StepAssertLearnSessionPending asserts the project state records a learning
+// session with a baseline and names a capture that exists on disk. A run that
+// recorded no session, or a Later/Discard answer that consumed or dropped it,
+// fails here rather than leaving later assertions to pass on absent state.
+func StepAssertLearnSessionPending() Step {
+	return Step{Name: "a learning session with its capture is recorded for review", Run: func(c *Context) error {
+		path, err := journeyStateFile(c)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+		var document struct {
+			Learn *state.LearnSession `yaml:"learn"`
+		}
+		if err = yaml.Unmarshal(data, &document); err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		if document.Learn == nil {
+			return fmt.Errorf("%s records no learning session", path)
+		}
+		record := document.Learn
+		if record.HomeVolume == "" {
+			return fmt.Errorf("the recorded learning session names no home volume: %s", path)
+		}
+		if len(record.Baseline) == 0 {
+			return fmt.Errorf("the recorded learning session has no baseline: %s", path)
+		}
+		if record.ArtefactPath == "" {
+			return fmt.Errorf("the recorded learning session names no capture: %s", path)
+		}
+		info, err := os.Stat(record.ArtefactPath)
+		if err != nil {
+			return fmt.Errorf("stat the recorded learning capture %s: %w", record.ArtefactPath, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("the recorded learning capture %s is not a regular file", record.ArtefactPath)
+		}
+		return nil
+	}}
+}
+
+// StepAssertNoLearningSessionToReview checks that a `config learn` run exits 0
+// and reports that the agent has no saved learning session, so a Discard that
+// kept its record fails here instead of being reviewed.
+func StepAssertNoLearningSessionToReview() Step {
+	return AsCheck(Step{Name: "config learn reports no learning session to review", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		return assertNoLearningSessionReview(ses, c.Agent, scaled(driver.ExitSaveTimeout))
+	}})
+}
+
+// assertNoLearningSessionReview waits for ses to exit 0 and requires its output
+// to report that agentName has no pending learning session.
+func assertNoLearningSessionReview(ses *driver.Session, agentName string, budget time.Duration) error {
+	code, err := ses.WaitExit(budget)
+	if err != nil {
+		return fmt.Errorf("config learn did not exit: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("config learn exited %d, want 0", code)
+	}
+	// The process can be reaped before the reader has taken its last output.
+	ses.DrainOutput(budget)
+	want := "No learning session to review for " + agentName + "."
+	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(want)) {
+		return fmt.Errorf("config learn did not report %q; output: %s", want, ses.OutputTail())
+	}
+	return nil
 }
 
 // StepSeedLearnSession seeds the state a `config learn` replay reads: it copies
@@ -184,7 +277,9 @@ func StepAnswerApplyPrompts() Step {
 // and reports its exit code. It stops on exit rather than on a fixed finding
 // count, so an extra buffered answer is harmless and a prompt it has not yet seen
 // is still answered. An answer written after the process has exited is not an
-// error; one written while it is alive and fails is.
+// error; one written while it is alive and fails is. It requires the output to
+// show at least one per-finding apply prompt, so a replay that applies silently
+// is not accepted as success.
 func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
 	answer := []byte(applyFindingKey + "\n")
 	answerUntilExit := func() (bool, error) {
@@ -215,6 +310,14 @@ func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
 	}
 	if code != 0 {
 		return fmt.Errorf("the replay exited %d, want 0", code)
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="the output flush races the exit, so a test cannot tell a drained from an undrained output"
+	ses.DrainOutput(scaled(driver.QuitPressInterval))
+	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(applyPromptMarker)) {
+		return fmt.Errorf(
+			"the replay exited without showing an apply prompt; output: %s",
+			ses.OutputTail(),
+		)
 	}
 	return nil
 }
@@ -463,7 +566,8 @@ func StepAssertExposedLoginKeyMoved() Step {
 		}
 		store := exposedLoginKeys[c.Agent]
 		if err := assertSecretScope(dir, scopeExpectation{
-			envVar: store.envVar, hosts: []string{store.host}, configKeys: nil, placeholder: false,
+			envVar: store.envVar, value: exposedLoginKeyValue, hosts: []string{store.host},
+			configKeys: nil, placeholder: false,
 		}); err != nil {
 			return err
 		}

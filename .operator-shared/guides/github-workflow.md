@@ -41,9 +41,9 @@ The `maintain` skill's state machine maps onto these actual repo labels:
     trigger** for a port: a bug without it is intentionally `main`-only. The marker is a **permanent
     record** — it is not cleared when the port lands; the nightly `backport-audit` workflow decides
     done-ness by patch-id presence or by a merged backport PR that references the fix. The issue is
-     the marker's **durable home**: `scripts/enqueue-pr.sh`
+     the marker's **durable home**: `scripts/devtool.sh enqueue-pr`
     also copies it onto the PR at enqueue, but only one of the three documented merge paths runs that
-    script, so the audit reads **both** the merged PRs carrying the label and the merged PRs that
+    command, so the audit reads **both** the merged PRs carrying the label and the merged PRs that
     close a labeled issue (see [Pull requests](#pull-requests)).
 
   An issue may carry both markers: they are independent axes (an upstream-blocked fix that also needs a
@@ -94,6 +94,26 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
     --description "Parked: review churn; a human must choose the approach" --color B60205
   ```
 
+### Commits before landing
+
+`main` takes merge commits only, so every commit on a branch lands in its history.
+
+- **While the PR is open**, add each review round, CI fix, or test follow-up as its own commit, so a reviewer
+  sees what changed since the last look.
+- **Before enqueueing**, regroup the branch into commits that each describe one change of the result. No
+  review-round or fixup commit reaches `main`.
+- Rewrite from the merge base with the PR's **own base branch** (`git merge-base origin/<base> HEAD`). The base
+  branch's tip is wrong once it has moved, since resetting to it reverts what merged since. Confirm
+  `git diff <old-head> HEAD` is empty and push with `--force-with-lease=<branch>:<old-head>`.
+- On a single PR, a rewrite that leaves the content unchanged keeps the recorded review
+  ([freshness](../specs/ci/review-gate.md#freshness)). The checks run again on the new head.
+- **In a stack**, regroup the lower branch and rebuild the branches above it (see **Iterating on a stack**)
+  before requesting the upper PR's review, and always before the lower PR lands: otherwise the old commits reach
+  `main` through the upper PR. An upper PR reviewed before the rewrite may need a new review.
+- **Backports** to `release/*` keep their cherry-picked commits, which the release containment check matches by
+  patch.
+- Replies on review threads may then name commits that are no longer on the branch.
+
 ### Merging through the queue
 
 `main` carries a `merge_queue` rule and repo auto-merge is disabled, so `gh pr merge` is refused
@@ -112,8 +132,8 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    ```
 
    The GraphQL `enqueuePullRequest` mutation also works for a plain PR but is **refused for a PR that
-   was stacked on another one**, which is why the script uses the REST call for every PR.
-   `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call; `--force` skips the check wait
+   was stacked on another one**, which is why the command uses the REST call for every PR.
+   `scripts/devtool.sh enqueue-pr <n>` does the wait-and-enqueue in one call; `--force` skips the check wait
    and submits the current head immediately (the conflict and review preflights still run, and the queue
    still runs the required checks on its merge ref). It refuses (non-zero) a PR that
    has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
@@ -123,8 +143,9 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
    not clear an older `CHANGES_REQUESTED`. It also refuses a non-trivial PR that carries no review of
-   its current content: `scripts/pr-review-gate.sh <n>` makes that decision, and its clauses, accepted
-   sources, records, and freshness rule are in [the review guide](ai-code-review.md). It watches exactly the required checks
+   its current content: `scripts/devtool.sh pr-review-gate <n>` makes that decision, and its clauses, accepted
+   sources, records, and freshness rule are in [the review gate](../specs/ci/review-gate.md) and the
+   [review guide](ai-code-review.md). It watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does. `--force` also works with
    `--stack` and `--native-stack`.
@@ -133,7 +154,7 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite is skipped there
    for the same reason.
 
-**Stacked PRs** land bottom-up, one at a time: `scripts/enqueue-pr.sh --stack <bottom> … <top>` retargets
+**Stacked PRs** land bottom-up, one at a time: `scripts/devtool.sh enqueue-pr --stack <bottom> … <top>` retargets
 each PR whose base is the previous PR's branch onto `main` once that one merged, enqueues it, and waits
 until it merges, so a PR never enters the queue while the PR under it is still open. The list starts at
 the stack's bottom PR. It refuses a PR based on an unmerged branch outside the list, and stops
@@ -143,11 +164,11 @@ requests) has no per-PR queue entry: land it with `--native-stack`, below.
 
 Keep an open upper PR based on the lower PR until that one merges. Retargeting it to `main` early widens
 its diff by the lower PR's commits, so the required `changelog` check sees the lower PR's fragment and
-rejects its slug on the upper PR; `scripts/enqueue-pr.sh` retargets but does not re-run that check. After
+rejects its slug on the upper PR; `scripts/devtool.sh enqueue-pr` retargets but does not re-run that check. After
 the lower merges, retarget the upper PR and `gh pr update-branch` it so its checks run against the
 narrower diff.
 
-`scripts/wait-for-checks.sh <n> <sha>` waits for a PR's checks in one call, binding a required-check
+`scripts/devtool.sh wait-for-checks <n> <sha>` waits for a PR's checks in one call, binding a required-check
 verdict to the pushed head; it polls `gh pr checks` and retries transport failures with exponential
 backoff until the timeout, still waits for advisory checks by default and names any advisory failure, and
 takes `--required` to scope itself to the required set (use it while the advisory mutation sweep runs).
@@ -171,8 +192,10 @@ including one that matches a single parent, before pushing. Branches whose only 
 `--force-with-lease` value.
 
 Required checks are scoped to the head commit: retargeting an upper PR changes its base, not its head, so
-the results observed before the retarget remain the checks GitHub requires for that head. The merge
-queue re-runs them on the rebuilt merge commit and ejects only if that run fails, as for any PR.
+the existing results stay attached to that head. Retargeting does not establish which checks the new
+base requires: read the landing base's required-check set after retargeting and watch that set before
+enqueueing. The merge queue re-runs them on the rebuilt merge commit and ejects only if that run fails,
+as for any PR.
 
 Each rebuild spends a reviewer round on the upper PR, so request its review after the final rebase, not
 before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
@@ -205,10 +228,10 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
   -F id='<pull-request-node-id>'
 ```
 
-Land it with `scripts/enqueue-pr.sh --native-stack <PR>` — any member of the stack; the script reads
+Land it with `scripts/devtool.sh enqueue-pr --native-stack <PR>` — any member of the stack; the command reads
 `pulls/<PR>.stack` and `stacks/<n>`, so membership and order come from GitHub rather than from the
 caller. A native stack has no per-PR queue entry — the landing is requested through its top pending
-member, and that request pins only the top head — so the script carries the guarantees a plain PR gets
+member, and that request pins only the top head — so the command carries the guarantees a plain PR gets
 to every pending member:
 
 - It watches each pending member's required checks from the bottom up and stops on the first failure.
@@ -223,7 +246,7 @@ to every pending member:
 A member already merged is skipped, so a re-run after a partial landing continues with what is left. A
 member closed without merging stops the landing. The re-reads are a preflight, not an atomic pin: a push
 between the last read and the request is not covered, exactly as for a single PR.
-`scripts/enqueue-pr.sh --stack` is the manual-stack counterpart, landing one PR at a time.
+`scripts/devtool.sh enqueue-pr --stack` is the manual-stack counterpart, landing one PR at a time.
 
 A PR's base is **fixed while it is in a stack**: `gh pr edit <n> --base main` is refused ("Cannot
 change the base branch because the pull request is part of a stack"), and the Stacks API has no
@@ -234,9 +257,9 @@ gh api --method POST repos/{owner}/{repo}/stacks/<stack_number>/unstack   # lift
 gh pr edit <bottom> --base main
 ```
 
-Then land the PRs bottom-up as a manual stack with `scripts/enqueue-pr.sh --stack <bottom> … <top>`.
-The script refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
-neither `main` nor the previous PR's head — so retarget it before running the script. A stack left
+Then land the PRs bottom-up as a manual stack with `scripts/devtool.sh enqueue-pr --stack <bottom> … <top>`.
+The command refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
+neither `main` nor the previous PR's head — so retarget it before running the command. A stack left
 intact lands with `--native-stack` instead, and GitHub rebases the remaining PRs onto the trunk as each
 one merges. (Deleting the stack's base branch also makes GitHub retarget the stack to the default
 branch, but a merged branch is not deleted here by convention.)
@@ -246,7 +269,7 @@ Changing a PR's base — retargeting it, or dissolving a stack — fires `pull_r
 persists until the branch is updated. `gh pr update-branch <n>` merges the current base into the
 branch and re-reports the checks, and it also clears the stale-branch `codecov/patch` miss (codecov
 measures the head merged with the base, so a branch behind `main` shows a spurious patch miss — see
-`specs/testing/test-coverage.md`). `scripts/enqueue-pr.sh` retargets a base but does not update the
+`specs/testing/test-coverage.md`). `scripts/devtool.sh enqueue-pr` retargets a base but does not update the
 branch, so update each upper PR after the one below merges before enqueueing it.
 
 The `changelog` slug gate diffs each PR against the branch it directly targets (the CI job passes

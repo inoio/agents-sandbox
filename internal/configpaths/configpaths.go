@@ -17,6 +17,8 @@ type ConfigPaths interface {
 	ProjectConfigDirAbs() string
 	ProjectDockerfile() string
 	IgnoredWorktreeConfigDir() string
+
+	WorkspaceRoot() string
 }
 
 type realConfigPaths struct{}

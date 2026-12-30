@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
@@ -21,6 +22,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -34,6 +38,87 @@ func runStartupHooks(
 	interactive bool,
 ) bool {
 	return runHooksInPhase(ctx, sb, hooks, homeconfig.HookPhaseStartup, ui, interactive)
+}
+
+// TestSetupProjectVMLockSeamResolution pins the seam contract: a nil
+// SetupSeams.ProjectVMLock uses the production default (acquireProjectVMLock),
+// and an injected lock is keyed by the setup's own state key.
+func TestSetupProjectVMLockSeamResolution(t *testing.T) {
+	orig := acquireProjectVMLock
+	t.Cleanup(func() { acquireProjectVMLock = orig })
+
+	defaultErr := errors.New("default lock refused")
+	acquireProjectVMLock = func(state.Key) (func(), error) { return func() {}, defaultErr }
+	if _, err := setupProjectVMLock(SetupSeams{})(testVMKey()); !errors.Is(err, defaultErr) {
+		t.Errorf("setupProjectVMLock with a nil seam error = %v, want the production default", err)
+	}
+
+	seamErr := errors.New("seam refusal")
+	seamKey := options.ProjectVMKey{}
+	acquireProjectVMLock = func(state.Key) (func(), error) {
+		t.Error("the injected seam was ignored")
+		return func() {}, errors.New("the injected seam should have been used")
+	}
+	_, err := setupProjectVMLock(SetupSeams{ProjectVMLock: func(k options.ProjectVMKey) (func(), error) {
+		seamKey = k
+		return func() {}, seamErr
+	}})(testVMKey())
+	if !errors.Is(err, seamErr) {
+		t.Errorf("setupProjectVMLock with an injected seam error = %v, want the seam's", err)
+	}
+	if seamKey != (options.ProjectVMKey{Slug: testVMKey().Slug, Agent: testVMKey().Agent}) {
+		t.Errorf("seam key = %+v, want the setup's own key", seamKey)
+	}
+}
+
+// TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning pins the
+// forget-failure path of the handover: it reports no provisioning and propagates
+// the removal failure, so SetUpSandbox keeps failing and the next run retries
+// the home files.
+func TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning(t *testing.T) {
+	fs := removeFailingFS{newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte("{}")})}
+	setup := SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:        VMBootStarted,
+		Seams:       SetupSeams{ProjectVMLock: noProjectVMLock},
+	}
+	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	if !errors.Is(err, errRemoveBoom) {
+		t.Errorf("provisionWrittenHomeFiles error = %v, want the failed record removal", err)
+	}
+	if provisioned {
+		t.Error("provisionWrittenHomeFiles provisioning = true, want false after the failed removal")
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("writes = %q, want the provisioning to be skipped", fs.Writes)
+	}
+}
+
+// TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock pins the refused-lock
+// path: the handover reports no provisioning and propagates the acquire
+// failure, so the setup fails instead of provisioning the home files ungated.
+func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
+	lockErr := errors.New("lock held elsewhere")
+	setup := SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm"},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:        VMBootConnected,
+		Seams: SetupSeams{ProjectVMLock: func(options.ProjectVMKey) (func(), error) {
+			return nil, lockErr
+		}},
+	}
+	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	if !errors.Is(err, lockErr) {
+		t.Errorf("provisionWrittenHomeFiles error = %v, want the lock acquire failure", err)
+	}
+	if provisioned {
+		t.Error("provisionWrittenHomeFiles provisioning = true, want false after a refused lock")
+	}
 }
 
 // TestRunStartupHooksExecutesEachHook pins how a hook is run: as the default
@@ -89,8 +174,11 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 				t.Errorf("executed as %q with HOME %q, want %q with %q",
 					sb.ExecStreamUser, sb.ExecStreamEnv["HOME"], tc.wantUser, tc.wantHome)
 			}
-			if sb.ExecStreamCmd != tc.wantCmd || !slices.Equal(sb.ExecStreamArgs, tc.wantArgs) {
-				t.Errorf("executed %q %v, want %q %v", sb.ExecStreamCmd, sb.ExecStreamArgs, tc.wantCmd, tc.wantArgs)
+			if sb.ExecStreamCmd != tc.wantCmd {
+				t.Errorf("executed %q, want %q", sb.ExecStreamCmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, sb.ExecStreamArgs); diff != "" {
+				t.Errorf("executed args (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -152,9 +240,11 @@ func TestRunStartupHooksWarnsWhenAHookExitsNonZero(t *testing.T) {
 		{Target: "/home/dev/.second.sh", Source: "x"},
 	}, &ui, false)
 
-	if sb.ExecStreamCmd != "/bin/sh" || !slices.Equal(sb.ExecStreamArgs, []string{"/home/dev/.second.sh"}) {
-		t.Errorf("last executed hook = %q %v, want the second hook to run after the first failed",
-			sb.ExecStreamCmd, sb.ExecStreamArgs)
+	if sb.ExecStreamCmd != "/bin/sh" {
+		t.Errorf("last executed hook = %q, want /bin/sh", sb.ExecStreamCmd)
+	}
+	if diff := cmp.Diff([]string{"/home/dev/.second.sh"}, sb.ExecStreamArgs); diff != "" {
+		t.Errorf("last executed hook args, want the second hook to run after the first failed (-want +got):\n%s", diff)
 	}
 	if len(ui.WarnCalls) != 1 {
 		t.Fatalf("warnings = %v, want one for the failed hook", ui.WarnCalls)
@@ -626,8 +716,11 @@ func TestRunStartupHooksAttachesInteractively(t *testing.T) {
 
 			runStartupHooks(context.Background(), sb, []homeconfig.HookSpec{tc.hook}, &ui, true)
 
-			if sb.AttachCmd != tc.wantCmd || !slices.Equal(sb.AttachArgs, tc.wantArgs) {
-				t.Errorf("attached %q %v, want %q %v", sb.AttachCmd, sb.AttachArgs, tc.wantCmd, tc.wantArgs)
+			if sb.AttachCmd != tc.wantCmd {
+				t.Errorf("attached %q, want %q", sb.AttachCmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, sb.AttachArgs); diff != "" {
+				t.Errorf("attached args (-want +got):\n%s", diff)
 			}
 			if sb.AttachUser != tc.wantUser || sb.AttachEnv["HOME"] != tc.wantHome {
 				t.Errorf("attached as %q with HOME %q, want %q with %q",
@@ -953,8 +1046,8 @@ func TestRunHooksInPhaseRunsOnlyMatchingPhase(t *testing.T) {
 			if interrupted := runHooksInPhase(context.Background(), sb, hooks, tc.phase, &ui, false); interrupted {
 				t.Fatal("runHooksInPhase() = true, want no interrupt")
 			}
-			if !slices.Equal(ran, tc.want) {
-				t.Errorf("ran hooks = %v, want %v", ran, tc.want)
+			if diff := cmp.Diff(tc.want, ran); diff != "" {
+				t.Errorf("ran hooks = %v, want %v (-want +got):\n%s", ran, tc.want, diff)
 			}
 			wantLog := "running " + string(tc.phase) + " hook " + tc.want[0] +
 				" (as dev, via " + tc.want[0] + ")"
@@ -986,8 +1079,8 @@ func TestRunHooksInPhaseNormalizesEmptyPhase(t *testing.T) {
 		t.Fatal("runHooksInPhase() = true, want no interrupt")
 	}
 	want := []string{"/home/dev/.startup.sh", "/home/dev/.empty.sh"}
-	if !slices.Equal(ran, want) {
-		t.Errorf("ran hooks = %v, want %v", ran, want)
+	if diff := cmp.Diff(want, ran); diff != "" {
+		t.Errorf("ran hooks = %v, want %v (-want +got):\n%s", ran, want, diff)
 	}
 	wantLog := "running startup hook /home/dev/.startup.sh (as dev, via /home/dev/.startup.sh)"
 	if !slices.Contains(ui.InfoCalls, wantLog) {
@@ -1011,8 +1104,8 @@ func TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks(t *testing.T) {
 		"docker hook /home/dev/.docker-a.sh: the runner image has no Docker engine; running it anyway",
 		"docker hook /home/dev/.docker-b.sh: the runner image has no Docker engine; running it anyway",
 	}
-	if !slices.Equal(ui.WarnCalls, want) {
-		t.Errorf("warnings = %v, want %v", ui.WarnCalls, want)
+	if diff := cmp.Diff(want, ui.WarnCalls); diff != "" {
+		t.Errorf("warnings = %v, want %v (-want +got):\n%s", ui.WarnCalls, want, diff)
 	}
 }
 
@@ -1092,8 +1185,11 @@ func TestRunHooksInPhaseLaunchesDetachedHook(t *testing.T) {
 				t.Fatalf("detached calls = %+v, want one", *calls)
 			}
 			got := (*calls)[0]
-			if got.Cmd != tc.wantCmd || !slices.Equal(got.Args, tc.wantArgs) {
-				t.Errorf("launched %q %v, want %q %v", got.Cmd, got.Args, tc.wantCmd, tc.wantArgs)
+			if got.Cmd != tc.wantCmd {
+				t.Errorf("launched %q, want %q", got.Cmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, got.Args); diff != "" {
+				t.Errorf("launched args (-want +got):\n%s", diff)
 			}
 			if got.Spec.User != tc.wantUser || got.Spec.Env["HOME"] != tc.wantHome {
 				t.Errorf("spec user/HOME = %q/%q, want %q/%q",

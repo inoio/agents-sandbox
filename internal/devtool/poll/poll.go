@@ -1,0 +1,106 @@
+package poll
+
+import (
+	"context"
+	"time"
+)
+
+// Clock supplies the current time.
+type Clock interface {
+	Now() time.Time
+}
+
+// Sleeper waits for a duration and respects context cancellation.
+type Sleeper interface {
+	Sleep(ctx context.Context, delay time.Duration) error
+}
+
+// Real is the production wall clock and timer-backed sleeper.
+type Real struct{}
+
+// Now returns the current time.
+func (Real) Now() time.Time { return time.Now() }
+
+// Sleep waits delay or until ctx ends.
+func (Real) Sleep(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return ctx.Err()
+}
+
+// ClockFunc adapts a function to Clock.
+type ClockFunc func() time.Time
+
+// Now implements Clock.
+//
+//deadcode:ignore reason="test clock adapter used by command test packages"
+func (f ClockFunc) Now() time.Time { return f() }
+
+// SleeperFunc adapts a function to Sleeper.
+type SleeperFunc func(context.Context, time.Duration) error
+
+// Sleep implements Sleeper.
+//
+//deadcode:ignore reason="test sleeper adapter used by command test packages"
+func (f SleeperFunc) Sleep(ctx context.Context, delay time.Duration) error { return f(ctx, delay) }
+
+// Deadline is a single budget measured from its creation.
+type Deadline struct {
+	clock   Clock
+	start   time.Time
+	timeout time.Duration
+}
+
+// NewDeadline starts a deadline of timeout from clock's current time.
+func NewDeadline(clock Clock, timeout time.Duration) Deadline {
+	if clock == nil {
+		clock = Real{}
+	}
+	return Deadline{clock: clock, start: clock.Now(), timeout: timeout}
+}
+
+// Elapsed returns time spent since the deadline started.
+func (d Deadline) Elapsed() time.Duration { return d.clock.Now().Sub(d.start) }
+
+// Remaining returns time left, clamped to zero.
+func (d Deadline) Remaining() time.Duration {
+	return min(max(d.timeout-d.Elapsed(), 0), max(d.timeout, 0))
+}
+
+// Expired reports whether the budget is spent.
+func (d Deadline) Expired() bool { return d.Elapsed() >= d.timeout }
+
+// ChildBudget returns the time left with a one-second floor.
+func (d Deadline) ChildBudget() time.Duration {
+	return max(d.Remaining(), time.Second)
+}
+
+// Backoff doubles a delay until it reaches max.
+type Backoff struct {
+	initial time.Duration
+	current time.Duration
+	max     time.Duration
+}
+
+// NewBackoff constructs a backoff starting at initial, capped at max.
+func NewBackoff(initial, maxDelay time.Duration) *Backoff {
+	return &Backoff{initial: initial, current: initial, max: max(maxDelay, initial)}
+}
+
+// Next returns the current delay and advances it toward the cap.
+func (b *Backoff) Next() time.Duration {
+	next := b.current
+	if b.current > b.max/2 {
+		b.current = b.max
+	} else {
+		b.current *= 2
+	}
+	return next
+}
+
+// Reset returns the delay to its initial value.
+func (b *Backoff) Reset() { b.current = b.initial }

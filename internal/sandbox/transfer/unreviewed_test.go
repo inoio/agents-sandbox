@@ -72,7 +72,7 @@ func TestWriteBackStillRefusesAReviewedChangeInAGroupHoldingAnUnreviewedSetting(
 	for name, tc := range map[string]struct{ baseline, candidate string }{
 		"a reviewed server added":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`},
 		"a reviewed server removed": {`{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`, `{"mcp":{"servers":{` + jira + `}}}`},
-		"another fixed setting":     {`{}`, `{"mcp":{"servers":{` + jira + `}},"share":"auto"}`},
+		"another fixed setting":     {`{}`, `{"mcp":{"servers":{` + jira + `}},"shell":"zsh"}`},
 		"the unreviewed one gone":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{}}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -88,8 +88,9 @@ func TestWriteBackStillRefusesAReviewedChangeInAGroupHoldingAnUnreviewedSetting(
 // listPolicy admits a setting named list as a whole and reviews nothing else.
 type listPolicy struct{ tierOnlyPolicy }
 
-func (listPolicy) DecidesContainer(path []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
-	if slices.Equal(path, []string{"list"}) {
+func (listPolicy) Decides(path []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if slices.Equal(path, []string{"list"}) &&
+		(node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray) {
 		return allow()
 	}
 	return unreviewed()

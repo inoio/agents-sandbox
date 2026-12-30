@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
@@ -189,8 +192,8 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 		wantSorted := append([]string(nil), want...)
 		slices.Sort(got)
 		slices.Sort(wantSorted)
-		if !slices.Equal(got, wantSorted) {
-			t.Errorf("chmod %s paths = %v, want %v", mode, got, want)
+		if diff := cmp.Diff(wantSorted, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("chmod %s paths = %v, want %v (-want +got):\n%s", mode, got, want, diff)
 		}
 		delete(wantByMode, mode)
 	}
@@ -354,8 +357,8 @@ func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if !slices.Equal(fs.Removed, []string{serviceFile}) {
-		t.Errorf("Removed = %v, want %s", fs.Removed, serviceFile)
+	if diff := cmp.Diff([]string{serviceFile}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Removed = %v, want %s (-want +got):\n%s", fs.Removed, serviceFile, diff)
 	}
 }
 
@@ -387,6 +390,61 @@ func TestProvisionRemovesStalePaths(t *testing.T) {
 	}
 	if fs.Writes[opencodeMergedPath] == nil {
 		t.Error("expected merged config written after removal")
+	}
+}
+
+func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
+	const bindMount = "/home/dev/.config/opencode"
+	sibling := bindMount + "/config.json"
+	retired := bindMount + "/service.json"
+	nearby := "/home/dev/.config/opencode-old/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{
+		sibling: []byte(`{"host":"sibling"}`),
+		retired: []byte(`{"host":"retired"}`),
+		nearby:  []byte(`{"host":"nearby"}`),
+	})
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+	cf := &ConfigFiles{
+		BindMountTargets: []string{bindMount},
+		Remove:           []string{sibling, nearby},
+		Retired:          []string{retired},
+	}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	if diff := cmp.Diff([]string{nearby}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want only the path outside the bind mount (-want +got):\n%s", fs.Removed, diff)
+	}
+	for path, want := range map[string]string{
+		sibling: `{"host":"sibling"}`,
+		retired: `{"host":"retired"}`,
+	} {
+		if got := string(fs.Contents[path]); got != want {
+			t.Errorf("%s = %q, want mounted file %q unchanged", path, got, want)
+		}
+	}
+}
+
+func TestIsMountedPath(t *testing.T) {
+	const bindMount = "/home/dev/.config/opencode"
+	for _, test := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "empty", path: "", want: false},
+		{name: "target", path: bindMount, want: true},
+		{name: "descendant", path: bindMount + "/opencode.json", want: true},
+		{name: "prefix sibling", path: bindMount + "-old/opencode.json", want: false},
+		{name: "parent", path: filepath.Dir(bindMount), want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isMountedPath(test.path, []string{bindMount}); got != test.want {
+				t.Errorf("isMountedPath(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
 	}
 }
 
@@ -779,7 +837,7 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if !slices.Equal(fs.Removed, []string{second}) {
-		t.Errorf("removed = %v, want the path after the failed one removed", fs.Removed)
+	if diff := cmp.Diff([]string{second}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want the path after the failed one removed (-want +got):\n%s", fs.Removed, diff)
 	}
 }

@@ -86,7 +86,7 @@ var opencode2Rows = func() []policyRow {
 		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).saved().having(harmless),
 		row(objectRow, options...).saved().having(harmless),
-		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
+		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingEndpoint().
 			havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
 			comparingExactly().consenting(apiKeyConsent).having(harmless),
@@ -159,7 +159,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
-		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).comparingBelow(CompareExact).having(harmless),
+		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).leftOut().having(harmless),
 		rowAndBelow(
 			inSetRow(opencode2Agents),
 			named(keyDefaultAgent),
@@ -182,8 +182,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(
 			boolRow,
 			named(keyLSP),
-		).comparingBelow(CompareExact).
-			havingByValue(map[string]settingEffect{jsonTrue: harmless, jsonFalse: harmless}, undecided),
+		).leftOut().havingByValue(map[string]settingEffect{jsonTrue: harmless, jsonFalse: harmless}, undecided),
 
 		row(objectRow, named(keyMCP)).comparingBelow(CompareExact).consenting(mcpConsent).having(harmless),
 		row(objectRow, named(keyMCP), named(keyMCPServers)).having(harmless),
@@ -219,7 +218,7 @@ var opencode2Rows = func() []policyRow {
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
 				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
 				// Spelled so a refusal below them can name them.
-				rowAndBelow(nil, under(server, named("command", "cwd"))...),
+				unreviewedRowAndBelow(under(server, named("command", "cwd"))...),
 			)
 		}
 	}
@@ -233,7 +232,7 @@ var opencode2Rows = func() []policyRow {
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
-		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
+		unreviewedRow(named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
 			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")).
 			leftOutWarning(leftOutPlugins),
@@ -243,7 +242,7 @@ var opencode2Rows = func() []policyRow {
 			anyKey,
 			named(keyPermission, keyPermissions),
 		).comparingBelow(CompareOrderedGroup),
-		rowAndBelow(nil, named("agent", "command", "instructions")),
+		unreviewedRowAndBelow(named("agent", "command", "instructions")),
 	)
 }()
 
@@ -272,7 +271,7 @@ func opencode2NativeProviderRows() []policyRow {
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
 		row(opencode2Policy.pathedBaseURLAllowed, under(settings, named(keyBaseURL))...).
-			comparingExactly().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
+			comparingEndpoint().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
 			comparingExactly().having(harmless),
 		row(
@@ -330,12 +329,6 @@ func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferVa
 	return p.table().decide(keyPath, node, ctx)
 }
 
-func (p opencode2Policy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Compare is the comparison of the row that spells keyPath or a prefix of it.
 func (p opencode2Policy) Compare(keyPath []string) CompareMode { return p.table().compareMode(keyPath) }
 
@@ -345,6 +338,8 @@ func (p opencode2Policy) Consent(
 ) (Consent, bool) {
 	return p.table().consentFor(p, keyPath, node, ctx)
 }
+
+func (p opencode2Policy) Dependencies([]string) [][]string { return nil }
 
 // ShownSegment reports whether a refusal location may print the last segment of
 // keyPath although no row spells it: a server id or header name of a reviewed

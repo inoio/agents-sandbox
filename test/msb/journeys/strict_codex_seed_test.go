@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
@@ -126,9 +127,9 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 			hooks: hooks, config: config + "[projects.\"" + codexSeedProject + "\"]\ntrust_level = \"trusted\"\n",
 			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
 		},
-		"a setting of the session": {
-			hooks: hooks, config: codexSeedSessionSetting + " = \"low\"\n" + config,
-			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
+		"a saved plain setting": {
+			hooks: hooks, config: codexModelVerbositySetting + " = \"low\"\n" + config,
+			scripts: []string{codexSeedNoteScript, codexSeedGuardScript},
 		},
 		"the key's variable missing": {
 			hooks: hooks, config: "model = \"" + stubProviderModel + "\"\n",
@@ -189,20 +190,44 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 	}
 }
 
-func TestStepAssertCodexConfigNotSaved(t *testing.T) {
-	step := StepAssertCodexConfigNotSaved()
-	if err := step.Run(&Context{TB: t}); err == nil {
-		t.Error("no session: want an error")
-	}
-	said := &Context{TB: t, Session: worktreeLauncher(t, codexSeedNotSaved)}
-	if err := said.Session.WaitForMarker(codexSeedNotSaved, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Run(said); err != nil {
-		t.Errorf("the line was printed: %v", err)
-	}
-	if err := step.Run(&Context{TB: t, Session: worktreeLauncher(t, "nothing")}); err == nil {
-		t.Error("the line is missing: want an error")
+func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config        string
+		value         string
+		wantError     string
+		wantCause     error
+		wantWrapped   bool
+		missingConfig bool
+	}{
+		"seed setting":           {config: `model_verbosity = "low"`, value: "low"},
+		"write-back setting":     {config: `model_verbosity = "high"`, value: "high"},
+		"missing setting":        {config: `model = "stub"`, value: "low", wantError: "model_verbosity"},
+		"wrong value":            {config: `model_verbosity = "high"`, value: "low", wantError: "model_verbosity"},
+		"setting inside a table": {config: "[tui]\nmodel_verbosity = \"low\"", value: "low", wantError: "model_verbosity"},
+		"invalid TOML":           {config: "model =", value: "low", wantWrapped: true},
+		"missing config":         {value: "low", wantCause: fs.ErrNotExist, missingConfig: true},
+	} {
+		dir := t.TempDir()
+		if !tc.missingConfig {
+			testutil.WriteFile(t, dir, "config.toml", tc.config)
+		}
+
+		err := codexManagedSettingProblem(dir, codexModelVerbositySetting, tc.value)
+
+		if tc.wantError == "" && tc.wantCause == nil && !tc.wantWrapped {
+			require.NoError(t, err, name)
+		} else {
+			require.Error(t, err, name)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError, name)
+			}
+			if tc.wantCause != nil {
+				require.ErrorIs(t, err, tc.wantCause, name)
+			}
+			if tc.wantWrapped {
+				require.Error(t, errors.Unwrap(err), name)
+			}
+		}
 	}
 }
 
@@ -261,8 +286,8 @@ func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
 	if err = os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	testutil.WriteFile(t, dir, "env.secret.yaml", codexSeedKeyVariable+":\n  value: v\n  host: "+
-		codexSeedGatewayHost+"\n  header_fields: [authorization]\n")
+	testutil.WriteFile(t, dir, "env.secret.yaml", codexSeedKeyVariable+":\n  value: "+
+		codexSeedKeyValue+"\n  host: "+codexSeedGatewayHost+"\n  header_fields: [authorization]\n")
 	if err = step.Run(c); err != nil {
 		t.Errorf("scoped secret: %v", err)
 	}

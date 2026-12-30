@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -18,7 +19,15 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 		prior := priorHomeStateWithFingerprints("old-vol")
 		seedHomeState(key, prior)
 
-		if err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", clearRecoveredMarker); err != nil {
+		if err := commitNewHomeVolume(
+			key,
+			"old-vol",
+			"new-vol",
+			"sha256:new",
+			clearRecoveredMarker,
+			originUnknown,
+			nil,
+		); err != nil {
 			t.Fatalf("commitNewHomeVolume: %v", err)
 		}
 
@@ -40,7 +49,7 @@ func TestCommitNewHomeVolumeAbortsWhenHomeVolumeChanged(t *testing.T) {
 	prior := priorHomeStateWithFingerprints("other-vol")
 	seedHomeState(key, prior)
 
-	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true)
+	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true, originUnknown, nil)
 	if err == nil || !strings.Contains(err.Error(), "home volume changed concurrently") {
 		t.Fatalf("err = %v, want concurrent-change error", err)
 	}
@@ -80,10 +89,39 @@ func TestCommitNewHomeVolumeKeepsOnlyAReviewOfTheNewVolume(t *testing.T) {
 			HomeVolume: "old", Learn: &state.LearnSession{HomeVolume: reviewHome},
 		}))
 
-		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false))
+		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil))
 
 		persisted, err := state.ReadState(key)
 		require.NoError(t, err)
 		require.Equal(t, reviewHome == "new", persisted.Learn != nil, "review of %q", reviewHome)
+	}
+}
+
+func TestCommitNewHomeVolumeCarriesTheHostCopyAnswerByOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		origin  volumeOrigin
+		settled string
+		want    string
+	}{
+		{"an image volume never had a copy", originImage, "", "new"},
+		{"a copy of a settled volume stays settled", originCopy, "old", "new"},
+		{"a copy of an unsettled volume stays unsettled", originCopy, "", ""},
+		{"an interactive transfer is not settled", originUnknown, "old", "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "origin", Agent: "opencode"}
+			require.NoError(
+				t,
+				seedHomeState(key, state.HomeState{HomeVolume: "old", HostCopySettledVolume: tc.settled}),
+			)
+
+			require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, tc.origin, nil))
+
+			st, err := state.ReadState(key)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, st.HostCopySettledVolume)
+		})
 	}
 }

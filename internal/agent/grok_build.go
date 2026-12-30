@@ -56,6 +56,7 @@ func (grokBuildProfile) Experimental() bool    { return true }
 // broken download never ships.
 func (grokBuildProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "grok",
 		VersionArg: versionArgFor(grokBuildName),
 		AgentEnv:   map[string]string{grokBuildDisableAutoUpdater: "1"},
 		InstallCommand: grokBuildResolveAsset + ` && ` +
@@ -64,11 +65,11 @@ func (grokBuildProfile) ImageSpec() ImageSpec {
 			`gzip -dc "$grok_dir/grok.gz" > "$grok_dir/grok" && ` +
 			`install -m 0755 "$grok_dir/grok" /opt/agents-sandbox/bin/grok && rm -rf "$grok_dir" && ` +
 			grokBuildDisableAutoUpdater + `=1 /opt/agents-sandbox/bin/grok --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// grok keeps its sessions and caches under ~/.grok on the home volume, so
 		// the tool tree stays root-owned.
-		OwnsToolTree: false,
-		RuntimeLibs:  nil,
+		RuntimeLibs: nil,
 	}
 }
 

@@ -32,16 +32,17 @@ func (gooseProfile) Experimental() bool    { return true }
 // to turn one off.
 func (gooseProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "goose",
 		VersionArg: versionArgFor(gooseName),
 		AgentEnv:   nil,
 		InstallCommand: `curl -fsSL "https://github.com/aaif-goose/goose/releases/download/v${GOOSE_VERSION}/goose-$(uname -m)-unknown-linux-musl.tar.gz" | ` +
 			`tar -xz -C /opt/agents-sandbox/bin ./goose && ` +
 			`/opt/agents-sandbox/bin/goose --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// goose keeps its sessions and logs under ~/.local on the home volume, so
 		// the tool tree stays root-owned.
-		OwnsToolTree: false,
-		RuntimeLibs:  nil,
+		RuntimeLibs: nil,
 	}
 }
 

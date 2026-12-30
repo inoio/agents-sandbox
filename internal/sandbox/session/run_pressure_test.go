@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
@@ -623,8 +626,8 @@ func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q, want the next-run notice", ui.InfoCalls)
 	}
-	if !slices.Equal(execs, []string{diskProbeKey()}) {
-		t.Errorf("exec calls = %q, want only the guest helper probe %q", execs, diskProbeKey())
+	if diff := cmp.Diff([]string{diskProbeKey()}, execs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("exec calls = %q, want only the guest helper probe %q (-want +got):\n%s", execs, diskProbeKey(), diff)
 	}
 }
 
@@ -677,8 +680,8 @@ func TestOfferDiskRaiseAfterAttachNonzeroProbeExitIsTolerated(t *testing.T) {
 	) {
 		t.Errorf("verbose calls %q, want the probe failure", ui.VerboseCalls)
 	}
-	if !slices.Equal(execs, []string{diskProbeKey()}) {
-		t.Errorf("exec calls = %q, want only the guest helper probe %q", execs, diskProbeKey())
+	if diff := cmp.Diff([]string{diskProbeKey()}, execs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("exec calls = %q, want only the guest helper probe %q (-want +got):\n%s", execs, diskProbeKey(), diff)
 	}
 }
 

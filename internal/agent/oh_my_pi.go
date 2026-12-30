@@ -54,6 +54,7 @@ func (ohMyPiProfile) Experimental() bool    { return true }
 // overlay so neither a broken download nor a missing overlay ships.
 func (ohMyPiProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "omp",
 		VersionArg: versionArgFor(ohMyPiName),
 		AgentEnv:   nil,
 		InstallCommand: ohMyPiResolveAsset + ` && ` +
@@ -66,11 +67,11 @@ func (ohMyPiProfile) ImageSpec() ImageSpec {
 			`mkdir -p ` + filepath.Dir(ohMyPiLauncherOverlay) + ` && ` +
 			`printf 'startup:\n  checkUpdate: false\n' > ` + ohMyPiLauncherOverlay + ` && ` +
 			`/opt/agents-sandbox/bin/omp --config ` + ohMyPiLauncherOverlay + ` --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// The extracted native addon lands in ~/.omp/natives on the home
 		// volume, so nothing writes into the install tree and the tool tree
 		// stays root-owned.
-		OwnsToolTree: false,
 		// The glibc binary and its embedded addon link only glibc itself
 		// (libc, libm, libpthread, libdl, libutil), which every glibc base has.
 		RuntimeLibs: nil,

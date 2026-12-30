@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -48,6 +49,152 @@ import (
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
+
+// withGroupConfigScopes builds a real-path project under $HOME/group and
+// returns the group's and project's absolute .agents-sandbox directories. The
+// workspace-root locator reports the project root, so group discovery anchors
+// there exactly as it does in production.
+func withGroupConfigScopes(t *testing.T) (groupConfigDir, projectConfigDir string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks(home): %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+
+	groupRoot := filepath.Join(home, "group")
+	groupConfigDir = filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	projectConfigDir = filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	for _, dir := range []string{groupConfigDir, projectConfigDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupConfigDir, projectConfigDir
+}
+
+// TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets pins the run-side env
+// load: group env and secrets merge between generic user and project, and flow
+// into the fingerprint the recreate path compares.
+func TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ONLY=group\nSHARED=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvFileName),
+		"PROJECT_ONLY=project\nSHARED=project\n",
+	)
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+
+	ui := termiotest.NewTestMock(t)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
+	require.Equal(t, "project", env.Vars["SHARED"])
+	require.Equal(t, "project", env.Vars["PROJECT_ONLY"])
+	secrets := make(map[string]msb.SecretEntry, len(env.Secrets))
+	for _, secret := range env.Secrets {
+		secrets[secret.EnvVar] = secret
+	}
+	require.Equal(t, "group-secret", secrets["GROUP_SECRET"].Value)
+	require.Equal(t, "project-secret", secrets["PROJECT_SECRET"].Value)
+	require.Equal(t, state.BuildEnvState(env.Vars).Hash, fingerprints.Env.Hash)
+	require.Equal(t, state.BuildSecretState(env.Secrets).Hash, fingerprints.Secret.Hash)
+}
+
+// TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer pins that
+// an unapproved project layer drops only the project scope; the group env and
+// secrets still load.
+func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ONLY=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(t, filepath.Join(projectConfigDir, configpaths.EnvFileName), "PROJECT_ONLY=project\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+	restore := configpaths.Use(func() configpaths.ConfigPaths {
+		return configpaths.WithoutProjectLayer(configpaths.NewRealConfigPaths())
+	})
+	t.Cleanup(restore)
+
+	ui := termiotest.NewTestMock(t)
+	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	require.NoError(t, err)
+	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
+	require.NotContains(t, env.Vars, "PROJECT_ONLY")
+	names := make(map[string]struct{}, len(env.Secrets))
+	for _, secret := range env.Secrets {
+		names[secret.EnvVar] = struct{}{}
+	}
+	require.Contains(t, names, "GROUP_SECRET")
+	require.NotContains(t, names, "PROJECT_SECRET")
+}
+
+// TestPrepareSandboxValidatesGroupSecretFiles pins the run-side preflight:
+// a malformed group secret file fails before any lifecycle stage names the
+// file, with or without the project layer.
+func TestPrepareSandboxValidatesGroupSecretFiles(t *testing.T) {
+	t.Run("with project layer", func(t *testing.T) {
+		groupConfigDir, _ := withGroupConfigScopes(t)
+		broken := filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml")
+		testutil.WritePath(t, broken, "API_KEY: [\n")
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ui := termiotest.NewTestMock(t)
+
+		_, err := PrepareSandbox(
+			context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, false, &ui,
+		)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), broken)
+	})
+
+	t.Run("without project layer", func(t *testing.T) {
+		groupConfigDir, _ := withGroupConfigScopes(t)
+		broken := filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml")
+		testutil.WritePath(t, broken, "API_KEY: [\n")
+		restore := configpaths.Use(func() configpaths.ConfigPaths {
+			return configpaths.WithoutProjectLayer(configpaths.NewRealConfigPaths())
+		})
+		t.Cleanup(restore)
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ui := termiotest.NewTestMock(t)
+
+		_, err := PrepareSandbox(
+			context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, false, &ui,
+		)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), broken)
+	})
+}
 
 // TestRuntimeHomeMigrationOfferSeamResolution pins the seam contract: a nil
 // options.Seams.RuntimeHomeMigrationOffer uses the production default
@@ -470,8 +617,13 @@ func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 		got.PendingLiveModify.Token == "" {
 		t.Fatalf("state pending record = %+v, want a fresh env record", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.EnvState, seeded.EnvState) {
-		t.Errorf("EnvState = %+v, want the last verified %+v before setup completes", got.EnvState, seeded.EnvState)
+	if diff := cmp.Diff(seeded.EnvState, got.EnvState); diff != "" {
+		t.Errorf(
+			"EnvState = %+v, want the last verified %+v before setup completes (-want +got):\n%s",
+			got.EnvState,
+			seeded.EnvState,
+			diff,
+		)
 	}
 	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyEnv ||
 		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
@@ -566,8 +718,8 @@ func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 		got.PendingLiveModify.Token == "" || got.PendingLiveModify.Token == "persisted-boot-token" {
 		t.Fatalf("state pending record = %+v, want a fresh mount token replacing the old one", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.MountState, wantMountState) {
-		t.Errorf("MountState = %+v, want untouched %+v", got.MountState, wantMountState)
+	if diff := cmp.Diff(wantMountState, got.MountState); diff != "" {
+		t.Errorf("MountState = %+v, want untouched %+v (-want +got):\n%s", got.MountState, wantMountState, diff)
 	}
 	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyMounts ||
 		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
@@ -666,8 +818,8 @@ func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testi
 	}
 	want := seeded
 	want.PendingLiveModify = got.PendingLiveModify
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record)", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record) (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -814,8 +966,13 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 					if !contains(warnings, "deferring the change") {
 						t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
 					}
-					if !reflect.DeepEqual(*got, seeded) {
-						t.Errorf("state = %+v, want rejected defer to preserve %+v", *got, seeded)
+					if diff := cmp.Diff(seeded, *got); diff != "" {
+						t.Errorf(
+							"state = %+v, want rejected defer to preserve %+v (-want +got):\n%s",
+							*got,
+							seeded,
+							diff,
+						)
 					}
 					return
 				}
@@ -835,8 +992,13 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				want.NetworkState = home.fingerprints.Network
 				want.MountState = home.fingerprints.Mount
 				want.PendingLiveModify = nil
-				if !reflect.DeepEqual(*got, want) {
-					t.Errorf("state after fallback recreate = %+v, want fresh fingerprints %+v", *got, want)
+				if diff := cmp.Diff(want, *got); diff != "" {
+					t.Errorf(
+						"state after fallback recreate = %+v, want fresh fingerprints %+v (-want +got):\n%s",
+						*got,
+						want,
+						diff,
+					)
 				}
 			})
 		}
@@ -968,8 +1130,13 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 			}
 			want := seeded
 			want.PendingLiveModify = tc.record
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state = %+v, want stale EnvState and newer record %+v untouched", *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf(
+					"state = %+v, want stale EnvState and newer record %+v untouched (-want +got):\n%s",
+					*got,
+					want,
+					diff,
+				)
 			}
 		})
 	}
@@ -1096,8 +1263,8 @@ func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
 func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
 	want := []string{"/etc/ssl/certs/corp.pem"}
 	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false, "/checkout")
-	if !reflect.DeepEqual(got.BuildCACertificates, want) {
-		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	if diff := cmp.Diff(want, got.BuildCACertificates); diff != "" {
+		t.Errorf("BuildCACertificates = %v, want %v (-want +got):\n%s", got.BuildCACertificates, want, diff)
 	}
 }
 
@@ -2069,6 +2236,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		DockerReadyTimeout: 7 * time.Second,
 		DaemonReadyTimeout: 11 * time.Second,
 		Seams: options.Seams{
+			ProjectVMLock:   func(k options.ProjectVMKey) (func(), error) { return func() {}, nil },
 			HookInteractive: func() bool { return true },
 			DaemonHealth:    health,
 		},
@@ -2099,6 +2267,14 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	if setup.Seams.HookInteractive == nil || !setup.Seams.HookInteractive() {
 		t.Error("HookInteractive seam not mapped")
 	}
+	if setup.Seams.ProjectVMLock == nil {
+		t.Fatal("ProjectVMLock seam not mapped")
+	}
+	release, err := setup.Seams.ProjectVMLock(options.ProjectVMKey{Slug: "proj", Agent: "opencode2"})
+	if err != nil {
+		t.Fatalf("ProjectVMLock seam: %v", err)
+	}
+	release()
 	if setup.Seams.DaemonHealth == nil {
 		t.Fatal("DaemonHealth seam not mapped")
 	}
@@ -2926,9 +3102,13 @@ func TestMaterializeImageDecisionEarlyReturnConditions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("materializeImageDecision error = %v, want early no-build return", err)
 			}
-			if !reflect.DeepEqual(tc.decision.RunInfo, wantRunInfo) {
-				t.Errorf("RunInfo = %+v, want unchanged %+v on the early-return branch",
-					tc.decision.RunInfo, wantRunInfo)
+			if diff := cmp.Diff(wantRunInfo, tc.decision.RunInfo); diff != "" {
+				t.Errorf(
+					"RunInfo = %+v, want unchanged %+v on the early-return branch (-want +got):\n%s",
+					tc.decision.RunInfo,
+					wantRunInfo,
+					diff,
+				)
 			}
 			if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), want) {
 				t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, want)
@@ -3871,10 +4051,10 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const newDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	resolverCalls := 0
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, requested string) (string, error) {
+	latest := func(context.Context, agent.Agent) (string, error) {
 		resolverCalls++
-		return requested, nil
-	})
+		return "2.0.0", nil
+	}
 	built := false
 	buildCalls := 0
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -3903,8 +4083,11 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	decision, err := planImageStage(
 		context.Background(), docker.Get(), configpaths.Get(), session,
-		versionDecision{buildVersion: "2.0.0"}, false,
-		options.RunOptions{Agent: "opencode2"}, &ui,
+		versionDecision{}, false,
+		options.RunOptions{
+			Agent: "opencode2",
+			Seams: options.Seams{AgentLatestVersion: latest},
+		}, &ui,
 	)
 	if err != nil {
 		t.Fatalf("planImageStage: %v", err)

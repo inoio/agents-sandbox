@@ -182,9 +182,64 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 				if got := imageAgentVersion(t, tag, a); got != version {
 					t.Errorf("%s on %s: built image reports agent version %q, want %q", name, base.name, got, version)
 				}
+				if name == "hermes" {
+					requireToolTreeOwnership(t, tag, base.name, []string{
+						toolDir,
+						toolBin,
+					}, []string{
+						"/opt/agents-sandbox/bin/hermes",
+					}, []string{
+						"/opt/agents-sandbox/hermes",
+						"/opt/agents-sandbox/hermes-home",
+					})
+				}
 			})
 		}
 	}
+}
+
+// TestHermesToolTreeOwnershipWithDockerAndCompose proves the ownership contract
+// holds when Hermes ships the docker engine and Compose plugins too: the tool
+// bin is root:root and refuses a dev write or launcher replacement, while the
+// checkout and tool store are dev-writable. The Docker and Compose launcher
+// tools live in the same bin, so this pins their ownership as well.
+func TestHermesToolTreeOwnershipWithDockerAndCompose(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	configpathstest.WithRealConfigPaths(t)
+	ctx := context.Background()
+	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+		t.Skipf("docker daemon not available: %v", err)
+	}
+	a, ok := agent.Lookup("hermes")
+	if !ok {
+		t.Fatal("hermes agent not registered")
+	}
+	version := integrationAgentVersion(t, a)
+	composeOn := options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true}
+	tag := "agents-sandbox/it-hermes-docker-compose"
+	t.Cleanup(func() { removeTestImage(tag) })
+
+	buildDockerfileTagSetting(
+		t, a, renderBytesVersion(t, a, version, nil, composeOn), version, composeOn, tag,
+	)
+
+	requireToolTreeOwnership(t, tag, "hermes/docker-compose", []string{
+		toolDir,
+		toolBin,
+		stagedPluginDir,
+	}, []string{
+		"/opt/agents-sandbox/bin/hermes",
+		"/opt/agents-sandbox/bin/docker",
+		"/opt/agents-sandbox/bin/dockerd",
+		buildxBinary,
+		composeBinary,
+	}, []string{
+		"/opt/agents-sandbox/hermes",
+		"/opt/agents-sandbox/hermes-home",
+	})
 }
 
 // TestRenderDockerfileBuildsOpencode2WithoutCurl proves a curl-less custom
@@ -350,7 +405,7 @@ func TestRenderDockerfileMissingRuntimeLibFailsBuild(t *testing.T) {
 	}
 }
 
-// ownedPathsStubAgent declares OwnsToolTree but installs only a marker tree,
+// ownedPathsStubAgent declares OwnedToolPaths but installs only a marker tree,
 // so the copy-time ownership handover builds and inspects cheaply without the
 // real hermes installer.
 type ownedPathsStubAgent struct{ agent.Agent }
@@ -360,8 +415,8 @@ func (ownedPathsStubAgent) Name() string { return "stub-owned" }
 func (ownedPathsStubAgent) ImageSpec() agent.ImageSpec {
 	return agent.ImageSpec{
 		VersionArg:     "STUB_VERSION",
-		InstallCommand: "mkdir -p /opt/agents-sandbox/stub && touch /opt/agents-sandbox/stub/marker",
-		OwnsToolTree:   true,
+		InstallCommand: "touch /opt/agents-sandbox/bin/stub-marker && mkdir -p /opt/agents-sandbox/stub && touch /opt/agents-sandbox/stub/marker",
+		OwnedToolPaths: []string{"/opt/agents-sandbox/stub"},
 	}
 }
 
@@ -430,6 +485,30 @@ func TestRenderDockerfileOwnsToolTreeOnPreProvidedDevBase(t *testing.T) {
 			}
 			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
 				t.Errorf("owned tool path is %q, want dev:dev", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub/marker").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the owned tool path file: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
+				t.Errorf("owned tool path file is %q, want dev:dev", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the root-owned tool bin: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "root:root" {
+				t.Errorf("tool bin is %q, want root:root", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin/stub-marker").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the root-owned launcher binary: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "root:root" {
+				t.Errorf("launcher binary is %q, want root:root", got)
 			}
 			if tc.wantGID != "" {
 				out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%g", "/opt/agents-sandbox/stub").
@@ -1399,9 +1478,91 @@ func requireRenderedOmitsPluginStages(t *testing.T, rendered []byte) {
 
 func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	t.Helper()
-	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
+	return dockerRunOutputAs(t, "", tag, args...)
+}
+
+// dockerRunOutputAs runs a container command as user when user is non-empty.
+// The identity flag goes before the image tag: docker treats flags after the
+// tag as the command to execute.
+func dockerRunOutputAs(t *testing.T, user, tag string, args ...string) (string, error) {
+	t.Helper()
+	dockerArgs := []string{"run", "--rm"}
+	if user != "" {
+		dockerArgs = append(dockerArgs, "--user", user)
+	}
+	dockerArgs = append(dockerArgs, tag)
+	dockerArgs = append(dockerArgs, args...)
+	command := exec.Command("docker", dockerArgs...)
 	out, err := command.CombinedOutput()
 	return string(out), err
+}
+
+// requireToolTreeOwnership checks the tool-tree ownership contract in a built
+// image: every rootOwned directory and file is root:root and refuses a dev
+// write (including a launcher replacement), while every devOwned path is
+// dev:dev and accepts a dev write. The permission probes run as dev, so a
+// mis-moded directory fails even when its owner name is right.
+func requireToolTreeOwnership(
+	t *testing.T,
+	tag, description string,
+	rootOwnedDirs, rootOwnedFiles, devOwned []string,
+) {
+	t.Helper()
+	for _, path := range rootOwnedDirs {
+		requireRootOwnedPath(t, tag, description, path, true)
+	}
+	for _, path := range rootOwnedFiles {
+		requireRootOwnedPath(t, tag, description, path, false)
+	}
+	for _, path := range devOwned {
+		if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
+			t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
+		} else if got := strings.TrimSpace(out); got != "dev:dev" {
+			t.Errorf("%s: %s owner is %q, want dev:dev", description, path, got)
+		}
+		if out, err := dockerRunOutputAs(
+			t,
+			"dev",
+			tag,
+			"sh",
+			"-c",
+			"touch "+strconv.Quote(
+				path+"/.__write_probe",
+			)+" && rm -f "+strconv.Quote(
+				path+"/.__write_probe",
+			),
+		); err != nil {
+			t.Errorf("%s: dev could not write %s: %v\n%s", description, path, err, out)
+		}
+	}
+}
+
+// requireRootOwnedPath checks that path is root-owned and refuses a write by
+// dev. A directory is probed by creating an entry inside it; a file is probed
+// by appending to it. The probe must fail specifically with a permission denial,
+// so an unrelated error such as ENOTDIR or EISDIR cannot pass as a refusal.
+func requireRootOwnedPath(t *testing.T, tag, description, path string, directory bool) {
+	t.Helper()
+	if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
+		t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
+	} else if got := strings.TrimSpace(out); got != "root:root" {
+		t.Errorf("%s: %s owner is %q, want root:root", description, path, got)
+	}
+	var script, action string
+	if directory {
+		script = "touch " + strconv.Quote(path+"/.__write_probe")
+		action = "create " + path + "/.__write_probe"
+	} else {
+		script = "printf x >> " + strconv.Quote(path)
+		action = "append to " + path
+	}
+	out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c", script)
+	switch {
+	case err == nil:
+		t.Errorf("%s: dev could %s:%s", description, action, out)
+	case !writeProbeDeniedWithPermission(err, out):
+		t.Errorf("%s: dev probe for %s failed without permission denial: %v\n%s", description, action, err, out)
+	}
 }
 
 // requireNoCurlCommand fails when image (tag, described by description) can

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 )
 
@@ -424,8 +425,8 @@ func TestLogOptionsProjectQuery(t *testing.T) {
 		Until:   time.Unix(20, 0),
 		Sources: []msbSdk.LogSource{msbSdk.LogSourceStdout, msbSdk.LogSourceSystem},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("logOptions() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("logOptions() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -436,8 +437,8 @@ func TestLogSourcesMapsNilAndValues(t *testing.T) {
 
 	got := logSources([]LogSource{LogSourceStdout, LogSourceSystem})
 	want := []msbSdk.LogSource{msbSdk.LogSourceStdout, msbSdk.LogSourceSystem}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("logSources() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("logSources() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

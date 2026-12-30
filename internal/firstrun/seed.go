@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -66,11 +67,14 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	if err != nil {
 		return SeedResult{}, fmt.Errorf("firstrun: agent %s config dir names: %w", f.Agent, err)
 	}
-	scopeDir := paths.UserSlugConfigDir(f.Slug)
-	targetDir := configpaths.ConfigScope{
+	targetScope := configpaths.ConfigScope{
 		Kind: configpaths.ScopePerSlugUser,
-		Dir:  scopeDir,
-	}.AgentConfigDir(dirNames[0])
+		Dir:  paths.UserSlugConfigDir(f.Slug),
+	}
+	if err = symlinkedDestination(profile, targetScope); err != nil {
+		return SeedResult{}, err
+	}
+	targetDir := targetScope.AgentConfigDir(dirNames[0])
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	scopes := configpaths.ConfigScopes(paths, f.Slug)
 	run := seedRun{
@@ -78,7 +82,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		profile:   profile,
 		paths:     paths,
 		slug:      f.Slug,
-		scopeDir:  scopeDir,
+		scopeDir:  targetScope.Dir,
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
 		conflicted:     nil,
@@ -96,8 +100,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	// A setup that already found a config conflict asks nothing about the config.
 	importsConfig := f.seedConflict == nil
-	var codexHooks codexHookChoice
-	var decl declarations
+	var (
+		codexHooks codexHookChoice
+		decl       declarations
+	)
 	if importsConfig {
 		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
 	}
@@ -117,6 +123,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
 	defer release()
+	if err = symlinkedDestination(profile, targetScope); err != nil {
+		return SeedResult{}, err
+	}
 	if f.reopenSetup {
 		conflict := run.joinSetupSnippets(f, scopes, policy)
 		if conflict != nil || len(f.HostFiles) == 0 {
@@ -126,8 +135,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	// The names the seed adds to the per-slug scope are new bindings. A file
 	// that cannot be listed fails the seed's own write.
 	declaredBefore, _ := envsecret.SecretSpecNames(run.scopeDir)
-	var result SeedResult
-	var skips seedSkips
+	var (
+		result SeedResult
+		skips  seedSkips
+	)
 	if strict {
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
@@ -183,6 +194,7 @@ func (run seedRun) seedInstructionsOnly(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 	}, errors.Join(conflict, skips.err())
 }
@@ -251,6 +263,7 @@ func (run seedRun) seedHeuristic(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
@@ -292,29 +305,14 @@ func (run seedRun) seedStrict(
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
 	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
-	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
-	existingCopy := decl.existingCopy
-	if copies := run.existingCopies(policy); len(copies) > 0 {
-		existingCopy = copies[0]
-	}
+	refusal := run.transferUnitRefusal(admitted, decl, policy)
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
 	case secretRefusal != "":
 		skips.refused = append(skips.refused, secretRefusal)
-	case invalidSecretFile != nil:
-		// A session refuses to start on it, and which declaration wins is
-		// unknown until it is fixed.
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile))
-	case existingCopy != "":
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: the managed config `%s` already exists.", existingCopy))
-	case writesSecrets(admitted) && run.secretFileIsLink():
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+
-				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
-				"declare the secrets yourself.", run.secretFile()))
+	case refusal != "":
+		skips.refused = append(skips.refused, refusal)
 	default:
 		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
 		skips.addInstall(outcome)
@@ -363,11 +361,44 @@ func (run seedRun) seedStrict(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
 	}
 	return result, skips, nil
+}
+
+// transferUnitRefusal returns why the strict transfer unit must be refused
+// before its install, empty when it may install.
+func (run seedRun) transferUnitRefusal(
+	admitted []admittedTransfer, decl declarations, policy transfer.TransferPolicy,
+) string {
+	if violation := projectguard.Violation(); violation != nil {
+		// A guarded read already refused changed bytes; a session would refuse
+		// to start, so do not persist managed config for it.
+		return fmt.Sprintf("Did not copy the transfer unit: %v; fix it and run again.", violation)
+	}
+	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(run.paths, run.slug))
+	if invalidSecretFile != nil {
+		// A session refuses to start on it, and which declaration wins is
+		// unknown until it is fixed.
+		return fmt.Sprintf("Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile)
+	}
+	existingCopy := decl.existingCopy
+	if copies := run.existingCopies(policy); len(copies) > 0 {
+		existingCopy = copies[0]
+	}
+	if existingCopy != "" {
+		return fmt.Sprintf("Did not copy the transfer unit: the managed config `%s` already exists.", existingCopy)
+	}
+	if writesSecrets(admitted) && run.secretFileIsLink() {
+		return fmt.Sprintf(
+			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+
+				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
+				"declare the secrets yourself.", run.secretFile())
+	}
+	return ""
 }
 
 // seedStrictInstructions copies the instruction files after the unit's install,
@@ -526,10 +557,9 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 	return candidates, unmergeable
 }
 
-// conflictedSeedEnvVars returns the env-var names two host files'
-// credentials claim with a different value or host scope. Such a name is not a
-// credential identity: whichever file the seed wrote first would win, so every
-// file claiming it is left unseeded instead, whatever the file order.
+// conflictedSeedEnvVars returns names claimed by host credentials with different
+// values, host scopes, or header scopes. Every file claiming one is refused,
+// whatever its order.
 func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 	claims := map[string][]envsecret.SecretSpec{}
 	for _, credential := range credentials {
@@ -555,9 +585,9 @@ type seedRun struct {
 	targetDir   string
 	conflicted  map[string]bool
 	reopenSetup bool
-	// managedCopyOf finds the managed copy that keeps
-	// an instruction file or skill from being copied.
-	managedCopyOf func(unitName string) string
+	// managedCopyOf reports an existing managed copy or a destination path that
+	// passes through a symlink.
+	managedCopyOf func(unitName string) instructionDestination
 	// plannedSources are the instruction units as they were at the questions, by
 	// name.
 	plannedSources map[string][]instructionSource
@@ -622,9 +652,12 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
-	// KeptInstructions are the managed instruction files and skills a reopened
-	// setup left in place of the host copy.
+	// KeptInstructions are the managed instruction files and skills the seed left
+	// in place of the host copy.
 	KeptInstructions []string
+	// SymlinkedInstructions are managed destinations for host instruction files
+	// and skills whose paths pass through a symlink.
+	SymlinkedInstructions []string
 	// DeclinedSkills are the skills with scripts the user chose not to copy.
 	DeclinedSkills []string
 	// ProjectReferenceWarnings name the project config files that already
@@ -839,7 +872,7 @@ func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error
 	// substitute them in memory.
 	credentials := readback.InlineCredentialsIn(candidate.path, content)
 	placeholdered, ok := placeholderStaticValues(
-		candidate.path, content, credentials, nativeEnvIndirectionKey(run.agentName))
+		candidate.path, content, credentials, agent.NativeEnvIndirectionKey(run.agentName))
 	if !ok {
 		return preparedFile{}, errors.New("a credential could not be replaced by a placeholder")
 	}
@@ -904,21 +937,6 @@ func (run seedRun) installHostFile(file admittedFile) (int, error) {
 	return len(file.credentials), nil
 }
 
-// nativeEnvIndirectionKey returns the config key the agent's harness reads an
-// environment variable's name from, for a harness that does not expand ${VAR} in
-// its config (kimi's api_key_env, codex's env_key), or "" for one that passes a
-// config value through verbatim. The seed writes the same reference form the
-// after-run write-back does.
-func nativeEnvIndirectionKey(agentName string) string {
-	// An unknown agent looks up as nil, which declares no indirection either.
-	profile, _ := agent.Lookup(agentName)
-	describer, ok := agent.AsEnvIndirectionDescriber(profile)
-	if !ok {
-		return ""
-	}
-	return describer.EnvIndirectionKey()
-}
-
 // isUnitHomePath reports whether rel is, by its whole home-relative path, a file
 // of the agent's config unit; a file that only shares a member's base name is not.
 func isUnitHomePath(agentName, rel string) bool {
@@ -940,9 +958,10 @@ func hostRelativePath(hostHome, hostPath string) string {
 }
 
 // bindings returns the credentials whose secret the seed writes: a credential
-// another host file claims differently, one a user scope declares differently,
-// or one whose new secret would activate an older agent config's reference
-// refuses the file; one a user scope already declares as the same binding is
+// another host file claims differently, one a project or user scope declares
+// differently, or one whose new secret would activate an older agent config's
+// reference refuses the file. A project declaration blocks the name before a
+// matching user binding can be reused; otherwise a compatible user binding is
 // reused, not rewritten. Its errors name a binding and a path, never a value.
 func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
 	var newBindings []readback.Credential
@@ -950,6 +969,17 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 		if run.conflicted[credential.EnvVar] {
 			return nil, fmt.Errorf("%s is claimed with a different value or host scope by another host config",
 				credential.EnvVar)
+		}
+		projectFile, err := secretbinding.ProjectDeclaration(run.paths, credential.EnvVar)
+		if err != nil {
+			return nil, err
+		}
+		if projectFile != "" {
+			return nil, fmt.Errorf(
+				"%s is declared by the project in %s; a per-slug binding would send it to every clone",
+				credential.EnvVar,
+				projectFile,
+			)
 		}
 		decision, err := secretbinding.Decide(secretbinding.Request{
 			Paths:            run.paths,

@@ -76,6 +76,7 @@ func (mistralVibeProfile) Experimental() bool    { return true }
 // so a broken install never ships.
 func (mistralVibeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "vibe",
 		VersionArg: versionArgFor(mistralVibeName),
 		// Vibe reads VIBE_* variables as config, above the user's config.toml.
 		// Its TUI gates the update check and prompt on enable_update_checks; the
@@ -99,10 +100,10 @@ func (mistralVibeProfile) ImageSpec() ImageSpec {
 			`"mistral-vibe==${MISTRAL_VIBE_VERSION}" && ` +
 			`rm -rf "$vibe_dir" && ` +
 			`/opt/agents-sandbox/bin/vibe --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// vibe keeps its sessions, logs, and caches under ~/.vibe on the home
 		// volume, so the tool tree stays root-owned.
-		OwnsToolTree: false,
 		// The managed CPython and vibe's bundled TUI binary link only glibc.
 		RuntimeLibs: nil,
 	}

@@ -32,6 +32,68 @@ func TestAdmitTransferredRefusesAnUndeclaredDependency(t *testing.T) {
 	require.Equal(t, "/h/opencode.json (MISSING is referenced but not declared)", refused)
 }
 
+func TestAdmitTransferredRefusesACredentialAProjectGroupOwns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	run := seedRun{agentName: "opencode2", paths: configpaths.Get(), slug: "widget-abc"}
+	var file transferredFile
+	file.hostPath, file.path, file.copied = "/h/opencode.json", "opencode.json", true
+	file.result.Credentials = []readback.Credential{{
+		Kind: readback.CredentialStatic, EnvVar: "SHARED", Value: "v", Hosts: []string{"generic.example"},
+	}}
+
+	admitted, refused := run.admitTransferred(
+		[]transferredFile{file},
+		envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}},
+	)
+
+	require.Nil(t, admitted)
+	require.Equal(t,
+		"/h/opencode.json (SHARED is declared by a project group, which overrides the seed's secret)", refused)
+}
+
+func TestAdmitTransferredRefusesAnImportedLiteralWhoseGenericDeclarationAGroupShadows(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	home, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err = filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+
+	paths := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "SHARED",
+		envsecret.SecretSpec{
+			Value: "v", Hosts: []string{"generic.example"}, Placeholder: envsecret.PlaceholderFor("SHARED"),
+		}))
+	require.NoError(t, envsecret.WriteSecretSpec(groupConfig, "SHARED",
+		envsecret.SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+	declared := envsecret.DeclaredForTransfer(paths, "widget-abc")
+	require.Equal(t, map[string]bool{"SHARED": true}, declared.AnyHost)
+
+	run := seedRun{agentName: "opencode2", paths: paths, slug: "widget-abc"}
+	var file transferredFile
+	file.hostPath, file.path, file.copied = "/h/opencode.json", "opencode.json", true
+	file.result.Credentials = []readback.Credential{{
+		Kind: readback.CredentialStatic, EnvVar: "SHARED", Value: "v", Hosts: []string{"generic.example"},
+	}}
+
+	admitted, refused := run.admitTransferred([]transferredFile{file}, declared)
+
+	require.Nil(t, admitted)
+	require.Equal(t,
+		"/h/opencode.json (SHARED is declared by a project group, which overrides the seed's secret)", refused)
+}
+
 func TestSnapshotFileRefusesAFileOverTheConfigReadBound(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "env.secret.yaml")
@@ -100,7 +162,7 @@ func TestRestoreReportsAFileItCannotWriteBack(t *testing.T) {
 	require.Error(t, snapshot.restore())
 }
 
-func TestAdmitTransferredRefusesAKeyTheProjectScopeShadows(t *testing.T) {
+func TestAdmitTransferredRefusesAProjectDeclaredKey(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	require.NoError(t, envsecret.WriteSecretSpec(paths.ProjectConfigDir(), "X_API_KEY",
@@ -447,4 +509,44 @@ func TestInstallPreconditionsRefuseWhatTheInstallWouldRefuse(t *testing.T) {
 			require.Equal(t, test.holds, run.installPreconditionsHold(policy, test.admitted))
 		})
 	}
+}
+
+// groupHookPaths overrides the workspace root so hook-need checks discover an
+// ancestor project-group config while every other path stays mocked.
+type groupHookPaths struct {
+	configpaths.ConfigPaths
+
+	root string
+}
+
+func (p groupHookPaths) WorkspaceRoot() string { return p.root }
+
+// groupWorkspaceFixture returns mock paths wrapped with a workspace root in a
+// home-directory group whose config dir holds a malformed secret file.
+func groupWorkspaceFixture(t *testing.T) configpaths.ConfigPaths {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	writeHostFile(t, groupConfig, "env.secret.yaml", "a: [\n")
+	return groupHookPaths{ConfigPaths: paths, root: projectRoot}
+}
+
+func TestInstallPreconditionsRefuseAnInvalidGroupSecretFile(t *testing.T) {
+	paths := groupWorkspaceFixture(t)
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	run := seedRun{
+		agentName: "opencode2", paths: paths, slug: "widget-abc", scopeDir: scopeDir,
+		targetDir: filepath.Join(scopeDir, "opencode2"),
+	}
+
+	require.False(t, run.installPreconditionsHold(policy, nil))
 }

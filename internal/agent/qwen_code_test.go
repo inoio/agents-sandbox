@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
@@ -70,11 +72,16 @@ func TestQwenCodeImageSpec(t *testing.T) {
 	if spec.RequiresNode {
 		t.Error("RequiresNode = true, want false (the standalone release bundles its Node)")
 	}
-	if spec.OwnsToolTree {
-		t.Error("OwnsToolTree = true, want false (qwen keeps its runtime state under ~/.qwen)")
+	if len(spec.OwnedToolPaths) > 0 {
+		t.Errorf("OwnedToolPaths = %v, want none (qwen keeps its runtime state under ~/.qwen)", spec.OwnedToolPaths)
 	}
-	if want := []string{"libstdc++.so.6", "libgcc_s.so.1"}; !slices.Equal(spec.RuntimeLibs, want) {
-		t.Errorf("RuntimeLibs = %v, want %v", spec.RuntimeLibs, want)
+	if diff := cmp.Diff([]string{"libstdc++.so.6", "libgcc_s.so.1"}, spec.RuntimeLibs); diff != "" {
+		t.Errorf(
+			"RuntimeLibs = %v, want %v (-want +got):\n%s",
+			spec.RuntimeLibs,
+			[]string{"libstdc++.so.6", "libgcc_s.so.1"},
+			diff,
+		)
 	}
 }
 
@@ -258,8 +265,8 @@ func TestQwenCodeProvisionRulesCopyOnlyCredentialFreeFiles(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := slices.Sorted(slices.Values(copied))
-	if !slices.Equal(got, want) {
-		t.Errorf("copied %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("copied %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

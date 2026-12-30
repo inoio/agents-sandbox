@@ -28,3 +28,31 @@ func TestWithJourneyStatePathsRestoresTheFactory(t *testing.T) {
 	}()
 	_ = configpaths.Get().UserStateDir()
 }
+
+func TestJourneyConfigScopesUseTheIsolatedHomeAndActiveProject(t *testing.T) {
+	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
+	perSlugDir, err := journeyScopeDir(c)
+	if err != nil {
+		t.Fatalf("journeyScopeDir: %v", err)
+	}
+	scopes := journeyConfigScopes(c, filepath.Base(perSlugDir))
+	want := []configpaths.ConfigScope{
+		{
+			Kind: configpaths.ScopeGenericUser,
+			Dir:  filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
+		},
+		{Kind: configpaths.ScopePerSlugUser, Dir: perSlugDir},
+		{
+			Kind: configpaths.ScopeProject,
+			Dir:  filepath.Join(c.LaunchDirectory(), configpaths.ProjectConfigDir),
+		},
+	}
+	if len(scopes) != len(want) {
+		t.Fatalf("journey config scopes = %+v, want %+v", scopes, want)
+	}
+	for index := range want {
+		if scopes[index] != want[index] {
+			t.Errorf("journey config scope %d = %+v, want %+v", index, scopes[index], want[index])
+		}
+	}
+}

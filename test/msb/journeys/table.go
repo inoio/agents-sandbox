@@ -10,13 +10,17 @@ var Journeys = []Journey{
 	uc4Journey,
 	upgradeJourney,
 	configLearnJourney,
+	laterConfigLearnJourney,
 	attributionJourney,
 	strictWriteBackJourney,
 	strictSeedJourney,
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
+	setupInstructionsJourney,
 	strictClaudeSaveJourney,
+	reviewSaveJourney,
 	strictCodexSeedJourney,
+	strictCodexSaveJourney,
 	importedKeyUpstreamJourney,
 	coreSessionJourney,
 	loginJourney,
@@ -26,6 +30,7 @@ var Journeys = []Journey{
 	loginKeyEnvRouteJourney,
 	secretSpikeJourney,
 	homeHookJourney,
+	hostCopySwitchOffJourney,
 	agentConfigMergeJourney,
 	serveOnlyJourney,
 	worktreeSessionJourney,
@@ -35,6 +40,7 @@ var Journeys = []Journey{
 	curlLessWorktreeJourney,
 	curlLessNotifyJourney,
 	noCoreutilsJourney,
+	hermesToolOwnershipJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -100,12 +106,24 @@ var Exemptions = map[string]map[string]string{
 	uc4Journey.Name: exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
 	upgradeJourney.Name: exemptionsFor(
 		upgradeJourney,
-		"the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)", nil,
+		"the journey drives opencode2's default-copy to strict-write-back transition; the other agents need their own journeys (#1455)",
+		nil,
 	),
-	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
+	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, map[string]string{
+		claudeCodeAgentName: learnBlockers[claudeCodeAgentName],
+		opencode2AgentName:  "opencode2's real Later session replay is driven by later-config-learn",
+	}),
+	laterConfigLearnJourney.Name: exemptionsFor(
+		laterConfigLearnJourney,
+		"the Later-then-`config learn` journey drives opencode2; the other harnesses replay through config-learn-replay",
+		nil,
+	),
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
-	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
-		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
+	strictWriteBackJourney.Name: exemptionsFor(
+		strictWriteBackJourney,
+		"the journey drives opencode2's JSON/JSONC write-back; claude-code and Codex have dedicated save journeys (#1151, #1459)",
+		nil,
+	),
 	strictSeedJourney.Name: exemptionsFor(
 		strictSeedJourney,
 		"the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)",
@@ -125,16 +143,34 @@ var Exemptions = map[string]map[string]string{
 			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
 		nil,
 	),
+	setupInstructionsJourney.Name: exemptionsFor(
+		setupInstructionsJourney,
+		"the `run --setup` instruction-import journey starts with claude-code; other harnesses need separate adapter coverage",
+		map[string]string{
+			codexAgentName:     "codex follows the claude-code J5 `run --setup` journey",
+			opencode2AgentName: "opencode2 follows the claude-code J5 `run --setup` journey",
+		},
+	),
 	strictClaudeSaveJourney.Name: exemptionsFor(
 		strictClaudeSaveJourney,
-		"the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, "+
-			"and the other harnesses have no reviewed write-back policy (#1151)",
+		"the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back and strict-codex-save drives Codex",
+		nil,
+	),
+	reviewSaveJourney.Name: exemptionsFor(
+		reviewSaveJourney,
+		"the Review-and-save journey offers claude-code's settings write-back and login-key proposal; "+
+			"only claude-code has both proposals to review (#1542)",
 		nil,
 	),
 	strictCodexSeedJourney.Name: exemptionsFor(
 		strictCodexSeedJourney,
 		"the journey drives the import of codex's hooks and config; claude-code's travel in its settings "+
 			"(strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)",
+		nil,
+	),
+	strictCodexSaveJourney.Name: exemptionsFor(
+		strictCodexSaveJourney,
+		"the journey saves a reviewed plain setting from Codex config.toml; the other harnesses have their own save journeys or no reviewed write-back policy (#1459)",
 		nil,
 	),
 	importedKeyUpstreamJourney.Name: exemptionsFor(
@@ -154,6 +190,11 @@ var Exemptions = map[string]map[string]string{
 	homeHookJourney.Name: exemptionsFor(
 		homeHookJourney,
 		"the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)",
+		nil,
+	),
+	hostCopySwitchOffJourney.Name: exemptionsFor(
+		hostCopySwitchOffJourney,
+		"the host-copy switch-off journey drives opencode2; the question about the home volume is harness-independent",
 		nil,
 	),
 	agentConfigMergeJourney.Name: exemptionsFor(
@@ -188,6 +229,11 @@ var Exemptions = map[string]map[string]string{
 			"grok-build":   "it reports failed turns, which notify covers",
 			"qwen-code":    "it reports failed turns, which notify covers",
 		},
+	),
+	hermesToolOwnershipJourney.Name: exemptionsFor(
+		hermesToolOwnershipJourney,
+		"the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests",
+		nil,
 	),
 	curlLessWorktreeJourney.Name: exemptionsFor(
 		curlLessWorktreeJourney,

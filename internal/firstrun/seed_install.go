@@ -24,7 +24,7 @@ import (
 // before its first write: a managed copy already in place, an invalid secret
 // file, or a secret file the install would have to write through a link.
 func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admitted []admittedTransfer) bool {
-	return envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug)) == nil &&
+	return envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(run.paths, run.slug)) == nil &&
 		len(run.existingCopies(policy)) == 0 && (!writesSecrets(admitted) || !run.secretFileIsLink())
 }
 
@@ -49,9 +49,8 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 
 // admitTransferred decides every installing member's bindings before the seed
 // writes anything: a credential another member claims differently, one a user
-// scope declares differently, or one whose name the project scope declares
-// refuses the whole unit, and so does a dependency neither introduced nor
-// declared.
+// scope declares differently, or one whose name the project declares refuses the
+// whole unit, and so does a dependency neither introduced nor declared.
 func (run seedRun) admitTransferred(
 	installs []transferredFile,
 	declared envsecret.TransferDeclarations,
@@ -65,8 +64,8 @@ func (run seedRun) admitTransferred(
 	for _, file := range installs {
 		introduced := map[string]bool{}
 		for _, credential := range file.result.Credentials {
-			if declared.ProjectOwned[credential.EnvVar] {
-				return nil, file.hostPath + " (" + credential.EnvVar + " is declared in the project's env.secret.yaml, which overrides the seed's secret)"
+			if declared.GroupOwned[credential.EnvVar] {
+				return nil, file.hostPath + " (" + credential.EnvVar + " is declared by a project group, which overrides the seed's secret)"
 			}
 			introduced[credential.EnvVar] = true
 		}

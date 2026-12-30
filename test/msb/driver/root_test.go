@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 )
@@ -782,8 +784,8 @@ func TestHarnessRunArgsCapTheSmokeMemory(t *testing.T) {
 		"--yes",
 		"--no-rebuild",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("HarnessRunArgs = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("HarnessRunArgs = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -794,8 +796,8 @@ func TestHarnessRunArgsCapTheSmokeMemory(t *testing.T) {
 func TestDockerStorageShellArgsReuseThePrebuiltImage(t *testing.T) {
 	got := DockerStorageShellArgs("none")
 	want := []string{"shell", "--agent", dockerStorageAgentName, "--docker", "--network", "none", "--no-rebuild"}
-	if !slices.Equal(got, want) {
-		t.Errorf("DockerStorageShellArgs = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("DockerStorageShellArgs = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -834,8 +836,8 @@ func TestWithVMCPUsAppendsOnlyWhenCapped(t *testing.T) {
 	}
 	got := WithVMCPUs(append([]string(nil), base...), 2)
 	want := []string{"run", "--agent", "opencode", "--cpus", "2"}
-	if !slices.Equal(got, want) {
-		t.Errorf("WithVMCPUs(cpus 2) = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("WithVMCPUs(cpus 2) = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -893,8 +895,8 @@ func TestSandboxNames(t *testing.T) {
 	}
 	got := sandboxNames("a\n\n  b  \n")
 	want := []string{"a", "b"}
-	if !slices.Equal(got, want) {
-		t.Errorf("sandboxNames = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("sandboxNames = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

@@ -1,6 +1,6 @@
 ---
 description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs (including `http --unix-socket` and `--json-array-count` for the Docker API probes), exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs or `http --unix-socket`/`--json-array-count`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs or `http --unix-socket`/`--json-array-count`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnedToolPaths` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -102,15 +102,16 @@ also copies the public certificate, though nothing installs or trusts it there. 
 `docker run` still need the docker CA recipe.
 
 **Tool-tree ownership handover.** A plain `COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`
-preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
-at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) sets `ImageSpec.OwnsToolTree`; the
-runner then emits `COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`, handing the
-whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up recursive `chown`: a chown that rewrites
-ownership on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice
-— the doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
-invariant is that the agent tool tree appears **once** in the runner image: no step rewrites ownership on the tree after
-the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`
-to `root:root`, leaving the copied agent subtrees `dev`-owned.
+preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent that writes into its
+own installation at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) lists those paths
+in `ImageSpec.OwnedToolPaths`. The runner copies `/opt/agents-sandbox/bin` root-owned and each owned path with
+`--chown=dev:dev`, so launcher binaries (`bin/hermes`, `bin/docker`, `bin/dockerd`) stay `root:root` and not writable by
+`dev`. An agent declaring owned paths places every non-owned file under `bin`. There is no follow-up recursive `chown`:
+a chown that rewrites ownership on every file records a second full copy of the tree in its layer diff, so the image
+would carry the tree twice — the doubling is a property of the diff, present under every storage driver and in `docker
+save`/`msb` import alike. The invariant is that every tool file appears **once** in the runner image: no step rewrites
+ownership on the tree after the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and
+`/opt/agents-sandbox/libexec` to `root:root`.
 
 `--chown=dev:dev` names the group, so it must always resolve. `devUserBlock` guarantees it for every base by running
 `groupadd -f -g "$USER_GID" dev` before the `dev` user guard: a custom base that pre-creates `dev` without a `dev` user
@@ -121,7 +122,7 @@ adds no custom-base requirement — `shadow-utils` is already one (`docs/runner-
 helper steps (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume` call `guesthelper.ChownRecursive` with
 `dev:dev`) need the same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run
 prefill/migrate, so guaranteeing the group only makes the build and the runtime agree and moves any failure to build
-time. Agents that do not set `OwnsToolTree` get the plain, root-owned copy.
+time. Agents that declare no `OwnedToolPaths` get the plain, root-owned copy.
 
 ### Pinned versions are rendered into the content
 
@@ -366,7 +367,7 @@ API probe path uses this helper on newly built images, a custom base needs no `c
 running-container count, which query `/var/run/docker.sock` over `http --unix-socket`, with `--json-array-count` for
 the reaper, instead of running the guest `docker` CLI), disk-pressure probes, home provisioning, rootless Docker
 preparation, or home-volume copies; `tar` (and
-the POSIX shell/shadow-utils base contract) is still required, and `mkdir` is still needed for link opening and Chrome NSS
+the POSIX shell/shadow-utils base contract) is still required, and `mkdir` is still needed for Chrome NSS
 initialization. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
 (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and verifies a dev-writable helper ancestor is normalized and a
 restrictive ancestor stays traversable (`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the `msb` journeys
@@ -416,7 +417,9 @@ The node stage exists to install/run npm-based agents.
 ## User-provided detection and provenance
 
 Detection ("leave alone if the base already provides node/agent/dockerd") and the
-`agent-source`/`docker-source` provenance files are resolved in the **adoption step after the user body**. The install
+`agent-source`/`docker-source` provenance files are resolved in the **adoption step after the user body**.
+`agentBinary` reads the profile's `ImageSpec.BinaryName` for the `command -v` probe and provenance file, falling back
+to the profile name when empty; it never derives the binary from the version probe (`VersionCmd`). The install
 stages do not probe the base: they build on the tool base, which cannot see it, so they always install into `/opt`. Because
 the runner's `PATH` prefers base binaries, `command -v` in the adoption step still sees a base-provided tool, and the
 tool's copy is left unused. `user-provided` provenance semantics are unchanged. This relies on `PATH` order, so a

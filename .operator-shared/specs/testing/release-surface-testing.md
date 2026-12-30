@@ -226,8 +226,7 @@ Proves #604/#608/#229: a changed project config is shown, approved once, and enf
   setup / Configure it myself) and records the decision, so the next run stays quiet. With a host agent config
   present, "Learn from my host setup" is offered and copies it as placeholders, never raw credentials.
   `provision-host-config` now defaults to **false**: a run copies no host config unless it is set true (the opt-in
-  carries a warning), and a config an earlier version copied into an existing home is removed on the next run if
-  provisioning is left off. The learning-session choices are covered end to end by the `test/msb/journeys` learn-mode
+  carries a warning). With provisioning off, a run on a home volume that may hold an earlier copy offers a new one. The learning-session choices are covered end to end by the `test/msb/journeys` learn-mode
   journeys.
 - [ ] **Step 10: Findings.**
 

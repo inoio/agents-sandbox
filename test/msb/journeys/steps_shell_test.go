@@ -5,10 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -389,8 +390,13 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 			if outputComplete == test.drainStalled {
 				t.Errorf("cleanup shell output complete = %v, want %v", outputComplete, !test.drainStalled)
 			}
-			if want := []string{"run", "drain", "close"}; !slices.Equal(session.calls, want) {
-				t.Errorf("cleanup shell calls = %v, want %v", session.calls, want)
+			if diff := cmp.Diff([]string{"run", "drain", "close"}, session.calls); diff != "" {
+				t.Errorf(
+					"cleanup shell calls = %v, want %v (-want +got):\n%s",
+					session.calls,
+					[]string{"run", "drain", "close"},
+					diff,
+				)
 			}
 			if want := scaled(worktreeLineTimeout); session.grace != want {
 				t.Errorf("drain grace = %s, want %s", session.grace, want)
@@ -530,8 +536,8 @@ func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *tes
 		"write",
 		"exit",
 	}
-	if !slices.Equal(session.events, wantEvents) {
-		t.Errorf("events = %v, want %v", session.events, wantEvents)
+	if diff := cmp.Diff(wantEvents, session.events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", session.events, wantEvents, diff)
 	}
 }
 
@@ -554,8 +560,13 @@ func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
 		"marker:" + shellCommandCompletedMarker,
 		"write",
 	}
-	if !slices.Equal(session.events, wantEvents) {
-		t.Errorf("events = %v, want %v without waiting for shell exit", session.events, wantEvents)
+	if diff := cmp.Diff(wantEvents, session.events); diff != "" {
+		t.Errorf(
+			"events = %v, want %v without waiting for shell exit (-want +got):\n%s",
+			session.events,
+			wantEvents,
+			diff,
+		)
 	}
 }
 
@@ -650,7 +661,7 @@ func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.
 			if code != 0 || !errors.Is(err, cause) {
 				t.Fatalf("runShellCommandWithoutHistory error = %v, want the setup cause", err)
 			}
-			if len(session.writes) != test.wantWrites || !slices.Equal(session.events, test.wantEvents) {
+			if len(session.writes) != test.wantWrites || cmp.Diff(test.wantEvents, session.events) != "" {
 				t.Errorf("writes/events = %q, %v; want %d writes and events %v",
 					session.writes, session.events, test.wantWrites, test.wantEvents)
 			}
@@ -662,5 +673,37 @@ func TestRunShellCommandWithoutHistoryRequiresMarkerSupport(t *testing.T) {
 	code, err := runShellCommandWithoutHistory(&fakeShellCommandSession{}, "true")
 	if code != 0 || err == nil || !strings.Contains(err.Error(), "cannot confirm history is disabled") {
 		t.Errorf("runShellCommandWithoutHistory = %d, %v; want the marker-support error", code, err)
+	}
+}
+
+func TestRequireShellSuccessReportsTheShellFailure(t *testing.T) {
+	failure := errors.New("no shell")
+	err := requireShellSuccess(&Context{TB: t}, func(*Context, string) (int, *driver.Session, error) {
+		return 0, nil, failure
+	}, "true", "checking")
+	if !errors.Is(err, failure) {
+		t.Errorf("error = %v, want %v", err, failure)
+	}
+}
+
+func TestRequireShellSuccessReportsTheExitCodeAndOutput(t *testing.T) {
+	session := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf guest-output")
+	if _, err := session.WaitExit(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	session.DrainOutput(time.Minute)
+	var command string
+	runShell := func(_ *Context, got string) (int, *driver.Session, error) {
+		command = got
+		return 3, session, nil
+	}
+
+	err := requireShellSuccess(&Context{TB: t}, runShell, "false", "checking")
+
+	if want := `checking exited 3: "guest-output"`; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %s", err, want)
+	}
+	if command != "false" {
+		t.Errorf("command = %q, want %q", command, "false")
 	}
 }

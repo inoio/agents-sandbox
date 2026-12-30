@@ -1,8 +1,6 @@
 package opener
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,11 +25,17 @@ const defaultForwardLifetime = 5 * time.Minute
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="the timeout only bounds a slow guest; tests drive the fetch seam directly, so the value is unobservable"
 const guestCallbackTimeout = 2 * time.Minute
 
-// GuestFetcher performs an HTTP GET for url inside the VM and returns the
-// canonical HTTP/1.1 response the guest helper writes with `http --include`:
-// status line, headers, blank line, body. Errors must not include url: it
-// carries the authorization code.
-type GuestFetcher func(ctx context.Context, url string) ([]byte, error)
+// GuestResponse is the guest's HTTP answer to a replayed callback, already
+// decoded from the guest helper's wire framing.
+type GuestResponse struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// GuestFetcher performs an HTTP GET for url inside the VM. Errors must not
+// include url: it carries the authorization code.
+type GuestFetcher func(ctx context.Context, url string) (GuestResponse, error)
 
 // activeForward is one login's forward on the host: the callback it serves. A
 // later login on the same port reuses the listener, updates redirect, bumps
@@ -257,19 +261,17 @@ func (f *CallbackForwarder) callbackHandler(forward *activeForward, done context
 		guestURL := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(redirect.Port)) + request.URL.RequestURI()
 		fetchContext, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), guestCallbackTimeout)
 		defer cancel()
-		raw, err := f.fetchInGuest(fetchContext, guestURL)
-		nextPath := ""
-		if err == nil {
-			nextPath, err = relayResponse(writer, raw, redirect.Port)
-		}
+		response, err := f.fetchInGuest(fetchContext, guestURL)
 		if err != nil {
 			http.Error(
 				writer,
 				"agents-sandbox could not pass the login back to the agent in the VM",
 				http.StatusBadGateway,
 			)
+			f.endForward(forward, login, done)
+			return
 		}
-		if nextPath != "" {
+		if nextPath := relayResponse(writer, response, redirect.Port); nextPath != "" {
 			f.awaitFollowUp(forward, login, nextPath)
 			return
 		}
@@ -358,7 +360,7 @@ func ownPortFollowUpPath(location string, ownPort int) (string, bool) {
 	return redirect.Path, true
 }
 
-// relayResponse writes the guest's raw HTTP response to writer. The page is
+// relayResponse writes the guest's HTTP response to writer. The page is
 // served with a sandbox content security policy that gives it an opaque origin,
 // blocks scripts, and blocks subresources, so guest-supplied HTML can neither
 // read nor write anything that belongs to localhost on the host and cannot make
@@ -366,16 +368,7 @@ func ownPortFollowUpPath(location string, ownPort int) (string, bool) {
 // target is replaced with a local notice instead of being relayed, except a
 // redirect back to ownPort: it returns that redirect's path so the forward
 // serves the follow-up request.
-func relayResponse(writer http.ResponseWriter, raw []byte, ownPort int) (string, error) {
-	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
-	if err != nil {
-		return "", fmt.Errorf("parse guest response: %w", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return "", fmt.Errorf("read guest response: %w", err)
-	}
+func relayResponse(writer http.ResponseWriter, response GuestResponse, ownPort int) string {
 	followUpPath := ""
 	for _, location := range response.Header.Values("Location") {
 		if path, ok := ownPortFollowUpPath(location, ownPort); ok {
@@ -384,7 +377,7 @@ func relayResponse(writer http.ResponseWriter, raw []byte, ownPort int) (string,
 		}
 		if !isSafeRedirectLocation(location) {
 			writeBlockedRedirect(writer)
-			return "", nil
+			return ""
 		}
 	}
 	for _, name := range relayedHeaders {
@@ -394,9 +387,9 @@ func relayResponse(writer http.ResponseWriter, raw []byte, ownPort int) (string,
 	}
 	writer.Header().Set("Content-Security-Policy", guestPagePolicy)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	writer.WriteHeader(response.StatusCode)
-	_, _ = writer.Write(body)
-	return followUpPath, nil
+	writer.WriteHeader(response.Status)
+	_, _ = writer.Write(response.Body)
+	return followUpPath
 }
 
 // writeBlockedRedirect answers a guest redirect the host refuses to follow.

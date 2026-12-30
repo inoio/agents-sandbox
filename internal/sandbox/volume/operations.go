@@ -20,37 +20,59 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// checkForActiveVMs checks if there are active VMs for the given key.
-func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) error {
+// projectSandboxes returns the sandboxes of the key's project VM, in any state.
+func projectSandboxes(ctx context.Context, client msb.Client, k state.Key) ([]msb.SandboxHandle, error) {
 	sandboxes, err := client.ListSandboxes(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("list sandboxes: %w", err)
+		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
+	ownedByKey := func(artifact naming.ArtifactInfo) bool {
+		return !artifact.Task && artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "")
+	}
+	var owned []msb.SandboxHandle
 	for _, handle := range sandboxes {
-		cfg, _ := handle.Config()
+		cfg, err := handle.Config()
+		if err != nil {
+			// Without labels only the name can rule the sandbox out: another
+			// project's broken config must not block this one. The exact name
+			// covers a slug that parses as carrying the legacy VM prefix.
+			name := handle.Name()
+			if name == k.Slug+"-"+k.Agent || ownedByKey(naming.SandboxIdentity(name, nil)) {
+				return nil, fmt.Errorf("read sandbox config for %q: %w", handle.Name(), err)
+			}
+			continue
+		}
 		var labels map[string]string
 		if cfg != nil {
 			labels = cfg.Labels
 		}
-		artifact := naming.SandboxIdentity(handle.Name(), labels)
-		if artifact.Task {
-			continue
+		if ownedByKey(naming.SandboxIdentity(handle.Name(), labels)) {
+			owned = append(owned, handle)
 		}
-		if artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "") {
-			status := handle.Status()
-			if !msb.IsSandboxInactive(status) {
-				if msb.IsSandboxActive(status) {
-					return fmt.Errorf(
-						"VM still running for slug %q -- quit all sessions before migrating or resetting",
-						k.Slug,
-					)
-				}
+	}
+	return owned, nil
+}
+
+// checkForActiveVMs checks if there are active VMs for the given key.
+func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) error {
+	sandboxes, err := projectSandboxes(ctx, client, k)
+	if err != nil {
+		return err
+	}
+	for _, handle := range sandboxes {
+		status := handle.Status()
+		if !msb.IsSandboxInactive(status) {
+			if msb.IsSandboxActive(status) {
 				return fmt.Errorf(
-					"VM status %q is not safely inactive for slug %q -- quit all sessions before migrating or resetting",
-					status,
+					"VM still running for slug %q -- quit all sessions before migrating or resetting",
 					k.Slug,
 				)
 			}
+			return fmt.Errorf(
+				"VM status %q is not safely inactive for slug %q -- quit all sessions before migrating or resetting",
+				status,
+				k.Slug,
+			)
 		}
 	}
 	return nil
@@ -77,6 +99,9 @@ type volCallbacks struct {
 	// already have moved files out of the source; migrate and reset have no
 	// session, so their replacement is safe to remove.
 	preserveReplacementOnCommitFailure bool
+	origin                             volumeOrigin
+	// guard, if set, can refuse the commit under the state lock.
+	guard func(*state.HomeState) error
 }
 
 // OpsUI is the role set home-volume operations need to prefill, copy, and clean
@@ -122,6 +147,8 @@ func CmdMigrate(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		origin:                             originCopy,
+		guard:                              nil,
 	}, ui)
 }
 
@@ -134,6 +161,22 @@ func CmdReset(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
+	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, nil, ui)
+}
+
+// resetHome creates a fresh image-only home volume. beforeCommit, if set, runs
+// after the prefill and before the state commit, outside the home-state lock; a
+// failure discards the replacement volume.
+func resetHome(
+	ctx context.Context,
+	dclient docker.Client,
+	k state.Key, volumeName string,
+	info image.ImageInfo,
+	rmOld, dryRun bool,
+	guard func(*state.HomeState) error,
+	beforeCommit func() error,
+	ui OpsUI,
+) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume string) string {
 			return fmt.Sprintf(
@@ -143,10 +186,17 @@ func CmdReset(
 			)
 		},
 		main: func(_ msb.Client, _ docker.Client, _ string, newVolumeName string) error {
+			if beforeCommit != nil {
+				if err := beforeCommit(); err != nil {
+					return err
+				}
+			}
 			ui.Infof("reset to new home volume %q", newVolumeName)
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		origin:                             originImage,
+		guard:                              guard,
 	}, ui)
 }
 
@@ -194,7 +244,18 @@ func CmdEdit(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: true,
+		origin:                             originUnknown,
+		guard:                              nil,
 	}, ui)
+}
+
+// sourceOrigin narrows a copy from another volume than the recorded one, whose
+// mark says nothing about that source.
+func sourceOrigin(origin volumeOrigin, source, recorded string) volumeOrigin {
+	if origin == originCopy && source != recorded {
+		return originUnknown
+	}
+	return origin
 }
 
 // volumeOp is the shared implementation for migrate, reset, and edit operations.
@@ -270,7 +331,15 @@ func volumeOp(
 
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
-	if err := commitNewHomeVolume(k, st.HomeVolume, newVolumeName, info.Digest, true); err != nil {
+	if err := commitNewHomeVolume(
+		k,
+		st.HomeVolume,
+		newVolumeName,
+		info.Digest,
+		true,
+		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
+		cbs.guard,
+	); err != nil {
 		return handleCommitFailure(
 			ctx, client, vm, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui,
 		)

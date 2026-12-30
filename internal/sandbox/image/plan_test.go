@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -139,8 +139,8 @@ func TestPlanImageReportsCurrentInfoWithoutBuilding(t *testing.T) {
 		AgentVersion:         testAgentVersion,
 		GuestHelperSupported: true,
 	}
-	if !reflect.DeepEqual(plan.Current, wantCurrent) {
-		t.Errorf("Current = %+v, want %+v", plan.Current, wantCurrent)
+	if diff := cmp.Diff(wantCurrent, plan.Current); diff != "" {
+		t.Errorf("Current = %+v, want %+v (-want +got):\n%s", plan.Current, wantCurrent, diff)
 	}
 }
 
@@ -280,11 +280,16 @@ func TestPlanImageReportsMissingImageNeedsBuild(t *testing.T) {
 	if plan.HasCurrent {
 		t.Error("HasCurrent = true, want false when the runner image is absent")
 	}
-	if want := []string{"runner image not present locally"}; !slices.Equal(plan.Reasons, want) {
-		t.Errorf("Reasons = %v, want %v", plan.Reasons, want)
+	if diff := cmp.Diff([]string{"runner image not present locally"}, plan.Reasons); diff != "" {
+		t.Errorf(
+			"Reasons = %v, want %v (-want +got):\n%s",
+			plan.Reasons,
+			[]string{"runner image not present locally"},
+			diff,
+		)
 	}
-	if !reflect.DeepEqual(plan.Current, ImageInfo{}) {
-		t.Errorf("Current = %+v, want the zero ImageInfo", plan.Current)
+	if diff := cmp.Diff(ImageInfo{}, plan.Current); diff != "" {
+		t.Errorf("Current = %+v, want the zero ImageInfo (-want +got):\n%s", plan.Current, diff)
 	}
 }
 
@@ -1312,5 +1317,26 @@ func TestBuildImageInspectionFailureWithoutBuildReturnsError(t *testing.T) {
 	_, err = BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
 	if !errors.Is(err, inspectErr) || errors.Is(err, errBuiltImageInspectionFailed) {
 		t.Fatalf("BuildImage error = %v, want plain inspect failure %v", err, inspectErr)
+	}
+}
+
+// TestPlanImageRejectsInvalidOwnedToolPaths guards the ownership contract on
+// OwnedToolPaths at the build-plan entry point: the same invalid shapes the
+// render refuses must fail PlanImage too.
+func TestPlanImageRejectsInvalidOwnedToolPaths(t *testing.T) {
+	for _, tc := range invalidOwnedToolPathsTestCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
+			configpathstest.WithMockConfigPaths(t)
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+			_, err := PlanImage(
+				context.Background(), docker.Get(), stub, nil, "proj",
+				BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+				&termiotest.Mock{},
+			)
+			if err == nil {
+				t.Errorf("PlanImage accepted OwnedToolPaths %v; want an error", tc.owned)
+			}
+		})
 	}
 }

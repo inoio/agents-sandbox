@@ -15,10 +15,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestStubRecordsCredentialsWithoutRetainingTheirValues(t *testing.T) {
@@ -488,8 +489,8 @@ func TestStubFailsTurnsUntilToldToStopWhenScripted(t *testing.T) {
 	if answered.StatusCode != http.StatusOK {
 		t.Errorf("turn after the failure status = %d, want 200: the failure has ended", answered.StatusCode)
 	}
-	if replies := provider.Replies(); !slices.Equal(replies, []string{stubReply(1)}) {
-		t.Errorf("replies = %v, want only the turn after the failure answered", replies)
+	if replies := provider.Replies(); cmp.Diff([]string{stubReply(1)}, replies) != "" {
+		t.Errorf("replies (-want +got):\n%s", cmp.Diff([]string{stubReply(1)}, replies))
 	}
 	if turns := countTurns(provider.Requests()); turns != 3 {
 		t.Errorf("turns = %d, want the failed turns recorded with the answered one", turns)

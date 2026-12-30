@@ -20,8 +20,8 @@ import (
 // .operator-shared/specs/state/state-model.md, which names the owning package
 // for every feature marker.
 const (
-	HomeStateSchema = 9
-	RootStateSchema = 4
+	HomeStateSchema = 10
+	RootStateSchema = 5
 )
 
 // ErrStateSchemaUnsupported classifies a state document written by a newer

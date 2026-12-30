@@ -79,10 +79,12 @@ type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.Tra
 type saveRule int
 
 const (
+	// saveUnreviewed marks a row that names its path but does not decide its values.
+	saveUnreviewed saveRule = iota
 	// saveFixed refuses the whole save for a change or a removal.
-	saveFixed saveRule = iota
-	// saveLeftOut holds the value at no baseline: the walk alone decides whether
-	// it is named and left out, or refuses the save.
+	saveFixed
+	// saveLeftOut lets an admitted value be named and left out of the save; a
+	// policy refusal still refuses the unit.
 	saveLeftOut
 	// saveSaved saves a changed value, within what the row's compare allows.
 	saveSaved
@@ -91,10 +93,11 @@ const (
 // policyRow is one reviewed path of a policy. A row decides the path its
 // segments spell; a deeper row also decides every path below it. A nil decision
 // leaves the path unreviewed while naming its segments. The row also carries the
-// write-back rules for its path, so authorization, comparison, consent, and effect are
-// one definition: rule says what a change does to the save, compare holds the path (and, for compareBelow, everything
-// below it) at the baseline's value, consent names what an addition at the path
-// needs, and effect says what the setting does for the user who chooses.
+// write-back rules for its path, so authorization, comparison, consent, dependencies, and
+// effect are one definition: rule says what a change does to the save, compare holds the path
+// (and, for compareBelow, everything below it) at the baseline's value, consent names what an
+// addition at the path needs, dependencies name other paths a saved change relies on, and
+// effect says what the setting does for the user who chooses.
 type policyRow struct {
 	path    []segment
 	deeper  bool
@@ -104,6 +107,8 @@ type policyRow struct {
 	// compareBelow extends compare to every path below the row's.
 	compareBelow bool
 	consent      rowConsent
+	// dependencies are paths whose baseline values a saved change depends on.
+	dependencies [][]string
 	// effect says what a value at the path changes for the user; nil for a row
 	// nobody classified, which gets no recommendation.
 	effect rowEffect
@@ -114,6 +119,10 @@ type policyRow struct {
 // comparingExactly returns the row with an exact write-back comparison of its
 // path alone.
 func (r policyRow) comparingExactly() policyRow { return r.comparing(CompareExact) }
+
+// comparingEndpoint returns the row with an exact comparison that cannot be
+// bypassed by leaving an unreviewed endpoint out of the save.
+func (r policyRow) comparingEndpoint() policyRow { return r.comparing(CompareEndpoint) }
 
 // comparing returns the row with the write-back comparison mode of its path
 // alone.
@@ -147,6 +156,15 @@ func (r policyRow) consenting(consent rowConsent) policyRow {
 	return r
 }
 
+// dependingOn returns the row with the other paths its saved change depends on.
+func (r policyRow) dependingOn(paths ...[]string) policyRow {
+	r.dependencies = make([][]string, len(paths))
+	for index, path := range paths {
+		r.dependencies[index] = slices.Clone(path)
+	}
+	return r
+}
+
 // matches reports whether the row decides keyPath.
 func (r policyRow) matches(keyPath []string) bool {
 	if len(keyPath) < len(r.path) || len(keyPath) > len(r.path) && !r.deeper {
@@ -166,28 +184,35 @@ func (r policyRow) spells(keyPath []string) bool {
 }
 
 func row(decide rowDecision, path ...segment) policyRow {
-	return policyRow{
-		path:         path,
-		deeper:       false,
-		decide:       decide,
-		rule:         saveFixed,
-		compare:      CompareNone,
-		compareBelow: false,
-		consent:      nil,
-		effect:       nil,
-		part:         dividedByRows,
-	}
+	return newPolicyRow(decide, false, path...)
 }
 
 func rowAndBelow(decide rowDecision, path ...segment) policyRow {
+	return newPolicyRow(decide, true, path...)
+}
+
+func unreviewedRow(path ...segment) policyRow {
+	return newPolicyRow(nil, false, path...)
+}
+
+func unreviewedRowAndBelow(path ...segment) policyRow {
+	return newPolicyRow(nil, true, path...)
+}
+
+func newPolicyRow(decide rowDecision, deeper bool, path ...segment) policyRow {
+	rule := saveUnreviewed
+	if decide != nil {
+		rule = saveFixed
+	}
 	return policyRow{
 		path:         path,
-		deeper:       true,
+		deeper:       deeper,
 		decide:       decide,
-		rule:         saveFixed,
+		rule:         rule,
 		compare:      CompareNone,
 		compareBelow: false,
 		consent:      nil,
+		dependencies: nil,
 		effect:       nil,
 		part:         dividedByRows,
 	}
@@ -245,10 +270,25 @@ type rowTable struct {
 
 // decide runs the first matching row; a path no row matches is unreviewed.
 func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if deciding := t.decidingRow(keyPath); deciding.decide != nil {
-		return deciding.decide(t.receiver, keyPath, node, ctx)
+	deciding := t.decidingRow(keyPath)
+	if deciding.decide == nil {
+		return unreviewed()
 	}
-	return unreviewed()
+	decision := deciding.decide(t.receiver, keyPath, node, ctx)
+	if ctx != nil && ctx.Direction == TransferWriteBack {
+		// Only an admitted setting can be left out; a credential or unsupported
+		// value the policy refuses must still refuse the whole unit.
+		if deciding.rule == saveLeftOut && decision.Disposition == Allow {
+			return unreviewed()
+		}
+		// An unreviewed endpoint is still security-sensitive when its row
+		// requires an exact write-back comparison.
+		if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
+			t.compareMode(keyPath) == CompareEndpoint {
+			return allow()
+		}
+	}
+	return decision
 }
 
 // reviews reports whether the row that decides keyPath has a decision of its
@@ -275,27 +315,35 @@ func (t rowTable) compareMode(keyPath []string) CompareMode {
 	return CompareNone
 }
 
-// decidingRow is the first row that matches keyPath, or the zero row, which
-// decides nothing, when none does.
+// decidingRow is the first row that matches keyPath. Its no-match fallback is
+// marked deeper so part selection keeps an unreviewed subtree together.
 func (t rowTable) decidingRow(keyPath []string) policyRow {
 	for _, candidate := range t.rows {
 		if candidate.matches(keyPath) {
 			return candidate
 		}
 	}
-	return policyRow{}
+	return unreviewedRowAndBelow()
 }
 
-// consentFor is the consent of the first row that matches keyPath and carries one.
+// consentFor is the consent of the row that decides keyPath, when it has one.
 func (t rowTable) consentFor(
 	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
-	for _, candidate := range t.rows {
-		if candidate.consent != nil && candidate.matches(keyPath) {
-			return candidate.consent(p, keyPath, node, ctx)
-		}
+	deciding := t.decidingRow(keyPath)
+	if deciding.consent == nil {
+		return Consent{}, false
 	}
-	return Consent{}, false
+	return deciding.consent(p, keyPath, node, ctx)
+}
+
+func (t rowTable) dependencies(keyPath []string) [][]string {
+	dependencies := t.decidingRow(keyPath).dependencies
+	cloned := make([][]string, len(dependencies))
+	for index, path := range dependencies {
+		cloned[index] = slices.Clone(path)
+	}
+	return cloned
 }
 
 // staticSegment reports whether a row spells the last segment of keyPath itself.

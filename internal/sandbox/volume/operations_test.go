@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -126,6 +129,63 @@ func TestCheckForActiveVMs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProjectSandboxesRefusesAnUnreadableConfig pins that a failed Config read
+// is surfaced instead of falling back to the name: a prefix-free checkout slug
+// that begins with the legacy VM prefix parses to a different slug without its
+// labels, so a running VM would otherwise be missed by a home-volume reset.
+func TestProjectSandboxesRefusesAnUnreadableConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "agents-sandbox-vm-proj-1mjusbm3wikhb0", Agent: "opencode"}
+	configErr := errors.New("config unavailable")
+	mock.Sandboxes = []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{
+			Name_:     key.Slug + "-opencode",
+			Status_:   msb.SandboxStatusRunning,
+			ConfigErr: configErr,
+		},
+	}
+
+	handles, err := projectSandboxes(context.Background(), mock, key)
+
+	require.ErrorIs(t, err, configErr)
+	assert.Empty(t, handles)
+}
+
+func TestProjectSandboxesSkipsAnotherProjectsUnreadableConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	for _, name := range []string{
+		"agents-sandbox-vm-other-2mjusbm3wikhb1",
+		key.Slug + "-backup-2mjusbm3wikhb1-opencode",
+		key.Slug + "-claude",
+	} {
+		mock.Sandboxes = []msb.SandboxHandle{
+			&msbtest.MockSandboxHandle{Name_: name, ConfigErr: errors.New("config unavailable")},
+		}
+
+		mock.Sandboxes = append(mock.Sandboxes, &msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + key.Slug})
+
+		handles, err := projectSandboxes(context.Background(), mock, key)
+
+		require.NoError(t, err, name)
+		require.Len(t, handles, 1, name)
+		assert.Equal(t, "agents-sandbox-vm-"+key.Slug, handles[0].Name(), name)
+	}
+}
+
+func TestProjectSandboxesRefusesAnUnreadableLegacyVMConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	configErr := errors.New("config unavailable")
+	mock.Sandboxes = []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + key.Slug, ConfigErr: configErr},
+	}
+
+	_, err := projectSandboxes(context.Background(), mock, key)
+
+	require.ErrorIs(t, err, configErr)
 }
 
 // TestVolumeOpWarnsWhenTheNewVolumeCannotBeCleanedUp pins that when the op's
@@ -1011,5 +1071,36 @@ func TestVolumeOpReportsAFailedVolumeCreate(t *testing.T) {
 func TestLoginShellProbeTimeout(t *testing.T) {
 	if loginShellProbeTimeout != 10*time.Second {
 		t.Errorf("loginShellProbeTimeout = %v, want 10s", loginShellProbeTimeout)
+	}
+}
+
+func TestCmdMigrateFromAnotherVolumeLeavesTheNewHomeUnsettled(t *testing.T) {
+	_, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-aBc1234D", Agent: "opencode"}
+	require.NoError(t, seedHomeState(k, state.HomeState{HomeVolume: "current", HostCopySettledVolume: "current"}))
+
+	require.NoError(t, CmdMigrate(context.Background(), docker.Get(), k, "older-volume",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}, false, false, ui))
+
+	st, err := state.ReadState(k)
+	require.NoError(t, err)
+	assert.NotEqual(t, "current", st.HomeVolume)
+	assert.NotEqual(t, st.HomeVolume, st.HostCopySettledVolume)
+}
+
+func TestSourceOrigin(t *testing.T) {
+	cases := map[string]struct {
+		origin           volumeOrigin
+		source, recorded string
+		want             volumeOrigin
+	}{
+		"a copy of the recorded volume keeps its origin": {originCopy, "a", "a", originCopy},
+		"a copy of another volume is unknown":            {originCopy, "a", "b", originUnknown},
+		"the image alone does not depend on the source":  {originImage, "a", "b", originImage},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sourceOrigin(tc.origin, tc.source, tc.recorded))
+		})
 	}
 }

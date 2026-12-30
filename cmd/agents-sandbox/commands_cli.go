@@ -224,6 +224,10 @@ func seedSetupFromHost(
 	for _, kept := range seeded.KeptInstructions {
 		ui.Infof("first-run setup: kept your managed %s instead of the host copy", termio.EscapeControl(kept))
 	}
+	for _, path := range seeded.SymlinkedInstructions {
+		ui.Infof("first-run setup: agents-sandbox did not copy the host instruction file or skill to %s because its "+
+			"managed destination path goes through a symlink", termio.EscapeControl(path))
+	}
 	for _, skill := range seeded.DeclinedSkills {
 		ui.Infof("first-run setup: left out the skill `%s`; it stays on your host", termio.EscapeControl(skill))
 	}
@@ -512,6 +516,7 @@ func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Ho
 // runnableHookLines name a hook that can run and what it will miss.
 func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 	lines := []string{"  " + hookLine(hook)}
+	lines = append(lines, groupOnlyVariableLines(offer.GroupOnlyVariables[hook])...)
 	if needed, found := offer.Needs[hook]; found {
 		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
 	}
@@ -561,6 +566,16 @@ func needHints(needs []hookcheck.Needs) []string {
 		hints = append(hints, "Install a program in your project's .agents-sandbox/Dockerfile.")
 	}
 	return hints
+}
+
+// groupOnlyVariableLines warn that an imported hook's variable comes from the
+// initiating clone's group, but the hook is saved for every clone of the slug.
+func groupOnlyVariableLines(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{"    reads " + termio.EscapeControl(strings.Join(names, ", ")) +
+		", which only a project group of this project supplies; other projects of this repo get the same hook without it"}
 }
 
 // createReferencedSecrets asks, in one confirmation prompt, whether to create

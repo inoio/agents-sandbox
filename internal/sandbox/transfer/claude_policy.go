@@ -130,6 +130,8 @@ func (claudeCodePolicy) Consent(
 	return claudeCodeTable.consentFor(claudeCodeTable.receiver, keyPath, node, ctx)
 }
 
+func (claudeCodePolicy) Dependencies([]string) [][]string { return nil }
+
 // UnitFiles lists the files claude-code reads: settings.json.
 func (claudeCodePolicy) UnitFiles() []string { return claudeCodeConfigUnit().HomePaths() }
 
@@ -142,12 +144,6 @@ func (claudeCodePolicy) ProviderEntry(string) []string { return nil }
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
 	return claudeCodeTable.staticSegment(keyPath)
-}
-
-func (p claudeCodePolicy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
 }
 
 // Decides finds the first row that decides keyPath; a path no row matches is
@@ -212,7 +208,7 @@ var claudeCodeRows = []policyRow{
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
+		comparingEndpoint().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)).leftOut(),
 
 	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)).leftOut(),
@@ -230,12 +226,12 @@ var claudeCodeRows = []policyRow{
 		credentialHelper,
 		named(claudeMarketplaces...), anyKey, named("source"), named("plugins"), named(keyHeadersHelper),
 	).leftOut(),
-	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
-	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
-	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
-	row(nil, named(claudeMCPServers)),
-	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
-	rowAndBelow(nil, named(claudeMCPServers), anyKey),
+	unreviewedRowAndBelow(named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
+	unreviewedRowAndBelow(named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
+	unreviewedRowAndBelow(named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
+	unreviewedRow(named(claudeMCPServers)),
+	unreviewedRow(named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
+	unreviewedRowAndBelow(named(claudeMCPServers), anyKey),
 }
 
 // reviewedSwitchRow admits an on/off value and leaves any other to the user

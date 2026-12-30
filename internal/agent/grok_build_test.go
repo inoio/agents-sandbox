@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -54,8 +55,8 @@ func TestGrokBuildImageSpec(t *testing.T) {
 	if got := spec.AgentEnv["GROK_DISABLE_AUTOUPDATER"]; got != "1" || len(spec.AgentEnv) != 1 {
 		t.Errorf("AgentEnv = %v, want only GROK_DISABLE_AUTOUPDATER=1", spec.AgentEnv)
 	}
-	if spec.RequiresNode || spec.OwnsToolTree {
-		t.Errorf("RequiresNode = %v, OwnsToolTree = %v, want both false", spec.RequiresNode, spec.OwnsToolTree)
+	if spec.RequiresNode || len(spec.OwnedToolPaths) > 0 {
+		t.Errorf("RequiresNode = %v, OwnedToolPaths = %v, want both empty", spec.RequiresNode, spec.OwnedToolPaths)
 	}
 	if len(spec.RuntimeLibs) != 0 {
 		t.Errorf("RuntimeLibs = %v, want none (the binary is static)", spec.RuntimeLibs)
@@ -236,8 +237,8 @@ func TestGrokBuildProvisionRulesCopyOnlyCredentialFreeFiles(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := slices.Sorted(slices.Values(copied))
-	if !slices.Equal(got, want) {
-		t.Errorf("copied %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("copied %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

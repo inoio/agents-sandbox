@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -104,6 +106,61 @@ func TestProvisionDropsTheLauncherKeysOfRemovedSnippets(t *testing.T) {
 	}
 	if !slices.Contains(fs.Removed, codexBase) {
 		t.Errorf("removed = %v, want the base removed with the last snippet", fs.Removed)
+	}
+}
+
+func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
+	live := "model = \"gpt-5\"\n" + agentTrust
+	base := "model = \"gpt-5\"\n"
+	fs := newProvisionTestFS(map[string][]byte{
+		codexMainConfig: []byte(live),
+		codexBase:       []byte(base),
+	})
+	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
+	cf.BindMountTargets = []string{filepath.Dir(codexMainConfig)}
+
+	provisionInto(t, fs, cf)
+
+	if got := string(fs.Contents[codexMainConfig]); got != live {
+		t.Errorf("main config = %q, want mounted host config %q unchanged", got, live)
+	}
+	if _, written := fs.Writes[codexMainConfig]; written {
+		t.Error("the mounted main config was rewritten")
+	}
+	if got := string(fs.Contents[codexBase]); got != base {
+		t.Errorf("base = %q, want %q unchanged while its main config is mounted", got, base)
+	}
+	if _, written := fs.Writes[codexBase]; written {
+		t.Error("the base of a mounted main config was rewritten")
+	}
+	if cf.homeProvisioned {
+		t.Error("homeProvisioned = true when the mounted main config was not reconciled")
+	}
+}
+
+func TestProvisionLeavesMainConfigAloneWhenItsBaseIsInBindMount(t *testing.T) {
+	live := "model = \"gpt-5\"\n" + agentTrust
+	base := "model = \"gpt-5\"\n"
+	fs := newProvisionTestFS(map[string][]byte{
+		codexMainConfig: []byte(live),
+		codexBase:       []byte(base),
+	})
+	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
+	cf.BindMountTargets = []string{filepath.Dir(codexBase)}
+
+	provisionInto(t, fs, cf)
+
+	if got := string(fs.Contents[codexMainConfig]); got != live {
+		t.Errorf("main config = %q, want %q unchanged when its base is mounted", got, live)
+	}
+	if _, written := fs.Writes[codexMainConfig]; written {
+		t.Error("the main config was rewritten using a mounted base")
+	}
+	if got := string(fs.Contents[codexBase]); got != base {
+		t.Errorf("base = %q, want mounted base %q unchanged", got, base)
+	}
+	if _, written := fs.Writes[codexBase]; written {
+		t.Error("the mounted base was rewritten")
 	}
 }
 
@@ -561,12 +618,12 @@ func TestChangedAgentConfigPathsWithAKeylessLauncher(t *testing.T) {
 func TestComparedPathsAddsTheBase(t *testing.T) {
 	cf := codexConfigFiles("x = 1\n")
 	cf.Keys = []string{codexMainConfig}
-	if got := cf.ComparedPaths(); !slices.Equal(got, []string{codexMainConfig, codexBase}) {
-		t.Errorf("ComparedPaths = %v", got)
+	if got := cf.ComparedPaths(); cmp.Diff([]string{codexMainConfig, codexBase}, got) != "" {
+		t.Errorf("ComparedPaths (-want +got):\n%s", cmp.Diff([]string{codexMainConfig, codexBase}, got))
 	}
 	cf.MergedBasePath = ""
-	if got := cf.ComparedPaths(); !slices.Equal(got, []string{codexMainConfig}) {
-		t.Errorf("ComparedPaths without a base = %v", got)
+	if got := cf.ComparedPaths(); cmp.Diff([]string{codexMainConfig}, got) != "" {
+		t.Errorf("ComparedPaths without a base (-want +got):\n%s", cmp.Diff([]string{codexMainConfig}, got))
 	}
 }
 
@@ -631,8 +688,14 @@ func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
 				codexMainConfig: []byte(tc.mainConfig), homeFile: []byte("note"),
 				dropIn: []byte("rules"), mirrorFile: []byte("prompt"),
 			}
-			if got, ok := tc.files.LauncherHomeFiles(); !ok || !maps.EqualFunc(got, want, slices.Equal) {
-				t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", got, ok, want)
+			if got, ok := tc.files.LauncherHomeFiles(); !ok || cmp.Diff(want, got) != "" {
+				t.Errorf(
+					"LauncherHomeFiles() = %q, %v; want %q, true (-want +got):\n%s",
+					got,
+					ok,
+					want,
+					cmp.Diff(want, got),
+				)
 			}
 		})
 	}

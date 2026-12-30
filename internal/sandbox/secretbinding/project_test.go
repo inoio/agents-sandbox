@@ -98,6 +98,17 @@ func TestProjectWarningIsEmptyWhenTheProjectDeclaresTheName(t *testing.T) {
 	require.Empty(t, ProjectWarning(paths, testSlug, "KEY"))
 }
 
+func TestProjectWarningDoesNotReadAWithheldProjectLayer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	projectDir := paths.ProjectConfigDir()
+	writeFile(t, filepath.Join(projectDir, "env.secret.yaml"), "KEY:\n  value: project-value\n  host: api.example\n")
+	t.Cleanup(projectguard.Install([]string{projectDir}, nil))
+
+	require.Empty(t, ProjectWarning(configpaths.WithoutProjectLayer(paths), testSlug, "KEY"))
+	require.NoError(t, projectguard.Violation())
+}
+
 func TestProjectWarningReportsAnUnreadableProject(t *testing.T) {
 	t.Run("secret file", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)

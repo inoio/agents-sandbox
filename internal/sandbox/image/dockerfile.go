@@ -435,6 +435,12 @@ func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int,
 // renders from the resulting value, so the renderer cannot re-derive the docker
 // signals the diagnostics and identity already read.
 //
+// It renders the runner Dockerfile exactly as it would be built for a project:
+// the agent profile, the pinned agent version, the project Dockerfile's bytes
+// (see ReadProjectDockerfile), and the docker switch. It is the single source
+// of truth for previewing and building the image. An empty version renders the
+// agent instance stage without a pinned default.
+//
 // It returns an error when the project Dockerfile declares a reserved stage
 // alias, builds its final stage on a reserved stage, or uses the removed dind
 // managed base.
@@ -671,19 +677,60 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 	return joinBlocks(parts...)
 }
 
-// agentToolTreeCopy copies the agent's tool tree into the runner, setting its
-// owner to the runtime user at copy time when the agent declares owned paths.
-// Handing ownership to the same COPY records it in the single tree layer; a
-// post-copy chown would write a second full copy of the tree. The dev group is
-// guaranteed by devUserBlock for every base, which makes the --chown name
-// resolvable on the production classic builder (it fails on an unresolvable
-// name, unlike BuildKit, which falls back to the user's primary group). Agents
-// that declare no owned paths get the plain, root-owned copy.
+// validateOwnedToolPaths rejects an agent whose OwnedToolPaths would make the
+// render drop non-owned files or hand launcher binaries to dev: each path must
+// be a clean absolute path strictly below toolDir, must not be toolBin or an
+// ancestor of it, and paths must not duplicate or nest. Owned paths are only
+// supported for agents that bring no node stage, whose extra top-level
+// directories the renderer does not copy.
+func validateOwnedToolPaths(a agent.Agent) error {
+	owned := a.ImageSpec().OwnedToolPaths
+	if len(owned) == 0 {
+		return nil
+	}
+	if a.ImageSpec().RequiresNode {
+		return fmt.Errorf("agent %s: OwnedToolPaths is not supported with RequiresNode", a.Name())
+	}
+	prefix := toolDir + "/"
+	for i, ownedPath := range owned {
+		if ownedPath != path.Clean(ownedPath) || !strings.HasPrefix(ownedPath, prefix) || ownedPath == toolBin {
+			return fmt.Errorf("agent %s: owned tool path %q must be a clean path strictly below %s other than %s",
+				a.Name(), ownedPath, toolDir, toolBin)
+		}
+		if strings.HasPrefix(ownedPath, toolBin+"/") {
+			return fmt.Errorf("agent %s: owned tool path %q is inside the root-owned %s",
+				a.Name(), ownedPath, toolBin)
+		}
+		for _, other := range owned[:i] {
+			if other == ownedPath || strings.HasPrefix(ownedPath, other+"/") ||
+				strings.HasPrefix(other, ownedPath+"/") {
+				return fmt.Errorf("agent %s: owned tool paths %q and %q overlap", a.Name(), other, ownedPath)
+			}
+		}
+	}
+	return nil
+}
+
+// agentToolTreeCopy copies the agent's tool tree into the runner as root-owned,
+// except the paths the agent declares in ImageSpec.OwnedToolPaths, which are
+// copied --chown=dev:dev. For an agent with owned paths the renderer copies
+// toolBin root-owned and each owned path dev-owned, so launcher binaries stay
+// root-owned while the agent's writable subtrees belong to dev. Each file is
+// read from the agent stage once; no follow-up chown would record a second
+// copy in a layer. The dev group is guaranteed by devUserBlock for every base,
+// which makes the --chown name resolvable on the production classic builder.
+// Agents that declare no owned paths get the plain, root-owned copy.
 func agentToolTreeCopy(a agent.Agent) string {
-	if !a.ImageSpec().OwnsToolTree {
+	owned := a.ImageSpec().OwnedToolPaths
+	if len(owned) == 0 {
 		return fmt.Sprintf("COPY --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
 	}
-	return fmt.Sprintf("COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
+	var block strings.Builder
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", agentStageAlias, toolBin, toolBin)
+	for _, ownedPath := range owned {
+		fmt.Fprintf(&block, "COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, ownedPath, ownedPath)
+	}
+	return block.String()
 }
 
 // guestHelperCopyBlock installs the static guest helper from its build stage
@@ -1005,10 +1052,8 @@ func agentImageConfigBlock(a agent.Agent) string {
 
 // agentBinary returns the command name the agent installs.
 func agentBinary(a agent.Resolved) string {
-	if provider := a.Version; provider != nil {
-		if fields := strings.Fields(provider.VersionCmd()); len(fields) > 0 {
-			return fields[0]
-		}
+	if name := a.Profile.ImageSpec().BinaryName; name != "" {
+		return name
 	}
 	return a.Profile.Name()
 }
@@ -1077,20 +1122,6 @@ LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
 		hostOpenerBlock(), managedLabelKey, managedLabelValue, guestHelperLabelKey, guestHelperLabelValue)
-}
-
-// RenderProjectDockerfile renders the runner Dockerfile exactly as it would be
-// built for a project: the agent profile, the pinned agent version, the project
-// Dockerfile's bytes (see ReadProjectDockerfile), and the docker switch. It is
-// the single source of truth for previewing and building the image. An empty
-// version renders the agent instance stage without a pinned default.
-func RenderProjectDockerfile(
-	a agent.Agent,
-	agentVersion string,
-	projectDockerfile []byte,
-	docker options.DockerSetting,
-) ([]byte, error) {
-	return RenderDockerfile(a, agentVersion, projectDockerfile, docker)
 }
 
 // ReadProjectDockerfile returns the project Dockerfile bytes, or nil when none

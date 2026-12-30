@@ -3,9 +3,10 @@ package release
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -25,7 +26,7 @@ func stubReleaseRefs(t *testing.T, output string, err error) {
 			"refs/heads/release/*",
 			"refs/remotes/origin/release/*",
 		}
-		if repo != "repo" || !slices.Equal(args, want) {
+		if repo != "repo" || cmp.Diff(want, args) != "" {
 			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
 		}
 		return output, err
@@ -320,8 +321,8 @@ func TestSplitLines(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			got := splitLines(tt.output)
-			if !slices.Equal(got, tt.want) || (tt.want == nil && got != nil) {
-				t.Fatalf("splitLines(%q) = %#v, want %#v", tt.output, got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatalf("splitLines(%q) (-want +got):\n%s", tt.output, diff)
 			}
 		})
 	}

@@ -36,7 +36,7 @@ type BuildOptions struct {
 	UserProvided bool
 	// ResolveVersion resolves the agent release to bake when AgentVersion is
 	// empty. It is injected at the boundary so the image package holds no
-	// process-global test seam; nil uses DefaultAgentVersionResolver.
+	// process-global test seam; nil uses the package default resolver.
 	ResolveVersion AgentVersionResolver
 	// CacheFrom and CacheTo name the build-cache sources and targets the
 	// BuildKit builder uses (image-cache-from / image-cache-to). The classic
@@ -172,6 +172,9 @@ func renderBuildPlan(
 	agentVersion, identityVersion string,
 ) (buildPlan, error) {
 	if err := project.reservedError(); err != nil {
+		return buildPlan{}, err
+	}
+	if err := validateOwnedToolPaths(a); err != nil {
 		return buildPlan{}, err
 	}
 	return validBuildPlan(a, project, docker, agentVersion, identityVersion), nil

@@ -2,18 +2,27 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
@@ -41,8 +50,8 @@ type testSeams struct {
 	selectAll     func([]string) []string
 	latestBranch  func(string) (release.Branch, bool, error)
 	getwd         func() (string, error)
-	backportAudit func(backport.AuditOptions, io.Writer, io.Writer) int
-	backportOpen  func(backport.OpenOptions, int, io.Writer, io.Writer) int
+	backportAudit func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int
+	backportOpen  func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int
 	nowEpoch      func() int64
 }
 
@@ -86,12 +95,12 @@ func withSeams(t *testing.T, seams testSeams) {
 		seams.getwd = func() (string, error) { panic("unexpected workingDirectory call") }
 	}
 	if seams.backportAudit == nil {
-		seams.backportAudit = func(backport.AuditOptions, io.Writer, io.Writer) int {
+		seams.backportAudit = func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int {
 			panic("unexpected backportAudit call")
 		}
 	}
 	if seams.backportOpen == nil {
-		seams.backportOpen = func(backport.OpenOptions, int, io.Writer, io.Writer) int {
+		seams.backportOpen = func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int {
 			panic("unexpected backportOpen call")
 		}
 	}
@@ -157,12 +166,27 @@ func runMainHelper(t *testing.T) (string, int) {
 
 func TestMainHelperProcess(t *testing.T) {
 	//testenv:allow reads the helper-process guard the child sets
-	if os.Getenv("GO_WANT_MAIN_HELPER") != "1" {
+	switch {
+	case os.Getenv("GO_WANT_MAIN_HELPER") == "1":
+		os.Args = []string{"devtool"}
+	case os.Getenv("GO_WANT_MAIN_CANCEL_HELPER") == "1":
+		os.Args = []string{"devtool", "pr-review-state"}
+	default:
 		t.Skip("helper process only")
 	}
-	os.Args = []string{"devtool"}
 	main()
 	os.Exit(0)
+}
+
+func TestMainCancellationEntry(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelperProcess")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	cmd.Env = append(os.Environ(), "GO_WANT_MAIN_CANCEL_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exitErr.ExitCode() != 2 {
+		t.Fatalf("err = %v, output = %s; want exit 2", err, out)
+	}
 }
 
 func TestRunNoArgs(t *testing.T) {
@@ -171,7 +195,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1327,7 +1351,7 @@ func TestRunBackportAudit(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		var got backport.AuditOptions
 		withSeams(t, testSeams{
-			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+			backportAudit: func(_ context.Context, options backport.AuditOptions, stdout, stderr io.Writer) int {
 				got = options
 				return 0
 			},
@@ -1350,7 +1374,7 @@ func TestRunBackportAudit(t *testing.T) {
 	t.Run("env overrides", func(t *testing.T) {
 		var got backport.AuditOptions
 		withSeams(t, testSeams{
-			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+			backportAudit: func(_ context.Context, options backport.AuditOptions, stdout, stderr io.Writer) int {
 				got = options
 				return 0
 			},
@@ -1414,7 +1438,7 @@ func TestRunBackportAudit(t *testing.T) {
 
 	t.Run("propagates status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			backportAudit: func(backport.AuditOptions, io.Writer, io.Writer) int { return 7 },
+			backportAudit: func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int { return 7 },
 		})
 		var stdout, stderr bytes.Buffer
 		status := run([]string{"backport-audit"}, &stdout, &stderr, envMap())
@@ -1482,7 +1506,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 		var gotOptions backport.OpenOptions
 		var gotNumber int
 		withSeams(t, testSeams{
-			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+			backportOpen: func(_ context.Context, options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
 				gotOptions = options
 				gotNumber = number
 				return 0
@@ -1502,7 +1526,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 	t.Run("env overrides", func(t *testing.T) {
 		var gotOptions backport.OpenOptions
 		withSeams(t, testSeams{
-			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+			backportOpen: func(_ context.Context, options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
 				gotOptions = options
 				return 0
 			},
@@ -1528,12 +1552,465 @@ func TestRunOpenBackportPR(t *testing.T) {
 
 	t.Run("propagates status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			backportOpen: func(backport.OpenOptions, int, io.Writer, io.Writer) int { return 3 },
+			backportOpen: func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int { return 3 },
 		})
 		var stdout, stderr bytes.Buffer
 		status := run([]string{"open-backport-pr", "7"}, &stdout, &stderr, envMap())
 		if status != 3 {
 			t.Fatalf("status = %d, want 3", status)
+		}
+	})
+}
+
+func TestCommandHonorsCancellation(t *testing.T) {
+	for _, command := range []string{
+		"backport-audit",
+		"open-backport-pr",
+		"pr-review-state",
+		"pr-review-record",
+		"pr-review-resolve",
+		"pr-review-gate",
+		"coderabbit-allowance",
+		"request-coderabbit",
+		"request-coderabbit-review",
+		"wait-for-checks",
+		"wait-for-review",
+		"wait-for-greptile",
+		"enqueue-pr",
+	} {
+		if !commandHonorsCancellation([]string{command}) {
+			t.Errorf("%s does not honor cancellation", command)
+		}
+	}
+	for _, args := range [][]string{
+		nil,
+		{""},
+		{"--help"},
+		{"changed-files"},
+		{"changed-packages"},
+		{"changed-targets"},
+		{"release-branch"},
+		{"unknown"},
+	} {
+		if commandHonorsCancellation(args) {
+			t.Errorf("args %v unexpectedly honor cancellation", args)
+		}
+	}
+}
+
+func TestRunEntry(t *testing.T) {
+	t.Run("non-cancellation-aware command runs directly", func(t *testing.T) {
+		notifyCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runEntry(
+			[]string{"bogus"},
+			&stdout,
+			&stderr,
+			envMap(),
+			func(chan<- os.Signal, ...os.Signal) { notifyCalled = true },
+			func(chan<- os.Signal) { t.Error("stop called for a direct command") },
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if notifyCalled {
+			t.Error("signal notify was registered for a direct command")
+		}
+		if stderr.String() != "devtool: unknown subcommand: bogus\n" {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("cancellation-aware command runs through the signal wrapper", func(t *testing.T) {
+		var capture waitForReviewCapture
+		capture.status = 7
+		stubWaitForReview(t, &capture)
+		var registered []os.Signal
+		stopCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runEntry(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout,
+			&stderr,
+			envMap(),
+			func(_ chan<- os.Signal, signals ...os.Signal) { registered = signals },
+			func(chan<- os.Signal) { stopCalled = true },
+		)
+		if status != 7 {
+			t.Fatalf("status = %d, want 7", status)
+		}
+		if !stopCalled {
+			t.Error("stopCalled = false, want true")
+		}
+		for _, wantSignal := range []os.Signal{syscall.SIGTERM, os.Interrupt, syscall.SIGHUP} {
+			if !slices.Contains(registered, wantSignal) {
+				t.Errorf("registered signals = %v, want %v", registered, wantSignal)
+			}
+		}
+	})
+}
+
+func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	type contextKey struct{}
+	cases := []struct {
+		name    string
+		args    []string
+		install func(*testing.T, func(context.Context))
+	}{
+		{
+			name: "backport-audit",
+			args: []string{"backport-audit"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &backportAudit, func(
+					ctx context.Context,
+					_ backport.AuditOptions,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "open-backport-pr",
+			args: []string{"open-backport-pr", "7"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &backportOpen, func(
+					ctx context.Context,
+					_ backport.OpenOptions,
+					_ int,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-state",
+			args: []string{"pr-review-state", "12"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewState, func(
+					ctx context.Context,
+					_ prreview.StateOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-record",
+			args: []string{"pr-review-record", "42", "delegated", head, "--body-file", "body.md"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewRecord, func(
+					ctx context.Context,
+					_ prreview.RecordOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-resolve",
+			args: []string{"pr-review-resolve", "42", "PRRT_1", "--reply", "fixed"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewResolve, func(
+					ctx context.Context,
+					_ prreview.ResolveOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-gate",
+			args: []string{"pr-review-gate", "42"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewGate, func(
+					ctx context.Context,
+					_ prreview.GateOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "coderabbit-allowance",
+			args: []string{"coderabbit-allowance"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &coderabbitAllowance, func(
+					ctx context.Context,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) (coderabbit.AllowanceResult, int) {
+					record(ctx)
+					var result coderabbit.AllowanceResult
+					return result, 0
+				})
+			},
+		},
+		{
+			name: "request-coderabbit",
+			args: []string{"request-coderabbit", "42"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &coderabbitRequest, func(
+					ctx context.Context,
+					_ coderabbit.RequestOptions,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "request-coderabbit-review",
+			args: []string{"request-coderabbit-review", "--once"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &requestCoderabbitReview, func(
+					ctx context.Context,
+					_ coderabbit.RequestReviewOptions,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "wait-for-checks",
+			args: []string{"wait-for-checks", "42", head},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &waitForChecks, func(
+					ctx context.Context,
+					_ checks.Options,
+					_ gh.Runner,
+					_ poll.Clock,
+					_ poll.Sleeper,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "wait-for-greptile",
+			args: []string{"wait-for-greptile", "42", head},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &waitForGreptile, func(
+					ctx context.Context,
+					_ prreview.WaitGreptileOptions,
+					_ prreview.RecordEvaluator,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "enqueue-pr",
+			args: []string{"enqueue-pr", "42"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &enqueuePR, func(
+					ctx context.Context,
+					_ enqueue.Options,
+					_ gh.Runner,
+					_ prreview.GateEvaluator,
+					_ poll.Clock,
+					_ poll.Sleeper,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sentinel := context.WithValue(context.Background(), contextKey{}, testCase.name)
+			called := false
+			testCase.install(t, func(ctx context.Context) {
+				called = true
+				if got := ctx.Value(contextKey{}); got != testCase.name {
+					t.Errorf("context marker = %v, want %s", got, testCase.name)
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			status := runContext(sentinel, testCase.args, &stdout, &stderr, envMap())
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+			}
+			if !called {
+				t.Fatal("command seam was not called")
+			}
+		})
+	}
+}
+
+type testSignal string
+
+func (s testSignal) String() string { return string(s) }
+func (s testSignal) Signal()        {}
+
+func TestRunCancellationAware(t *testing.T) {
+	t.Run("no signal returns the command status", func(t *testing.T) {
+		var capture waitForReviewCapture
+		capture.status = 7
+		stubWaitForReview(t, &capture)
+		var signals chan<- os.Signal
+		stopCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(ch chan<- os.Signal, _ ...os.Signal) { signals = ch },
+			func(chan<- os.Signal) { stopCalled = true },
+		)
+		if status != 7 || !stopCalled || signals == nil {
+			t.Fatalf("status = %d stopCalled = %v signals = %v", status, stopCalled, signals)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		signal os.Signal
+		want   int
+	}{
+		{"SIGTERM", syscall.SIGTERM, 143},
+		{"SIGINT", syscall.SIGINT, 130},
+		{"SIGHUP", syscall.SIGHUP, 129},
+		{"custom signal", testSignal("custom"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			stub(t, &waitForReview, func(
+				ctx context.Context,
+				_ prreview.WaitOptions,
+				_ prreview.GateEvaluator,
+				_ prreview.Deps,
+				_, _ io.Writer,
+			) int {
+				close(started)
+				<-ctx.Done()
+				return 1
+			})
+			var signalChannel chan<- os.Signal
+			results := make(chan int, 1)
+			go func() {
+				var stdout, stderr bytes.Buffer
+				results <- runCancellationAware(
+					[]string{"wait-for-review", "42", waitForReviewTestHead},
+					&stdout, &stderr, envMap(),
+					func(ch chan<- os.Signal, _ ...os.Signal) { signalChannel = ch },
+					func(chan<- os.Signal) {},
+				)
+			}()
+			<-started
+			signalChannel <- tc.signal
+			select {
+			case got := <-results:
+				if got != tc.want {
+					t.Fatalf("status = %d, want %d", got, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("runCancellationAware did not return after signal")
+			}
+		})
+	}
+
+	t.Run("signal waits for command cleanup", func(t *testing.T) {
+		started := make(chan struct{})
+		cleanupEntered := make(chan struct{})
+		releaseCleanup := make(chan struct{})
+		stub(t, &waitForReview, func(
+			ctx context.Context,
+			_ prreview.WaitOptions,
+			_ prreview.GateEvaluator,
+			_ prreview.Deps,
+			_, _ io.Writer,
+		) int {
+			close(started)
+			<-ctx.Done()
+			close(cleanupEntered)
+			<-releaseCleanup
+			return 1
+		})
+		var signalChannel chan<- os.Signal
+		results := make(chan int, 1)
+		go func() {
+			var stdout, stderr bytes.Buffer
+			results <- runCancellationAware(
+				[]string{"wait-for-review", "42", waitForReviewTestHead},
+				&stdout, &stderr, envMap(),
+				func(ch chan<- os.Signal, _ ...os.Signal) { signalChannel = ch },
+				func(chan<- os.Signal) {},
+			)
+		}()
+		<-started
+		signalChannel <- syscall.SIGTERM
+		<-cleanupEntered
+		select {
+		case got := <-results:
+			t.Fatalf("status = %d returned before command cleanup finished", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(releaseCleanup)
+		select {
+		case got := <-results:
+			if got != 143 {
+				t.Fatalf("status = %d, want 143", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("runCancellationAware did not return after cleanup")
+		}
+	})
+
+	t.Run("pending signal after result wins", func(t *testing.T) {
+		var capture waitForReviewCapture
+		stubWaitForReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(chan<- os.Signal, ...os.Signal) {},
+			func(ch chan<- os.Signal) { ch <- syscall.SIGTERM },
+		)
+		if status != 143 {
+			t.Fatalf("status = %d, want 143", status)
+		}
+	})
+
+	t.Run("pending non-system signal falls back to result", func(t *testing.T) {
+		var capture waitForReviewCapture
+		stubWaitForReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(chan<- os.Signal, ...os.Signal) {},
+			func(ch chan<- os.Signal) { ch <- testSignal("custom") },
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want fallback signal status 1", status)
 		}
 	})
 }

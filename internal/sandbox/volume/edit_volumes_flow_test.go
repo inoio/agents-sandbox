@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -258,8 +260,8 @@ func TestCmdEdit_UsesResolvedLoginShell(t *testing.T) {
 	if sb.AttachCmd != "/usr/bin/zsh" {
 		t.Errorf("AttachCmd = %q, want /usr/bin/zsh", sb.AttachCmd)
 	}
-	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
-		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
+	if diff := cmp.Diff([]string{"-l"}, sb.AttachArgs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AttachArgs = %v, want [-l] (-want +got):\n%s", sb.AttachArgs, diff)
 	}
 }
 
@@ -699,8 +701,13 @@ func TestCmdEditProceedsWhenTheLoginShellProbeExitsNonzero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CmdEdit: %v", err)
 	}
-	if probe.AttachCmd != "/bin/sh" || !slices.Equal(probe.AttachArgs, []string{"-l"}) {
-		t.Errorf("attach = %q %v, want the interactive login shell", probe.AttachCmd, probe.AttachArgs)
+	if probe.AttachCmd != "/bin/sh" || cmp.Diff([]string{"-l"}, probe.AttachArgs) != "" {
+		t.Errorf(
+			"attach = %q %v, want the interactive login shell (-want +got):\n%s",
+			probe.AttachCmd,
+			probe.AttachArgs,
+			cmp.Diff([]string{"-l"}, probe.AttachArgs),
+		)
 	}
 	if !slices.Contains(ui.InfoCalls, "Checking the /bin/sh login shell…") {
 		t.Errorf("info calls = %v, want the login-shell check line before the session", ui.InfoCalls)

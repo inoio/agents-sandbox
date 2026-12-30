@@ -680,8 +680,8 @@ func newKeySession() map[string]string {
 }
 
 func TestStrictSaveStoresNoSecretOfARefusedConfig(t *testing.T) {
-	save := newStrictSave(t, "opencode2", `{"share":"manual"}`, map[string]string{
-		openCodeJSONC: `{"share":"auto","provider":{"anthropic":{"options":{"apiKey":"` + savedKey +
+	save := newStrictSave(t, "opencode2", `{"shell":"bash"}`, map[string]string{
+		openCodeJSONC: `{"shell":"zsh","provider":{"anthropic":{"options":{"apiKey":"` + savedKey +
 			`","baseURL":"https://api.anthropic.com/v1"}}}}`,
 	})
 

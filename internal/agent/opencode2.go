@@ -83,6 +83,7 @@ func (opencode2Profile) WorktreeCreatesDetachedHead() bool { return true }
 
 func (opencode2Profile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: opencode2Name,
 		VersionArg: versionArgFor(opencode2Name),
 		// The sandbox pins the baked version and resolves upgrades itself; the
 		// env var disables opencode's own auto-update checks at startup. The
@@ -94,7 +95,7 @@ func (opencode2Profile) ImageSpec() ImageSpec {
 		},
 		InstallCommand: `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2 && ln -s opencode2 /opt/agents-sandbox/bin/opencode`,
 		RequiresNode:   false,
-		OwnsToolTree:   false,
+		OwnedToolPaths: nil,
 		RuntimeLibs:    nil,
 	}
 }

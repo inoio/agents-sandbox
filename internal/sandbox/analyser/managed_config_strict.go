@@ -26,8 +26,8 @@ import (
 
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
-// the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was.
+// the session started from, and its selected changed parts are written into
+// the per-slug managed config, leaving every other setting there as it was.
 // Without any config snippet that file is created only if it displaces no
 // config the sandbox gets now. The finding stores the secrets of the literal
 // credentials it writes, before the config. An
@@ -52,7 +52,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	result := transfer.WriteBack(transfer.WriteBackRequest{
 		Policy:   policy,
 		Baseline: f.Baseline,
-		Files:    files,
+		Files:    files, SelectedParts: f.SelectedParts,
 		UserPatterns: learnpatterns.Load(
 			f.Paths,
 			f.Slug,
@@ -82,11 +82,11 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		f.refusesRestoredProvider(policy, result, missing, changes) {
 		return nil, nil
 	}
-	write, err := f.snippetWrite(layers, result, changes, policy.SpellingPairs())
+	write, err := f.snippetWrite(policy, layers, result, changes, policy.SpellingPairs())
 	if err != nil {
 		return nil, err
 	}
-	write, provisioning, err := f.provisionIntegrations(layers, result, write, policy.SpellingPairs())
+	write, provisioning, err := f.provisionIntegrations(policy, layers, result, write, policy.SpellingPairs())
 	if err != nil {
 		return nil, err
 	}
@@ -121,8 +121,51 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
+	finding.Evidence.Summary = changedSettingsSummary(finding.Evidence.Summary, result.SettingsFor(write.changes))
 	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
+}
+
+func changedSettingsSummary(summary string, settings []transfer.ImportSetting) string {
+	if len(settings) == 0 {
+		return summary
+	}
+	ordered := slices.Clone(settings)
+	slices.SortStableFunc(ordered, compareSettingPaths)
+	lines := []string{summary, "Changed settings:"}
+	for _, setting := range ordered {
+		var values []string
+		var hosts []string
+		for _, secret := range setting.Secrets {
+			if secret.Host != "" && !slices.Contains(hosts, secret.Host) {
+				hosts = append(hosts, secret.Host)
+			}
+		}
+		if len(setting.Secrets) > 0 {
+			stored := "stored as a secret"
+			if len(hosts) > 0 {
+				stored += " for " + strings.Join(hosts, ", ")
+			}
+			values = append(values, stored)
+		}
+		if setting.Shown != "" {
+			values = append(values, setting.Shown)
+		}
+		line := "  " + setting.Name
+		if len(values) > 0 {
+			line += ": " + strings.Join(values, ", ")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func compareSettingPaths(first, second transfer.ImportSetting) int {
+	order := slices.CompareFunc(first.Paths, second.Paths, slices.Compare)
+	if order != 0 {
+		return order
+	}
+	return strings.Compare(first.Name, second.Name)
 }
 
 func addsIntegration(result transfer.WriteBackResult, changes [][]string) bool {
@@ -170,7 +213,8 @@ func newStrictWrite(result transfer.WriteBackResult, changes [][]string) *strict
 //
 //nolint:nilnil // a refused or empty patch has no finding and is not a read error
 func (f ManagedConfigFacts) snippetWrite(
-	layers *snippetLayers, result transfer.WriteBackResult, changes [][]string, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, result transfer.WriteBackResult, changes [][]string,
+	spellingPairs [][2]string,
 ) (*strictWrite, error) {
 	existing, replaces, ok, err := f.perSlugConfig(layers.perSlugFile)
 	if !ok {
@@ -181,9 +225,9 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
-	changes = f.withoutSettingsChangedSinceBaseline(layers, existing, changes, spellingPairs)
+	changes = f.withoutSettingsChangedSinceBaseline(policy, layers, existing, changes, spellingPairs)
 	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
-	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
+	preview := &configdecode.TransferDocument{Format: existing.Format, Root: transfer.CloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
 	if !ok {
 		return nil, nil
@@ -202,7 +246,8 @@ func (f ManagedConfigFacts) snippetWrite(
 // integration additions were verified for. When that launch cannot be verified,
 // it returns the write without them, or nil when nothing else is left.
 func (f ManagedConfigFacts) provisionIntegrations(
-	layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite,
+	spellingPairs [][2]string,
 ) (*strictWrite, string, error) {
 	if write == nil || !addsIntegration(result, write.changes) {
 		return write, "", nil
@@ -215,7 +260,7 @@ func (f ManagedConfigFacts) provisionIntegrations(
 	if len(rest) == 0 {
 		return nil, "", nil
 	}
-	remaining, err := f.snippetWrite(layers, result, rest, spellingPairs)
+	remaining, err := f.snippetWrite(policy, layers, result, rest, spellingPairs)
 	return remaining, "", err
 }
 
@@ -223,7 +268,7 @@ func (f ManagedConfigFacts) provisionIntegrations(
 func effectAt(effect *configdecode.TransferDocument, changes [][]string) []*configdecode.TransferValue {
 	values := make([]*configdecode.TransferValue, 0, len(changes))
 	for _, change := range changes {
-		values = append(values, lookupTransferPath(effect, change))
+		values = append(values, transfer.LookupTransferPath(effect, change))
 	}
 	return values
 }
@@ -266,7 +311,9 @@ func (f ManagedConfigFacts) warnUnitRefusals(refusals []transfer.UnitRefusal) {
 func writtenItems[T any](items []T, pathOf func(T) []string, changes [][]string) []T {
 	var kept []T
 	for _, item := range items {
-		if pathWritten(pathOf(item), changes) {
+		if slices.ContainsFunc(changes, func(change []string) bool {
+			return transfer.PathWithin(pathOf(item), change)
+		}) {
 			kept = append(kept, item)
 		}
 	}
@@ -276,13 +323,6 @@ func writtenItems[T any](items []T, pathOf func(T) []string, changes [][]string)
 func credentialPath(credential readback.Credential) []string { return credential.Path }
 
 func referencePath(reference transfer.CredentialReference) []string { return reference.Path }
-
-// pathWritten reports whether a change holds keyPath.
-func pathWritten(keyPath []string, changes [][]string) bool {
-	return slices.ContainsFunc(changes, func(change []string) bool {
-		return len(change) <= len(keyPath) && slices.Equal(change, keyPath[:len(change)])
-	})
-}
 
 // secretWrites returns one secret write per env-var name of the credentials,
 // each holding the value read at its setting. False after reporting when a name
@@ -356,7 +396,11 @@ func withoutLayerOwned(
 func layerSets(layer *configdecode.TransferDocument, keyPath []string) bool {
 	// gomutants:disable-next-line INTEGER_DECREMENT,CONDITIONALS_BOUNDARY reason="the root is always an object and the full path is checked below, so neither end of the loop decides"
 	for depth := 1; depth < len(keyPath); depth++ {
-		if node := lookupTransferPath(layer, keyPath[:depth]); node != nil && node.Kind != configdecode.TransferObject {
+		if node := transfer.LookupTransferPath(
+			layer,
+			keyPath[:depth],
+		); node != nil &&
+			node.Kind != configdecode.TransferObject {
 			return true
 		}
 	}
@@ -366,7 +410,7 @@ func layerSets(layer *configdecode.TransferDocument, keyPath []string) bool {
 // A change at the MCP root can only be the reviewed first addition. Empty
 // MCP containers in another layer or unit member do not own any server.
 func ownsSetting(document *configdecode.TransferDocument, keyPath []string) bool {
-	existing := lookupTransferPath(document, keyPath)
+	existing := transfer.LookupTransferPath(document, keyPath)
 	if existing == nil {
 		return false
 	}
@@ -463,22 +507,6 @@ func withoutOtherMembers(
 		}
 	}
 	return kept
-}
-
-// cloneTransferValue deep-copies a transfer tree.
-func cloneTransferValue(value *configdecode.TransferValue) *configdecode.TransferValue {
-	clone := *value
-	clone.Members = nil
-	for _, member := range value.Members {
-		clone.Members = append(clone.Members, configdecode.TransferMember{
-			Key: member.Key, KeyOffset: member.KeyOffset, Value: cloneTransferValue(member.Value),
-		})
-	}
-	clone.Elements = nil
-	for _, element := range value.Elements {
-		clone.Elements = append(clone.Elements, cloneTransferValue(element))
-	}
-	return &clone
 }
 
 // snippetLayers is what the host's snippet directories hold for the agent,
@@ -601,7 +629,8 @@ var mergeProvisioned = configmerge.BuildMergedOverriding
 // baseline does: writing it would discard what was set, or removed, since the
 // session started. None after reporting when the merge cannot be read.
 func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
-	layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string,
+	spellingPairs [][2]string,
 ) [][]string {
 	// A document the merge parsed always encodes.
 	encoded, _ := configdecode.Encode(existing)
@@ -614,7 +643,8 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 		// The MCP group is added only to an empty slot, which the integration
 		// conflicts check, and another unit file may hold the empty one.
 		if slices.Equal(change, []string{"mcp"}) ||
-			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) {
+			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) &&
+				f.holdsDependenciesAtBaseline(current, policy.Dependencies(change)) {
 			kept = append(kept, change)
 		} else {
 			outdated = append(outdated, change)
@@ -627,12 +657,23 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 	return kept
 }
 
+func (f ManagedConfigFacts) holdsDependenciesAtBaseline(
+	current *configdecode.TransferDocument, dependencies [][]string,
+) bool {
+	for _, dependency := range dependencies {
+		if !f.holdsBaseline(current, dependency) {
+			return false
+		}
+	}
+	return true
+}
+
 // holdsBaseline reports whether current holds keyPath, absence included, as the
 // baseline does, and no plain value above it that the baseline does not.
 func (f ManagedConfigFacts) holdsBaseline(current *configdecode.TransferDocument, keyPath []string) bool {
 	// gomutants:disable-next-line INTEGER_DECREMENT reason="depth 0 is the root, always an object, which the loop passes over"
 	for depth := 1; depth <= len(keyPath); depth++ {
-		node := lookupTransferPath(current, keyPath[:depth])
+		node := transfer.LookupTransferPath(current, keyPath[:depth])
 		// An object or a gap above the setting says nothing about its value.
 		if depth < len(keyPath) && (node == nil || node.Kind == configdecode.TransferObject) {
 			continue
@@ -693,7 +734,9 @@ func (f ManagedConfigFacts) changesKeptByProvisioning(
 ) [][]string {
 	var surviving, overridden [][]string
 	for _, change := range changes {
-		if sameTransferValue(lookupTransferPath(provisioned, change), lookupTransferPath(effect, change)) {
+		if sameTransferValue(
+			transfer.LookupTransferPath(provisioned, change), transfer.LookupTransferPath(effect, change),
+		) {
 			surviving = append(surviving, change)
 		} else {
 			overridden = append(overridden, change)
@@ -738,8 +781,8 @@ func (f ManagedConfigFacts) integrationProvisioning(
 		f.warnf("Did not add the integration to the managed config: the host config directory could not be resolved.")
 		return nil, ""
 	}
-	scopes := configpaths.ConfigScopes(f.Paths, f.Slug)
-	environment, err := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), scopes, nil)
+	environmentScopes := configpaths.ConfigScopesWithGroups(f.Paths, f.Slug)
+	environment, err := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), environmentScopes, nil)
 	if err != nil || projectguard.Violation() != nil {
 		f.warnf("Did not add the integration to the managed config: the next agent environment could not be verified.")
 		return nil, ""
@@ -749,6 +792,7 @@ func (f ManagedConfigFacts) integrationProvisioning(
 			"Configure the integration in the OpenCode config you use, or remove the override and start a new learning session.", name)
 		return nil, ""
 	}
+	scopes := configpaths.ConfigScopes(f.Paths, f.Slug)
 	planned, err := reprovision.PreviewManagedSnippet(resolved, scopes, hostHome, layers.perSlugFile, content)
 	if err != nil || projectguard.Violation() != nil || len(planned.Skipped) > 0 ||
 		!slices.Contains(planned.Sources, layers.perSlugFile) {
@@ -862,8 +906,8 @@ func (f ManagedConfigFacts) patchPerSlugConfig(
 ) (string, bool) {
 	var written [][]string
 	for _, change := range changes {
-		value := lookupTransferPath(effect, change)
-		current := lookupTransferPath(existing, change)
+		value := transfer.LookupTransferPath(effect, change)
+		current := transfer.LookupTransferPath(existing, change)
 		if value.Kind == configdecode.TransferObject && len(value.Members) == 0 &&
 			current != nil && len(current.Members) > 0 {
 			continue
@@ -876,20 +920,20 @@ func (f ManagedConfigFacts) patchPerSlugConfig(
 	}
 	for _, pair := range spellingPairs {
 		replaced, kept := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
-		if lookupTransferPath(effect, replaced) != nil {
+		if transfer.LookupTransferPath(effect, replaced) != nil {
 			replaced, kept = kept, replaced
 		}
 		// Only a spelling the patch writes replaces the other one.
 		if !slices.ContainsFunc(written, func(change []string) bool { return slices.Equal(change, kept) }) {
 			continue
 		}
-		if layers.others != nil && lookupTransferPath(layers.others, replaced) != nil {
+		if transfer.LookupTransferPath(layers.others, replaced) != nil {
 			f.warnf("Did not update the managed config: the session replaced `%s` with `%s`, which another config "+
 				"snippet of the agent still sets. Update it, then start a new learning session.",
 				strings.Join(replaced, "."), strings.Join(kept, "."))
 			return "", false
 		}
-		if lookupTransferPath(existing, replaced) != nil {
+		if transfer.LookupTransferPath(existing, replaced) != nil {
 			removeTransferPath(existing, replaced)
 		}
 	}
@@ -898,7 +942,7 @@ func (f ManagedConfigFacts) patchPerSlugConfig(
 
 // removeTransferPath removes the member at keyPath, which document holds.
 func removeTransferPath(document *configdecode.TransferDocument, keyPath []string) {
-	parent := lookupTransferPath(document, keyPath[:len(keyPath)-1])
+	parent := transfer.LookupTransferPath(document, keyPath[:len(keyPath)-1])
 	parent.Members = slices.DeleteFunc(parent.Members, func(member configdecode.TransferMember) bool {
 		return member.Key == keyPath[len(keyPath)-1]
 	})
@@ -1016,23 +1060,6 @@ func newTransferObject() *configdecode.TransferValue {
 		// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="a built object is encoded, never located, so its offset is never read"
 		Kind: configdecode.TransferObject, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: -1,
 	}
-}
-
-// lookupTransferPath follows member names from the document root; nil when a
-// step is missing or not an object.
-func lookupTransferPath(document *configdecode.TransferDocument, keyPath []string) *configdecode.TransferValue {
-	node := document.Root
-	for _, name := range keyPath {
-		// A value that is no object has no members to find.
-		index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == name
-		})
-		if index < 0 {
-			return nil
-		}
-		node = node.Members[index].Value
-	}
-	return node
 }
 
 // setTransferPath sets keyPath under root to value, replacing a member in

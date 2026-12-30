@@ -9,11 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -104,8 +106,8 @@ func TestCommandAppliesProjectConfigNamesTheRunAndBuildCommands(t *testing.T) {
 	}
 	walk(buildRootCmd(&termiotest.Mock{}))
 	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("commands asking for approval = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("commands asking for approval = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -372,5 +374,338 @@ func TestGateGuardsTheReadsOfAnApprovedLayer(t *testing.T) {
 				t.Errorf("NewResolver after a deletion = %v, want ErrNotApproved", err)
 			}
 		})
+	}
+}
+
+// newGroupGateFixture builds a real-path workspace under a project group and
+// returns the gate fixture plus the group's config dir.
+func newGroupGateFixture(t *testing.T) (gateFixture, string) {
+	t.Helper()
+	homeDir := t.TempDir()
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	t.Setenv("HOME", homeDir)
+	home, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	configpathstest.WithRealConfigPaths(t)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	if err := os.MkdirAll(groupConfig, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(groupConfig, configpaths.EnvFileName),
+		[]byte("GROUP=1\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+	ui := &termiotest.Mock{}
+	return gateFixture{root: buildRootCmd(ui), ui: ui}, groupConfig
+}
+
+func groupDirsInEffect() []string {
+	var dirs []string
+	for _, scope := range configpaths.ConfigScopesWithGroups(configpaths.Get(), "") {
+		if scope.Kind == configpaths.ScopeGroup {
+			dirs = append(dirs, scope.Dir)
+		}
+	}
+	return dirs
+}
+
+func groupApprovalRecorded(t *testing.T, groupDir string) bool {
+	t.Helper()
+	_, found, err := projecttrust.LoadGroupApproval(groupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestGateApprovesGroupInteractivelyAndUsesItSilentlyAfter(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	f.ui.IsInteractiveResult = true
+	var prompt string
+	f.ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
+		prompt = message
+		return "a", nil
+	}
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	for _, want := range []string{groupConfig, "project group config", "GROUP=1"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("group approval prompt %q missing %q", prompt, want)
+		}
+	}
+	if !groupApprovalRecorded(t, groupConfig) || !slices.Equal(groupDirsInEffect(), []string{groupConfig}) {
+		t.Errorf("approved group not recorded or in effect: recorded %v, dirs %v",
+			groupApprovalRecorded(t, groupConfig), groupDirsInEffect())
+	}
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("prompted for an approved group")
+		return "", nil
+	}
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("second gate: %v", err)
+	}
+}
+
+func TestGateRefusesUnapprovedGroupWithoutTerminal(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+
+	err := f.gate(t, cmdRun)
+	if !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
+		t.Fatalf("gate = %v, want ErrGroupApprovalRequired", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) {
+		t.Error("a refused group was recorded")
+	}
+}
+
+func TestGateDryRunReportsUnapprovedGroupAndLeavesItOut(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	f.ui.IsInteractiveResult = true
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("a dry run prompted for a group")
+		return "", nil
+	}
+
+	if err := f.gate(t, cmdRun, "--dry-run"); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) || len(groupDirsInEffect()) != 0 {
+		t.Error("a dry run recorded or used an unapproved group")
+	}
+	warning := strings.Join(f.ui.WarnCalls, "\n")
+	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "preview leaves it out") {
+		t.Errorf("group preview warning %q does not report the group change", warning)
+	}
+}
+
+func writeOversizedGroupEnv(t *testing.T, groupConfig string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(groupConfig, configpaths.EnvFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(configread.MaxBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGateSurfacesAGroupProjectionError(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
+	if err := f.gate(t, cmdRun); !errors.Is(err, configread.ErrTooLarge) {
+		t.Errorf("gate = %v, want ErrTooLarge", err)
+	}
+}
+
+// TestGatePropagatesAGroupStatError pins that an unsearchable group config dir
+// fails applying commands and is warned about and omitted by other commands.
+func TestGatePropagatesAGroupStatError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search a directory without search permission")
+	}
+	f, groupConfig := newGroupGateFixture(t)
+	if err := os.Chmod(groupConfig, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(groupConfig, 0o750) })
+
+	if err := f.gate(t, cmdRun); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("run gate = %v, want permission error", err)
+	}
+	if err := f.gate(t, cmdStop); err != nil {
+		t.Fatalf("stop gate = %v, want nil", err)
+	}
+	if len(groupDirsInEffect()) != 0 {
+		t.Errorf("unreadable group stayed in effect: %v", groupDirsInEffect())
+	}
+	if len(f.ui.WarnCalls) != 1 || !strings.Contains(f.ui.WarnCalls[0], "could not be read") {
+		t.Errorf("warnings = %q, want one unreadable-group warning", f.ui.WarnCalls)
+	}
+}
+
+func TestGateIgnoresAGroupProjectionErrorForOtherCommands(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
+	if err := f.gate(t, cmdStop); err != nil {
+		t.Fatalf("stop gate = %v, want nil", err)
+	}
+	if len(groupDirsInEffect()) != 0 {
+		t.Errorf("unreadable group stayed in effect: %v", groupDirsInEffect())
+	}
+	warning := strings.Join(f.ui.WarnCalls, "\n")
+	for _, want := range []string{groupConfig, "could not be read", "ignored for this command"} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("warning %q missing %q", warning, want)
+		}
+	}
+	if err := f.gate(t, cmdRun); !errors.Is(err, configread.ErrTooLarge) {
+		t.Errorf("run gate = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestGateGroupGuardLeavesGenericUserConfigReadable(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	genericConfig := filepath.Join(home, "xdg", "agents-sandbox")
+	groupRoot := filepath.Join(home, "group")
+	projectRoot := filepath.Join(groupRoot, "proj")
+	for _, dir := range []string{genericConfig, groupRoot, projectRoot} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(genericConfig, "config.yaml"), []byte("memory: 8G\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(genericConfig, configpaths.EnvFileName),
+		[]byte("GROUP=1\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(genericConfig, filepath.Join(groupRoot, configpaths.ProjectConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	configpathstest.WithRealConfigPaths(t)
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "a", nil }
+	f := gateFixture{root: buildRootCmd(ui), ui: ui}
+	t.Cleanup(projectguard.Install(nil, nil))
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if _, err := launcherconfig.NewResolver(nil, configpaths.Get(), ""); err != nil {
+		t.Errorf("NewResolver after group approval = %v, want generic config readable", err)
+	}
+}
+
+func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
+	f, _ := newGroupGateFixture(t)
+	if err := f.gate(t, cmdConfig, cmdPaths); err != nil {
+		t.Fatalf("gate other command: %v", err)
+	}
+	if len(groupDirsInEffect()) != 0 || len(f.ui.WarnCalls) != 1 {
+		t.Fatalf("other command group: dirs %v, warnings %q; want excluded with one warning",
+			groupDirsInEffect(), f.ui.WarnCalls)
+	}
+
+	f2, groupConfig2 := newGroupGateFixture(t)
+	approveProjectConfig(t)
+	if err := projecttrust.RecordGroupApproval(groupConfig2, mustGroupProjection(t, groupConfig2)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(projectguard.Install(nil, nil))
+	if err := f2.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate approved group: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(groupConfig2, configpaths.EnvFileName),
+		[]byte("GROUP=2\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, err := projectguard.ReadFile(filepath.Join(groupConfig2, configpaths.EnvFileName), os.ReadFile)
+	if !errors.Is(err, projectguard.ErrNotApproved) {
+		t.Errorf("group read after change = %v, want ErrNotApproved", err)
+	}
+}
+
+func mustGroupProjection(t *testing.T, groupConfig string) projecttrust.Projection {
+	t.Helper()
+	projection, err := projecttrust.ComputeGroup(groupConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projection
+}
+
+// TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup pins that every path
+// which leaves a group out reports keep=false: an unreadable group on an
+// applying command (error), the same on a non-applying command, an unapproved
+// preview, and a declined or refused approval.
+func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
+
+	runCmd, _, err := f.root.Find([]string{cmdRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(runCmd, f.ui, groupConfig); err == nil || keep {
+		t.Errorf("applying unreadable group = keep %v, err %v; want keep false, err set", keep, err)
+	}
+	stopCmd, _, err := f.root.Find([]string{cmdStop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(stopCmd, f.ui, groupConfig); err != nil || keep {
+		t.Errorf("non-applying unreadable group = keep %v, err %v; want keep false, nil", keep, err)
+	}
+
+	f2, groupConfig2 := newGroupGateFixture(t)
+	f2.ui.IsInteractiveResult = false
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f2.ui,
+		groupConfig2,
+	); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) ||
+		keep {
+		t.Errorf(
+			"non-interactive applying group = keep %v, err %v; want keep false, ErrGroupApprovalRequired",
+			keep,
+			err,
+		)
+	}
+	f2.ui.IsInteractiveResult = true
+	f2.ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "q", nil }
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f2.ui,
+		groupConfig2,
+	); !errors.Is(err, projecttrust.ErrGroupDeclined) ||
+		keep {
+		t.Errorf("declined group = keep %v, err %v; want keep false, ErrGroupDeclined", keep, err)
+	}
+	dryRunCmd, _, err := f2.root.Find([]string{cmdRun, "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dryRunCmd.Flags().Parse([]string{"--dry-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(dryRunCmd, f2.ui, groupConfig2); err != nil || keep {
+		t.Errorf("preview group = keep %v, err %v; want keep false, nil", keep, err)
 	}
 }

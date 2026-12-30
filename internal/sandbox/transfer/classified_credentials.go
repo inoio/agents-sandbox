@@ -8,7 +8,7 @@ import "github.com/inoio/agents-sandbox/internal/sandbox/readback"
 func ClassifiedCredentials(policy TransferPolicy, path string, content []byte) []readback.Credential {
 	// A setting the user has yet to consent to is classified like any other.
 	//exhaustruct:ignore // only the classification counts, which needs no patterns and no declarations
-	walk := walkTransfer(policy, true, TransferRequest{
+	walk := walkTransfer(policy, TransferRequest{
 		Path: path, Content: content, Policy: policy, Direction: TransferSeed, authorizeAll: true,
 	})
 	var credentials []readback.Credential

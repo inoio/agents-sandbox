@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -29,8 +31,8 @@ func TestBuildEnvModifyOptionsAddsChangesAndRemovesMissingKeys(t *testing.T) {
 	if want := map[string]string{"A": "new", "C": "added"}; !reflect.DeepEqual(got.Env, want) {
 		t.Errorf("Env = %v, want %v", got.Env, want)
 	}
-	if want := []string{"B"}; !slices.Equal(got.EnvRemove, want) {
-		t.Errorf("EnvRemove = %v, want %v", got.EnvRemove, want)
+	if diff := cmp.Diff([]string{"B"}, got.EnvRemove); diff != "" {
+		t.Errorf("EnvRemove = %v, want %v (-want +got):\n%s", got.EnvRemove, []string{"B"}, diff)
 	}
 }
 
@@ -43,8 +45,8 @@ func TestBuildEnvModifyOptionsSortsRemovedKeys(t *testing.T) {
 	if !changed {
 		t.Fatal("changed = false, want true")
 	}
-	if want := []string{"A", "M", "Z"}; !slices.Equal(got.EnvRemove, want) {
-		t.Errorf("EnvRemove = %v, want sorted %v", got.EnvRemove, want)
+	if diff := cmp.Diff([]string{"A", "M", "Z"}, got.EnvRemove); diff != "" {
+		t.Errorf("EnvRemove = %v, want sorted %v (-want +got):\n%s", got.EnvRemove, []string{"A", "M", "Z"}, diff)
 	}
 	if len(got.Env) != 0 {
 		t.Errorf("Env = %v, want empty when only keys are removed", got.Env)
@@ -92,11 +94,11 @@ func TestBuildMountModifyOptionsAddsReplacesRemoves(t *testing.T) {
 		"/a": msb.Mount.Bind("/new", msb.MountOptions{Readonly: true}),
 		"/d": msb.Mount.Bind("/added", msb.MountOptions{}),
 	}
-	if !reflect.DeepEqual(got.Mounts, wantMounts) {
-		t.Errorf("Mounts = %+v, want %+v", got.Mounts, wantMounts)
+	if diff := cmp.Diff(wantMounts, got.Mounts); diff != "" {
+		t.Errorf("Mounts = %+v, want %+v (-want +got):\n%s", got.Mounts, wantMounts, diff)
 	}
-	if want := []string{"/b"}; !slices.Equal(got.MountsRemove, want) {
-		t.Errorf("MountsRemove = %v, want %v", got.MountsRemove, want)
+	if diff := cmp.Diff([]string{"/b"}, got.MountsRemove); diff != "" {
+		t.Errorf("MountsRemove = %v, want %v (-want +got):\n%s", got.MountsRemove, []string{"/b"}, diff)
 	}
 	for _, managed := range []string{"/home/dev", "/workspace", "/tmp"} {
 		if _, ok := got.Mounts[managed]; ok {
@@ -122,8 +124,13 @@ func TestBuildMountModifyOptionsSortsRemovedTargets(t *testing.T) {
 	if !changed {
 		t.Fatal("changed = false, want true")
 	}
-	if want := []string{"/a", "/m", "/z"}; !slices.Equal(got.MountsRemove, want) {
-		t.Errorf("MountsRemove = %v, want sorted %v", got.MountsRemove, want)
+	if diff := cmp.Diff([]string{"/a", "/m", "/z"}, got.MountsRemove); diff != "" {
+		t.Errorf(
+			"MountsRemove = %v, want sorted %v (-want +got):\n%s",
+			got.MountsRemove,
+			[]string{"/a", "/m", "/z"},
+			diff,
+		)
 	}
 	if len(got.Mounts) != 0 {
 		t.Errorf("Mounts = %+v, want empty when only targets are removed", got.Mounts)

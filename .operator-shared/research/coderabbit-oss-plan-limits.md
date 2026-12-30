@@ -96,9 +96,13 @@ There is no table to look up. The documented envelope for a public repository is
 - **IDE:** 1/hour; **CLI:** 3/hour; **PR chat:** 25/hour.
 - **Under 10 stars:** reviews may need a manual trigger.
 
-This repository's applied allowance is **2 reviews per developer per hour** (observed 23 Dec 2026),
-within that band; `scripts/coderabbit-allowance.sh` and `scripts/request-coderabbit*.sh` enforce and
-schedule against the two-slot rolling window.
+This repository's applied allowance is **2 reviews per PR author per hour** (observed 23 Dec 2026),
+within that band; `scripts/devtool.sh coderabbit-allowance` and `scripts/devtool.sh request-coderabbit` enforce, and
+`scripts/devtool.sh request-coderabbit-review` schedules, against the two-slot rolling window. On 29 Dec 2026 the
+developer was observed to be the PR author, not the requester: a trigger on #1566 (author `Beehtrix`)
+charged Beehtrix's pool and left `neurolabs`'s own review at `1 remain`; a trigger invalidated by a head move
+spent no slot (two #1566 requests produced one review, leaving `1 remain`), while a request whose review had not
+landed yet counted as pending until a move or no-review notice cleared it.
 
 To learn a specific repository's applied cap, read the "Included review availability" line in its CodeRabbit
 summary comment, or the plan/usage view in the CodeRabbit app. Anything claiming a concrete star table (for

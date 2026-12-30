@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -750,8 +751,12 @@ func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
 		t.Fatalf("Finish: %v", err)
 	}
 
-	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret().Hosts, []string{"observed.example"}) {
-		t.Fatalf("findings = %+v, want TOKEN scoped to observed.example", applied)
+	if len(applied) != 1 || gocmp.Diff([]string{"observed.example"}, applied[0].Writes[0].Secret().Hosts) != "" {
+		t.Fatalf(
+			"findings = %+v, want TOKEN scoped to observed.example (-want +got):\n%s",
+			applied,
+			gocmp.Diff([]string{"observed.example"}, applied[0].Writes[0].Secret().Hosts),
+		)
 	}
 }
 
@@ -1018,8 +1023,8 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
-	if want := []string{"before", "prompt"}; !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := gocmp.Diff([]string{"before", "prompt"}, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, []string{"before", "prompt"}, diff)
 	}
 }
 
@@ -1256,8 +1261,8 @@ func TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut(t *testing.T) {
 		"lock egress: failed, unreadable",
 		"lock egress: failed, only a note",
 	}
-	if !slices.Equal(ui.WarnCalls, want) {
-		t.Fatalf("warnings = %q, want %q", ui.WarnCalls, want)
+	if diff := gocmp.Diff(want, ui.WarnCalls); diff != "" {
+		t.Fatalf("warnings = %q, want %q (-want +got):\n%s", ui.WarnCalls, want, diff)
 	}
 }
 
@@ -1545,12 +1550,53 @@ func TestFinishLaterGivesAPassiveSessionACapture(t *testing.T) {
 	requireKeptSession(t, key, ui)
 }
 
+func TestFinishLaterDoesNotResurrectAPassiveSessionClearedDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, key, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	stubFinishAnalysis(t)
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), key, key.Agent)
+	require.NoError(t, err)
+	var savedCapture string
+	originalSave := saveArtefact
+	saveArtefact = func(slug string, startedUnix int64, observation channel.Observation) (string, error) {
+		path, saveErr := channel.Save(slug, startedUnix, observation)
+		savedCapture = path
+		return path, saveErr
+	}
+	t.Cleanup(func() { saveArtefact = originalSave })
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		require.NoError(t, ClearSession(key))
+		return exitLater, nil
+	}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+	}))
+
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Kept this learning session.")
+	require.Empty(t, savedCapture)
+	_, ok, err := ReadSession(key)
+	require.NoError(t, err)
+	require.False(t, ok, "the retired session record")
+}
+
 func TestFinishLaterDoesNotClaimARetiredSessionWasKept(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode"}
 	run := runWithRecordedBaseline(t, key, channel.Observation{})
 	t.Cleanup(run.Close)
+	var capture string
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		record, ok, err := ReadSession(key)
+		require.NoError(t, err)
+		require.True(t, ok, "the session record")
+		capture = record.ArtefactPath
 		require.NoError(t, ClearSession(key), "simulate volume reset while the exit prompt is open")
 		return exitLater, nil
 	}
@@ -1561,6 +1607,52 @@ func TestFinishLaterDoesNotClaimARetiredSessionWasKept(t *testing.T) {
 
 	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
 	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Kept this learning session.")
+	require.NoFileExists(t, capture)
+}
+
+func TestFinishLaterDeletesItsCaptureWhenAnotherReviewTookTheRecord(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	var capture, replacementCapture string
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		record, ok, err := ReadSession(key)
+		require.NoError(t, err)
+		require.True(t, ok, "the session record")
+		capture = record.ArtefactPath
+		replacement := record
+		replacement.StartedAt = replacement.StartedAt.Add(time.Second)
+		replacementCapture = filepath.Join(t.TempDir(), "replacement.json")
+		require.NoError(t, os.WriteFile(replacementCapture, []byte("{}"), 0o600))
+		replacement.ArtefactPath = replacementCapture
+		require.NoError(t, RecordSession(key, replacement))
+		return exitLater, nil
+	}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), UI: ui,
+	}))
+
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.NoFileExists(t, capture)
+	require.FileExists(t, replacementCapture)
+}
+
+func TestKeepForLaterWarnsWhenDeletingTheDiscardedCaptureFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	captureDir := filepath.Join(t.TempDir(), "capture.json")
+	require.NoError(t, os.MkdirAll(captureDir, 0o700))
+	testutil.WritePath(t, filepath.Join(captureDir, "keep"), "x")
+	ui := &termiotest.Mock{}
+
+	err := (&Run{}).keepForLater(FinishInput{Key: key, Agent: key.Agent, UI: ui}, captureDir, nil)
+
+	require.NoError(t, err)
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.True(t, warnContains(ui, "deleting the capture failed"), "warnings = %q", ui.WarnCalls)
+	require.FileExists(t, filepath.Join(captureDir, "keep"))
 }
 
 func TestFinishWithoutRecordedSessionCannotChooseLater(t *testing.T) {
@@ -1676,6 +1768,8 @@ func TestKeepForLaterReportsACaptureItCannotKeep(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			require.NoError(t, RecordSession(key, state.LearnSession{}))
 			originalSave, originalWith := saveArtefact, withSessionState
 			t.Cleanup(func() { saveArtefact, withSessionState = originalSave, originalWith })
 			saveArtefact = func(string, int64, channel.Observation) (string, error) {
@@ -1686,7 +1780,7 @@ func TestKeepForLaterReportsACaptureItCannotKeep(t *testing.T) {
 			}
 			ui := &termiotest.Mock{}
 
-			err := (&Run{sessionRecorded: true}).keepForLater(FinishInput{UI: ui}, "", nil)
+			err := (&Run{sessionRecorded: true}).keepForLater(FinishInput{Key: key, Agent: key.Agent, UI: ui}, "", nil)
 
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
@@ -1705,6 +1799,9 @@ func TestKeepForLaterStopsWhenItCannotRecordTheCapture(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode"}
 	stateDirectory := filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent)
 	require.NoError(t, os.MkdirAll(stateDirectory, 0o700))
+	startedAt := time.Now()
+	record := state.LearnSession{StartedAt: startedAt}
+	require.NoError(t, RecordSession(key, record))
 	originalSave, originalWithSessionState := saveArtefact, withSessionState
 	t.Cleanup(func() { saveArtefact, withSessionState = originalSave, originalWithSessionState })
 	saveArtefact = channel.Save
@@ -1714,7 +1811,7 @@ func TestKeepForLaterStopsWhenItCannotRecordTheCapture(t *testing.T) {
 	}
 	ui := &termiotest.Mock{}
 
-	err := (&Run{startedAt: time.Now()}).keepForLater(
+	err := (&Run{startedAt: startedAt, record: record}).keepForLater(
 		FinishInput{Key: key, Agent: key.Agent, UI: ui}, "", nil,
 	)
 

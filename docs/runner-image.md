@@ -387,7 +387,7 @@ stage the runner builds on, while the node, agent, docker, buildx, compose, and 
 independent of your image. For a custom base, the earlier build stages in your project Dockerfile are kept before the
 base stage. The custom base must meet these requirements:
 
-- **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
+- **shadow-utils** providing `groupadd` and `useradd`, plus `id` (used to create the `dev` user).
 - **`/bin/sh` unconditionally, and `sh` on `PATH`** — `/bin/sh` is the launcher's default shell for its commands and the
   interpreter for its `#!/bin/sh` scripts, and it is the fallback for shebang-less hooks and for a non-session login
   shell such as `nologin`. The volume scripts run `sh -c`, so `sh` must also resolve on `PATH`. Both are checked after
@@ -413,10 +413,12 @@ base stage. The custom base must meet these requirements:
 - **For Docker only**: the runtime prerequisites `iptables`, `git`, `ps`, and `xz`, plus what the rootless engine needs:
   `newuidmap` and `newgidmap` (Debian/Ubuntu package `uidmap`, Fedora `shadow-utils`), `slirp4netns`, and `ip`
   (`iproute2`). These are checked after your Dockerfile body runs, so they may be installed in the body or an earlier
-  stage. If one is missing, the build fails and names the missing package. The engine and plugin downloads run on the
-  tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
-  prerequisite. A working buildx or Compose plugin your base or body already provides in
-  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under `/opt/agents-sandbox/bin`;
+  stage. If one is missing, the build fails and names the missing package. The adoption step also uses `cat` and
+  `grep` to record the engine source and update `/etc/subuid` and `/etc/subgid`, so the base must provide those too.
+  The engine and plugin downloads run on the tool base, so docker adds no `curl` or `tar` requirement of its own, and
+  an enabled Compose plugin adds no base prerequisite. A working buildx or Compose plugin your base or body already
+  provides in `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under
+  `/opt/agents-sandbox/bin`;
   working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
   `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
   volume would hide that base file at runtime.
@@ -433,7 +435,8 @@ base stage. The custom base must meet these requirements:
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
   directories, so it may be installed in the body and a narrowed `PATH` does not hide an installed library, and a missing
-  library fails the build naming it. The check is skipped on musl bases.
+  library fails the build naming it. The check uses `getconf`, `ldconfig`, and `grep`; a missing `ldconfig` fails with a
+  hint to install `libc-bin`, and the check is skipped on musl bases or when `getconf` is absent.
 - **For `kimi-code`**: the shared libraries `libstdc++.so.6` and `libgcc_s.so.1`, which the `kimi` binary's embedded
   Node.js links on glibc — `libstdc++6` and `libgcc-s1` on Debian/Ubuntu, `libstdc++` and `libgcc` on Fedora/RHEL. Most
   glibc bases already carry both. They are verified the same way as hermes's library.
@@ -627,7 +630,7 @@ FROM ubuntu:24.04
 # run on the tool stages, so those downloads need neither curl nor tar from the
 # base. Home provisioning, rootless Docker preparation, volume copies,
 # runner-image setup, and the launcher's Docker API probes use the bundled
-# guest helper; the host-opener shim and msb-trust chrome still need mkdir
+# guest helper; msb-trust chrome still needs mkdir
 # (see the custom-base requirements above).
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
@@ -683,10 +686,11 @@ image also bakes a system settings file (under `/opt/agents-sandbox/qwen-code`, 
 binary copy: it clones the pinned release tag into `/opt/agents-sandbox/hermes` and provisions its own Python (and
 Node, for the TUI/web product build) into `/opt/agents-sandbox/hermes-home`, so the tool stage needs no node of its
 own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree outside `/home/dev` — which the sandbox
-home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnsToolTree`:
-a `COPY --chown=dev:dev` emitted for agents that write into their own installation), because Hermes keeps its
-dependency ledger and bytecode markers there; the helper-ancestor hardening later keeps `/opt/agents-sandbox` and
-`/opt/agents-sandbox/libexec` root-owned while the copied agent subtrees stay `dev`-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
+home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnedToolPaths`:
+the runner copies the declared subtrees with `--chown=dev:dev` and `/opt/agents-sandbox/bin` root-owned), because
+Hermes keeps its dependency ledger and bytecode markers there while launcher binaries such as `bin/hermes`,
+`bin/docker`, and `bin/dockerd` stay `root:root`; the helper-ancestor hardening later keeps `/opt/agents-sandbox`
+and `/opt/agents-sandbox/libexec` root-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
 reinstalling its dependencies. All of them resolve their latest version for an unpinned build — codex, hermes,

@@ -1207,19 +1207,48 @@ func TestRenderDockerfileManagedBaseInstallsGitFromBackports(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover: an
-// agent that writes into its own installation at runtime (hermes) declares the
-// paths, so the runner's tool-tree COPY carries --chown=dev:dev and hands the
-// tree to the dev user at copy time. There is no follow-up chown, and the copy
-// must run before the image switches to USER dev.
+// TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover:
+// Hermes declares its checkout and tool store as owned paths, so the runner
+// copies those with --chown=dev:dev while keeping bin and its launcher
+// root-owned. There is no follow-up chown, no whole-tree copy, and the copies
+// run before the image switches to USER dev.
 func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	a, _ := agent.Lookup("hermes")
 	final := finalStage(t, mustRender(t, a, nil, dockerOff))
 
-	want := "COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox"
-	copyIdx := strings.Index(final, want)
-	if copyIdx < 0 {
-		t.Fatalf("the final stage must own the tool tree at copy time; got:\n%s", final)
+	binCopy := "COPY --from=agents-sandbox-agent /opt/agents-sandbox/bin /opt/agents-sandbox/bin"
+	binIdx := strings.Index(final, binCopy)
+	if binIdx < 0 {
+		t.Fatalf("the final stage must copy bin root-owned; got:\n%s", final)
+	}
+	if strings.Contains(
+		final,
+		"COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox",
+	) {
+		t.Errorf("the whole tool tree must not be dev-owned; got:\n%s", final)
+	}
+	if strings.Contains(final, "COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox") {
+		t.Errorf("the tool tree must not also be copied whole; got:\n%s", final)
+	}
+	agentCopies := 0
+	for line := range strings.SplitSeq(final, "\n") {
+		if strings.HasPrefix(line, "COPY --from=agents-sandbox-agent ") ||
+			strings.HasPrefix(line, "COPY --chown=dev:dev --from=agents-sandbox-agent ") {
+			agentCopies++
+		}
+	}
+	if agentCopies != 3 {
+		t.Errorf(
+			"want one root bin copy and two owned copies from the agent stage, got %d; stage:\n%s",
+			agentCopies,
+			final,
+		)
+	}
+	for _, owned := range []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes-home"} {
+		want := "COPY --chown=dev:dev --from=agents-sandbox-agent " + owned + " " + owned
+		if !strings.Contains(final, want) {
+			t.Errorf("the final stage must copy %s dev-owned; got:\n%s", owned, final)
+		}
 	}
 	if strings.Contains(final, "chown -R") {
 		t.Errorf("ownership must not be a separate chown layer; got:\n%s", final)
@@ -1237,8 +1266,71 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 		t.Errorf("helper ancestor protection must run after the helper copy; got:\n%s", final)
 	}
 	devIdx := strings.LastIndex(final, "USER dev")
-	if devIdx < 0 || copyIdx > devIdx {
-		t.Errorf("the ownership copy must run before the image switches to USER dev; got:\n%s", final)
+	if devIdx < 0 || binIdx > devIdx {
+		t.Errorf("the ownership copies must run before the image switches to USER dev; got:\n%s", final)
+	}
+}
+
+// stubOwnedToolPathAgent is a node-less stub agent that declares owned paths,
+// so ownership validation can be exercised against RenderDockerfile.
+type stubOwnedToolPathAgent struct {
+	agent.Agent
+
+	owned   []string
+	require bool
+}
+
+func (stubOwnedToolPathAgent) Name() string { return "stub-owned" }
+
+func (s stubOwnedToolPathAgent) ImageSpec() agent.ImageSpec {
+	return agent.ImageSpec{
+		VersionArg:     "STUB_VERSION",
+		InstallCommand: "true",
+		RequiresNode:   s.require,
+		OwnedToolPaths: s.owned,
+	}
+}
+
+// invalidOwnedToolPathsTestCases is the shared table of OwnedToolPaths values
+// that must be refused by both RenderDockerfile and PlanImage: paths that
+// would hand launcher binaries to dev, escape the tool dir, overlap, or
+// combine with the node stage.
+func invalidOwnedToolPathsTestCases() []struct {
+	name  string
+	owned []string
+	node  bool
+} {
+	return []struct {
+		name  string
+		owned []string
+		node  bool
+	}{
+		{name: "tool dir itself", owned: []string{"/opt/agents-sandbox"}},
+		{name: "tool bin", owned: []string{"/opt/agents-sandbox/bin"}},
+		{name: "under tool bin", owned: []string{"/opt/agents-sandbox/bin/hermes"}},
+		{name: "outside tool dir", owned: []string{"/opt/other"}},
+		{name: "relative", owned: []string{"agents-sandbox/hermes"}},
+		{name: "unclean", owned: []string{"/opt/agents-sandbox/../hermes"}},
+		{name: "duplicate", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes"}},
+		{name: "nested", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes/sub"}},
+		{
+			name:  "nested in reverse order",
+			owned: []string{"/opt/agents-sandbox/hermes/sub", "/opt/agents-sandbox/hermes"},
+		},
+		{name: "with node", owned: []string{"/opt/agents-sandbox/hermes"}, node: true},
+	}
+}
+
+// TestRenderDockerfileRejectsInvalidOwnedToolPaths guards the ownership
+// contract on OwnedToolPaths at the render entry point.
+func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
+	for _, tc := range invalidOwnedToolPathsTestCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
+			if _, err := RenderDockerfile(stub, testAgentVersion, nil, dockerOff); err == nil {
+				t.Errorf("RenderDockerfile accepted OwnedToolPaths %v; want an error", tc.owned)
+			}
+		})
 	}
 }
 
@@ -2704,18 +2796,44 @@ func TestAgentImageConfigBlock(t *testing.T) {
 	}
 }
 
-func TestAgentBinaryFallsBackToProfileName(t *testing.T) {
-	if got := agentBinary(agent.Resolve(versionlessAgent{})); got != "versionless" {
-		t.Errorf("agentBinary without a VersionProvider = %q, want the profile name %q", got, "versionless")
+func TestAgentBinaryUsesProfileBinaryName(t *testing.T) {
+	withProbe := agent.Resolve(imageSpecAgent{
+		name:       "probe-profile",
+		spec:       agent.ImageSpec{BinaryName: "agent-bin"},
+		versionCmd: "agent-bin --version",
+	})
+	changedProbe := agent.Resolve(imageSpecAgent{
+		name:       "probe-profile",
+		spec:       agent.ImageSpec{BinaryName: "agent-bin"},
+		versionCmd: "agent-bin --probe",
+	})
+	if got := agentBinary(withProbe); got != "agent-bin" {
+		t.Errorf("agentBinary = %q, want profile BinaryName %q", got, "agent-bin")
 	}
-	if got := agentBinary(agent.Resolve(emptyVersionCmdAgent{})); got != "empty-cmd" {
-		t.Errorf("agentBinary with an empty VersionCmd = %q, want the profile name %q", got, "empty-cmd")
+	block := agentAdoptionBlock(withProbe)
+	if !strings.Contains(block, "command -v agent-bin") {
+		t.Errorf("agentAdoptionBlock missing %q; got:\n%s", "command -v agent-bin", block)
+	}
+	if changed := agentAdoptionBlock(changedProbe); changed != block {
+		t.Errorf("agentAdoptionBlock changed with VersionCmd; got:\n%s\nwant:\n%s", changed, block)
 	}
 }
 
-func TestAgentBinaryUsesVersionCmdBinary(t *testing.T) {
-	if got := agentBinary(agent.Resolve(binaryNamedAgent{})); got != "agent-bin" {
-		t.Errorf("agentBinary with a version command = %q, want its binary word %q", got, "agent-bin")
+func TestAgentBinaryIgnoresVersionCommand(t *testing.T) {
+	a := agent.Resolve(imageSpecAgent{
+		name:       "binaryless-profile",
+		spec:       agent.ImageSpec{},
+		versionCmd: "foo --version",
+	})
+	if got := agentBinary(a); got != "binaryless-profile" {
+		t.Errorf("agentBinary = %q, want profile name %q", got, "binaryless-profile")
+	}
+	block := agentAdoptionBlock(a)
+	if !strings.Contains(block, "command -v binaryless-profile") {
+		t.Errorf("agentAdoptionBlock missing %q; got:\n%s", "command -v binaryless-profile", block)
+	}
+	if strings.Contains(block, "command -v foo") {
+		t.Errorf("agentAdoptionBlock used VersionCmd binary; got:\n%s", block)
 	}
 }
 
@@ -2739,10 +2857,10 @@ func TestDevUserBlockCreatesDevGroupUnconditionally(t *testing.T) {
 	}
 }
 
-// TestRenderProjectDockerfileRendersProjectFile pins that the caller-read
-// project Dockerfile bytes reach the rendered output: the reader is the
-// boundary, and RenderProjectDockerfile renders only what it is given.
-func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
+// TestRenderDockerfileRendersProjectFile pins that the caller-read project
+// Dockerfile bytes reach the rendered output: the reader is the boundary, and
+// RenderDockerfile renders only what it is given.
+func TestRenderDockerfileRendersProjectFile(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 	projectFile := filepath.Join(dir, configpaths.DockerFileName)
@@ -2754,9 +2872,9 @@ func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
 	configpaths.Get = func() configpaths.ConfigPaths { return &projectDockerfilePaths{dir: dir} }
 	t.Cleanup(func() { configpaths.Get = orig })
 
-	out, err := RenderProjectDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
+	out, err := RenderDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
 	if err != nil {
-		t.Fatalf("RenderProjectDockerfile: %v", err)
+		t.Fatalf("RenderDockerfile: %v", err)
 	}
 	for _, want := range []string{"FROM ubuntu:24.04 AS agents-sandbox-base", "RUN echo custom"} {
 		if !strings.Contains(string(out), want) {
@@ -2768,7 +2886,7 @@ func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
 	}
 }
 
-func TestRenderProjectDockerfileNoProjectFile(t *testing.T) {
+func TestRenderDockerfileNoProjectFile(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 
@@ -2776,9 +2894,9 @@ func TestRenderProjectDockerfileNoProjectFile(t *testing.T) {
 	configpaths.Get = func() configpaths.ConfigPaths { return &projectDockerfilePaths{dir: dir} }
 	t.Cleanup(func() { configpaths.Get = orig })
 
-	out, err := RenderProjectDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
+	out, err := RenderDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
 	if err != nil {
-		t.Fatalf("RenderProjectDockerfile: %v", err)
+		t.Fatalf("RenderDockerfile: %v", err)
 	}
 	if !strings.Contains(string(out), "FROM docker.io/library/debian:trixie-slim AS agents-sandbox-base") {
 		t.Errorf("without a project Dockerfile the embedded debian base is used; got:\n%s", out)
@@ -2861,32 +2979,23 @@ func stageBlock(t *testing.T, rendered, alias string) string {
 	return rest
 }
 
-// versionlessAgent has no VersionProvider, so agentBinary falls back to the
-// profile name.
-type versionlessAgent struct{ agent.Agent }
+// imageSpecAgent pins a profile's ImageSpec and version command independently
+// so tests can exercise image provenance without a built-in profile.
+type imageSpecAgent struct {
+	agent.Agent
 
-func (versionlessAgent) Name() string { return "versionless" }
+	name       string
+	spec       agent.ImageSpec
+	versionCmd string
+}
 
-// emptyVersionCmdAgent exposes a VersionProvider whose command carries no
-// binary word, so agentBinary also falls back to the profile name.
-type emptyVersionCmdAgent struct{ agent.Agent }
+func (a imageSpecAgent) Name() string { return a.name }
 
-func (emptyVersionCmdAgent) Name() string { return "empty-cmd" }
+func (a imageSpecAgent) ImageSpec() agent.ImageSpec { return a.spec }
 
-func (emptyVersionCmdAgent) VersionCmd() string { return "" }
+func (a imageSpecAgent) VersionCmd() string { return a.versionCmd }
 
-func (emptyVersionCmdAgent) ParseVersion(string) (string, error) { return "", nil }
-
-// binaryNamedAgent exposes a VersionProvider whose command names a binary that
-// differs from the profile name, so agentBinary takes the command's first word
-// rather than falling back to the profile.
-type binaryNamedAgent struct{ agent.Agent }
-
-func (binaryNamedAgent) Name() string { return "binary-named" }
-
-func (binaryNamedAgent) VersionCmd() string { return "agent-bin --version" }
-
-func (binaryNamedAgent) ParseVersion(string) (string, error) { return "", nil }
+func (imageSpecAgent) ParseVersion(string) (string, error) { return "", nil }
 
 // projectDockerfilePaths is a minimal configpaths.ConfigPaths pointing at a
 // temp project dir so tests can exercise on-disk Dockerfile reading.
@@ -2915,6 +3024,8 @@ func (p *projectDockerfilePaths) ProjectConfigDir() string { return "" }
 func (p *projectDockerfilePaths) ProjectConfigDirAbs() string { return "" }
 
 func (p *projectDockerfilePaths) IgnoredWorktreeConfigDir() string { return "" }
+
+func (p *projectDockerfilePaths) WorkspaceRoot() string { return "" }
 
 // TestReadProjectDockerfileReadsOnlyTheApprovedBytes pins that the project
 // Dockerfile is read through the approval.

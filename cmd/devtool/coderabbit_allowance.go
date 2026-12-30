@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+)
+
+const coderabbitAllowanceHelp = `devtool coderabbit-allowance - report whether a CodeRabbit review can be requested now.
+
+CodeRabbit allows two reviews per PR author per hour in this repository,
+scoped to the pull request author and counted from the request. The command
+reads triggers of the last hour on that author's pull requests - an
+@coderabbitai review or full review comment outside code (fenced or indented
+blocks and inline spans, which CodeRabbit ignores), or a review-ready label
+add - and charges a trigger only when a CodeRabbit review ran for it; a pending
+trigger counts until a review, head/base move, or no-review notice resolves it.
+It prints one line:
+
+  coderabbit-allowance: free - request CodeRabbit
+  coderabbit-allowance: spent until <UTC time> (<trigger url>) - request Greptile with @greptileai or run a delegated round
+
+Without PR_NUMBER it evaluates the gh account's own pool; with PR_NUMBER it
+evaluates that pull request author's pool. When both slots are spent, it names
+the trigger whose expiry frees the next slot (the older of the two most recent).
+
+Usage:
+  devtool coderabbit-allowance [PR_NUMBER]
+
+Options:
+  -h, --help   Show this help.
+
+Exit status: 0 when a slot is free, 3 when both are spent, 1 when a read
+fails, 2 on a usage error.
+`
+
+func runCoderabbitAllowance(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	pullRequest := 0
+	for _, argument := range args {
+		switch {
+		case argument == helpShort || argument == helpLong:
+			fmt.Fprint(stdout, coderabbitAllowanceHelp)
+			return 0
+		case strings.HasPrefix(argument, "-"):
+			return coderabbitAllowanceUsageError(stderr, "unexpected argument: "+argument)
+		default:
+			if pullRequest != 0 {
+				return coderabbitAllowanceUsageError(stderr, "unexpected argument: "+argument)
+			}
+			number, ok := parsePullRequestNumber(argument)
+			if !ok {
+				return coderabbitAllowanceUsageError(stderr, "expected a pull request number: "+argument)
+			}
+			pullRequest = number
+		}
+	}
+	if pullRequest > 0 {
+		_, status := coderabbitAllowanceForPullRequest(
+			ctx,
+			pullRequest,
+			coderabbit.DefaultDeps(),
+			stdout,
+			stderr,
+		)
+		return status
+	}
+	_, status := coderabbitAllowance(ctx, coderabbit.DefaultDeps(), stdout, stderr)
+	return status
+}
+
+func coderabbitAllowanceUsageError(stderr io.Writer, message string) int {
+	fmt.Fprintf(stderr, "coderabbit-allowance: %s\n", message)
+	fmt.Fprint(stderr, coderabbitAllowanceHelp)
+	return 2
+}

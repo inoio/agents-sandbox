@@ -476,6 +476,7 @@ func StepAssertClaudeSeedScope() Step {
 			}
 			want := scopeExpectation{
 				envVar:       claudeSeedKeyEnvVar,
+				value:        claudeSeedKeyValue,
 				hosts:        []string{claudeSeedKeyHost},
 				headerFields: []string{"x-api-key"},
 				configKeys:   []string{claudeSeedModelName},

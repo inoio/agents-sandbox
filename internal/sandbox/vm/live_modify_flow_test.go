@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -163,8 +163,8 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 	if want := map[string]string{"HOST": "new", "ADDED": "new"}; !reflect.DeepEqual(opts.Env, want) {
 		t.Errorf("Modify Env = %v, want %v", opts.Env, want)
 	}
-	if want := []string{"GONE"}; !slices.Equal(opts.EnvRemove, want) {
-		t.Errorf("Modify EnvRemove = %v, want %v", opts.EnvRemove, want)
+	if diff := cmp.Diff([]string{"GONE"}, opts.EnvRemove); diff != "" {
+		t.Errorf("Modify EnvRemove = %v, want %v (-want +got):\n%s", opts.EnvRemove, []string{"GONE"}, diff)
 	}
 	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 	if f.lock.held {
@@ -195,8 +195,13 @@ func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
 	if len(f.pre.ModifiedOptions) != 1 {
 		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if want := []string{"GONE"}; !slices.Equal(f.pre.ModifiedOptions[0].EnvRemove, want) {
-		t.Errorf("Modify EnvRemove = %v, want %v", f.pre.ModifiedOptions[0].EnvRemove, want)
+	if diff := cmp.Diff([]string{"GONE"}, f.pre.ModifiedOptions[0].EnvRemove); diff != "" {
+		t.Errorf(
+			"Modify EnvRemove = %v, want %v (-want +got):\n%s",
+			f.pre.ModifiedOptions[0].EnvRemove,
+			[]string{"GONE"},
+			diff,
+		)
 	}
 	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
@@ -746,11 +751,11 @@ func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
 		"/data":  msb.Mount.Bind("/host/new", msb.MountOptions{Readonly: true}),
 		"/added": msb.Mount.Bind("/host/added", msb.MountOptions{}),
 	}
-	if !reflect.DeepEqual(opts.Mounts, wantMounts) {
-		t.Errorf("Modify Mounts = %+v, want %+v", opts.Mounts, wantMounts)
+	if diff := cmp.Diff(wantMounts, opts.Mounts); diff != "" {
+		t.Errorf("Modify Mounts = %+v, want %+v (-want +got):\n%s", opts.Mounts, wantMounts, diff)
 	}
-	if want := []string{"/removed"}; !slices.Equal(opts.MountsRemove, want) {
-		t.Errorf("Modify MountsRemove = %v, want %v", opts.MountsRemove, want)
+	if diff := cmp.Diff([]string{"/removed"}, opts.MountsRemove); diff != "" {
+		t.Errorf("Modify MountsRemove = %v, want %v (-want +got):\n%s", opts.MountsRemove, []string{"/removed"}, diff)
 	}
 	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
 	if f.lock.held {

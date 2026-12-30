@@ -81,15 +81,16 @@ func (hermesProfile) Experimental() bool    { return true }
 
 func (hermesProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: hermesName,
 		VersionArg: versionArgFor(hermesName),
 		// Hermes publishes no binary: its official installer clones the pinned
 		// release tag and provisions a Python/Node tool store, then writes a
 		// launcher carrying absolute interpreter paths. Checkout and store
 		// therefore live under toolDir, outside /home/dev, which the sandbox
-		// home volume covers at runtime; OwnsToolTree makes the runner's
-		// tool-tree COPY carry --chown=dev:dev, handing the tree to the dev
-		// user at copy time, because Hermes keeps its dependency
-		// ledger and bytecode markers there. --non-interactive skips the setup
+		// home volume covers at runtime; OwnedToolPaths makes the runner copy
+		// the checkout and tool store with --chown=dev:dev because Hermes
+		// keeps its dependency ledger and bytecode markers there, while
+		// keeping bin and its launcher root-owned. --non-interactive skips the setup
 		// wizard and the gateway service install, and the browser/computer-use
 		// tools are dropped because the runner image carries no desktop stack for
 		// them. libatomic1 is installed for the installer's own package manager,
@@ -104,8 +105,8 @@ func (hermesProfile) ImageSpec() ImageSpec {
 			hermesLauncherShim + hermesLauncherGuard + ` && ` + hermesPruneCommand,
 		// The agent stage installs no node: Hermes' installer provisions the
 		// node build its TUI and web products need into its own tool store.
-		RequiresNode: false,
-		OwnsToolTree: true,
+		RequiresNode:   false,
+		OwnedToolPaths: []string{hermesCheckout, hermesBuildHome},
 		// The managed Node.js Hermes provisions links libatomic.so.1 on glibc,
 		// and the runner copies only the tool tree from the agent stage (which
 		// installed libatomic1 for the installer's own package manager), so the

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -186,8 +188,13 @@ func TestRunDockerFlagOverridesConfig(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want explicit flag off", got)
 	}
 	wantWarning := "docker: off (flag); overrides docker: on (config)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -213,8 +220,13 @@ func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want flag-selected compose and docker", got)
 	}
 	wantWarning := "docker-compose: on (flag); overrides docker: off (env)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -780,6 +792,51 @@ func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
 		if !slices.Contains(ui.InfoCalls, want) {
 			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
 		}
+	}
+}
+
+func TestRunSetupReportsInstructionFilesWithSymlinkedDestinations(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "claude-code", "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	writeFirstRunHostConfig(t, "claude/commands/team", "review.md", "Host review\n")
+	writeFirstRunHostConfig(t, "claude/skills/deploy", "SKILL.md", "Host deploy\n")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commandsTarget, skillsTarget := t.TempDir(), t.TempDir()
+	if err := os.Symlink(commandsTarget, filepath.Join(managedDir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(skillsTarget, filepath.Join(managedDir, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	captureSessionRun(t)
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	infos := strings.Join(ui.InfoCalls, "\n")
+	for _, path := range []string{
+		filepath.Join(managedDir, "commands", "team", "review.md"),
+		filepath.Join(managedDir, "skills", "deploy"),
+	} {
+		want := "first-run setup: agents-sandbox did not copy the host instruction file or skill to " + path +
+			" because its managed destination path goes through a symlink"
+		if !strings.Contains(infos, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+	if strings.Contains(infos, "kept your managed") {
+		t.Errorf("info messages call a missing mirror copy kept: %q", ui.InfoCalls)
 	}
 }
 
@@ -1866,6 +1923,67 @@ func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
 	return prompts[0]
 }
 
+func TestSelectRunnableHooksWarnsOfAGroupOnlyVariable(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo $GROUP_TOKEN", Reason: ""}
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent:              "codex",
+		Runnable:           []transfer.Hook{hook},
+		GroupOnlyVariables: map[transfer.Hook][]string{hook: {"GROUP_TOKEN"}},
+	})
+
+	for _, want := range []string{
+		"  Stop: echo $GROUP_TOKEN\n    reads GROUP_TOKEN, which only a project group of this project supplies",
+		"other projects of this repo get the same hook without it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
+func TestSelectRunnableHooksNamesAGroupOnlyVariableOnlyUnderItsHook(t *testing.T) {
+	groupHook := transfer.Hook{Event: "Stop", Shown: "echo $GROUP_TOKEN"}
+	plainHook := transfer.Hook{Event: "Stop", Shown: "echo done"}
+	offer := firstrun.HookOffer{
+		Agent:              "codex",
+		Runnable:           []transfer.Hook{groupHook, plainHook},
+		GroupOnlyVariables: map[transfer.Hook][]string{groupHook: {"GROUP_TOKEN"}},
+	}
+
+	prompt := hookOfferPrompt(t, offer)
+
+	if count := strings.Count(prompt, "reads GROUP_TOKEN"); count != 1 {
+		t.Errorf("prompt = %q, names GROUP_TOKEN %d times, want once", prompt, count)
+	}
+	if !strings.Contains(prompt, "  Stop: echo $GROUP_TOKEN\n    reads GROUP_TOKEN") {
+		t.Errorf("prompt = %q, want the warning under the hook that reads it", prompt)
+	}
+	if strings.Contains(prompt, "  Stop: echo done\n    reads") {
+		t.Errorf("prompt = %q, group-only warning leaked under the plain hook", prompt)
+	}
+
+	var prompts []string
+	var hookPrompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(&prompts, "c"),
+		ConfirmFn: func(prompt string) bool {
+			hookPrompts = append(hookPrompts, prompt)
+			return true
+		},
+	}
+	chosen, accepted := selectRunnableHooks(ui, offer)
+	if !accepted || len(chosen) != 2 || len(hookPrompts) != 2 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %q, want both hooks chosen", accepted, chosen, hookPrompts)
+	}
+	if !strings.Contains(hookPrompts[0], "reads GROUP_TOKEN") {
+		t.Errorf("first hook question = %q, want its group-only warning", hookPrompts[0])
+	}
+	if strings.Contains(hookPrompts[1], "reads GROUP_TOKEN") {
+		t.Errorf("second hook question = %q, must not name the first hook's group-only variable", hookPrompts[1])
+	}
+}
+
 func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:"
@@ -1957,8 +2075,8 @@ func TestSelectRunnableHooksOffersAllSomeOrNone(t *testing.T) {
 
 	selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}}})
 
-	if !slices.Equal(keys, []string{"a", "c", "n"}) || defaultKey != "n" {
-		t.Errorf("keys = %q, default = %q", keys, defaultKey)
+	if diff := cmp.Diff([]string{"a", "c", "n"}, keys); diff != "" || defaultKey != "n" {
+		t.Errorf("keys (-want +got):\n%s, default = %q", diff, defaultKey)
 	}
 }
 
@@ -1979,8 +2097,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		NeedsNode: []transfer.Hook{third},
 	})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{first, third}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{first, third}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 	want := []string{
 		"Import this hook?\n  PreToolUse [Bash]: first\n    calls go, which the default sandbox image lacks\n" +
@@ -1990,8 +2108,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		"Import this hook?\n  Stop: third\n" +
 			"    needs node, which the default sandbox image lacks",
 	}
-	if !slices.Equal(ui.ConfirmCalls, want) {
-		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
+	if diff := cmp.Diff(want, ui.ConfirmCalls); diff != "" {
+		t.Errorf("questions = %q, want %q (-want +got):\n%s", ui.ConfirmCalls, want, diff)
 	}
 	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
 		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
@@ -2296,8 +2414,8 @@ func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
 
 	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{hook}})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{hook}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{hook}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 }
 

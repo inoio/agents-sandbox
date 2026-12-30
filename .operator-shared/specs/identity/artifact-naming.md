@@ -5,33 +5,26 @@ read_if: 'Changing `internal/sandbox/naming`, the VM/home-volume/runner-image na
 
 # Prefix-free artifact naming
 
-## Intent
+## Naming
 
-Names and references of the artifacts agents-sandbox creates in the microsandbox runtime must **not** carry the
-vendor prefix:
+Names and references of the artifacts agents-sandbox creates in the microsandbox runtime are **prefix-free**:
 
-| Artifact | Before | After |
-|---|---|---|
-| project VM | `agents-sandbox-vm-<slug>-<agent>` | `<slug>-<agent>` |
-| task sandbox | `agents-sandbox-task-<slug>-<agent>-<nanos>` | `<slug>-<agent>-<nanos>` |
-| home volume | `agents-sandbox-home-<slug>-<agent>-<ts>` | `<slug>-<agent>-<ts>` |
-| microsandbox runner image ref | `agents-sandbox/runner-<slug>:<agent>-latest` | `<slug>:<agent>.<contentid>` |
-| Docker runner image | `agents-sandbox/runner-<slug>:<agent>-latest` | **unchanged** |
+| Artifact | Name |
+|---|---|
+| project VM | `<slug>-<agent>` |
+| task sandbox | `<slug>-<agent>-<nanos>` |
+| home volume | `<slug>-<agent>-<ts>` |
+| microsandbox runner image ref | `<slug>:<agent>.<contentid>` |
+| Docker runner image | `agents-sandbox/runner-<slug>:<agent>-latest` |
 
-Docker keeps the prefix so our runner images are distinguishable from user images in the system Docker daemon. This
-is a naming change inside a runtime we own; it needs no runtime replacement, and it is not a user-facing rename (the
-names are internal keys, not CLI dialect).
-
-The produced microsandbox runner reference is **content-addressed** (`specs/runner-image/image-build.md`):
-`<slug>:<agent>.<contentid>` keys each distinct image content, so a project's variants coexist. `<slug>:<agent>-latest`
-survives as the *name* form, and the pre-0.6 `agents-sandbox/runner-<slug>:<agent>-latest` string as the *legacy* form;
-both are still read, never produced.
+Docker keeps the prefix so our runner images are distinguishable from user images in the system Docker daemon.
+The microsandbox name form `<slug>:<agent>-latest` and the pre-0.6 `agents-sandbox/runner-<slug>:<agent>-latest`
+form are read-only legacy shapes, never produced.
 
 `<slug>` is `<folder≤20>-<14-char base36>` (`internal/git`), lowercase and alphanumeric-starting, so every target
-name still satisfies the runtime's name rules (sandbox ≤128 bytes / alnum-start / `[A-Za-z0-9._-]`; volume same
-charset) and the derived guest hostname (≤64 bytes). The shorter names are a side benefit: `<slug>-<agent>` is ~47
-bytes, so msb no longer truncates and hash-suffixes the guest hostname, and `ProjectVMName`'s 128-byte truncation
-stops biting.
+name satisfies the runtime's name rules (sandbox ≤128 bytes / alnum-start / `[A-Za-z0-9._-]`; volume same
+charset) and the derived guest hostname (≤64 bytes); `<slug>-<agent>` is ~47 bytes, so msb does not truncate and
+hash-suffix the guest hostname.
 
 ## The Docker/msb reference split
 
@@ -127,18 +120,3 @@ both shapes).
 - No change to the slug (`internal/git`) or to the state schema/directory keys.
 - No single "which scheme is live" config switch; both schemes coexist indefinitely for reading.
 
-## Acceptance
-
-- New runs create `<slug>-<agent>`, `<slug>-<agent>-<ts>` and `<slug>:<agent>.<contentid>`; the Docker tag keeps
-  `agents-sandbox/runner-`.
-- A project with a legacy home volume, legacy msb image ref and legacy project VM: the volume is still listed and
-  resolved, the image is reused (no reimport) while its content matches, and the VM is reused (no rebuild); once the
-  VM is recreated it comes back under the new name.
-- `volume list` / `sandbox list` / `image list` show both schemes; task sandboxes stay out of the default
-  `sandbox list` and appear only with `--include-tasks`.
-- `pruning` reclaims legacy-named task sandboxes and surplus refs; the launcher keeps the refs a live project VM holds
-  plus its variants used within the prune age, and the native sweep that
-  follows runs only when it cannot take one of them (`../vm/lifecycle.md`). A leftover stopped task sandbox never makes its live
-  project's image or unrecorded home volume prunable.
-- A project whose folder begins with a legacy prefix (`agents-sandbox-vm`/`-task`/`-home`) keeps its full slug and is
-  not misclassified.

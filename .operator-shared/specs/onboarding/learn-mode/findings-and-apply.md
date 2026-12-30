@@ -65,15 +65,14 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-With `experimental.strict-config-transfer` on, codex's config is not written back at all
-([codex `config.toml`](config-transfer.md#codex-configtoml)), and opencode2's write-back follows the [strict automatic-transfer
-contract](config-transfer.md) and its [write-back comparison](config-transfer.md#write-back-comparison) instead of
-what follows; the heuristic behavior described below is the default. A declaration's `placeholder:` and
-host/header scope are not checked against the config's use; only the declaration's presence is verified.
+With `experimental.strict-config-transfer` on, Codex, opencode2 and Claude Code use their reviewed strict write-back
+policies, rather than the heuristic behavior described below. An agent without a write-back policy, and any agent with
+the strict switch off, still uses that heuristic. A declaration's `placeholder:` and host/header scope are not checked
+against the config's use; only the declaration's presence is verified.
 
-A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
-`secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the
-finding is planned under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
+A learned per-slug secret addition checks project declarations with `secretbinding.ProjectDeclaration`, then uses
+`secretbinding.Decide` against the user scopes (generic and per-slug), under the per-slug `learn-apply.lock` when the
+finding is planned. Every existing declaration of the name, structured or legacy, must be the same binding
 (`envsecret.SpecProvides`: value, placeholder, case-folded host set, header fields at least those proposed, none meaning
 all, no any-host flag; a legacy line without a host still declares its name and is never compatible). A proposal naming
 no header field is also served by a declaration covering every [provider key header](config-transfer.md#provider-key-headers), if its provider's key takes that list; then the
@@ -98,13 +97,14 @@ run exempts it: the entry it copies is removed by that acceptance, so the C1 mov
 The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
 the accept-all semantics in Applying below hold.
 
-The project scope never refuses a binding. After the host seed saves a name the per-slug scope did not declare, it warns
-(`secretbinding.ProjectWarning`), naming every file, when the project's `.agents-sandbox` agent config or `home:`
-sources mention the name, by the same whole-word rule, and no project secret file declares it in a form the loader reads:
-the new secret applies there. Workspace files an agent reads itself (`opencode.json`, `.mcp.json`,
-`.claude/settings.json`, `.codex/config.toml`) are not searched, nor is a project layer left out as unapproved. Project
-files are read verified against the approval; a changed one, or a `home:` source that cannot be read, is reported as a
-check that could not be made. Learn apply does not warn.
+Host import refuses a project-declared name before reusing a user binding. It checks both project secret files on strict
+and heuristic paths, including when the project layer is withheld, and refuses when either file cannot be checked. For an
+undeclared name, project agent-config references and `home:` sources do not themselves refuse the host seed; it warns
+(`secretbinding.ProjectWarning`) and names every file that mentions the name by the same whole-word rule. Workspace
+files an agent reads itself (`opencode.json`, `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`) are not
+searched. The warning skips a project layer withheld for approval; files it does inspect are verified against the
+approval, and a changed file or unreadable `home:` source is reported as a check that could not be made. Learn apply
+does not warn.
 
 The after-run copies an agent config file the session authored into the per-slug user scope's agent config
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied

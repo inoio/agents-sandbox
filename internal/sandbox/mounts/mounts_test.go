@@ -6,9 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // namedString is a defined string type: its reflection Kind is String, but it
@@ -384,8 +385,8 @@ func TestDescribeNamesEachMountWithItsSourceAndAccess(t *testing.T) {
 		"/host":       {Source: "/", Readonly: true},
 	})
 	want := []string{"/home/dev/z ← /host/z (read-write)", "/host ← / (read-only)"}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

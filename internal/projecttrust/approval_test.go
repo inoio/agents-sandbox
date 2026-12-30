@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -250,8 +251,12 @@ func TestApproveSettingWriteKeepsTheLaunchersOwnChangeApproved(t *testing.T) {
 	approval, _, _ = LoadApproval("checkout-a")
 	got := Evaluate(f.compute(t), approval)
 	want := []string{`+ mounts./host: "/"`}
-	if got.Approved || len(got.Changes) != 1 || !slices.Equal(got.Changes[0].Lines, want) {
-		t.Errorf("after an agent edit: %+v, want only the agent's mount to need approval", got)
+	if got.Approved || len(got.Changes) != 1 || cmp.Diff(want, got.Changes[0].Lines) != "" {
+		t.Errorf(
+			"after an agent edit: %+v, want only the agent's mount to need approval (-want +got):\n%s",
+			got,
+			cmp.Diff(want, got.Changes[0].Lines),
+		)
 	}
 }
 
@@ -791,4 +796,136 @@ func TestApproveWrittenFileLeavesARemovalToBeApproved(t *testing.T) {
 	require.Len(t, changes, 1)
 	require.Equal(t, KindLauncherConfig, changes[0].Kind)
 	require.Equal(t, StatusRemoved, changes[0].Status)
+}
+
+func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	var prompt string
+	ui.SelectFn = func(message string, _ []termio.Choice, defaultKey string) (string, error) {
+		prompt = message
+		require.Equal(t, declineKey, defaultKey)
+		return approveKey, nil
+	}
+
+	require.NoError(t, ApproveGroup(ui, groupDir, decision))
+	require.Contains(t, prompt, "project group config")
+	require.Contains(t, prompt, groupDir)
+	require.Contains(t, prompt, "not approved yet")
+	require.Contains(t, prompt, "GROUP=1")
+	approval, found, err := LoadGroupApproval(groupDir)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, Evaluate(projection, approval).Approved)
+
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=2\n")
+	changedProjection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	changed := Evaluate(changedProjection, approval)
+	require.False(t, changed.Approved)
+	require.Contains(t, RenderGroupChanges(changed, groupDir), "changed since you last approved")
+	require.Contains(t, IgnoredGroupWarning(changed, groupDir), "project group config changed and is not approved")
+}
+
+func TestApproveGroupIsNoOpWhenApprovedAndReportsPromptErrors(t *testing.T) {
+	require.NoError(t, ApproveGroup(&termiotest.Mock{}, "/tmp/group", Decision{Approved: true}))
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	promptErr := os.ErrPermission
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", promptErr }
+	err = ApproveGroup(ui, groupDir, decision)
+	require.ErrorIs(t, err, promptErr)
+}
+
+func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
+
+	approvalBefore, foundBefore, err := LoadGroupApproval(groupDir)
+	require.ErrorIs(t, err, state.ErrStateUnparsable)
+	require.False(t, foundBefore)
+	require.Empty(t, approvalBefore.Digest)
+	require.ErrorIs(t, RecordGroupApproval(groupDir, projection), state.ErrStateUnparsable)
+}
+
+func TestApproveGroupRefusesWithoutTerminalOrOnDecline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+
+	err = ApproveGroup(&termiotest.Mock{}, groupDir, decision)
+	require.ErrorIs(t, err, ErrGroupApprovalRequired)
+	_, found, loadErr := LoadGroupApproval(groupDir)
+	require.NoError(t, loadErr)
+	require.False(t, found)
+
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return declineKey, nil }
+	err = ApproveGroup(ui, groupDir, decision)
+	require.ErrorIs(t, err, ErrGroupDeclined)
+	require.ErrorIs(t, err, termio.ErrCancelled)
+	_, found, loadErr = LoadGroupApproval(groupDir)
+	require.NoError(t, loadErr)
+	require.False(t, found)
+}
+
+func TestLoadGroupApprovalWithoutARecordedApprovalReportsNotFound(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+
+	approval, found, err := LoadGroupApproval(groupDir)
+
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, approval.Digest)
+}
+
+func TestGroupApprovalIsKeyedByCanonicalGroupDir(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(groupDir, link))
+
+	require.NoError(t, RecordGroupApproval(link, projection))
+	for _, dir := range []string{groupDir, link} {
+		approval, found, err := LoadGroupApproval(dir)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.True(t, Evaluate(projection, approval).Approved)
+	}
+}
+
+func TestGroupApprovalRemedyNamesAProjectInsideTheParent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+
+	err = ApproveGroup(&termiotest.Mock{}, groupDir, decision)
+	require.ErrorIs(t, err, ErrGroupApprovalRequired)
+	require.Contains(t, err.Error(), "in a project inside "+filepath.Dir(groupDir))
+	require.NotContains(t, err.Error(), "interactively under "+groupDir)
 }

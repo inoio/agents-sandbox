@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -122,10 +124,17 @@ func TestChangedTargets(t *testing.T) {
 				"changed-targets-test",
 				"compile-all",
 				"docs-linkcheck",
+				"enqueue-pr-test",
 				"lint-changed",
 				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-greptile-test",
+				"wait-for-review-test",
 			},
 		},
 		{
@@ -139,10 +148,41 @@ func TestChangedTargets(t *testing.T) {
 				"changed-targets-test",
 				"compile-all",
 				"docs-linkcheck",
+				"enqueue-pr-test",
 				"lint-changed",
 				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-greptile-test",
+				"wait-for-review-test",
+			},
+		},
+		{
+			"modified devtool pr-review source",
+			"internal/devtool/prreview/state.go",
+			"package prreview // x",
+			[]string{
+				"backport-audit-test",
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"enqueue-pr-test",
+				"lint-changed",
+				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
+				"test",
+				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-greptile-test",
+				"wait-for-review-test",
 			},
 		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
@@ -177,45 +217,16 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"rebase-status-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified enqueue-pr script",
-			"scripts/enqueue-pr.sh",
+			"modified pr-review-state flow Go harness",
+			"test/scripts/pr_review_state_flow_test.go",
 			"# x",
-			[]string{"enqueue-pr-test", "shell-portability", "shellcheck"},
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
-			"modified pr-review-state script",
-			"scripts/pr-review-state.sh",
+			"modified pr-review-state fixtures Go harness",
+			"test/scripts/pr_review_state_fixtures_test.go",
 			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
-		},
-		{
-			"modified pr-review-state jq policy",
-			"scripts/pr-review-state.jq",
-			"# x",
-			[]string{"pr-review-state-test"},
-		},
-		{
-			"modified shared CodeRabbit summary jq",
-			"scripts/coderabbit-summary.jq",
-			"# x",
-			[]string{
-				"pr-review-gate-test",
-				"pr-review-state-test",
-				"request-coderabbit-review-test",
-				"wait-for-review-test",
-			},
-		},
-		{
-			"modified pr-review-resolve script",
-			"scripts/pr-review-resolve.sh",
-			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
-		},
-		{
-			"modified pr-review-record script",
-			"scripts/pr-review-record.sh",
-			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
 			"modified pr-review-resolve Go harness",
@@ -236,34 +247,16 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"enqueue-pr-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified pr-review-gate script",
-			"scripts/pr-review-gate.sh",
-			"# x",
-			[]string{"pr-review-gate-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified pr-review-gate Go harness",
 			"test/scripts/pr_review_gate_test.go",
 			"# x",
 			[]string{"pr-review-gate-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified request-coderabbit-review script",
-			"scripts/request-coderabbit-review.sh",
-			"# x",
-			[]string{"request-coderabbit-review-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified request-coderabbit-review Go harness",
 			"test/scripts/request_coderabbit_review_test.go",
 			"# x",
-			[]string{"compile-all", "lint-changed", "request-coderabbit-review-test", "test", "validate-fmt"},
-		},
-		{
-			"modified wait-for-review script",
-			"scripts/wait-for-review.sh",
-			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-review-test"},
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
 			"modified wait-for-review Go harness",
@@ -272,28 +265,16 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-review-test"},
 		},
 		{
-			"modified wait-for-checks script",
-			"scripts/wait-for-checks.sh",
-			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-checks-test"},
-		},
-		{
-			"modified request-coderabbit script",
-			"scripts/request-coderabbit.sh",
-			"# x",
-			[]string{"request-coderabbit-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified request-coderabbit Go harness",
 			"test/scripts/request_coderabbit_test.go",
 			"# x",
 			[]string{"compile-all", "lint-changed", "request-coderabbit-test", "test", "validate-fmt"},
 		},
 		{
-			"modified wait-for-greptile script",
-			"scripts/wait-for-greptile.sh",
+			"modified coderabbit-allowance Go harness",
+			"test/scripts/coderabbit_allowance_test.go",
 			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-greptile-test"},
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
 			"modified wait-for-greptile Go harness",
@@ -476,6 +457,18 @@ func TestChangedTargets(t *testing.T) {
 			"scripts/surface-sweep.sh",
 			"# x",
 			[]string{"shell-portability", "shellcheck", "surface-sweep-test"},
+		},
+		{
+			"modified quiet-run script",
+			"scripts/quiet-run.sh",
+			"# x",
+			[]string{"quiet-run-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified quiet-run Go harness",
+			"test/scripts/quiet_run_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "quiet-run-test", "test", "validate-fmt"},
 		},
 		{
 			"modified surface-sweep Go harness",
@@ -960,8 +953,8 @@ func assertSorted(t *testing.T, name, stdout string, want ...string) {
 	got := splitSortedLines(stdout)
 	sorted := slices.Clone(want)
 	slices.Sort(sorted)
-	if !slices.Equal(got, sorted) {
-		t.Errorf("%s: selected %v, want %v", name, got, sorted)
+	if diff := cmp.Diff(sorted, got); diff != "" {
+		t.Errorf("%s: selected (-want +got):\n%s", name, diff)
 	}
 }
 

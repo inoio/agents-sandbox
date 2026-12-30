@@ -50,13 +50,18 @@ type ManagedConfigFacts struct {
 	// BaselineHeld are the path digests the user patterns held in the
 	// provisioned config; the session may not remove one.
 	BaselineHeld []string
+	// SelectedParts limits a strict write-back to these setting parts. Nil
+	// keeps every eligible change.
+	//exhaustruct:optional
+	SelectedParts *transfer.WriteBackSelection
 	// ProvisionHostConfig is whether provisioning copies the agent's host
 	// config files into the VM.
 	ProvisionHostConfig bool
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
-// config file, whose single write is the sanitized managed config. The static
+// config file, whose single write is the sanitized managed config. A strict
+// write-back may limit that write to selected setting parts. The static
 // credentials' values are replaced by PlaceholderFor(EnvVar) in the content and
 // never appear in the finding. Substitution is per-file (only the file's own
 // credentials are replaced, so no ${ENVVAR} placeholder is introduced without a
@@ -66,20 +71,13 @@ type ManagedConfigFacts struct {
 // be read under readback.MaxHashedBytes, or still holds any static value after
 // substitution is reported through Logger and yields no finding. Its error is
 // the strict write-back's: a per-slug managed config it cannot read.
-//
-// An agent whose strict policy has no write-back gets no finding: a changed
-// config that differs from the launcher's is reported as not saved.
 func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
 	}
-	if policy, seedOnly := seedOnlyPolicy(f.Agent, f.StrictTransfer); seedOnly {
-		f.reportUnsaved(policy)
-		return nil, nil
-	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
-	indirectionKey := nativeEnvIndirectionKey(f.Agent)
+	indirectionKey := agent.NativeEnvIndirectionKey(f.Agent)
 	secretEnvVars := stringSet(f.SecretEnvVars)
 
 	var findings []Finding
@@ -278,21 +276,6 @@ func staticCredentialsBySource(static []readback.Credential) map[string][]readba
 		bySource[credential.Source] = append(bySource[credential.Source], credential)
 	}
 	return bySource
-}
-
-// nativeEnvIndirectionKey returns the config key the agent's harness reads an
-// environment-variable name from, or "" when it takes a ${VAR} placeholder
-// verbatim. An unknown agent yields "".
-func nativeEnvIndirectionKey(agentName string) string {
-	profile, ok := agent.Lookup(agentName)
-	if !ok {
-		return ""
-	}
-	describer, ok := agent.AsEnvIndirectionDescriber(profile)
-	if !ok {
-		return ""
-	}
-	return describer.EnvIndirectionKey()
 }
 
 // readManagedContent reads an opened managed config. A seam: a regular file
