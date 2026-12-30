@@ -593,6 +593,10 @@ func TestAddNamedTargets(t *testing.T) {
 	}{
 		{path: "ci/check-docs.sh", want: true},
 		{path: "cmd/devtool/main.go", want: true},
+		{path: "cmd/devtool/brain_check.go", want: true},
+		{path: "cmd/devtool/brain_check_test.go", want: true},
+		{path: "internal/devtool/braincheck/braincheck.go", want: true},
+		{path: "internal/devtool/braincheck/budget.go", want: true},
 		{path: "internal/devtool/changed/changed.go", want: true},
 		{path: ".github/workflows/ci.yml", want: true},
 		{path: "ci/deadcodecheck/report.txt", want: true},
@@ -613,6 +617,24 @@ func TestAddNamedTargets(t *testing.T) {
 				t.Fatalf("addNamedTargets(%q) added %v, want none", tt.path, added)
 			}
 		})
+	}
+}
+
+func TestBrainCheckTargets(t *testing.T) {
+	for _, path := range []string{
+		"cmd/devtool/brain_check.go",
+		"cmd/devtool/brain_check_test.go",
+		"internal/devtool/braincheck/braincheck.go",
+	} {
+		var added []string
+		if !addNamedTargets(path, func(targets ...string) { added = append(added, targets...) }) {
+			t.Fatalf("addNamedTargets(%q) = false, want true", path)
+		}
+		slices.Sort(added)
+		want := []string{"brain-check", "brain-check-test"}
+		if diff := cmp.Diff(want, added); diff != "" {
+			t.Fatalf("addNamedTargets(%q) = %v, want %v (-want +got):\n%s", path, added, want, diff)
+		}
 	}
 }
 

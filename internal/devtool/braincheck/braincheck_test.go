@@ -1,6 +1,8 @@
 package braincheck
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -536,8 +538,8 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 		rel  string
 		size int
 	}{
-		{"index/index.md", maxIndexBytes},
-		{"operator.md", maxOperatorBytes},
+		{"index/index.md", 3000},
+		{"operator.md", 2400},
 	}
 	for _, entry := range injected {
 		t.Run(entry.rel+" exact ceiling passes", func(t *testing.T) {
@@ -577,12 +579,12 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 		if err := os.Remove(brainPath(root, "catalog.md")); err != nil {
 			t.Fatal(err)
 		}
-		if size, ok := CatalogSize(root); ok {
-			t.Fatalf("CatalogSize() = (%d, true), want absent", size)
+		if size, ok := CatalogSize(root); ok || size != 0 {
+			t.Fatalf("CatalogSize() = (%d, %v), want (0, false)", size, ok)
 		}
 		missingRoot := filepath.Join(t.TempDir(), "absent")
-		if size, ok := CatalogSize(missingRoot); ok {
-			t.Fatalf("CatalogSize(absent) = (%d, true), want absent", size)
+		if size, ok := CatalogSize(missingRoot); ok || size != 0 {
+			t.Fatalf("CatalogSize(absent) = (%d, %v), want (0, false)", size, ok)
 		}
 	})
 
@@ -594,6 +596,24 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertViolations(t, root, []string{rel + ": missing injected file"})
+		}
+	})
+
+	t.Run("both missing injected files are reported in order", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		for _, rel := range []string{"index/index.md", "operator.md"} {
+			if err := os.Remove(brainPath(root, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := checkInjectedBudget(filepath.Join(root, ".operator-shared"))
+		want := []string{
+			"index/index.md: missing injected file",
+			"operator.md: missing injected file",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("checkInjectedBudget() = %#v, want %#v", got, want)
 		}
 	})
 
@@ -848,4 +868,223 @@ func TestBrainCheckDiagnosticOrder(t *testing.T) {
 		"catalog.md: Description is 201 bytes, over the 200-byte limit (" +
 			strings.Repeat("x", 48) + "…)",
 	})
+}
+
+func TestBrainReferenceTargets(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		want    []string
+	}{
+		{
+			name:    "duplicate at index one is removed",
+			content: "`specs/a.md` `specs/a.md`",
+			want:    []string{"specs/a.md"},
+		},
+		{
+			name:    "leading fragment strips to empty",
+			content: "`#part.md`",
+			want:    []string{""},
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if got := brainReferenceTargets(testCase.content); !slices.Equal(got, testCase.want) {
+				t.Fatalf("brainReferenceTargets() = %#v, want %#v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestIsExternalLink(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"", "http://example.com", "https://example.com", "mailto:x@example.com"} {
+		if !isExternalLink(target) {
+			t.Errorf("isExternalLink(%q) = false, want true", target)
+		}
+	}
+	for _, target := range []string{"guide.md", "#fragment"} {
+		if isExternalLink(target) {
+			t.Errorf("isExternalLink(%q) = true, want false", target)
+		}
+	}
+}
+
+func TestCatalogEntries(t *testing.T) {
+	t.Parallel()
+	got := catalogEntries("`specs/<system>/` and `guides/gone.md` and `plans/one.md`\n")
+	want := []string{"guides/gone.md", "plans/one.md"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("catalogEntries() = %#v, want %#v", got, want)
+	}
+}
+
+func TestCatalogEntryFieldUnmatched(t *testing.T) {
+	t.Parallel()
+	key, maximum, indent, value := catalogEntryField("plain line")
+	if key != "" || maximum != 0 || indent != "" || value != "" {
+		t.Fatalf("catalogEntryField() = (%q, %d, %q, %q), want zero values", key, maximum, indent, value)
+	}
+}
+
+func TestContinuesIndented(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		line   string
+		indent string
+		want   bool
+	}{
+		{name: "same indent", line: "  - Description", indent: "  ", want: false},
+		{name: "empty rest", line: "  ", indent: "  ", want: false},
+		{name: "deeper indent", line: "    text", indent: "  ", want: true},
+		{name: "blank deeper line", line: "    ", indent: "  ", want: false},
+		{name: "less indent", line: " text", indent: "  ", want: false},
+		{name: "different indent", line: "\ttext", indent: "  ", want: false},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if got := continuesIndented(testCase.line, testCase.indent); got != testCase.want {
+				t.Fatalf("continuesIndented(%q, %q) = %v, want %v",
+					testCase.line, testCase.indent, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestCatalogSubsystemsReadDirectoryErrorDiscardsPartialEntries(t *testing.T) {
+	root := newFixtureBrain(t)
+	brain := filepath.Join(root, ".operator-shared")
+	entries, err := os.ReadDir(filepath.Join(brain, "specs"))
+	if err != nil {
+		t.Fatalf("read fixture specs: %v", err)
+	}
+	previous := readDirectory
+	t.Cleanup(func() { readDirectory = previous })
+	readDirectory = func(string) ([]os.DirEntry, error) {
+		return entries, errors.New("boom")
+	}
+	if got := catalogSubsystems(brain); got != nil {
+		t.Fatalf("catalogSubsystems() = %#v, want nil on error", got)
+	}
+}
+
+func TestWalkRegularFilesSortsAcrossRoots(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	first := filepath.Join(root, "a")
+	second := filepath.Join(root, "b")
+	writeFixtureFile(t, filepath.Join(second, "file.txt"), "second\n")
+	writeFixtureFile(t, filepath.Join(first, "file.txt"), "first\n")
+	got := walkRegularFiles([]string{second, first}, func(string) bool { return true })
+	want := []string{filepath.Join(first, "file.txt"), filepath.Join(second, "file.txt")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("walkRegularFiles() = %#v, want %#v", got, want)
+	}
+}
+
+func TestMarkdownFilesSkipsNonRegularEntries(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFixtureFile(t, filepath.Join(root, "real.md"), "# Real\n")
+	if err := os.Mkdir(filepath.Join(root, "directory.md"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real.md"), filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	got := markdownFiles(root)
+	want := []string{filepath.Join(root, "real.md")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("markdownFiles() = %#v, want %#v", got, want)
+	}
+}
+
+func TestWalkRegularFilesReturnsWalkError(t *testing.T) {
+	previous := walkDirectory
+	t.Cleanup(func() { walkDirectory = previous })
+	sentinel := errors.New("walk failed")
+	var callbackErr error
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		callbackErr = fn(filepath.Join(root, "missing.md"), nil, sentinel)
+		return callbackErr
+	}
+	if got := walkRegularFiles([]string{"/any"}, func(string) bool { return true }); got != nil {
+		t.Fatalf("walkRegularFiles() = %#v, want nil on walk error", got)
+	}
+	if !errors.Is(callbackErr, sentinel) {
+		t.Fatalf("callback error = %v, want %v", callbackErr, sentinel)
+	}
+}
+
+func TestReadFileError(t *testing.T) {
+	t.Parallel()
+	content, ok := readFile(filepath.Join(t.TempDir(), "missing.md"))
+	if content != "" || ok {
+		t.Fatalf("readFile(missing) = (%q, %v), want (\"\", false)", content, ok)
+	}
+}
+
+func TestCheckersSkipUnreadableFiles(t *testing.T) {
+	root := newFixtureBrain(t)
+	brain := filepath.Join(root, ".operator-shared")
+	tests := []struct {
+		name    string
+		content string
+		run     func() []string
+	}{
+		{
+			name:    "frontmatter",
+			content: "",
+			run:     func() []string { return checkFrontmatter(brain) },
+		},
+		{
+			name:    "frontmatter yaml",
+			content: "---\ndescription: unquoted\n---\n",
+			run:     func() []string { return checkFrontmatterYAML(brain) },
+		},
+		{
+			name:    "links",
+			content: "[gone](missing.md)\n",
+			run:     func() []string { return checkLinks(brain) },
+		},
+		{
+			name:    "brain references",
+			content: "`../guides/missing.md`\n",
+			run:     func() []string { return checkBrainReferences(root, brain) },
+		},
+		{
+			name:    "plan citations",
+			content: "plans/one.md\n",
+			run:     func() []string { return checkPlanCitations(brain) },
+		},
+		{
+			name:    "read if style",
+			content: "  - Read If: Implementing the demo.\n",
+			run:     func() []string { return checkReadIfStyle(brain) },
+		},
+		{
+			name:    "partition isolation",
+			content: "`.operator/notes.md`\n",
+			run:     func() []string { return checkPartitionIsolation(brain) },
+		},
+		{
+			name:    "catalog entry budget",
+			content: "- Description: " + strings.Repeat("x", 201) + "\n",
+			run:     func() []string { return checkCatalogEntryBudget(brain) },
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			previous := readFile
+			t.Cleanup(func() { readFile = previous })
+			readFile = func(string) (string, bool) { return testCase.content, false }
+			if got := testCase.run(); len(got) != 0 {
+				t.Fatalf("%s = %#v, want no violations for unreadable files", testCase.name, got)
+			}
+		})
+	}
 }

@@ -102,6 +102,7 @@ func checkLinks(brain string) []string {
 func linkTargets(content string) []string {
 	var targets []string
 	for _, line := range splitContentLines(content) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="FindAllString treats any negative limit as find-all, so -2 behaves like -1"
 		for _, match := range markdownLinkPattern.FindAllString(line, -1) {
 			target := match[2 : len(match)-1]
 			target = strings.TrimPrefix(target, "<")
@@ -146,6 +147,7 @@ func checkBrainReferences(root, brain string) []string {
 func brainReferenceTargets(content string) []string {
 	var tokens []string
 	for _, line := range splitContentLines(content) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="FindAllString treats any negative limit as find-all, so -2 behaves like -1"
 		for _, match := range backtickReferencePattern.FindAllString(line, -1) {
 			tokens = append(tokens, strings.ReplaceAll(match, "`", ""))
 		}
@@ -231,9 +233,6 @@ func collectCatalogEntries(
 		relative := relativeToBrain(brain, catalog)
 		content, _ := readFile(catalog)
 		for _, entry := range catalogEntries(content) {
-			if entry == "" {
-				continue
-			}
 			catalogued[entry] = struct{}{}
 			if relative == rootCatalogName {
 				rootEntries[entry] = struct{}{}
@@ -249,6 +248,7 @@ func collectCatalogEntries(
 func catalogEntries(content string) []string {
 	var entries []string
 	for _, line := range splitContentLines(content) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="FindAllString treats any negative limit as find-all, so -2 behaves like -1"
 		for _, match := range catalogPathPattern.FindAllString(line, -1) {
 			entry := strings.ReplaceAll(match, "`", "")
 			if strings.ContainsAny(entry, "<>*") {
@@ -275,7 +275,7 @@ func catalogEntryProblem(brain, entry string) string {
 
 func catalogSubsystems(brain string) []string {
 	specsDirectory := filepath.Join(brain, "specs")
-	entries, err := os.ReadDir(specsDirectory)
+	entries, err := readDirectory(specsDirectory)
 	if err != nil {
 		return nil
 	}
@@ -288,7 +288,6 @@ func catalogSubsystems(brain string) []string {
 			)
 		}
 	}
-	sort.Strings(subsystems)
 	return subsystems
 }
 
@@ -371,14 +370,11 @@ func regularFiles(roots ...string) []string {
 func walkRegularFiles(roots []string, include func(string) bool) []string {
 	var files []string
 	for _, root := range roots {
-		if _, err := os.Stat(root); err != nil {
-			continue
-		}
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		_ = walkDirectory(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			if entry == nil || entry.IsDir() || !entry.Type().IsRegular() {
+			if !entry.Type().IsRegular() {
 				return nil
 			}
 			if include(path) {
@@ -391,13 +387,17 @@ func walkRegularFiles(roots []string, include func(string) bool) []string {
 	return files
 }
 
-func readFile(path string) (string, bool) {
+var readFile = func(path string) (string, bool) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return "", false
 	}
 	return string(content), true
 }
+
+var readDirectory = os.ReadDir
+
+var walkDirectory = filepath.WalkDir
 
 func relativeToBrain(brain, path string) string {
 	return strings.TrimPrefix(path, brain+string(os.PathSeparator))

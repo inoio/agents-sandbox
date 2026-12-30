@@ -113,9 +113,6 @@ func continuesIndented(line, indent string) bool {
 		return false
 	}
 	rest := line[len(indent):]
-	if rest == "" {
-		return false
-	}
 	first, _ := utf8.DecodeRuneInString(rest)
 	if !unicode.IsSpace(first) {
 		return false
@@ -125,6 +122,7 @@ func continuesIndented(line, indent string) bool {
 
 func truncateRunes(value string, limit int) string {
 	runes := []rune(value)
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="when len(runes)==limit both branches return the same slice"
 	if len(runes) > limit {
 		runes = runes[:limit]
 	}

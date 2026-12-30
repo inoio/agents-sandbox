@@ -202,27 +202,62 @@ func TestBrainCheckCommandHelp(t *testing.T) {
 func TestBrainCheckCommandUsageErrors(t *testing.T) {
 	t.Parallel()
 	root := newBrainCheckCLIFixture(t)
-	for _, args := range [][]string{
-		{root, root},
-		{"-x"},
-		{"--unknown"},
-		{root, "-x"},
-		{"--help", root},
+	for _, testCase := range []struct {
+		args []string
+		want string
+	}{
+		{
+			args: []string{root, root},
+			want: "brain-check: unexpected argument: " + root + "\nusage: brain-check [ROOT]\n",
+		},
+		{
+			args: []string{"-x"},
+			want: "brain-check: unknown flag: -x\nusage: brain-check [ROOT]\n",
+		},
+		{
+			args: []string{"--unknown"},
+			want: "brain-check: unknown flag: --unknown\nusage: brain-check [ROOT]\n",
+		},
+		{
+			args: []string{root, "-x"},
+			want: "brain-check: unknown flag: -x\nusage: brain-check [ROOT]\n",
+		},
+		{
+			args: []string{"--help", root},
+			want: "brain-check: unknown flag: --help\nusage: brain-check [ROOT]\n",
+		},
 	} {
 		var stdout, stderr bytes.Buffer
-		status := runBrainCheck(args, &stdout, &stderr, envMap(), func() (string, error) {
+		status := runBrainCheck(testCase.args, &stdout, &stderr, envMap(), func() (string, error) {
 			t.Fatal("working directory must not be consulted on usage errors")
 			return "", nil
 		})
 		if status != 2 {
-			t.Errorf("%v status = %d, want 2", args, status)
+			t.Errorf("%v status = %d, want 2", testCase.args, status)
 		}
 		if stdout.Len() != 0 {
-			t.Errorf("%v stdout = %q, want empty", args, stdout.String())
+			t.Errorf("%v stdout = %q, want empty", testCase.args, stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "usage:") {
-			t.Errorf("%v stderr = %q, want usage:", args, stderr.String())
+		if stderr.String() != testCase.want {
+			t.Errorf("%v stderr = %q, want %q", testCase.args, stderr.String(), testCase.want)
 		}
+	}
+}
+
+func TestBrainCheckCommandRunDispatch(t *testing.T) {
+	t.Parallel()
+	root := newBrainCheckCLIFixture(t)
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"brain-check", root}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	wantStdout := brainCheckCLICatalogSizeLine(t, root) + "brain-check: ok\n"
+	if stdout.String() != wantStdout {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), wantStdout)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
 
