@@ -360,10 +360,5 @@ func parseMarker(line string) (Schema, string, markerStatus) {
 	}
 	rest := strings.TrimSpace(line[location[1]:])
 	rest = strings.TrimSpace(strings.TrimSuffix(rest, "-->"))
-	if fields := strings.Fields(rest); len(fields) > 0 {
-		rest = fields[0]
-	} else {
-		rest = ""
-	}
 	return "", rest, markerUnknown
 }

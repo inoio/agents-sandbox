@@ -18,6 +18,7 @@ func ValidateConfigDocument(data []byte) error {
 		return fmt.Errorf("launcher config: %w", err)
 	}
 	v := viper.New()
+	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
 	_ = v.MergeConfigMap(values)
 	if err := validate(v); err != nil {
 		return err

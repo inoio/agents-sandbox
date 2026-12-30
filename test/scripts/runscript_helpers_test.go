@@ -3,12 +3,14 @@ package scripts
 import (
 	"context"
 	"errors"
-	"io/fs"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -123,24 +125,68 @@ func trackDevtoolInputs(tb testing.TB, root string) {
 			tb.Fatalf("track devtool input %s: %v", path, err)
 		}
 	}
-	for _, directory := range []string{
-		filepath.Join(root, "cmd", "devtool"),
-		filepath.Join(root, "internal", "devtool"),
-	} {
-		err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-				return nil
-			}
-			_, err := os.ReadFile(path)
-			return err
-		})
-		if err != nil {
+	for _, path := range devtoolGoInputs(tb, root) {
+		if _, err := os.ReadFile(path); err != nil {
 			tb.Fatalf("track devtool inputs: %v", err)
 		}
 	}
+}
+
+var (
+	devtoolGoInputsOnce sync.Once
+	devtoolGoInputFiles []string
+	errDevtoolGoInputs  error
+)
+
+// devtoolGoInputs lists the Go files of every repo package cmd/devtool depends
+// on, so the caller can read them and invalidate the cached test result on any
+// transitive dependency change. The package list is resolved once per test
+// binary.
+func devtoolGoInputs(tb testing.TB, root string) []string {
+	tb.Helper()
+	devtoolGoInputsOnce.Do(func() {
+		devtoolGoInputFiles, errDevtoolGoInputs = listDevtoolGoInputs(root)
+	})
+	if errDevtoolGoInputs != nil {
+		tb.Fatalf("list devtool inputs: %v", errDevtoolGoInputs)
+	}
+	return devtoolGoInputFiles
+}
+
+func listDevtoolGoInputs(root string) ([]string, error) {
+	cmd := exec.Command(
+		"go", "list", "-deps",
+		"-tags", "microsandbox_ffi_path",
+		"-f", `{{if .Module}}{{if .Module.Main}}{{.Dir}}{{end}}{{end}}`,
+		"./cmd/devtool",
+	)
+	cmd.Dir = root
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("go list -deps ./cmd/devtool: %w\n%s", err, output)
+	}
+	var directories []string
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if directory := strings.TrimSpace(line); directory != "" {
+			directories = append(directories, directory)
+		}
+	}
+	sort.Strings(directories)
+	var files []string
+	for _, directory := range directories {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", directory, err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			files = append(files, filepath.Join(directory, entry.Name()))
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's

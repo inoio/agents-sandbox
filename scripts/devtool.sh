@@ -83,7 +83,7 @@ fi
 binary=$work_dir/devtool
 if ! (
 	cd "$repo_root" &&
-		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="$goflags" go build -o "$binary" ./cmd/devtool
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="$goflags" go build -tags microsandbox_ffi_path -o "$binary" ./cmd/devtool
 ); then
 	echo "devtool: build cmd/devtool failed" >&2
 	exit 1

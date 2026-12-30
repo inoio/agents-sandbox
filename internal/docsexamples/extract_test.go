@@ -126,6 +126,22 @@ func TestExtractRequiresKnownMarker(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed marker reports the invalid remainder", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md", "<!-- doc-example: config extra -->\n```yaml\nkey: value\n```\n")
+
+		_, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if !strings.Contains(violations[0].Message, `unknown doc-example marker "config extra"`) {
+			t.Errorf("violation Message = %q, want full invalid marker", violations[0].Message)
+		}
+	})
+
 	t.Run("marker separated by prose does not apply", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, "docs/page.md",

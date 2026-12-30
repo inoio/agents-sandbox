@@ -1,6 +1,8 @@
 package scripts
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,12 +140,103 @@ func TestDocsExamples(t *testing.T) {
 }
 
 // TestDocsExamplesRealDocs keeps every fenced YAML example in the checked docs
-// corpus marked and valid against its production loader.
+// corpus marked and valid against its production loader. The corpus is read in
+// this process so edits to an example invalidate the cached test result: the
+// check itself runs devtool in a child process whose file opens are invisible.
 func TestDocsExamplesRealDocs(t *testing.T) {
-	result := RunDevtool(t, repositoryRoot(t), nil, "docs-examples")
+	root := repositoryRoot(t)
+	readDocsExamplesCorpus(t, root)
+	result := RunDevtool(t, root, nil, "docs-examples", root)
 	assertStatus(t, result, 0)
 	if !strings.Contains(result.Stdout, "docs-examples: ok") {
 		t.Fatalf("stdout = %q, want docs-examples: ok", result.Stdout)
+	}
+}
+
+// readDocsExamplesCorpus reads the Markdown files docsexamples checks:
+// root-level *.md plus docs/**/*.md excluding docs/superpowers, docs/_site,
+// and docs/vendor.
+func readDocsExamplesCorpus(tb testing.TB, root string) []string {
+	tb.Helper()
+	var files []string
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		tb.Fatalf("read docs corpus root %s: %v", root, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".md") {
+			files = append(files, filepath.Join(root, entry.Name()))
+		}
+	}
+	docsDir := filepath.Join(root, "docs")
+	if _, err := os.Stat(docsDir); err == nil {
+		files = append(files, walkDocsExamplesMarkdown(tb, docsDir)...)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		tb.Fatalf("stat docs corpus %s: %v", docsDir, err)
+	}
+	for _, path := range files {
+		if _, err := os.ReadFile(path); err != nil {
+			tb.Fatalf("read docs corpus %s: %v", path, err)
+		}
+	}
+	return files
+}
+
+func walkDocsExamplesMarkdown(tb testing.TB, docsDir string) []string {
+	tb.Helper()
+	var files []string
+	walkErr := filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, relErr := filepath.Rel(docsDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		if entry.IsDir() {
+			switch filepath.ToSlash(relative) {
+			case "superpowers", "_site", "vendor":
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".md") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		tb.Fatalf("walk docs corpus %s: %v", docsDir, walkErr)
+	}
+	return files
+}
+
+func TestReadDocsExamplesCorpusMatchesCheckedFiles(t *testing.T) {
+	t.Parallel()
+	root := newDocsExamplesFixture(t)
+	for _, rel := range []string{
+		"docs/superpowers/plans/plan.md",
+		"docs/_site/generated/page.md",
+		"docs/vendor/bundle/README.md",
+		"docs/configuration/diagram.svg",
+	} {
+		writeDocsExamplesFixture(t, root, rel, "ignored\n")
+	}
+	var got []string
+	for _, path := range readDocsExamplesCorpus(t, root) {
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("relative path for %s: %v", path, err)
+		}
+		got = append(got, filepath.ToSlash(relative))
+	}
+	want := []string{
+		"README.md",
+		"docs/configuration/networking.md",
+		"docs/configuration/secrets.md",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("corpus = %v, want %v", got, want)
 	}
 }
 
