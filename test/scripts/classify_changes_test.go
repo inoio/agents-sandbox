@@ -52,10 +52,10 @@ func runClassifyChanges(tb testing.TB, listPath string) ScriptResult {
 }
 
 // assertClassifyChanges asserts the classifier exited 0 and printed exactly the
-// wanted `code=`/`exec=`/`harness=` triple.
-func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantExec, wantHarness bool) {
+// wanted `code=`/`harness=` pair.
+func assertClassifyChanges(t *testing.T, result ScriptResult, wantCode, wantHarness bool) {
 	t.Helper()
-	want := fmt.Sprintf("code=%t\nexec=%t\nharness=%t\n", wantCode, wantExec, wantHarness)
+	want := fmt.Sprintf("code=%t\nharness=%t\n", wantCode, wantHarness)
 	assertStatus(t, result, 0)
 	if result.Stdout != want {
 		t.Errorf("stdout = %q, want %q\nstderr:\n%s", result.Stdout, want, result.Stderr)
@@ -82,7 +82,7 @@ func TestClassifyChanges(t *testing.T) {
 		}
 		list := classifyChangesFixture(t, "code-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, false)
 	})
 
 	t.Run("large docs-only list", func(t *testing.T) {
@@ -90,7 +90,7 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("docs/page_", ".md")
 		list := classifyChangesFixture(t, "docs-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
 	t.Run("large inert-only list", func(t *testing.T) {
@@ -98,56 +98,56 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered("notes_", ".md")
 		list := classifyChangesFixture(t, "inert-large.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
 	t.Run("mixed code+docs list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "mixed.txt", "src/main.go\ndocs/guide.md\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, false)
 	})
 
 	t.Run("harness-sensitive agent path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-agent.txt", "internal/agent/opencode2.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 	})
 
 	t.Run("harness-sensitive sdk pin", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-gomod.txt", "go.mod\ngo.sum\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 	})
 
 	t.Run("harness-sensitive suite workflow", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-workflow.txt", ".github/workflows/msb-suite.yml\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 	})
 
 	t.Run("harness-sensitive provisioning path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-reprovision.txt", "internal/sandbox/reprovision/config_files.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 	})
 
 	t.Run("harness-sensitive learn path", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-learn.txt", "internal/sandbox/analyser/observation.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 	})
 
 	t.Run("harness-inert sandbox package", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-inert.txt", "internal/sandbox/state/state.go\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, false)
 	})
 
 	t.Run("all-.operator-shared list", func(t *testing.T) {
@@ -155,21 +155,21 @@ func TestClassifyChanges(t *testing.T) {
 		content := classifyChangesNumbered(".operator-shared/note_", "")
 		list := classifyChangesFixture(t, "shared.txt", content)
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
 	t.Run("coderabbit config only", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "coderabbit.txt", ".coderabbit.yaml\n")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
 	t.Run("empty list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "empty.txt", "")
 
-		assertClassifyChanges(t, runClassifyChanges(t, list), false, false, false)
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
 	t.Run("missing file", func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestClassifyChangesHarnessProcessInputs(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-process-input.txt", name+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+			assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 		})
 	}
 }
@@ -274,7 +274,7 @@ func TestClassifyChangesHarnessSuitePackages(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-suite-package.txt", name+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+			assertClassifyChanges(t, runClassifyChanges(t, list), true, true)
 		})
 	}
 }
@@ -330,28 +330,27 @@ func TestClassifyChangesHarnessSuitePackagesAreLinked(t *testing.T) {
 }
 
 // TestClassifyChangesHarnessExclusions pins the intended negative cases of the
-// harness output. State, volume, and documentation changes are covered by the
-// default suite, so they must not start the KVM-only suite; all except a
-// docs/ path stay in `exec`, so the Go jobs still run.
+// harness output. State and volume changes are covered by the default suite, so
+// they run code checks but not the KVM-only suite; documentation and brain
+// changes are inert for both.
 func TestClassifyChangesHarnessExclusions(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
 		path     string
 		wantCode bool
-		wantExec bool
 	}{
-		{path: "internal/sandbox/state/state.go", wantCode: true, wantExec: true},
-		{path: "internal/sandbox/volume/commit.go", wantCode: true, wantExec: true},
-		{path: "docs/configuration/networking.md", wantCode: false, wantExec: true},
-		{path: "README.md", wantCode: false, wantExec: false},
-		{path: ".operator-shared/specs/ci/ci-pipeline.md", wantCode: false, wantExec: false},
+		{path: "internal/sandbox/state/state.go", wantCode: true},
+		{path: "internal/sandbox/volume/commit.go", wantCode: true},
+		{path: "docs/configuration/networking.md", wantCode: false},
+		{path: "README.md", wantCode: false},
+		{path: ".operator-shared/specs/ci/ci-pipeline.md", wantCode: false},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.path, func(t *testing.T) {
 			t.Parallel()
 			list := classifyChangesFixture(t, "harness-exclusion.txt", testCase.path+"\n")
 
-			assertClassifyChanges(t, runClassifyChanges(t, list), testCase.wantCode, testCase.wantExec, false)
+			assertClassifyChanges(t, runClassifyChanges(t, list), testCase.wantCode, false)
 		})
 	}
 }

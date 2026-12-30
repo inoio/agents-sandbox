@@ -461,6 +461,35 @@ func TestMapTargets(t *testing.T) {
 			want:  []string{"coverage-patch-test"},
 		},
 		{name: "ignored coderabbit config", files: []string{".coderabbit.yaml"}, want: nil},
+		{name: "ignored formula", files: []string{"Formula/agents-sandbox.rb"}, want: nil},
+		{name: "ignored issue template", files: []string{".github/ISSUE_TEMPLATE/bug_report.yml"}, want: nil},
+		{name: "ignored idea config", files: []string{".idea/agents-sandbox.iml"}, want: nil},
+		{name: "ignored gitignore", files: []string{".gitignore"}, want: nil},
+		{
+			name:  "devtool launcher selects its harness test",
+			files: []string{"scripts/devtool.sh"},
+			want:  []string{"devtool-test", "shell-portability", "shellcheck"},
+		},
+		{
+			name:  "devtool launcher test selects its harness test",
+			files: []string{"test/scripts/devtool_test.go"},
+			want:  []string{"compile-all", "devtool-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			name:  "run lock script selects its harness test",
+			files: []string{"scripts/with-run-lock.sh"},
+			want:  []string{"shell-portability", "shellcheck", "with-run-lock-test"},
+		},
+		{
+			name:  "run lock harness test selects its harness test",
+			files: []string{"test/scripts/with_run_lock_test.go"},
+			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+		},
+		{
+			name:  "run lock targets test selects its harness test",
+			files: []string{"test/scripts/run_lock_targets_test.go"},
+			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -573,7 +602,7 @@ func TestAddScriptTargets(t *testing.T) {
 	}
 }
 
-func TestIsIgnoredConfig(t *testing.T) {
+func TestIsIgnoredPath(t *testing.T) {
 	tests := []struct {
 		path string
 		want bool
@@ -583,12 +612,17 @@ func TestIsIgnoredConfig(t *testing.T) {
 		{path: "opencode.jsonc", want: true},
 		{path: ".codecov.yml", want: false},
 		{path: ".coderabbit.yaml", want: true},
+		{path: "Formula/agents-sandbox.rb", want: true},
+		{path: ".github/ISSUE_TEMPLATE/bug_report.yml", want: true},
+		{path: ".idea/agents-sandbox.iml", want: true},
+		{path: ".gitignore", want: true},
+		{path: "Makefile", want: false},
 		{path: "README.md", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
-			if got := isIgnoredConfig(tt.path); got != tt.want {
-				t.Fatalf("isIgnoredConfig(%q) = %v, want %v", tt.path, got, tt.want)
+			if got := isIgnoredPath(tt.path); got != tt.want {
+				t.Fatalf("isIgnoredPath(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
 	}
