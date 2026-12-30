@@ -2,8 +2,8 @@ name: msb (pull request)
 
 # The pull-request signal for the KVM-only `msb` suites: the same
 # `msb-suite.yml` body the nightly runs, on a pull request whose change can
-# affect a real harness start. `ci/classify-changes.sh`'s `harness` output is the
-# gate (agent profiles, the launcher run path, the runner image, the SDK adapter,
+# affect a real harness start. `devtool classify-changes`'s `harness` output is
+# the gate (agent profiles, the launcher run path, the runner image, the SDK adapter,
 # reprovisioning, the suite itself, the module pin), so a docs-, CI-, or state-only pull request
 # does not pay for twelve VMs.
 #
@@ -45,6 +45,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Classify the changeset for the harness gate
         id: classify
         env:
@@ -57,7 +61,7 @@ jobs:
           set -euo pipefail
           required=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
-            required="$(ci/classify-changes.sh /tmp/changed.txt | sed -n 's/^harness=//p')"
+            required="$(./scripts/devtool.sh classify-changes /tmp/changed.txt | sed -n 's/^harness=//p')"
           else
             # Fail closed: an undecidable base or a failed diff runs the suite.
             required=true

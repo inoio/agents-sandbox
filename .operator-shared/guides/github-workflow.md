@@ -296,15 +296,15 @@ filename's `<slug>` **must equal the pull-request number**, which CI enforces. C
 helper once the PR exists:
 
 ```
-scripts/new-changelog-fragment.sh <type> '<description>' <PR-number>
+./scripts/devtool.sh new-changelog-fragment <type> '<description>' <PR-number>
 ```
 
-Before the PR exists, omit the number: the script guesses one past the latest PR or issue (the two
+Before the PR exists, omit the number: the command guesses one past the latest PR or issue (the two
 share one number space), so if the guess was wrong, rename the file and update the reference the
-script added.
+command added.
 
 End the fragment text with a `(#<number>)` reference — the PR number when no issue applies, otherwise the
-issue number. The script appends it unless the description already ends with one, so when the change
+issue number. The command appends it unless the description already ends with one, so when the change
 closes an issue, put `(#<issue>)` in the description yourself; the filename's slug is not the
 reference.
 

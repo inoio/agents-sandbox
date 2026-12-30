@@ -17,11 +17,14 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
+	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -57,6 +60,10 @@ var (
 	waitForReview   = prreview.WaitReview
 	waitForGreptile = prreview.WaitGreptile
 	enqueuePR       = enqueue.Run
+
+	rebaseStatus         = rebase.Run
+	upstreamDrift        = drift.Run
+	runChangelogFragment = changelog.Run
 
 	workingDirectory = os.Getwd
 )
@@ -175,6 +182,7 @@ its other failures propagate; 2 on a usage error or a non-repository --repo.
 const (
 	helpShort = "-h"
 	helpLong  = "--help"
+	repoFlag  = "--repo"
 )
 
 const rootHelp = `devtool - repository maintenance helpers.
@@ -202,6 +210,11 @@ Subcommands:
   wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
   enqueue-pr                Enqueue a pull request or stack into the merge queue.
   journeys-summary          Render the harness-journey test2json stream as a report.
+  brain-check               Check the Operator brain's structural rules.
+  rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
+  upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
+  new-changelog-fragment    Create a changelog fragment under changelog.d/.
+  classify-changes          Classify a changed-file list into code, exec, and harness flags.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -341,56 +354,101 @@ func runContext(
 	getenv func(string) string,
 ) int {
 	if len(args) == 0 {
-		fmt.Fprintln(
-			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary",
-		)
-		return 2
+		return writeMissingSubcommand(stderr)
 	}
-	switch args[0] {
+	return dispatchSubcommand(ctx, args[0], args[1:], stdout, stderr, getenv)
+}
+
+func dispatchSubcommand(
+	ctx context.Context,
+	command string,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
+	if status, handled := dispatchStandaloneSubcommand(ctx, command, args, stdout, stderr, getenv); handled {
+		return status
+	}
+	switch command {
 	case helpShort, helpLong:
 		fmt.Fprint(stdout, rootHelp)
 		return 0
-	case "changed-files":
-		return runChangedFiles(args[1:], stdout, stderr)
-	case "changed-packages":
-		return runChangedPackages(args[1:], stdout, stderr)
-	case "changed-targets":
-		return runChangedTargets(args[1:], stdout, stderr, getenv)
-	case "release-branch":
-		return runReleaseBranch(args[1:], stdout, stderr)
-	case "backport-audit":
-		return runBackportAudit(ctx, args[1:], stdout, stderr, getenv)
-	case "open-backport-pr":
-		return runOpenBackportPR(ctx, args[1:], stdout, stderr, getenv)
 	case "pr-review-state":
-		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
+		return runPrReviewState(ctx, args, stdout, stderr)
 	case "pr-review-record":
-		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
+		return runPrReviewRecord(ctx, args, stdout, stderr)
 	case "pr-review-resolve":
-		return runPrReviewResolve(ctx, args[1:], stdout, stderr)
+		return runPrReviewResolve(ctx, args, stdout, stderr)
 	case "pr-review-gate":
-		return runPrReviewGate(ctx, args[1:], stdout, stderr, getenv)
+		return runPrReviewGate(ctx, args, stdout, stderr)
 	case "coderabbit-allowance":
-		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
+		return runCoderabbitAllowance(ctx, args, stdout, stderr)
 	case "request-coderabbit":
-		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+		return runRequestCoderabbit(ctx, args, stdout, stderr)
 	case "request-coderabbit-review":
-		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
+		return runRequestCoderabbitReview(ctx, args, stdout, stderr, getenv)
 	case "wait-for-checks":
-		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForChecks(ctx, args, stdout, stderr, getenv)
 	case "wait-for-review":
-		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForReview(ctx, args, stdout, stderr, getenv)
 	case "wait-for-greptile":
-		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForGreptile(ctx, args, stdout, stderr, getenv)
 	case "enqueue-pr":
-		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
+		return runEnqueuePr(ctx, args, stdout, stderr, getenv)
 	case "journeys-summary":
-		return runJourneysSummary(args[1:], os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
+		return runJourneysSummary(args, os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
+	case "brain-check":
+		return runBrainCheck(args, stdout, stderr, getenv, workingDirectory)
+	case "rebase-status":
+		return runRebaseStatus(args, stdout, stderr)
+	case "upstream-drift":
+		return runUpstreamDrift(args, stdout, stderr)
+	case "new-changelog-fragment":
+		return runNewChangelogFragment(args, stdout, stderr)
+	case "classify-changes":
+		return runClassifyChanges(args, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
-		return 2
+		return writeUnknownSubcommand(stderr, command)
 	}
+}
+
+func dispatchStandaloneSubcommand(
+	ctx context.Context,
+	command string,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) (int, bool) {
+	switch command {
+	case "changed-files":
+		return runChangedFiles(args, stdout, stderr), true
+	case "changed-packages":
+		return runChangedPackages(args, stdout, stderr), true
+	case "changed-targets":
+		return runChangedTargets(args, stdout, stderr, getenv), true
+	case "release-branch":
+		return runReleaseBranch(args, stdout, stderr), true
+	case "backport-audit":
+		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
+	case "open-backport-pr":
+		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
+	default:
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller ignores the status when handled is false"
+		return 0, false
+	}
+}
+
+func writeMissingSubcommand(stderr io.Writer) int {
+	fmt.Fprintln(
+		stderr,
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
+	)
+	return 2
+}
+
+func writeUnknownSubcommand(stderr io.Writer, name string) int {
+	fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", name)
+	return 2
 }
 
 func runBackportAudit(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -644,7 +702,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 		argument := remaining[0]
 		remaining = remaining[1:]
 		switch argument {
-		case "--repo":
+		case repoFlag:
 			if len(remaining) == 0 {
 				fmt.Fprintln(stderr, "release-branch: --repo needs a directory")
 				return 2
@@ -742,8 +800,8 @@ func parseChangedOption(
 ) changedOptionOutcome {
 	argument := args[*index]
 	switch argument {
-	case "--repo":
-		value, ok := takeChangedOptionValue(program, "--repo", "directory", args, index, stderr)
+	case repoFlag:
+		value, ok := takeChangedOptionValue(program, repoFlag, "directory", args, index, stderr)
 		if !ok {
 			return changedOptionFailure
 		}

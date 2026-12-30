@@ -677,7 +677,6 @@ func (r *sweepRun) classifyChangedFiles(candidate sweepCandidate) (bool, int) {
 				Git:        nil,
 				Clock:      nil,
 				Sleeper:    nil,
-				RepoRoot:   r.deps.RepoRoot,
 				Classifier: nil,
 			}, paths)
 		}

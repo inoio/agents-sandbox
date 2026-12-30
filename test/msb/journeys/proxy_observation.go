@@ -15,6 +15,8 @@ var proxyObservationJourney = Journey{
 		And(StepSeedProxiedStub()),
 		And(StepEnableLearnMode()),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(observedPrompt)),
 		Then(StepAssertStubServed()),

@@ -70,8 +70,6 @@ Arguments:
 Environment:
   WAIT_FOR_REVIEW_POLL_SECONDS  Poll interval in positive whole seconds
                                 (default: 20).
-  DEVTOOL_REPO_ROOT             Checkout holding the trusted ci/classify-changes.sh
-                                classifier the gate runs.
 
 Exit status: 0 a review at the head or a trivial pass, with the gate's output;
 1 timeout; 2 usage error; 3 the head moved; 4 a rate-limit notice for this
@@ -126,7 +124,6 @@ func runWaitForReview(
 		Interval:    time.Duration(pollSeconds) * time.Second,
 	}
 	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return waitForReview(ctx, options, prreview.Gate, deps, stdout, stderr)
 }
 

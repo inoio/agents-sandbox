@@ -10,6 +10,36 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J
 UC1, UC4, `config learn`, the attribution and the login-key journeys run with `experimental.strict-config-transfer`
 on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their cells still drive the default copy.
 
+Every learning entry a journey drives passes the #1525 copy-off gate. On a fresh home the run's resolved
+`provision-host-config` is the seed's opt-in, so every first `run --learn` launch and every first-run learning
+choice is followed by `StepAcceptHostCopyGate` (or the refusal journey's `StepDeclineHostCopyGate`): the step
+waits for the launcher's "Learning needs the raw host-config copy off" question, answers it, and requires the
+"Wrote provision-host-config: false" write notice; a no requires the "stays on deliberately" refusal instead. The
+write lands in the journey's per-slug scope, so a journey's later launches resolve the copy off and are not asked
+again. What later steps otherwise took from the raw copy rides on the routes that do not depend on it: the exposed
+login store travels through the `home:` manifest (`StepSeedExposedLoginKey`), the provider config through `home:`
+or the launcher env, and `later-config-learn`'s scope baseline is captured after the gate's write, so
+`StepAssertScopeUnchanged` sees only the journey's learn-path writes. `run-setup-instructions` and
+`host-copy-switch-off` switch the copy off before their first run and stay unasked. `learning-gate-keeps-the-copy-on`
+pins the refusal: a declined question records nothing, so `config learn` reports no session to review and a second
+`run --learn` is asked again. The guard test `TestLearnLaunchesAnswerTheCopyGate` gives every `run --learn`
+journey an answer step.
+
+A copy-off launch that keeps the launcher's offer open also answers the new-home-volume offer:
+`StepAnswerHomeVolumeOffer` follows every copy-gate answer (the guard `TestCopyGateAnswersMeetTheHomeVolumeOffer`
+pins the order). The launcher offers a new volume on any home volume it cannot prove clean — a recovered volume's
+`HostCopySettledVolume` is empty by contract — and the journeys' shared project hands a fresh state to the
+previous cell's stop-persisted VM and its home volume, whose state ran with that cell's temporary home: the offer
+names the actual earlier cell's volume and never a copy the journey itself made, so the journey answers no
+(settles and keeps it). When the launcher does not ask, the step waits until the launcher reaches its harness —
+the readiness or setup-screen marker the spec names, the harness's own env-key dialog (claude-code's imported
+key puts its first-launch key question up before its splash, and the approval steps after the offer answer it),
+or a full-screen TUI when the spec names none (the signal
+`driver.WaitReady` blocks on) — so a prompt the launcher shows later is never mistaken for the offer. The step's
+unit scripts drive `sh`, which the CI runner executes as dash: its `printf` prints a `\xHH` escape literally, so
+they draw terminal sequences with printf's octal escape and shrink the step budgets through the suite's timeout
+factor, whose full minutes belong only to real launches.
+
 - **UC1** — fresh install, no host config: the menu offers "Learn by using it"; drive the stub
   provider, exit, assert the exit prompt ("Review and save / Save all / Later / Discard"), accept, and assert
   the static credential lands scoped in `env.secret.yaml` under the per-slug user scope. It asserts no
@@ -114,6 +144,10 @@ hosts *replace* the entry's is covered by the
 analyser's unit tests only. Without the secrets' hand-over to the proxy both checks fail
 (tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
 destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
+The gate's copy-off applies to this journey too, so the provider config the session read is the launcher's own
+provisioning and #1550's secret host gate trusts the stub host without asking: opencode2's cell pins the negative
+side with `StepAssertNoSecretHostQuestionShown`, while the host-seeded flows (UC1 on codex, UC4 on pi/oh-my-pi,
+the replay) still assert the question itself.
 
 **Strict write-back selection.** `strict-config-write-back` (`test/msb/journeys/strict_writeback.go`, opencode2 only)
 runs `run --learn` with `experimental.strict-config-transfer` on and a launcher snippet beside the stub provider's

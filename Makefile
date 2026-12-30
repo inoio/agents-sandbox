@@ -685,7 +685,7 @@ wait-for-greptile-test:
 # relative links, catalog coverage, plan citations, Read If style, partition
 # isolation. See .operator-shared/guides/operator-brain-maintenance.md.
 brain-check:
-	./scripts/brain-check.sh
+	./scripts/devtool.sh brain-check
 
 # Test the brain checker itself (fixtures only: never touches this repo).
 brain-check-test:
@@ -908,7 +908,7 @@ changelog-checker-test:
 event-base-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run EventBase
 
-# Test the CI change-classifier itself (fixtures only: never touches this repo).
+# Test devtool classify-changes itself (fixtures only: never touches this repo).
 classify-changes-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ClassifyChanges
 

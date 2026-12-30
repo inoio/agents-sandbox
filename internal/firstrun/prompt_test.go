@@ -82,7 +82,10 @@ func TestReopenSetupExplainsConfiguredRawProvisioning(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "Opening this menu does not reset it.") ||
-			!strings.Contains(prompt, "Raw host provisioning is already enabled. The learning choices keep it on.") ||
+			!strings.Contains(
+				prompt,
+				"Raw host provisioning is already enabled. A learning choice asks first whether to switch it off for this checkout",
+			) ||
 			!strings.Contains(prompt, "answer no to copying host config") {
 			t.Errorf("setup does not explain the configured opt-in: %q", prompt)
 		}

@@ -5,7 +5,7 @@ description: Check whether origin/main has moved past your branch and whether it
 
 # Upstream drift
 
-`scripts/upstream-drift.sh` answers the two questions a long-lived branch keeps asking: *did
+`devtool upstream-drift` answers the two questions a long-lived branch keeps asking: *did
 origin/main move?* and *did it touch my files?* It prints each side's commits and changed files
 since their merge-base, then the overlap — the branch's likely conflict sites on the next rebase.
 
@@ -13,7 +13,7 @@ It never rebases and always exits 0, so it is safe to run in a loop. For the mec
 that is already underway, use the `rebase-status` skill instead.
 
 ```console
-scripts/upstream-drift.sh
+./scripts/devtool.sh upstream-drift
 ```
 
 ```

@@ -87,7 +87,6 @@ func TestRunEnqueuePrHelp(t *testing.T) {
 				"ENQUEUE_PR_ADMIT_POLLS",
 				"ENQUEUE_PR_SETTLE_SECONDS",
 				"ENQUEUE_PR_API_VERSION",
-				"DEVTOOL_REPO_ROOT",
 				"Exit status:",
 				"0 when every PR is merged",
 				"2 on a usage error",
@@ -110,7 +109,7 @@ func TestRunEnqueuePrSingleOptions(t *testing.T) {
 			[]string{"enqueue-pr", "42"},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
@@ -145,9 +144,6 @@ func TestRunEnqueuePrSingleOptions(t *testing.T) {
 		}
 		if options.APIVersion != enqueue.DefaultAPIVersion {
 			t.Errorf("API version = %q, want %q", options.APIVersion, enqueue.DefaultAPIVersion)
-		}
-		if options.GateDeps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("gate deps repo root = %q, want /trusted/checkout", options.GateDeps.RepoRoot)
 		}
 		if options.GateDeps.GH == nil || options.GateDeps.Git == nil ||
 			options.GateDeps.Clock == nil || options.GateDeps.Sleeper == nil {
@@ -199,7 +195,6 @@ func TestRunEnqueuePrStackOptions(t *testing.T) {
 				"ENQUEUE_PR_ADMIT_POLLS":    "2",
 				"ENQUEUE_PR_SETTLE_SECONDS": "0",
 				"ENQUEUE_PR_API_VERSION":    "2026-01-01",
-				"DEVTOOL_REPO_ROOT":         "",
 			}),
 		)
 		if status != 0 {
@@ -225,9 +220,6 @@ func TestRunEnqueuePrStackOptions(t *testing.T) {
 		}
 		if options.APIVersion != "2026-01-01" {
 			t.Errorf("API version = %q, want 2026-01-01", options.APIVersion)
-		}
-		if options.GateDeps.RepoRoot != "" {
-			t.Errorf("gate deps repo root = %q, want empty", options.GateDeps.RepoRoot)
 		}
 	})
 

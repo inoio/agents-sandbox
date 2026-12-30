@@ -25,6 +25,8 @@ var strictCodexSaveJourney = Journey{
 		And(StepEnableStrictConfigTransfer()),
 		And(StepConfigureLauncherEnv()),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepScriptShellCommand("sed -i " +

@@ -32,11 +32,10 @@ func TestWaitReviewWithRealGate(t *testing.T) {
 		},
 		Gate,
 		Deps{
-			GH:       ghFake,
-			Git:      gitFake,
-			Clock:    clock,
-			Sleeper:  &waitFakeSleeper{clock: clock, mu: sync.Mutex{}, delays: nil, err: nil},
-			RepoRoot: "",
+			GH:      ghFake,
+			Git:     gitFake,
+			Clock:   clock,
+			Sleeper: &waitFakeSleeper{clock: clock, mu: sync.Mutex{}, delays: nil, err: nil},
 			Classifier: func(_ context.Context, _ []string) (bool, error) {
 				return false, nil
 			},
@@ -81,11 +80,10 @@ func TestWaitReviewBlockingCodecovReadStillRunsNextPoll(t *testing.T) {
 		},
 		Gate,
 		Deps{
-			GH:       ghFake,
-			Git:      gitFake,
-			Clock:    clock,
-			Sleeper:  &waitFakeSleeper{clock: clock, mu: sync.Mutex{}, delays: nil, err: nil},
-			RepoRoot: "",
+			GH:      ghFake,
+			Git:     gitFake,
+			Clock:   clock,
+			Sleeper: &waitFakeSleeper{clock: clock, mu: sync.Mutex{}, delays: nil, err: nil},
 			Classifier: func(_ context.Context, _ []string) (bool, error) {
 				return true, nil
 			},

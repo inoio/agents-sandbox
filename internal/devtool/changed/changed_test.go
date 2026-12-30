@@ -593,10 +593,26 @@ func TestAddNamedTargets(t *testing.T) {
 	}{
 		{path: "ci/check-docs.sh", want: true},
 		{path: "cmd/devtool/main.go", want: true},
+		{path: "cmd/devtool/brain_check.go", want: true},
+		{path: "cmd/devtool/brain_check_test.go", want: true},
+		{path: "internal/devtool/braincheck/braincheck.go", want: true},
+		{path: "internal/devtool/braincheck/budget.go", want: true},
+		{path: "cmd/devtool/upstream_drift.go", want: true},
+		{path: "cmd/devtool/upstream_drift_test.go", want: true},
 		{path: "internal/devtool/changed/changed.go", want: true},
+		{path: "internal/devtool/changelog/fragment.go", want: true},
+		{path: "cmd/devtool/new_changelog_fragment.go", want: true},
+		{path: "cmd/devtool/new_changelog_fragment_test.go", want: true},
+		{path: "internal/devtool/drift/drift.go", want: true},
 		{path: ".github/workflows/ci.yml", want: true},
 		{path: "ci/deadcodecheck/report.txt", want: true},
 		{path: "internal/coveragepatch/run.go", want: true},
+		{path: "internal/devtool/rebase/rebase.go", want: true},
+		{path: "cmd/devtool/rebase_status.go", want: true},
+		{path: "cmd/devtool/rebase_status_test.go", want: true},
+		{path: "internal/devtool/classify/rules.go", want: true},
+		{path: "cmd/devtool/classify_changes.go", want: true},
+		{path: "cmd/devtool/classify_changes_test.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {
@@ -613,6 +629,24 @@ func TestAddNamedTargets(t *testing.T) {
 				t.Fatalf("addNamedTargets(%q) added %v, want none", tt.path, added)
 			}
 		})
+	}
+}
+
+func TestBrainCheckTargets(t *testing.T) {
+	for _, path := range []string{
+		"cmd/devtool/brain_check.go",
+		"cmd/devtool/brain_check_test.go",
+		"internal/devtool/braincheck/braincheck.go",
+	} {
+		var added []string
+		if !addNamedTargets(path, func(targets ...string) { added = append(added, targets...) }) {
+			t.Fatalf("addNamedTargets(%q) = false, want true", path)
+		}
+		slices.Sort(added)
+		want := []string{"brain-check", "brain-check-test"}
+		if diff := cmp.Diff(want, added); diff != "" {
+			t.Fatalf("addNamedTargets(%q) = %v, want %v (-want +got):\n%s", path, added, want, diff)
+		}
 	}
 }
 

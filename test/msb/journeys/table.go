@@ -23,6 +23,7 @@ var Journeys = []Journey{
 	strictCodexSaveJourney,
 	strictNewProviderJourney,
 	importedKeyUpstreamJourney,
+	learningGateDeclinedJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -182,6 +183,11 @@ var Exemptions = map[string]map[string]string{
 	importedKeyUpstreamJourney.Name: exemptionsFor(
 		importedKeyUpstreamJourney,
 		"only opencode2, claude-code and codex have a strict import that creates a provider's secret (#1454)",
+		nil,
+	),
+	learningGateDeclinedJourney.Name: exemptionsFor(
+		learningGateDeclinedJourney,
+		"the declined #1525 copy-off question is harness-independent: one answer proves the refusal, and the learning journeys drive a learning run (#1525)",
 		nil,
 	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),

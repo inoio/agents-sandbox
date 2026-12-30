@@ -72,14 +72,6 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("command exited with status %d", e.ExitCode)
 }
 
-// Stderr returns the stderr a failed command wrote.
-func Stderr(err error) string {
-	if commandErr, ok := errors.AsType[*Error](err); ok {
-		return commandErr.Stderr
-	}
-	return ""
-}
-
 // Run executes argv in its own process group, capturing stdout and stderr to
 // temporary files so a descendant that outlives the child cannot hold the
 // caller. When ctx ends, the group receives SIGTERM followed by SIGKILL after

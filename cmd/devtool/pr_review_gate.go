@@ -34,8 +34,8 @@ is a usage error, never the one-argument form.
 The gate decides clauses 2-4 of the landing gate; clause 1, no standing
 CHANGES_REQUESTED, is enqueue-pr's own check.
 
-  2. it is trivial - ci/classify-changes.sh reports code=false for its changed
-     files, so the change cannot alter behaviour - or it carries a review of its
+  2. it is trivial - the in-process classifier reports code=false for its
+     changed files, so the change cannot alter behaviour - or it carries a review of its
      current content from an accepted source: CodeRabbit, Greptile, a review
      whose body starts with a review-record marker naming a commit the review is
      attached to, or a review by a non-bot account with write permission, other
@@ -83,11 +83,6 @@ may fetch the reviewed commit or the base branch into the local object
 database. It is a preflight, not a merge-queue guarantee: a state change after
 the read is not covered.
 
-Environment:
-  DEVTOOL_REPO_ROOT  Checkout holding the trusted ci/classify-changes.sh
-                     classifier (exported by scripts/devtool.sh). A missing root
-                     fails the gate as review-read-failed naming it.
-
 Exit status: 0 pass, 1 fail (including a read failure), 2 on a usage error.
 `
 
@@ -95,7 +90,6 @@ func runPrReviewGate(
 	ctx context.Context,
 	args []string,
 	stdout, stderr io.Writer,
-	getenv func(string) string,
 ) int {
 	options, outcome, message := parsePrReviewGateArgs(args)
 	switch outcome {
@@ -109,7 +103,6 @@ func runPrReviewGate(
 	case prReviewParseOK:
 	}
 	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return prReviewGate(ctx, options, deps, stdout, stderr)
 }
 

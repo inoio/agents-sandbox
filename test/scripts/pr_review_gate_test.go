@@ -1086,7 +1086,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-read-failed", "head")
 	})
 
-	t.Run("a missing DEVTOOL_REPO_ROOT fails closed naming it", func(t *testing.T) {
+	t.Run("classification does not require DEVTOOL_REPO_ROOT", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
@@ -1096,7 +1096,21 @@ func TestReviewGate(t *testing.T) {
 
 		result := h.run("42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "DEVTOOL_REPO_ROOT")
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a docs-only PR passes without DEVTOOL_REPO_ROOT", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("docs/configuration/networking.md")
+		h.writeReviews()
+		h.extraEnv = map[string]string{"DEVTOOL_REPO_ROOT": ""}
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "trivial: no code change")
 	})
 }
 

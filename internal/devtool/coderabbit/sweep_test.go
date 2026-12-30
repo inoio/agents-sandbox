@@ -404,7 +404,6 @@ func (h *sweepHarness) run(options RequestReviewOptions) int {
 			GH:         h.fake,
 			Clock:      h.clock,
 			Sleeper:    h.sleeper,
-			RepoRoot:   "",
 			Classifier: classifier,
 		},
 		&h.stdout,
@@ -438,7 +437,6 @@ func (h *sweepHarness) directRun() *sweepRun {
 			GH:         h.fake,
 			Clock:      h.clock,
 			Sleeper:    h.sleeper,
-			RepoRoot:   "",
 			Classifier: classifier,
 		},
 		stdout:        &h.stdout,
@@ -845,7 +843,6 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 					GH:         h.fake,
 					Clock:      h.clock,
 					Sleeper:    h.sleeper,
-					RepoRoot:   "",
 					Classifier: func(context.Context, []string) (bool, error) { return true, nil },
 				},
 				&h.stdout,
@@ -1951,8 +1948,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 }
 
 func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
-	t.Run("requires DEVTOOL_REPO_ROOT when no classifier seam is set", func(t *testing.T) {
-		t.Setenv("DEVTOOL_REPO_ROOT", "")
+	t.Run("classifies in-process with the default classifier", func(t *testing.T) {
 		clock := &sweepFakeClock{now: sweepNow}
 		sleeper := &sweepFakeSleeper{clock: clock}
 		fake := newSweepFake()
@@ -1962,15 +1958,37 @@ func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
 		status := RequestReview(
 			context.Background(),
 			RequestReviewOptions{SettleWindow: 900 * time.Second},
-			Deps{GH: fake, Clock: clock, Sleeper: sleeper, RepoRoot: "", Classifier: nil},
+			Deps{GH: fake, Clock: clock, Sleeper: sleeper, Classifier: nil},
 			&stdout,
 			&stderr,
 		)
-		if status != 1 {
-			t.Fatalf("status = %d, want 1; stdout: %s", status, stdout.String())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stdout: %s; stderr: %s", status, stdout.String(), stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "DEVTOOL_REPO_ROOT") {
-			t.Errorf("stderr = %q, want a DEVTOOL_REPO_ROOT error", stderr.String())
+		if !strings.Contains(stdout.String(), "PR #42: labelled review-ready") {
+			t.Errorf("stdout = %q, want the CodeRabbit label write", stdout.String())
+		}
+	})
+
+	t.Run("docs-only pull requests are trivial via the default classifier", func(t *testing.T) {
+		clock := &sweepFakeClock{now: sweepNow}
+		sleeper := &sweepFakeSleeper{clock: clock}
+		fake := newSweepFake()
+		h := &sweepHarness{t: t, clock: clock, sleeper: sleeper, fake: fake}
+		h.addPR(sweepPRFixture{number: 42, head: "head42", files: []string{"docs/guide.md"}})
+		var stdout, stderr bytes.Buffer
+		status := RequestReview(
+			context.Background(),
+			RequestReviewOptions{SettleWindow: 900 * time.Second},
+			Deps{GH: fake, Clock: clock, Sleeper: sleeper, Classifier: nil},
+			&stdout,
+			&stderr,
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stdout: %s; stderr: %s", status, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), sweepNothingNoCandidate) {
+			t.Errorf("stdout = %q, want the nothing line", stdout.String())
 		}
 	})
 }
@@ -2721,7 +2739,6 @@ func TestCommandErrorTextPreservesStderr(t *testing.T) {
 }
 
 func TestRequestCoderabbitReviewDefaultsMissingSeams(t *testing.T) {
-	t.Setenv("DEVTOOL_REPO_ROOT", "")
 	fake := newSweepFake()
 	var stdout, stderr bytes.Buffer
 

@@ -16,10 +16,13 @@ const (
 	scopeSnapshotSymlink   = "<symlink:"
 )
 
-// StepCaptureScopeBaseline records the per-slug user scope before a run so a
-// later step can prove the run left every entry untouched.
+// StepCaptureScopeBaseline records the per-slug user scope before the run's
+// scope changes so a later step can prove they left every pre-existing entry
+// untouched. It stands after any step the run itself makes first (the #1525
+// gate's provision-host-config write), so only the writes it guards count as
+// the run's change.
 func StepCaptureScopeBaseline() Step {
-	return Step{Name: "the per-slug scope is recorded before the run", Run: func(c *Context) error {
+	return Step{Name: "the per-slug scope is recorded before the learning write", Run: func(c *Context) error {
 		dir, err := journeyScopeDir(c)
 		if err != nil {
 			return err
