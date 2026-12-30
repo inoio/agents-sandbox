@@ -5,6 +5,9 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 
 # Implementation plans
 
+- `plans/2026-12-30-1349-launch-secret-read-lock.md`
+  - Description: Design spec for #1349 item 2: lock the launch secret read against an in-flight write and rollback.
+  - Read If: #1349 item 2; `prepare.loadEnvFingerprints`, `LoadEnvAndSecrets` call sites, per-slug secret lock scope.
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
   - Description: Design for 0.8.0 and optional 0.9.0-beta.1: release shapes, one-way doors, downgrade constraints.
   - Read If: 0.8/0.9 release sequencing, `experimental.learn-mode` gate, or #849 read-back rewrite.
