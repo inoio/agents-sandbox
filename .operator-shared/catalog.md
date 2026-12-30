@@ -34,7 +34,7 @@
 
 - `guides/adding-an-agent-profile.md`
   - Description: Checklist for a new built-in agent profile: image/tool tree, provisioning, read-back, update/TLS switches, and the drop-experimental bar.
-  - Read If: Adding or reviewing a profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, `SessionResumer`, `driver.Specs`); a missing setting or unsubstituted placeholder.
+  - Read If: Adding/reviewing a profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, `SessionResumer`, `driver.Specs`); a missing setting/placeholder.
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
@@ -55,7 +55,7 @@
   - Read If: Auditing dead/unreferenced production code or an unwired seam; for the gate read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
   - Description: Dev-VM CLI tools, `GOCACHE`, runtime-source checkout, Operator preamble pinning, skill shadowing, msb suite path, CA trust, environment limits.
-  - Read If: Choosing CLI tools; running `make test-msb`; reading the microsandbox Rust runtime; or diagnosing SSH/CI, Docker-auth, CA, `GOCACHE`, skill-shadowing, or mutation-OOM limits.
+  - Read If: Choosing CLI tools; `make test-msb`; reading microsandbox runtime; SSH/CI, Docker-auth, CA, `GOCACHE`, skill-shadowing, or mutation-OOM limits.
 - `guides/github-workflow.md`
   - Description: GitHub work: issues, triage labels, commit curation, merge-queue landing, stacks, bot PRs, changelog fragments.
   - Read If: Creating/reading/labeling issues; opening or merging a PR; a bot PR with no checks; naming a changelog fragment.
@@ -105,7 +105,7 @@
 
 - `specs/architecture/`
   - Description: Package seams: client injection, dry-run, msb seam, package boundaries, termio roles, presentation boundaries, VM/session runs.
-  - Read If: `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift or `ExecRequest.StdinBytes`; Printer/inspect DTOs, formatting, `StyleStatus` across `internal/view`/`cliout`; `termio.UI`/`Prompter` roles; SDK upgrades.
+  - Read If: `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift or `ExecRequest.StdinBytes`; inspect DTOs/formatting/`StyleStatus`; `termio.UI`/`Prompter` roles; SDK upgrades.
 
 #### `specs/ci/` - CI pipeline and quality gates
 
@@ -141,7 +141,7 @@
 
 - `specs/identity/`
   - Description: Identity contracts: `artifact-naming.md`, `checkout-identity.md`, `sandbox-identity.md`.
-  - Read If: Changing naming/reference constructors or discovery; repo-vs-checkout slugs; pre-split identities or recovery marker/claims; sandbox create/remove/attach, `ErrSandboxReplaced`, shared VM.
+  - Read If: Changing naming/reference constructors or discovery; repo-vs-checkout slugs; recovery marker/claims; sandbox create/remove/attach, `ErrSandboxReplaced`, shared VM.
 
 #### `specs/network-and-secrets/` - Network profiles and secret scoping
 
@@ -183,7 +183,7 @@
 
 - `specs/testing/`
   - Description: Test contracts: coverage, isolation, hermetic envelope, shell harnesses, release surface, run lock, `msb/` smoke tests and journeys.
-  - Read If: What to test or codecov failure; test isolation/hermetic runs; msb failing on reused `AGENTS_SANDBOX_MSB_TEST_HOME` after SDK bump; `make test-msb`, broken journey, reused smoke root volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
+  - Read If: What to test or codecov failure; isolation/hermetic runs; msb failing on reused `AGENTS_SANDBOX_MSB_TEST_HOME` after SDK bump; `make test-msb`, broken journey, smoke root sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -195,7 +195,7 @@
 
 - `specs/volumes/`
   - Description: Volumes: `home-volume-recovery.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
-  - Read If: Home-volume resolution or a duplicate/orphan; a prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or retrying a runtime error; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or compaction.
+  - Read If: Home-volume resolution or duplicate/orphan; prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`); private `MSB_HOME` or legacy prompt; `volume remove`; volume/image/sandbox inspection.
 
 #### `specs/worktrees/` - The `/workspace` bind rule
 
@@ -235,6 +235,9 @@
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
   - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
+- `plans/2026-12-30-1383-journeys-summary.md`, `plans/2026-12-30-1383-brain-check.md`, `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`
+  - Description: Seven #1383 devtool port specs: journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
+  - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, classifier env cleanup
 
 ### `research/` - Findings on external tools and services
 
@@ -252,7 +255,7 @@
   - Read If: Evaluating Greptile terms or replacing a reviewer; choosing an AI reviewer; for the adopted setup read `guides/ai-code-review.md`.
 - `research/learn-mode-design-review.md`
   - Description: Design review of learn mode and strict config-transfer boundary after #1173/#1174: value, size, complexity, simpler delivery.
-  - Read If: Learn-mode increment or 0.9.0-beta; #1173 vs #1174; first-run seed; `readback`, `analyser`, `learn`, `channel`, `configmerge`, `modelsdev`, `keypattern`, `learnpatterns`; why it is large or gated.
+  - Read If: Learn-mode increment or 0.9.0-beta; #1173 vs #1174; seed/readback/analyser/learn/channel/configmerge/modelsdev/keypattern/learnpatterns; why gated.
 - `research/learn-paths-commonalities.md`
   - Description: Code-verified host import and learn/save boundaries, decisions, and refactor order.
   - Read If: Changing `seedRun`, `secretbinding.Decide`, `transfer.WriteBack`, `learnapply.Apply`, or save step 8.
@@ -267,4 +270,4 @@
   - Read If: Whether base64/Basic placeholders substitute; docker login from a startup hook; the "base64 defeats substitution" claim.
 - `research/release-binary-hardening.md`
   - Description: Sourced survey of Go release-binary hardening: trimpath/buildvcs/ldflags, why Go ignores SOURCE_DATE_EPOCH, CGO/reproducibility, the glibc floor.
-  - Read If: Changing release build flags or workflow jobs; adding attestation/SBOM/signing; deciding the Zig glibc target or whether a property is achievable.
+  - Read If: Changing release build flags/workflow jobs; adding attestation/SBOM/signing; Zig glibc target or whether a property is achievable.
