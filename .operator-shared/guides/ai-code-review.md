@@ -315,7 +315,7 @@ the contract in [Review churn](../specs/ci/review-gate.md#review-churn); the `ha
 ### Allowance accounting
 
 `coderabbit-allowance` evaluates a PR author's pool (the gh account's own without a PR argument) from
-the last hour's triggers on that author's PRs: any non-CodeRabbit actor's `@coderabbitai review`/`@coderabbitai full review`
+the last 24 hours of triggers on that author's PRs: any non-CodeRabbit actor's `@coderabbitai review`/`@coderabbitai full review`
 comment outside code or `review-ready` label add. Per PR timeline: a trigger adds a pending request carrying
 the current head; a head move (`committed` takes `sha`, `head_ref_force_pushed` takes `commit_id`) at
 `created_at` or else the commit's `committer.date` (never `author.date`) moves pending requests with a known
@@ -327,7 +327,9 @@ summary comment when no review object covers the commit; one run's object and su
 comment also carrying a notice still evidences its completed review via
 `prreview.CodeRabbitReviewedCommit`: the notice answers the newest active pending request and the review
 charges the latest matching candidate excluding that newest request when another candidate matches. Pending
-requests count at their own timestamps until resolved; charged triggers in `(now-3600s, now]` fill the two
+requests count at an in-progress head run's `started_at` when one exists, else at their own timestamps. A charged
+trigger counts from its matching check run's `started_at`, falling back to its trigger time. Charged triggers in
+`(now-3600s, now]` fill the two
 slots, and a spent verdict names the older blocking trigger and expires one hour after it.
 
 ## CodeRabbit configuration
