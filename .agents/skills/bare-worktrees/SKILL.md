@@ -1,6 +1,6 @@
 ---
 name: bare-worktrees
-description: Work in a bare checkout whose git worktrees are nested inside it, so the host and the VM share one contained set of worktrees. Use when setting up or working in a repository laid out as a bare `.git` with worktree subdirectories, or when you need host/VM-consistent worktrees that survive a home-volume reset.
+description: Use when creating, moving, or removing a git worktree, choosing a worktree directory, or running `git worktree add`, including plans to place one in `/tmp/opencode` or another path outside the checkout; also when setting up or working in a bare checkout whose `.git` is a bare directory with worktree subdirectories and host/VM-consistent worktrees under `/workspace`.
 ---
 
 # Bare Checkout with Worktrees Inside
@@ -65,6 +65,10 @@ myproject/
   `--` in branch names.
 - Agent worktrees and occasional human worktrees share the same flat namespace; nothing distinguishes them but who
   created them.
+- Every worktree lives directly under the bare checkout root, inside the directory bound at `/workspace`. A path outside
+  it — `/tmp/opencode` included — is not a worktree location for this checkout: it becomes its own checkout, and a path
+  under `/tmp` with `worktree.useRelativePaths` leaves the shared git dir unmountable, so git inside the VM cannot
+  resolve the repository.
 
 ## Project config in git
 

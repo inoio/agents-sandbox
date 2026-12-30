@@ -68,6 +68,10 @@ myproject/
   `--` in branch names.
 - Agent worktrees and occasional human worktrees share the same flat namespace; nothing distinguishes them but who
   created them.
+- Every worktree lives directly under the bare checkout root, inside the directory bound at `/workspace`. A path outside
+  it — `/tmp/opencode` included — is not a worktree location for this checkout: it becomes its own checkout, and a path
+  under `/tmp` with `worktree.useRelativePaths` leaves the shared git dir unmountable, so git inside the VM cannot
+  resolve the repository.
 
 ## Project config in git
 
