@@ -32,6 +32,8 @@ const (
 	keyCodexEnvHTTPHeaders = "env_http_headers"
 	keyCodexBearerToken    = "experimental_bearer_token"
 	keyCodexSandboxMode    = "sandbox_mode"
+	keyCodexApprovalPolicy = "approval_policy"
+	keyCodexWebSearch      = "web_search"
 	codexReadOnly          = "read-only"
 	codexFullAccess        = "danger-full-access"
 	codexShellTool         = "shell_tool"
@@ -146,11 +148,18 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 	decision := codexTable.decide(keyPath, node, ctx)
 	if ctx != nil && ctx.Direction == TransferWriteBack && decision.Disposition == Unreviewed &&
 		codexTable.compareMode(keyPath) != CompareNone {
-		// A deciding fixed row that does not admit a seed value still holds that
-		// value at the write-back baseline; only a change refuses the save.
+		// A deciding row that does not admit a seed value still holds that
+		// value at the write-back baseline; the comparison decides its change.
 		return allow()
 	}
 	return decision
+}
+
+// unreviewedForSave marks a value the walk keeps for comparison but the save
+// leaves out: codex's unreviewed approval policy value.
+func (codexPolicy) unreviewedForSave(keyPath []string, node *configdecode.TransferValue) bool {
+	return len(keyPath) == 1 && keyPath[0] == keyCodexApprovalPolicy &&
+		codexApprovalDecision(node).Disposition == Unreviewed
 }
 
 // DropState removes codex's own state and its hooks, which are imported on
@@ -186,6 +195,22 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 		}
 	}
 	return entries
+}
+
+// codexSecurityConsent is the consent a changed reviewed security setting needs.
+// An unreviewed value is never asked: it is left out instead.
+func codexSecurityConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
+		return Consent{}, false
+	}
+	if keyPath[0] == keyCodexApprovalPolicy && codexApprovalDecision(node).Disposition != Allow {
+		return Consent{}, false
+	}
+	return Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: keyPath[0],
+	}, true
 }
 
 func codexModelProviderConsent(
@@ -237,8 +262,8 @@ var codexRows = func() []policyRow {
 		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).saved().having(harmless),
 		row(
 			inSetRow([]string{codexSearchOff, "cached", "indexed", "live"}),
-			named("web_search"),
-		).havingEffect(codexWebSearchEffect),
+			named(keyCodexWebSearch),
+		).saved().comparing(CompareHeld).consenting(codexSecurityConsent).havingEffect(codexWebSearchEffect),
 		row(
 			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}),
 			named("file_opener"),
@@ -257,9 +282,11 @@ var codexRows = func() []policyRow {
 			}, harmless),
 		row(switchRow, named("features"), named(codexFeaturesLeftOut...)).leftOut().having(harmless),
 		// "never" asks for nothing, so the user has to declare it.
-		row(valueRow(codexApprovalDecision), named("approval_policy")).
+		row(valueRow(codexApprovalDecision), named(keyCodexApprovalPolicy)).
+			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingEffect(codexApprovalEffect),
 		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
+			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingByValue(map[string]settingEffect{
 				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
 				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),

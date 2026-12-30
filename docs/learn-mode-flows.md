@@ -135,12 +135,12 @@ sequenceDiagram
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
-For Codex, only secrets, network rules and plain settings such as the model are saved today.
+For Codex, secrets, network rules, plain settings such as the model, and the reviewed sandbox, approval and web search
+settings are saved today.
 
 ### What a session saves
 
-This is for opencode2, Claude Code, and Codex. You choose in a numbered list; for Codex it offers
-only plain settings such as the model.
+This is for opencode2, Claude Code, and Codex. You choose in a numbered list.
 
 ```mermaid
 flowchart TD
@@ -155,7 +155,6 @@ flowchart TD
 Not built yet, all part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
 
 - Settings that are not reviewed, offered one by one
-- Saving Codex's sandbox, approval and web search settings
 - Saving a new provider with its key for Claude Code and Codex
 
 opencode2's reviewed MCP
