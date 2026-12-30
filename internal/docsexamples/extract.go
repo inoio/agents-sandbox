@@ -221,6 +221,13 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 }
 
 func appendLineViolations(violations []Violation, rel string, lineNumber int, line string) []Violation {
+	if containerPrefixedFence(line) {
+		return append(violations, Violation{
+			Path:    rel,
+			Line:    lineNumber,
+			Message: "fenced code blocks must start at top level, not inside a blockquote or list",
+		})
+	}
 	if nonTopLevelYAMLFence(line) {
 		return append(violations, Violation{
 			Path:    rel,
@@ -250,20 +257,36 @@ func startsAtColumnZero(line string) bool {
 	return len(line) > 0 && (line[0] == '`' || line[0] == '~')
 }
 
-func nonTopLevelYAMLFence(line string) bool {
+func stripContainerPrefixes(line string) (string, bool) {
 	rest := line
+	hadContainer := false
 	for {
 		rest = strings.TrimLeft(rest, " \t")
 		if strings.HasPrefix(rest, ">") {
+			hadContainer = true
 			rest = strings.TrimPrefix(rest[1:], " ")
 			continue
 		}
 		location := listMarkerPattern.FindStringIndex(rest)
 		if location == nil {
-			break
+			return rest, hadContainer
 		}
+		hadContainer = true
 		rest = rest[location[1]:]
 	}
+}
+
+func containerPrefixedFence(line string) bool {
+	rest, hadContainer := stripContainerPrefixes(line)
+	if !hadContainer {
+		return false
+	}
+	_, _, _, ok := parseOpenFence(rest)
+	return ok
+}
+
+func nonTopLevelYAMLFence(line string) bool {
+	rest, _ := stripContainerPrefixes(line)
 	_, _, info, ok := parseOpenFence(rest)
 	return ok && isYAMLInfo(info)
 }
@@ -285,9 +308,30 @@ func hasUnclosedHTMLComment(line string) bool {
 		if start < 0 {
 			return false
 		}
+		if tick := strings.IndexByte(rest[:start], '`'); tick >= 0 {
+			rest = skipInlineCodeSpan(rest[tick:])
+			if rest == "" {
+				return false
+			}
+			continue
+		}
 		rest = rest[start+4:]
 		inComment = true
 	}
+}
+
+func skipInlineCodeSpan(rest string) string {
+	run := 0
+	for run < len(rest) && rest[run] == '`' {
+		run++
+	}
+	delimiter := rest[:run]
+	rest = rest[run:]
+	end := strings.Index(rest, delimiter)
+	if end < 0 {
+		return ""
+	}
+	return rest[end+run:]
 }
 
 func appendUnterminatedYAML(violations []Violation, rel string, fence *openFence) []Violation {

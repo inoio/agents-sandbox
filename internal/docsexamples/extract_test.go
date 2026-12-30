@@ -185,7 +185,7 @@ func TestExtractRequiresKnownMarker(t *testing.T) {
 		if violations[0].Line != 1 {
 			t.Errorf("violation Line = %d, want 1", violations[0].Line)
 		}
-		if !strings.Contains(violations[0].Message, "YAML example must be a top-level fence starting at column 0") {
+		if !strings.Contains(violations[0].Message, "fenced code blocks must start at top level") {
 			t.Errorf("violation Message = %q, want top-level fence requirement", violations[0].Message)
 		}
 	})
@@ -413,15 +413,27 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 	})
 
 	t.Run("non-top-level YAML fences are rejected", func(t *testing.T) {
-		cases := map[string]string{
-			"blockquote": "> <!-- doc-example: yaml -->\n> ```yaml\n> key: value\n> ```\n",
-			"list":       "- <!-- doc-example: yaml -->\n  ```yaml\n  key: value\n  ```\n",
-			"indented":   "<!-- doc-example: yaml -->\n  ```yaml\n  key: value\n  ```\n",
+		cases := map[string]struct {
+			content string
+			message string
+		}{
+			"blockquote": {
+				content: "> <!-- doc-example: yaml -->\n> ```yaml\n> key: value\n> ```\n",
+				message: "fenced code blocks must start at top level",
+			},
+			"list": {
+				content: "- <!-- doc-example: yaml -->\n  ```yaml\n  key: value\n  ```\n",
+				message: "YAML example must be a top-level fence starting at column 0",
+			},
+			"indented": {
+				content: "<!-- doc-example: yaml -->\n  ```yaml\n  key: value\n  ```\n",
+				message: "YAML example must be a top-level fence starting at column 0",
+			},
 		}
-		for name, content := range cases {
+		for name, tc := range cases {
 			t.Run(name, func(t *testing.T) {
 				root := t.TempDir()
-				writeFixture(t, root, "docs/page.md", content)
+				writeFixture(t, root, "docs/page.md", tc.content)
 
 				examples, violations, err := Extract(root)
 				if err != nil {
@@ -430,14 +442,80 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 				if len(examples) != 0 {
 					t.Errorf("Extract() examples = %#v, want none", examples)
 				}
-				if len(violations) != 1 {
-					t.Fatalf("Extract() violations = %v, want one", violations)
+				if len(violations) == 0 {
+					t.Fatal("Extract() violations = empty, want a rejection")
 				}
-				if violations[0].Line != 2 ||
-					violations[0].Message != "YAML example must be a top-level fence starting at column 0" {
-					t.Errorf("violation = %+v, want top-level fence requirement at line 2", violations[0])
+				if violations[0].Line != 2 || !strings.Contains(violations[0].Message, tc.message) {
+					t.Errorf("violation = %+v, want %q at line 2", violations[0], tc.message)
 				}
 			})
+		}
+	})
+
+	t.Run("container-prefixed non-YAML fence is rejected", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- ```sh\n"+
+				"  echo hi\n"+
+				"  ```\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"bad: [\n"+
+				"```\n")
+
+		_, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) == 0 {
+			t.Fatal("Extract() violations = empty, want container fence rejection")
+		}
+		if violations[0].Line != 1 ||
+			!strings.Contains(violations[0].Message, "fenced code blocks must start at top level") {
+			t.Errorf("violation = %+v, want container fence rejection at line 1", violations[0])
+		}
+	})
+
+	t.Run("comment opener inside inline code is allowed", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"Start the block with `<!--`.\n\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		if len(examples) != 1 {
+			t.Fatalf("Extract() returned %d examples, want 1", len(examples))
+		}
+	})
+
+	t.Run("unterminated inline code hides comment opener", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"Start `<!--\n\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		if len(examples) != 1 {
+			t.Fatalf("Extract() returned %d examples, want 1", len(examples))
 		}
 	})
 
@@ -547,7 +625,7 @@ func TestExtractRejectsMarkerInDifferentContainer(t *testing.T) {
 		if violations[0].Line != 2 {
 			t.Errorf("violation Line = %d, want 2", violations[0].Line)
 		}
-		if !strings.Contains(violations[0].Message, "YAML example must be a top-level fence starting at column 0") {
+		if !strings.Contains(violations[0].Message, "fenced code blocks must start at top level") {
 			t.Errorf("violation Message = %q, want top-level fence requirement", violations[0].Message)
 		}
 	})
