@@ -467,12 +467,14 @@ done
 cp "$FAKE_GO_BINARY_SOURCE" "$out"
 `))
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
-trap 'echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
+child_pid=
+trap 'if [ -n "$child_pid" ]; then kill "$child_pid" 2>/dev/null; wait "$child_pid" 2>/dev/null; fi; echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
 (
 	echo started > "$CTRLC_STARTED"
 	exec sleep 300
 ) &
-wait $!
+child_pid=$!
+wait "$child_pid"
 `))
 	started := filepath.Join(root, "started")
 	stopped := filepath.Join(root, "stopped")
@@ -548,12 +550,14 @@ cp "$FAKE_GO_BINARY_SOURCE" "$out"
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
 for argument in "$@"; do
 	if [ "$argument" = "fetch" ]; then
-		trap 'echo stopped > "$CTRLC_STOPPED"; exit 143' INT TERM
+		child_pid=
+		trap 'if [ -n "$child_pid" ]; then kill "$child_pid" 2>/dev/null; wait "$child_pid" 2>/dev/null; fi; echo stopped > "$CTRLC_STOPPED"; exit 143' INT TERM
 		(
 			echo started > "$CTRLC_STARTED"
 			exec sleep 300
 		) &
-		wait $!
+		child_pid=$!
+		wait "$child_pid"
 	fi
 done
 exit 0

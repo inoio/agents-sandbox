@@ -1257,6 +1257,12 @@ func TestBuildPlan(t *testing.T) {
 		repository.addLocalBranch("drop-me")
 		repository.setBranchTime("drop-me", 20*24*60*60)
 		repository.markMerged("drop-me")
+		repository.addLocalBranch("escaped-a")
+		repository.setBranchTime("escaped-a", 20*24*60*60)
+		repository.markMerged("escaped-a")
+		repository.addLocalBranch("posix-7")
+		repository.setBranchTime("posix-7", 20*24*60*60)
+		repository.markMerged("posix-7")
 		repository.addRemoteBranch("keep-remote")
 		repository.setRemoteTime("keep-remote", 20*24*60*60)
 		repository.markRemoteMerged("keep-remote")
@@ -1275,10 +1281,13 @@ func TestBuildPlan(t *testing.T) {
 
 		options := testOptions()
 		options.NoGH = true
-		options.Excludes = []string{"keep-*", "feature/*", "*keep-detached*", "release-[0-9]"}
+		options.Excludes = []string{
+			"keep-*", "feature/*", "*keep-detached*", "release-[0-9]",
+			`escaped-\a`, "posix-[[:digit:]]",
+		}
 		plan := mustBuildPlan(t, repository, newFakeGH(), options)
 
-		for _, branch := range []string{"keep-me", "feature/one"} {
+		for _, branch := range []string{"keep-me", "feature/one", "escaped-a", "posix-7"} {
 			entry := findLocalEntry(t, plan, branch)
 			if entry.Remove || entry.Reason != "excluded (merged)" {
 				t.Fatalf("excluded local branch %s = %+v, want retained excluded", branch, entry)
@@ -1555,6 +1564,113 @@ func TestBuildPlanCancellation(t *testing.T) {
 	}
 }
 
+type cancelingAfterCommandGit struct {
+	*fakeRepository
+
+	cancel    context.CancelFunc
+	command   string
+	triggered bool
+}
+
+func (g *cancelingAfterCommandGit) Run(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	output, err := g.fakeRepository.Run(ctx, repo, args...)
+	if !g.triggered && strings.Join(args, " ") == g.command {
+		g.triggered = true
+		g.cancel()
+	}
+	return output, err
+}
+
+func (g *cancelingAfterCommandGit) RunInput(
+	ctx context.Context,
+	repo string,
+	_ string,
+	args ...string,
+) (string, error) {
+	return g.Run(ctx, repo, args...)
+}
+
+func TestBuildPlanCancellationStopsPlanningLoops(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		setup   func(*testing.T) *fakeRepository
+	}{
+		{
+			name:    "worktree loop",
+			command: "log -1 --format=%ct HEAD",
+			setup: func(t *testing.T) *fakeRepository {
+				repository := newFakeRepository(t)
+				oldWorkPath := repository.addWorktree("oldwork", "old-work", shaOld)
+				repository.setWorktreeTime(oldWorkPath, 20*24*60*60)
+				repository.markMerged("old-work")
+				return repository
+			},
+		},
+		{
+			name:    "local branch loop",
+			command: "for-each-ref --format=%(upstream:track) refs/heads/first",
+			setup: func(t *testing.T) *fakeRepository {
+				repository := newFakeRepository(t)
+				repository.addLocalBranch("first")
+				repository.addLocalBranch("second")
+				return repository
+			},
+		},
+		{
+			name:    "remote branch loop",
+			command: "log -1 --format=%ct refs/remotes/origin/first",
+			setup: func(t *testing.T) *fakeRepository {
+				repository := newFakeRepository(t)
+				repository.addRemoteBranch("first")
+				repository.addRemoteBranch("second")
+				return repository
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := tc.setup(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			git := &cancelingAfterCommandGit{
+				fakeRepository: repository,
+				cancel:         cancel,
+				command:        tc.command,
+			}
+			deps := Deps{
+				Git:        git,
+				GH:         newFakeGH(),
+				Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+				IsTerminal: func() bool { return false },
+			}
+			options := testOptions()
+			options.NoGH = true
+			var stdout, stderr bytes.Buffer
+			plan, status, ok := BuildPlan(ctx, options, deps, &stdout, &stderr)
+			if ok || status != 1 {
+				t.Fatalf(
+					"BuildPlan = (plan %+v, status %d, ok %v), want silent failure status 1",
+					plan,
+					status,
+					ok,
+				)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"BuildPlan stdout=%q stderr=%q, want no diagnostics",
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+}
+
 func TestWithGoneUpstream(t *testing.T) {
 	cases := []struct {
 		reason string
@@ -1653,6 +1769,19 @@ func TestShellMatch(t *testing.T) {
 		{pattern: "[]a]", name: "]", want: true},
 		{pattern: "[]a]", name: "a", want: true},
 		{pattern: "[]a]", name: "b", want: false},
+		{pattern: `keep-\a`, name: "keep-a", want: true},
+		{pattern: `keep-\a`, name: "keep-b", want: false},
+		{pattern: `keep-\*`, name: "keep-*", want: true},
+		{pattern: `keep-\*`, name: "keep-a", want: false},
+		{pattern: `keep-[\a]`, name: "keep-a", want: true},
+		{pattern: `keep-[\]a]`, name: "keep-]", want: true},
+		{pattern: "feature-[[:digit:]]", name: "feature-1", want: true},
+		{pattern: "feature-[[:digit:]]", name: "feature-a", want: false},
+		{pattern: "feature-[[:alpha:]_]", name: "feature-_", want: true},
+		{pattern: "feature-[[:alpha:]_]", name: "feature-7", want: false},
+		{pattern: "feature-[![:digit:]]", name: "feature-a", want: true},
+		{pattern: "feature-[![:digit:]]", name: "feature-1", want: false},
+		{pattern: "feature-[[:alnum:]-]", name: "feature--", want: true},
 	}
 	for _, tc := range cases {
 		if got := shellMatch(tc.pattern, tc.name); got != tc.want {
@@ -1666,5 +1795,4 @@ func TestDefaultDeps(t *testing.T) {
 	if deps.Git == nil || deps.GH == nil || deps.Clock == nil || deps.IsTerminal == nil {
 		t.Fatalf("DefaultDeps() = %+v, want all seams populated", deps)
 	}
-	_ = deps.IsTerminal()
 }

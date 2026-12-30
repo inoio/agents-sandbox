@@ -65,9 +65,10 @@ var (
 	upstreamDrift        = drift.Run
 	runChangelogFragment = changelog.Run
 
-	cleanupBuildPlan   = cleanup.BuildPlan
-	cleanupExecute     = cleanup.Execute
-	cleanupDefaultDeps = cleanup.DefaultDeps
+	cleanupBuildPlan        = cleanup.BuildPlan
+	cleanupExecute          = cleanup.Execute
+	cleanupDefaultDeps      = cleanup.DefaultDeps
+	cleanupStdoutIsTerminal = defaultCleanupStdoutIsTerminal
 
 	workingDirectory = os.Getwd
 )

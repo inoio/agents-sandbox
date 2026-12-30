@@ -115,13 +115,15 @@ func confirmRemovals(
 	if isJSON {
 		promptWriter = stderr
 	}
-	fmt.Fprintf(
-		promptWriter,
+	prompt := fmt.Sprintf(
 		"About to remove %d worktree(s), delete %d local and %d origin branch(es). Continue? [y/N] ",
 		len(worktrees),
 		len(local),
 		len(remote),
 	)
+	if !writeOutput(promptWriter, stderr, []byte(prompt)) {
+		return 1, false
+	}
 	type replyResult struct {
 		text string
 		err  error
@@ -172,13 +174,9 @@ func applyRemovals(
 		if ctx.Err() != nil {
 			return
 		}
-		if !runRemoval(
-			ctx, deps, stderr, result, []string{"branch", "-D", entry.Branch},
-			"error: could not delete local branch "+entry.Branch,
-		) {
-			continue
+		if refreshed, ok := removeLocalBranch(ctx, deps, stderr, result, entry); ok {
+			result.Local = append(result.Local, refreshed)
 		}
-		result.Local = append(result.Local, entry)
 	}
 	for _, entry := range remote {
 		if ctx.Err() != nil {
@@ -197,6 +195,32 @@ func applyRemovals(
 		}
 		result.Remote = append(result.Remote, entry)
 	}
+}
+
+func removeLocalBranch(
+	ctx context.Context,
+	deps Deps,
+	stderr io.Writer,
+	result *removalResult,
+	entry Entry,
+) (Entry, bool) {
+	refreshed := entry
+	if output, err := deps.Git.Run(
+		ctx, ".", "rev-parse", "--short", entry.Branch,
+	); err != nil {
+		if ctx.Err() != nil {
+			return Entry{}, false
+		}
+	} else if shortSHA := strings.TrimSpace(output); shortSHA != "" {
+		refreshed.ShortSHA = shortSHA
+	}
+	if !runRemoval(
+		ctx, deps, stderr, result, []string{"branch", "-D", entry.Branch},
+		"error: could not delete local branch "+entry.Branch,
+	) {
+		return Entry{}, false
+	}
+	return refreshed, true
 }
 
 func runRemoval(

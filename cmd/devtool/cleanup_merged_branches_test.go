@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"reflect"
 	"strings"
@@ -40,7 +41,13 @@ func cleanupTestDeps(t *testing.T, git *cleanupCLIGit) cleanup.Deps {
 	return deps
 }
 
+func stubCleanupStdoutTerminal(t *testing.T, isTerminal bool) {
+	t.Helper()
+	stub(t, &cleanupStdoutIsTerminal, func() bool { return isTerminal })
+}
+
 func TestCleanupMergedBranchesHelp(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
 	stub(t, &cleanupDefaultDeps, func() cleanup.Deps {
 		t.Error("cleanupDefaultDeps must not be called for help")
 		return cleanup.Deps{}
@@ -119,6 +126,7 @@ usage error; git and gh failures propagate their stderr and exit status.
 }
 
 func TestCleanupMergedBranchesFlags(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
 	wantPlan := cleanup.Plan{
 		Targets: []string{"origin/main"},
 		Worktrees: []cleanup.Entry{
@@ -325,6 +333,7 @@ func TestParseCleanupDuration(t *testing.T) {
 }
 
 func TestCleanupMergedBranchesConfigure(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
 	cases := []struct {
 		name       string
 		args       []string
@@ -431,7 +440,56 @@ func TestCleanupMergedBranchesConfigure(t *testing.T) {
 	}
 }
 
+func TestCleanupMergedBranchesConfigureWriteFailure(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
+	cases := []struct {
+		name      string
+		args      []string
+		wantCalls []string
+	}{
+		{
+			name:      "dry run",
+			args:      []string{"--configure", "--dry-run"},
+			wantCalls: []string{".|rev-parse --git-dir"},
+		},
+		{
+			name: "sets config",
+			args: []string{"--configure"},
+			wantCalls: []string{
+				".|rev-parse --git-dir",
+				".|config fetch.prune true",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			git := &cleanupCLIGit{t: t}
+			deps := cleanupTestDeps(t, git)
+			stub(t, &cleanupDefaultDeps, func() cleanup.Deps { return deps })
+			var stderr bytes.Buffer
+			args := append([]string{"cleanup-merged-branches"}, tc.args...)
+			status := run(
+				args,
+				failingWriter{err: errors.New("disk full")},
+				&stderr,
+				envMap(),
+			)
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			if !reflect.DeepEqual(git.calls, tc.wantCalls) {
+				t.Fatalf("calls = %q, want %q", git.calls, tc.wantCalls)
+			}
+			const wantStderr = "error: could not write output: disk full\n"
+			if stderr.String() != wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
+			}
+		})
+	}
+}
+
 func TestCleanupMergedBranchesUsageErrors(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
 	stub(t, &cleanupDefaultDeps, func() cleanup.Deps {
 		t.Error("cleanupDefaultDeps must not be called on a usage error")
 		return cleanup.Deps{}
@@ -545,6 +603,7 @@ func TestCleanupMergedBranchesUsageErrors(t *testing.T) {
 }
 
 func TestCleanupMergedBranchesSeamErrors(t *testing.T) {
+	stubCleanupStdoutTerminal(t, false)
 	t.Run("build plan failure preserves stderr and status", func(t *testing.T) {
 		git := &cleanupCLIGit{t: t}
 		deps := cleanupTestDeps(t, git)
@@ -664,6 +723,7 @@ func TestResolveCleanupColor(t *testing.T) {
 }
 
 func TestCleanupMergedBranchesNoColorEnvironment(t *testing.T) {
+	stubCleanupStdoutTerminal(t, true)
 	plan := cleanup.Plan{
 		Worktrees: []cleanup.Entry{
 			{
@@ -683,6 +743,7 @@ func TestCleanupMergedBranchesNoColorEnvironment(t *testing.T) {
 		escape bool
 	}{
 		{name: "explicit never", color: "never", noCol: "", escape: false},
+		{name: "auto on terminal", color: "auto", noCol: "", escape: true},
 		{name: "auto with NO_COLOR", color: "auto", noCol: "1", escape: false},
 		{name: "explicit always", color: "always", noCol: "", escape: true},
 	}

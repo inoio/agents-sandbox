@@ -80,6 +80,8 @@ func TestRunUpstreamDriftUsageErrors(t *testing.T) {
 }
 
 func TestRunUpstreamDriftParsesOptionsAndForwardsSeam(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var gotOptions drift.Options
 	var gotRunner git.Runner
 	expectedRunner := git.DefaultRunner()
@@ -89,8 +91,12 @@ func TestRunUpstreamDriftParsesOptionsAndForwardsSeam(t *testing.T) {
 		options drift.Options,
 		stdout, stderr io.Writer,
 	) int {
-		if callCtx != context.Background() {
-			t.Errorf("context = %v, want context.Background()", callCtx)
+		if callCtx != ctx {
+			t.Errorf("context = %v, want caller context %v", callCtx, ctx)
+		}
+		cancel()
+		if !errors.Is(callCtx.Err(), context.Canceled) {
+			t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
 		}
 		gotOptions = options
 		gotRunner = runner
@@ -103,7 +109,7 @@ func TestRunUpstreamDriftParsesOptionsAndForwardsSeam(t *testing.T) {
 		return "", nil
 	})
 	var stdout, stderr bytes.Buffer
-	status := runUpstreamDrift(context.Background(),
+	status := runUpstreamDrift(ctx,
 		[]string{"--base", "develop", "--repo", "/some/repo", "--no-fetch", "--quiet"},
 		&stdout,
 		&stderr,

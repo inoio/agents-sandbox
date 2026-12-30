@@ -75,7 +75,7 @@ func runCleanupMergedBranches(
 	options.Color = resolveCleanupColor(
 		options.Color,
 		options.Format,
-		term.IsTerminal(int(os.Stdout.Fd())),
+		cleanupStdoutIsTerminal(),
 		getenv("NO_COLOR") != "",
 	)
 	plan, status, ok := cleanupBuildPlan(ctx, options, deps, stdout, stderr)
@@ -298,6 +298,10 @@ func parseCleanupDuration(value string) (time.Duration, bool) {
 	return time.Duration(number*unit) * time.Second, true
 }
 
+func defaultCleanupStdoutIsTerminal() bool {
+	return term.IsTerminal(int(os.Stdout.Fd()))
+}
+
 func resolveCleanupColor(colorWhen, format string, stdoutIsTerminal, noColor bool) string {
 	if format == cleanupFormatJSON {
 		return cleanupColorNever
@@ -326,13 +330,19 @@ func runCleanupConfigure(
 		return 1
 	}
 	if options.DryRun {
-		fmt.Fprintln(stdout, "would set fetch.prune=true")
-		return 0
+		return writeCleanupConfigureLine(stdout, stderr, "would set fetch.prune=true")
 	}
 	if _, err := deps.Git.Run(ctx, ".", "config", "fetch.prune", "true"); err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	fmt.Fprintln(stdout, "set fetch.prune=true")
+	return writeCleanupConfigureLine(stdout, stderr, "set fetch.prune=true")
+}
+
+func writeCleanupConfigureLine(stdout, stderr io.Writer, line string) int {
+	if _, err := fmt.Fprintln(stdout, line); err != nil {
+		fmt.Fprintf(stderr, "error: could not write output: %v\n", err)
+		return 1
+	}
 	return 0
 }

@@ -59,7 +59,7 @@ func Run(
 		fmt.Fprintf(stdout, "    %s\n", path)
 	}
 
-	markers := scanConflictMarkers(os.DirFS(repo))
+	markers := scanConflictMarkers(ctx, os.DirFS(repo))
 	fmt.Fprintf(stdout, "  files with conflict markers: %d\n", len(markers))
 	for _, path := range markers {
 		fmt.Fprintf(stdout, "    %s\n", path)

@@ -134,6 +134,8 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			var gotOptions changelog.Options
 			var gotGitRunner git.Runner
 			var gotGHRunner gh.Runner
@@ -146,8 +148,12 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 				options changelog.Options,
 				stdout, stderr io.Writer,
 			) int {
-				if callCtx != context.Background() {
-					t.Errorf("context = %v, want context.Background()", callCtx)
+				if callCtx != ctx {
+					t.Errorf("context = %v, want caller context %v", callCtx, ctx)
+				}
+				cancel()
+				if !errors.Is(callCtx.Err(), context.Canceled) {
+					t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
 				}
 				gotOptions = options
 				gotGitRunner = gitRunner
@@ -160,7 +166,7 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 				return "/default/cwd", nil
 			})
 			var stdout, stderr bytes.Buffer
-			status := runNewChangelogFragment(context.Background(), tc.args, &stdout, &stderr)
+			status := runNewChangelogFragment(ctx, tc.args, &stdout, &stderr)
 			if status != 17 {
 				t.Fatalf("status = %d, want 17", status)
 			}

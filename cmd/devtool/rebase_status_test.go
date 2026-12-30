@@ -79,6 +79,8 @@ func TestRunRebaseStatusUsageErrors(t *testing.T) {
 }
 
 func TestRunRebaseStatusExplicitRepo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var gotOptions rebase.Options
 	var gotRunner git.Runner
 	expectedRunner := git.DefaultRunner()
@@ -88,8 +90,12 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 		options rebase.Options,
 		stdout, stderr io.Writer,
 	) int {
-		if callCtx != context.Background() {
-			t.Errorf("context = %v, want context.Background()", callCtx)
+		if callCtx != ctx {
+			t.Errorf("context = %v, want caller context %v", callCtx, ctx)
+		}
+		cancel()
+		if !errors.Is(callCtx.Err(), context.Canceled) {
+			t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
 		}
 		gotOptions = options
 		gotRunner = runner
@@ -102,7 +108,7 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 		return "", nil
 	})
 	var stdout, stderr bytes.Buffer
-	status := runRebaseStatus(context.Background(), []string{"--repo", "/some/repo"}, &stdout, &stderr)
+	status := runRebaseStatus(ctx, []string{"--repo", "/some/repo"}, &stdout, &stderr)
 	if status != 17 {
 		t.Fatalf("status = %d, want 17", status)
 	}

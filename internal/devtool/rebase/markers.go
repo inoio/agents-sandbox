@@ -3,6 +3,7 @@ package rebase
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -18,9 +19,12 @@ var conflictMarkerPrefixes = [][]byte{
 // scanConflictMarkers returns the sorted repo-relative paths of regular files
 // containing a line that starts with a conflict marker. Hidden files are
 // scanned; .git directories, symlinks, and unreadable entries are skipped.
-func scanConflictMarkers(fsys fs.FS) []string {
+func scanConflictMarkers(ctx context.Context, fsys fs.FS) []string {
 	var markers []string
 	_ = fs.WalkDir(fsys, ".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return fs.SkipAll
+		}
 		if walkErr != nil {
 			return nil
 		}
@@ -38,7 +42,7 @@ func scanConflictMarkers(fsys fs.FS) []string {
 			return nil
 		}
 		defer func() { _ = file.Close() }()
-		if fileHasConflictMarker(file) {
+		if fileHasConflictMarker(ctx, file) {
 			markers = append(markers, path)
 		}
 		return nil
@@ -47,11 +51,14 @@ func scanConflictMarkers(fsys fs.FS) []string {
 	return markers
 }
 
-func fileHasConflictMarker(file fs.File) bool {
+func fileHasConflictMarker(ctx context.Context, file fs.File) bool {
 	reader := bufio.NewReader(file)
 	atLineStart := true
 	found := false
 	for {
+		if ctx.Err() != nil {
+			return false
+		}
 		chunk, err := reader.ReadSlice('\n')
 		if err != nil && !errors.Is(err, bufio.ErrBufferFull) && !errors.Is(err, io.EOF) {
 			return false

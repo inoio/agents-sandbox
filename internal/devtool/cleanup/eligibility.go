@@ -474,7 +474,10 @@ func (p *planner) build() (Plan, int, bool) {
 	if p.ctx.Err() != nil {
 		return Plan{}, 1, false
 	}
-	worktrees, plannedPaths := p.planWorktrees()
+	worktrees, plannedPaths, ok := p.planWorktrees()
+	if !ok {
+		return Plan{}, 1, false
+	}
 	if p.ctx.Err() != nil {
 		return Plan{}, 1, false
 	}
@@ -500,10 +503,13 @@ func (p *planner) build() (Plan, int, bool) {
 	}, 0, true
 }
 
-func (p *planner) planWorktrees() ([]Entry, map[string]bool) {
+func (p *planner) planWorktrees() ([]Entry, map[string]bool, bool) {
 	entries := make([]Entry, 0, len(p.worktrees))
 	plannedPaths := map[string]bool{}
 	for _, item := range p.worktrees {
+		if p.ctx.Err() != nil {
+			return nil, nil, false
+		}
 		if item.bare {
 			continue
 		}
@@ -513,7 +519,7 @@ func (p *planner) planWorktrees() ([]Entry, map[string]bool) {
 		}
 		entries = append(entries, entry)
 	}
-	return entries, plannedPaths
+	return entries, plannedPaths, true
 }
 
 func (p *planner) planWorktree(item worktree) Entry {
@@ -624,6 +630,9 @@ func (p *planner) planLocalBranches(plannedPaths map[string]bool) ([]Entry, int,
 	checkedOut := p.checkedOutBranches(plannedPaths)
 	entries := make([]Entry, 0)
 	for branch := range strings.SplitSeq(output, "\n") {
+		if p.ctx.Err() != nil {
+			return nil, 1, false
+		}
 		if branch == "" {
 			continue
 		}
@@ -720,6 +729,9 @@ func (p *planner) planRemoteBranches() ([]Entry, int, bool) {
 	}
 	entries := make([]Entry, 0)
 	for ref := range strings.SplitSeq(output, "\n") {
+		if p.ctx.Err() != nil {
+			return nil, 1, false
+		}
 		if ref == "" {
 			continue
 		}
@@ -1096,9 +1108,40 @@ func matchShellAtom(pattern string, index int, char byte) (int, bool) {
 		return index + 1, true
 	case '[':
 		return matchShellClass(pattern, index, char)
+	case '\\':
+		if index+1 >= len(pattern) {
+			return index + 1, char == '\\'
+		}
+		return index + 2, char == pattern[index+1]
 	default:
 		return index + 1, char == pattern[index]
 	}
+}
+
+type shellBracketAtom struct {
+	literal byte
+	class   string
+}
+
+func nextShellBracketAtom(pattern string, index int) (shellBracketAtom, int, bool) {
+	if index >= len(pattern) {
+		return shellBracketAtom{}, index, false
+	}
+	if pattern[index] == '\\' {
+		if index+1 < len(pattern) {
+			return shellBracketAtom{literal: pattern[index+1], class: ""}, index + 2, true
+		}
+		return shellBracketAtom{literal: '\\', class: ""}, index + 1, true
+	}
+	if pattern[index] == '[' && index+1 < len(pattern) && pattern[index+1] == ':' {
+		if end := strings.Index(pattern[index+2:], ":]"); end >= 0 {
+			name := pattern[index+2 : index+2+end]
+			if isShellPOSIXClass(name) {
+				return shellBracketAtom{literal: 0, class: name}, index + 2 + end + 2, true
+			}
+		}
+	}
+	return shellBracketAtom{literal: pattern[index], class: ""}, index + 1, true
 }
 
 func matchShellClass(pattern string, start int, char byte) (int, bool) {
@@ -1111,29 +1154,135 @@ func matchShellClass(pattern string, start int, char byte) (int, bool) {
 		negated = true
 		index++
 	}
+	end, matched, closed := matchShellClassAtoms(pattern, index, char)
+	if !closed {
+		return start + 1, char == '['
+	}
+	if negated {
+		matched = !matched
+	}
+	return end, matched
+}
+
+func matchShellClassAtoms(pattern string, index int, char byte) (int, bool, bool) {
 	matched := false
 	first := true
 	for index < len(pattern) {
 		if pattern[index] == ']' && !first {
-			if negated {
-				matched = !matched
-			}
-			return index + 1, matched
+			return index + 1, matched, true
+		}
+		low, next, ok := nextShellBracketAtom(pattern, index)
+		if !ok {
+			return index, false, false
 		}
 		first = false
-		low := pattern[index]
-		if index+2 < len(pattern) && pattern[index+1] == '-' && pattern[index+2] != ']' {
-			high := pattern[index+2]
-			if low <= char && char <= high {
+		rangeEnd, rangeMatched, isRange := matchShellBracketRange(pattern, next, low, char)
+		if isRange {
+			if rangeMatched {
 				matched = true
 			}
-			index += 3
+			index = rangeEnd
 			continue
 		}
-		if low == char {
+		if matchShellBracketAtom(low, char) {
 			matched = true
 		}
-		index++
+		index = next
 	}
-	return start + 1, char == '['
+	return index, false, false
+}
+
+func matchShellBracketRange(
+	pattern string,
+	next int,
+	low shellBracketAtom,
+	char byte,
+) (int, bool, bool) {
+	if low.class != "" || next+1 >= len(pattern) ||
+		pattern[next] != '-' || pattern[next+1] == ']' {
+		return 0, false, false
+	}
+	high, highNext, ok := nextShellBracketAtom(pattern, next+1)
+	if !ok || high.class != "" {
+		return 0, false, false
+	}
+	return highNext, low.literal <= char && char <= high.literal, true
+}
+
+func matchShellBracketAtom(atom shellBracketAtom, char byte) bool {
+	if atom.class != "" {
+		return matchShellPOSIXClass(atom.class, char)
+	}
+	return atom.literal == char
+}
+
+func isShellPOSIXClass(name string) bool {
+	switch name {
+	case "alnum", "alpha", "blank", "cntrl", "digit", "graph",
+		"lower", "print", "punct", "space", "upper", "xdigit":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchShellPOSIXClass(name string, char byte) bool {
+	switch name {
+	case "alnum":
+		return isASCIIAlpha(char) || isASCIIDigit(char)
+	case "alpha":
+		return isASCIIAlpha(char)
+	case "blank":
+		return char == ' ' || char == '\t'
+	case "cntrl":
+		return char < 0x20 || char == 0x7f
+	case "digit":
+		return isASCIIDigit(char)
+	case "graph":
+		return isASCIIGraph(char)
+	case "lower":
+		return char >= 'a' && char <= 'z'
+	case "print":
+		return isASCIIPrint(char)
+	case "punct":
+		return isASCIIPunct(char)
+	case "space":
+		return isASCIISpace(char)
+	case "upper":
+		return char >= 'A' && char <= 'Z'
+	case "xdigit":
+		return isASCIIHexDigit(char)
+	default:
+		return false
+	}
+}
+
+func isASCIIAlpha(char byte) bool {
+	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
+}
+
+func isASCIIDigit(char byte) bool {
+	return char >= '0' && char <= '9'
+}
+
+func isASCIIGraph(char byte) bool {
+	return char >= 0x21 && char <= 0x7e
+}
+
+func isASCIIPrint(char byte) bool {
+	return char >= 0x20 && char <= 0x7e
+}
+
+func isASCIIPunct(char byte) bool {
+	return isASCIIGraph(char) && !isASCIIAlpha(char) && !isASCIIDigit(char)
+}
+
+func isASCIISpace(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' ||
+		char == '\v' || char == '\f' || char == '\r'
+}
+
+func isASCIIHexDigit(char byte) bool {
+	return isASCIIDigit(char) ||
+		(char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')
 }

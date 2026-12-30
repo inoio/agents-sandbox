@@ -24,6 +24,7 @@ type executeGit struct {
 	t        *testing.T
 	calls    []string
 	failures map[string]error
+	outputs  map[string]string
 	failAll  bool
 }
 
@@ -36,7 +37,7 @@ func (g *executeGit) Run(_ context.Context, repo string, args ...string) (string
 	if err, ok := g.failures[command]; ok {
 		return "", err
 	}
-	return "", nil
+	return g.outputs[command], nil
 }
 
 func (g *executeGit) RunInput(ctx context.Context, repo, _ string, args ...string) (string, error) {
@@ -239,6 +240,40 @@ func TestExecuteWriteFailureReturnsError(t *testing.T) {
 	}
 }
 
+type failNthWrite struct {
+	writes int
+	failAt int
+	err    error
+}
+
+func (writer *failNthWrite) Write(p []byte) (int, error) {
+	writer.writes++
+	if writer.writes == writer.failAt {
+		return 0, writer.err
+	}
+	return len(p), nil
+}
+
+func TestExecutePromptWriteFailureAborts(t *testing.T) {
+	plan := executeTestPlan()
+	options := executeTestOptions()
+	options.AssumeYes = false
+	git := &executeGit{t: t, failAll: true}
+	deps := Deps{Git: git, IsTerminal: func() bool { return true }}
+	stdout := &failNthWrite{failAt: 2, err: errors.New("prompt failed")}
+	var stderr bytes.Buffer
+	status := Execute(
+		context.Background(), plan, options, deps, strings.NewReader("y\n"), stdout, &stderr,
+	)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	const wantStderr = "error: could not write output: prompt failed\n"
+	if stderr.String() != wantStderr {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), wantStderr)
+	}
+}
+
 func TestExecuteNonTTYAbortsAfterPlan(t *testing.T) {
 	plan := executeTestPlan()
 	options := executeTestOptions()
@@ -426,6 +461,7 @@ func TestExecuteInteractiveConfirmation(t *testing.T) {
 			wantCalls := []string{
 				".|worktree remove /repo/clean",
 				".|worktree remove --force /repo/dirty",
+				".|rev-parse --short stale",
 				".|branch -D stale",
 				".|push --quiet origin --delete --force-with-lease=refs/heads/stale:1111111111111111111111111111111111111111 stale",
 			}
@@ -457,6 +493,7 @@ func TestExecuteAssumeYesRunsMutations(t *testing.T) {
 	wantCalls := []string{
 		".|worktree remove /repo/clean",
 		".|worktree remove --force /repo/dirty",
+		".|rev-parse --short stale",
 		".|branch -D stale",
 		".|push --quiet origin --delete --force-with-lease=refs/heads/stale:1111111111111111111111111111111111111111 stale",
 	}
@@ -473,6 +510,77 @@ func TestExecuteAssumeYesRunsMutations(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
+}
+
+func TestExecuteRefreshesLocalBranchShortSHA(t *testing.T) {
+	plan := Plan{
+		Targets: []string{"origin/main"},
+		Local: []Entry{
+			{
+				Kind:     kindLocal,
+				Path:     "stale",
+				Ref:      "stale",
+				Branch:   "stale",
+				Remove:   true,
+				Stale:    true,
+				Age:      20 * 24 * time.Hour,
+				ShortSHA: "abc1234",
+			},
+		},
+	}
+
+	t.Run("text keeps planned SHA in the plan", func(t *testing.T) {
+		options := executeTestOptions()
+		git := &executeGit{
+			t:       t,
+			outputs: map[string]string{"rev-parse --short stale": "def5678\n"},
+		}
+		deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+		var stdout, stderr bytes.Buffer
+		status := Execute(
+			context.Background(), plan, options, deps, strings.NewReader(""), &stdout, &stderr,
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		wantPlan := "Local branches to delete:\n  stale (was abc1234)\n\n"
+		if !strings.HasPrefix(stdout.String(), wantPlan) {
+			t.Fatalf("stdout = %q, want plan prefix %q", stdout.String(), wantPlan)
+		}
+	})
+
+	t.Run("json reports refreshed SHA", func(t *testing.T) {
+		options := executeTestOptions()
+		options.Format = "json"
+		git := &executeGit{
+			t:       t,
+			outputs: map[string]string{"rev-parse --short stale": "def5678\n"},
+		}
+		deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+		var stdout, stderr bytes.Buffer
+		status := Execute(
+			context.Background(), plan, options, deps, strings.NewReader(""), &stdout, &stderr,
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if !json.Valid(stdout.Bytes()) {
+			t.Fatalf("stdout is not valid json: %q", stdout.String())
+		}
+		if !strings.Contains(stdout.String(), `"sha": "def5678"`) {
+			t.Fatalf("stdout = %q, want refreshed sha def5678", stdout.String())
+		}
+		if strings.Contains(stdout.String(), "abc1234") {
+			t.Fatalf("stdout = %q, must not report stale planned sha", stdout.String())
+		}
+		wantCalls := []string{
+			".|rev-parse --short stale",
+			".|branch -D stale",
+		}
+		if strings.Join(git.calls, "\n") != strings.Join(wantCalls, "\n") {
+			t.Fatalf("calls = %q, want %q", git.calls, wantCalls)
+		}
+	})
 }
 
 func TestExecuteActionFailures(t *testing.T) {
@@ -539,8 +647,8 @@ func TestExecuteActionFailures(t *testing.T) {
 		if stdout.String() != wantStdout {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), wantStdout)
 		}
-		if len(git.calls) != 3 {
-			t.Fatalf("calls = %q, want all three attempted", git.calls)
+		if len(git.calls) != 4 {
+			t.Fatalf("calls = %q, want the refresh and all three actions attempted", git.calls)
 		}
 	})
 

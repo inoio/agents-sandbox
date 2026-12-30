@@ -37,12 +37,12 @@ func stubGit(t *testing.T, handler func(repo string, args ...string) (string, er
 	}}
 }
 
-func stubMake(handler func(name string, args, env []string) (string, error)) proc.RunnerFunc {
-	return func(_ context.Context, argv []string, opts proc.Options) (proc.Output, error) {
+func stubMake(handler func(ctx context.Context, name string, args, env []string) (string, error)) proc.RunnerFunc {
+	return func(ctx context.Context, argv []string, opts proc.Options) (proc.Output, error) {
 		if len(argv) == 0 {
 			return proc.Output{}, errors.New("empty make argv")
 		}
-		output, err := handler(argv[0], argv[1:], opts.Env)
+		output, err := handler(ctx, argv[0], argv[1:], opts.Env)
 		return proc.Output{Stdout: output}, err
 	}
 }
@@ -1225,7 +1225,7 @@ func TestFullTargets(t *testing.T) {
 		t.Setenv("DEVTOOL_TEST_KEEP", "keep")
 		var gotName string
 		var gotArgs, gotEnv []string
-		runner := stubMake(func(name string, args, env []string) (string, error) {
+		runner := stubMake(func(_ context.Context, name string, args, env []string) (string, error) {
 			gotName = name
 			gotArgs = slices.Clone(args)
 			gotEnv = slices.Clone(env)
@@ -1271,7 +1271,7 @@ func TestFullTargets(t *testing.T) {
 	})
 
 	t.Run("custom make command", func(t *testing.T) {
-		runner := stubMake(func(name string, _ []string, _ []string) (string, error) {
+		runner := stubMake(func(_ context.Context, name string, _ []string, _ []string) (string, error) {
 			if name != "gmake" {
 				t.Fatalf("make command = %q, want gmake", name)
 			}
@@ -1284,7 +1284,7 @@ func TestFullTargets(t *testing.T) {
 
 	t.Run("make failure is reported", func(t *testing.T) {
 		makeErr := errors.New("no rule")
-		runner := stubMake(func(string, []string, []string) (string, error) {
+		runner := stubMake(func(context.Context, string, []string, []string) (string, error) {
 			return "lint test", makeErr
 		})
 		got, err := FullTargets(context.Background(), runner, "/repo", "")
@@ -1297,12 +1297,34 @@ func TestFullTargets(t *testing.T) {
 	})
 
 	t.Run("empty target list is rejected", func(t *testing.T) {
-		runner := stubMake(func(string, []string, []string) (string, error) {
+		runner := stubMake(func(context.Context, string, []string, []string) (string, error) {
 			return " \n\t ", nil
 		})
 		_, err := FullTargets(context.Background(), runner, "/repo", "")
 		if err == nil || err.Error() != "empty target list" {
 			t.Fatalf("err = %v, want empty target list", err)
+		}
+	})
+
+	t.Run("caller context cancellation propagates", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runner := stubMake(func(callCtx context.Context, _ string, _ []string, _ []string) (string, error) {
+			if callCtx != ctx {
+				t.Errorf("runner context = %v, want caller context %v", callCtx, ctx)
+			}
+			cancel()
+			if !errors.Is(callCtx.Err(), context.Canceled) {
+				t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
+			}
+			return "lint test", callCtx.Err()
+		})
+		got, err := FullTargets(ctx, runner, "/repo", "")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got != nil {
+			t.Fatalf("FullTargets = %v, want nil", got)
 		}
 	})
 }
