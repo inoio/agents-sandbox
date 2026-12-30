@@ -215,6 +215,8 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
+	docsLinkcheck         = "docs-linkcheck"
+	docsLinkcheckTest     = "docs-linkcheck-test"
 	withRunLockTest       = "with-run-lock-test"
 	ciGuardsCheck         = "ci-guards-check"
 	prReviewGateTest      = "pr-review-gate-test"
@@ -229,8 +231,9 @@ const (
 )
 
 var exactTargetGroups = map[string][]string{
-	"ci/check-docs.sh":                              {"docs-linkcheck", "docs-linkcheck-test"},
-	"test/scripts/check_docs_test.go":               {"docs-linkcheck", "docs-linkcheck-test"},
+	"ci/check-docs.sh":                              {docsLinkcheck, docsLinkcheckTest},
+	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
+	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
 	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
 	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
 	"ci/check-ci-guards.sh":                         {ciGuardsCheck, "ci-guards-check-test"},
@@ -312,6 +315,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-files-test",
 			"changed-packages-test",
 			"changed-targets-test",
+			docsLinkcheckTest,
 			"open-backport-pr-test",
 			prReviewGateTest,
 			prReviewStateTest,
@@ -330,6 +334,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	case shellMatch("internal/coveragepatch/*", path):
 		add(coveragePatchTest)
+		return true
+	case shellMatch("internal/docsexamples/*.go", path):
+		add(docsLinkcheck, docsLinkcheckTest)
 		return true
 	default:
 		return false
@@ -369,14 +376,14 @@ func addFilePathTargets(path string, add func(...string)) bool {
 		known = true
 	}
 	if shellMatch("cmd/*.go", path) || shellMatch("internal/*.go", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 	}
 	if shellMatch("docs/*", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 		known = true
 	}
 	if !strings.Contains(path, "/") && shellMatch("*.md", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 		known = true
 	}
 	if shellMatch("changelog.d/*", path) {
