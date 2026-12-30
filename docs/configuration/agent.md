@@ -145,7 +145,7 @@ Instead, the agent config is assembled from **snippet files** that match the age
 agent config directories (generic user, per-slug user, project), and written to the agent's VM config path:
 
 - **opencode** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`); merged to
-  `/home/dev/.config/opencode/opencode.jsonc`. A file named exactly `opencode.json` no longer merges by default.
+  `/home/dev/.config/opencode/opencode.jsonc`.
 - **opencode2** — same snippet pattern and merged config path as `opencode` (v2 reads the same files as v1), but read
   from its own `opencode2/` config dirs instead of the shared `opencode/` dirs.
 - **pi** — snippets match `settings*.json*` in the `pi/` subdir; merged to `/home/dev/.pi/agent/settings.json`.
@@ -300,8 +300,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode, its creden
 
 Precedence: the merged snippet config and any `home:` mappings override the drop-in copy for the same VM path.
 
-When snippets exist, the drop-in copy of the config-file family is skipped entirely (see [Config snippet merge](#config-snippet-merge)) so host config
-cannot override the merged snippets. Non-config files — e.g. plugins, custom commands, themes — are still copied.
+When snippets exist in any scope (a project's `.agents-sandbox/<agent>/` snippet alone is enough), the drop-in copy of
+the config-file family is skipped entirely (see [Config snippet merge](#config-snippet-merge)) so host config cannot
+override the merged snippets. For opencode2 that includes a host `opencode.json`, and for oh-my-pi a host `config.yml`
+and `config.yaml`. Non-config files — e.g. plugins, custom commands, themes — are still copied.
 
 To switch from your agent's own config to `agents-sandbox/<agent>` snippet provisioning, create snippet files in the
 user or project snippet directories (see [Config snippet merge](#config-snippet-merge)). Once a snippet matching the
