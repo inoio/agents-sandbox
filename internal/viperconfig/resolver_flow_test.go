@@ -1959,20 +1959,15 @@ func TestPortsUnsetPublishFlagAddsNoPorts(t *testing.T) {
 	}
 }
 
-func TestPortsDocumentedExampleLoads(t *testing.T) {
-	// The example lives in docs/configuration/networking.md, under
-	// "## Published ports". Loading it here keeps the docs honest: the bare
-	// port must stay quoted, because an unquoted 3000 reaches validation as a
-	// YAML int and is rejected (see the "non-string entry" case above).
-	const docsPath = "../../docs/configuration/networking.md"
-	raw, err := os.ReadFile(docsPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", docsPath, err)
-	}
-	example, ok := documentedPortsExample(string(raw))
-	if !ok {
-		t.Fatalf("no ports example found in %s; keep the doc example and this test in sync", docsPath)
-	}
+func TestPublishedPortsExampleLoads(t *testing.T) {
+	// The example published in docs/configuration/networking.md under
+	// "## Published ports": the bare port must stay quoted, because an
+	// unquoted 3000 reaches validation as a YAML int and is rejected (see the
+	// "non-string entry" case above).
+	const example = `ports:
+  - "3000"        # guest 3000 -> host 3000
+  - 8080:3000     # guest 3000 -> host 8080
+`
 	configpathstest.WithMockConfigPaths(t)
 	path := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(example), 0o600); err != nil {
@@ -2329,24 +2324,6 @@ func portsTestCmd(t *testing.T, publishValues []string) *cobra.Command {
 		t.Fatalf("ParseFlags: %v", err)
 	}
 	return root
-}
-
-// documentedPortsExample extracts the fenced yaml block that follows the
-// "## Published ports" heading in the networking docs.
-func documentedPortsExample(docs string) (string, bool) {
-	_, section, found := strings.Cut(docs, "## Published ports")
-	if !found {
-		return "", false
-	}
-	_, block, found := strings.Cut(section, "```yaml\n")
-	if !found {
-		return "", false
-	}
-	snippet, _, found := strings.Cut(block, "```")
-	if !found {
-		return "", false
-	}
-	return snippet, true
 }
 
 func writeUserConfig(t *testing.T, values map[string]any) {

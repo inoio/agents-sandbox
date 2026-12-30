@@ -32,7 +32,7 @@ read_if: 'Working on scripts/, cmd/devtool/, internal/devtool/, ci/, test/, docs
 
 ## `ci/` Index
 
-- The gate scripts: `check-docs.sh` (doc link/style gate), `check-deadcode.sh` + `deadcodecheck/` (dead-code gate driver and helper), `check-changelog.sh` (changelog fragments), `check-ci-guards.sh` (the `github.event_name`/`on.pull_request.types` invariants and the four exempt-path copies), `check-shell-portability.sh` (the bash-3.2/BSD lexical guard over the tracked `*.sh` files, `make shell-portability`; see `guides/shell-portability.md`), `event-base.sh` (the single base-SHA resolver), and `classify-changes.sh` (the `changes` job's `code`/`exec` classification); see `specs/ci/ci-pipeline.md`. Their harnesses are Go `test/scripts/*_test.go` tests.
+- The gate scripts: `check-docs.sh` (doc link/style gate), `check-deadcode.sh` + `deadcodecheck/` (dead-code gate driver and helper), `check-changelog.sh` (changelog fragments), `check-ci-guards.sh` (the `github.event_name`/`on.pull_request.types` invariants and the four exempt-path copies), `check-shell-portability.sh` (the bash-3.2/BSD lexical guard over the tracked `*.sh` files, `make shell-portability`; see `guides/shell-portability.md`), `event-base.sh` (the single base-SHA resolver), and `classify-changes.sh` (the `changes` job's `code`/`harness` classification); see `specs/ci/ci-pipeline.md`. Their harnesses are Go `test/scripts/*_test.go` tests.
 
 ## `docs/` Index
 

@@ -1,24 +1,19 @@
 #!/usr/bin/env bash
 #
-# classify-changes.sh - classify a changed-file list into the `code` and `exec`
-# outputs of ci.yml's `changes` gate.
+# classify-changes.sh - classify a changed-file list into the `code` and
+# `harness` outputs of ci.yml's `changes` gate.
 #
 # Usage: ci/classify-changes.sh <changed-files-list>
 #
 # Reads newline-separated paths from the file named by $1 and prints exactly
-# three lines to stdout:
+# two lines to stdout:
 #
 #   code=<true|false>
-#   exec=<true|false>
 #   harness=<true|false>
 #
 # `code` is false iff every path matches the inert set - the complement of
 # mutation.yml/codeql.yml's `paths-ignore` and check-changelog.sh's presence rule
-# (keep the four copies in sync; enforced by ci/check-ci-guards.sh). `exec` is
-# `code` with `docs/**` removed: a docs path is inert for the runner-image build
-# but not for the Go jobs (a default-suite test reads
-# docs/configuration/networking.md), so a docs-only list is `code=false`,
-# `exec=true`.
+# (keep the four copies in sync; enforced by ci/check-ci-guards.sh).
 #
 # `harness` is true when a path can affect a real harness start (the agent
 # profile, the launcher's run path, the runner image, the SDK adapter, or the
@@ -53,16 +48,8 @@ fi
 # check-changelog.sh's presence rule; keep the four copies in sync
 # (ci/check-ci-guards.sh).
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
-fi
-
-# `exec` is `code` with docs/** removed: a docs/ path is inert for the image build
-# but not for the Go jobs (a default-suite test reads
-# docs/configuration/networking.md).
-exec=false
-if [ "$code" = true ] || grep -qE '^docs/' "$changed_files"; then
-  exec=true
 fi
 
 # `harness` names the paths that can break a real harness start or the suite's
@@ -91,5 +78,4 @@ if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal
 fi
 
 printf 'code=%s\n' "$code"
-printf 'exec=%s\n' "$exec"
 printf 'harness=%s\n' "$harness"

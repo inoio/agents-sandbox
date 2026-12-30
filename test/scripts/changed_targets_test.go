@@ -217,6 +217,36 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"rebase-status-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified devtool launcher script",
+			"scripts/devtool.sh",
+			"# x",
+			[]string{"devtool-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified devtool launcher Go harness",
+			"test/scripts/devtool_test.go",
+			"# x",
+			[]string{"compile-all", "devtool-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified with-run-lock script",
+			"scripts/with-run-lock.sh",
+			"# x",
+			[]string{"shell-portability", "shellcheck", "with-run-lock-test"},
+		},
+		{
+			"modified with-run-lock Go harness",
+			"test/scripts/with_run_lock_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+		},
+		{
+			"modified run-lock-targets Go harness",
+			"test/scripts/run_lock_targets_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+		},
+		{
 			"modified pr-review-state flow Go harness",
 			"test/scripts/pr_review_state_flow_test.go",
 			"# x",

@@ -198,6 +198,7 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
+	withRunLockTest       = "with-run-lock-test"
 	ciGuardsCheck         = "ci-guards-check"
 	prReviewGateTest      = "pr-review-gate-test"
 	prReviewStateTest     = "pr-review-state-test"
@@ -266,6 +267,11 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
 	"scripts/brain-check.sh":                        {"brain-check", "brain-check-test"},
 	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
+	"scripts/devtool.sh":                            {"devtool-test"},
+	"test/scripts/devtool_test.go":                  {"devtool-test"},
+	"scripts/with-run-lock.sh":                      {withRunLockTest},
+	"test/scripts/with_run_lock_test.go":            {withRunLockTest},
+	"test/scripts/run_lock_targets_test.go":         {withRunLockTest},
 	"test/scripts/backport_audit_test.go":           {"backport-audit-test"},
 	"test/scripts/open_backport_pr_test.go":         {"open-backport-pr-test"},
 	"scripts/new-changelog-fragment.sh":             {"new-changelog-fragment-test"},
@@ -319,11 +325,15 @@ func addScriptTargets(path string, add func(...string)) bool {
 	return true
 }
 
-func isIgnoredConfig(path string) bool {
+func isIgnoredPath(path string) bool {
 	return shellMatch(".agents-sandbox/*", path) ||
 		shellMatch(".agents/*", path) ||
+		shellMatch(".github/ISSUE_TEMPLATE/*", path) ||
+		shellMatch(".idea/*", path) ||
+		shellMatch("Formula/*", path) ||
 		path == "opencode.jsonc" ||
-		path == ".coderabbit.yaml"
+		path == ".coderabbit.yaml" ||
+		path == ".gitignore"
 }
 
 func addFilePathTargets(path string, add func(...string)) bool {
@@ -364,7 +374,7 @@ func addFilePathTargets(path string, add func(...string)) bool {
 		add("brain-check")
 		known = true
 	}
-	if isIgnoredConfig(path) {
+	if isIgnoredPath(path) {
 		known = true
 	}
 	return known
