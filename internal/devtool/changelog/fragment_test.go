@@ -283,6 +283,7 @@ func TestRunInvalidInput(t *testing.T) {
 			"+42",
 			"42\n",
 			"12.3",
+			"9223372036854775807",
 			"999999999999999999999999999999",
 		} {
 			t.Run(fmt.Sprintf("%q", response), func(t *testing.T) {

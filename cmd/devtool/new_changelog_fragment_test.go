@@ -46,7 +46,8 @@ func TestRunNewChangelogFragmentHelp(t *testing.T) {
 				t.Fatalf("status = %d, want 0", status)
 			}
 			if !strings.Contains(stdout.String(), "devtool new-changelog-fragment") ||
-				!strings.Contains(stdout.String(), "Usage:") {
+				!strings.Contains(stdout.String(), "Usage:") ||
+				!strings.Contains(stdout.String(), "Exit status:") {
 				t.Fatalf("stdout = %q, want help", stdout.String())
 			}
 			if stderr.Len() != 0 {

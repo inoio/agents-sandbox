@@ -27,6 +27,10 @@ the guess was wrong).
 
 Options:
   -h, --help   Show this help.
+
+Exit status: 0 on success; 1 when the destination already exists, the API
+response is unusable, or another error occurs (git failures propagate the git
+exit status); 2 on a usage error.
 `
 
 const newChangelogFragmentUsage = "usage: devtool new-changelog-fragment <type> <description> [<number>]\n" +

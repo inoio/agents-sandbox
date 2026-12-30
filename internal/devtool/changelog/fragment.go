@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -144,7 +145,7 @@ func nextNumber(ctx context.Context, runner gh.Runner, stderr io.Writer) (string
 		return "", 1, false
 	}
 	latest, err := strconv.Atoi(output)
-	if err != nil {
+	if err != nil || latest == math.MaxInt {
 		fmt.Fprintf(stderr, "new-changelog-fragment: unusable API response: %q\n", output)
 		return "", 1, false
 	}
