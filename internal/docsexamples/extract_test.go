@@ -400,7 +400,7 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 				"bad: [\n"+
 				"```\n")
 
-		_, violations, err := Extract(root)
+		examples, violations, err := Extract(root)
 		if err != nil {
 			t.Fatalf("Extract() error = %v", err)
 		}
@@ -409,6 +409,15 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 		}
 		if violations[0].Line != 1 || violations[0].Message != "HTML comments must open and close on the same line" {
 			t.Errorf("violation = %+v, want single-line HTML comment requirement at line 1", violations[0])
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   6,
+			Schema: SchemaYAML,
+			Body:   "bad: [\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
 		}
 	})
 

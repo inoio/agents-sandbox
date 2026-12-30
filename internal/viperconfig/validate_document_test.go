@@ -73,6 +73,9 @@ func TestValidateConfigDocumentRejectsInvalidAgentNetwork(t *testing.T) {
 
 func TestValidateConfigDocumentIgnoresLauncherEnvironment(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_PORTS", "not-a-port")
+	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "not-a-profile")
+	t.Setenv("AGENTS_SANDBOX_CPUS", "not-a-number")
+	t.Setenv("AGENTS_SANDBOX_MEMORY", "bogus")
 	if err := ValidateConfigDocument([]byte("ports:\n  - \"3000\"\n")); err != nil {
 		t.Fatalf("valid document rejected under bad env: %v", err)
 	}

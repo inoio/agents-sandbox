@@ -103,6 +103,21 @@ func TestCheckSecretSchemaMatchesProductionLoading(t *testing.T) {
 			t.Errorf("violation Message = %q, must not echo secret values", violation.Message)
 		}
 	})
+
+	t.Run("duplicate secret key rejected without echoing values", func(t *testing.T) {
+		violations := checkFixture(t, map[string]string{
+			"docs/secrets.md": "<!-- doc-example: secret -->\n```yaml\n" +
+				"API_TOKEN:\n  value: secret-value\nAPI_TOKEN:\n  value: other-secret-value\n```\n",
+		})
+		violation := requireSingleViolation(t, violations)
+		if !strings.Contains(violation.Message, "secret example:") {
+			t.Errorf("violation Message = %q, want secret example prefix", violation.Message)
+		}
+		if strings.Contains(violation.Message, "secret-value") ||
+			strings.Contains(violation.Message, "other-secret-value") {
+			t.Errorf("violation Message = %q, must not echo secret values", violation.Message)
+		}
+	})
 }
 
 func TestCheckYAMLSchemaIsSyntaxOnly(t *testing.T) {
@@ -186,6 +201,9 @@ func TestCheckRejectsInvalidExampleAfterIndentedBackticks(t *testing.T) {
 
 func TestCheckIgnoresLauncherEnvironment(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_PORTS", "bad")
+	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "not-a-profile")
+	t.Setenv("AGENTS_SANDBOX_CPUS", "not-a-number")
+	t.Setenv("AGENTS_SANDBOX_MEMORY", "bogus")
 
 	t.Run("valid config passes", func(t *testing.T) {
 		violations := checkFixture(t, map[string]string{
@@ -208,9 +226,19 @@ func TestCheckIgnoresLauncherEnvironment(t *testing.T) {
 }
 
 func TestCheckReportsExtractError(t *testing.T) {
-	if _, err := Check(filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Fatal("Check() error = nil, want extract error")
-	}
+	t.Run("missing root", func(t *testing.T) {
+		if _, err := Check(filepath.Join(t.TempDir(), "missing")); err == nil {
+			t.Fatal("Check() error = nil, want extract error")
+		}
+	})
+
+	t.Run("root is a file", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "not-a-directory.md", "# Page\n")
+		if _, err := Check(filepath.Join(root, "not-a-directory.md")); err == nil {
+			t.Fatal("Check() error = nil, want extract error")
+		}
+	})
 }
 
 func TestCheckOrdersSamePathViolationsByLine(t *testing.T) {
