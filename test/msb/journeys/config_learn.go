@@ -64,6 +64,8 @@ var configLearnJourney = Journey{
 		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedProviderInVM()),
 		And(StepLaunch("run", "--learn")),
+		And(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		And(StepWaitReady()),
 		And(StepQuit()),
