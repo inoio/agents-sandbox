@@ -359,6 +359,12 @@ func checkedSecretTarget(path, envVar string, version secretFileVersion) (string
 		}
 		return target, nil
 	}
+	// Only a regular file is read: a FIFO would block, and any other type is
+	// not the file that was parsed.
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", changed()
+	}
 	current, err := configread.ReadFile(target)
 	if err != nil || !bytes.Equal(current, version.bytes) {
 		return "", changed()
