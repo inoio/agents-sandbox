@@ -388,7 +388,7 @@ git commit -m "feat(cli): complete path-valued flags and operands"
 - Create: `changelog.d/<PR-number>.added.md`
 
 **Interfaces:**
-- Consumes: all prior tasks' behavior; `scripts/new-changelog-fragment.sh`.
+- Consumes: all prior tasks' behavior; `./scripts/devtool.sh new-changelog-fragment`.
 - Produces: user-facing documentation of dynamic value completion and the changelog fragment.
 
 - [ ] **Step 1: Update the completion documentation**
@@ -406,7 +406,7 @@ reported.
 - [ ] **Step 3: Add the changelog fragment**
 
 After the PR exists, run:
-`scripts/new-changelog-fragment.sh added "Add shell completion for command arguments and flag values" <PR-number>`
+`./scripts/devtool.sh new-changelog-fragment added "Add shell completion for command arguments and flag values" <PR-number>`
 Then commit the fragment with the docs change.
 
 - [ ] **Step 4: Commit**
