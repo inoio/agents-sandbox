@@ -3,6 +3,7 @@ package changed
 import (
 	"errors"
 	"fmt"
+	"go/build"
 	"maps"
 	"os"
 	"os/exec"
@@ -921,6 +922,23 @@ func TestPackagesWithTags(t *testing.T) {
 		}
 		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
 			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("cgo-only package is kept when CGO_ENABLED is 0", func(t *testing.T) {
+		previous := build.Default
+		build.Default.CgoEnabled = false
+		t.Cleanup(func() { build.Default = previous })
+		t.Setenv("CGO_ENABLED", "0")
+		repo := t.TempDir()
+		write(t, repo, "internal/cgoonly/only.go", "//go:build cgo\n\npackage cgoonly\n")
+		stubPackagesGit(t, "internal/cgoonly/only.go")
+		got, err := Packages(repo, "", Local, "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if diff := cmp.Diff([]string{"./internal/cgoonly"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/cgoonly (-want +got):\n%s", got, diff)
 		}
 	})
 }

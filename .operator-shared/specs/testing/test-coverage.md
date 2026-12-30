@@ -95,8 +95,9 @@ fail-open warning when `codecov/patch` at the head is failing, pending, missing,
 verdict, and `make check-branch-changes` prints a `make coverage-patch` reminder after a passing selection rather
 than running the full instrumented suite in the fast loop.
 Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/fetch-base.sh <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
-disabled, automatic maintenance suppressed) and pass the pinned commit quoted: `make coverage-patch BASE="$base"` once
-at the final head, or `make coverage-patch-changed BASE="$base"` while iterating to check only the changed Go packages
+disabled, automatic maintenance suppressed) and pass the pinned commit quoted:
+`make coverage-patch PKGS=./... BASE="$base"` once at the final head (clear any exported scoped `PKGS` so the profile
+covers the whole module), or `make coverage-patch-changed BASE="$base"` while iterating to check only the changed Go packages
 (falling back to `./...` for `go.mod`, `go.sum`, or `.golangci.yml` changes, and failing before running the suite when
 the base cannot be resolved; both default to `origin/main`, so pass the PR's base branch for a stacked or release PR)
 to turn the local profile into a

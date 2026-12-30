@@ -355,9 +355,9 @@ func repositoryRoot(tb testing.TB) string {
 func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
 	environ := overlayEnvironment(
-		os.Environ(),
+		testutil.GitIsolationEnvironment(os.Environ()),
 		extraEnv,
-	) //testenv:allow make needs the caller's PATH and toolchain selection
+	) //testenv:allow make needs the caller's PATH and toolchain selection, isolated from host Git config
 	filtered := make([]string, 0, len(environ)+1)
 	for _, entry := range environ {
 		if !strings.HasPrefix(entry, "MAKEFLAGS=") {

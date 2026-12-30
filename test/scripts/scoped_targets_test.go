@@ -192,7 +192,7 @@ exit 0
 			"RESOLVED_BASE": head,
 			"TEST_TIMEOUT":  "5m",
 		}
-		result := runMakeTarget(t, dir, env, target)
+		result := runMakeTarget(t, dir, env, "MODE=local", target)
 		return result, readText(t, record)
 	}
 

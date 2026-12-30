@@ -128,6 +128,7 @@ func hasGoFile(directory string, tags []string) bool {
 	}
 	context := build.Default
 	context.BuildTags = tags
+	context.CgoEnabled = true
 	for _, entry := range entries {
 		// Match a shell `*.go` glob, which skips dotfiles.
 		if strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".go") {

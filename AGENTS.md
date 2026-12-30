@@ -93,8 +93,9 @@ Common development commands (run from the Go module root):
   pending targets and reports them as `SKIP`, while already-running targets finish (`KEEP_GOING=1` runs
   every target). The CPU-heavy targets run one at a time and the rest in a `JOBS=<n>` pool, and on a
   terminal a live status line names the running targets (`VERBOSE=1` streams raw output, `SERIAL=1` runs
-  one target at a time, `CHECK_PROGRESS=1` or `0` forces the status line). `make check` is the finalization gate: run a
-  complete `make check` after the last edit, not after each fix. While fixing, rerun only the failing target until green,
+  one target at a time, `CHECK_PROGRESS=1` or `0` forces the status line). `make check` is the finalization gate:
+  clear any exported `PKGS` override (`make check PKGS=./...`, since a scoped `PKGS` narrows `test` and
+  `compile-all` and omits packages) and run a complete `make check` after the last edit, not after each fix. While fixing, rerun only the failing target until green,
   but require a successful complete `make check` after the last fix: `make check` stops launching pending targets after
   a failure and reports them as `SKIP`, so rerunning only the failed target leaves the others unrun, and a fix can
   invalidate an earlier pass. If it reports unformatted files, run `make fmt` to fix them. `make verify` adds
@@ -143,8 +144,8 @@ Common development commands (run from the Go module root):
 - `make coverage-patch`/`make coverage-patch-changed` — check patch coverage against `BASE` (default `origin/main`);
   use `coverage-patch-changed` while iterating (it always diffs the branch against `BASE` in branch mode, runs only the
   changed Go packages, falling back to `./...` for `go.mod`/`go.sum`/`.golangci.yml` changes, failing before running
-  the suite when `BASE` cannot be resolved, and exiting immediately when none changed) and full `coverage-patch` once
-  at the final head. Both reject uncommitted
+  the suite when `BASE` cannot be resolved, and exiting immediately when none changed) and full `coverage-patch`
+  with `PKGS=./...` once at the final head. Both reject uncommitted
   Go/.codecov.yml/go.mod changes.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` (same `MODE=local`

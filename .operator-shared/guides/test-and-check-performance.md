@@ -252,10 +252,12 @@ Identical paths in the second column are shared artifacts. Run it once per set a
 | `build`, `run`, `fmt`, `vulncheck`, `mutation` | none |
 
 The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compile-changed`, `lint-changed`, and
-`PKGS=<patterns>` on `test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`/
-`test-integration`) use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
-building a separate path- or tag-dependent one. `test-integration` also accepts `TEST=<run-regexp>`, mirroring the
-`test-msb*` family. The automatic changed-package targets inspect the diff and select `./...` when it changes `go.mod`,
+`PKGS=<patterns>` on `test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`)
+use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
+building a separate path- or tag-dependent one. The exception is `test-integration` (which also accepts `PKGS`): it
+uses the `integration microsandbox_ffi_path` tags but does not set `GOFLAGS_TRIMPATH`, so with default `GOFLAGS` it
+builds an untrimmed, path-dependent variant instead of reusing the gate's trimmed one. `test-integration` also accepts
+`TEST=<run-regexp>`, mirroring the `test-msb*` family. The automatic changed-package targets inspect the diff and select `./...` when it changes `go.mod`,
 `go.sum`, or `.golangci.yml`; an unresolvable base also selects `./...` for `changed-packages`, while
 `coverage-patch-changed` resolves the base first and fails before running the suite when it cannot. A `PKGS` override
 does not inspect the diff and stays scoped, so `make test PKGS=./internal/foo` still runs only `./internal/foo` after a
