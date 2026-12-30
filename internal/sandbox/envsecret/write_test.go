@@ -2,6 +2,7 @@ package envsecret
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	oneyaml "oneyaml.dev/go"
 
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -835,4 +837,229 @@ func TestEditSecretSpecReportsWhatItReadAndWrote(t *testing.T) {
 	require.True(t, edited.Existed)
 	require.Equal(t, first, edited.Before)
 	require.Equal(t, second, edited.After)
+}
+
+// afterSecretParsingBeforeWrite installs a one-shot competing edit at the
+// boundary between parsing env.secret.yaml and checking its version before the
+// write.
+func afterSecretParsingBeforeWrite(t *testing.T, competingEdit func()) {
+	t.Helper()
+	original := beforeSecretFileCheck
+	t.Cleanup(func() { beforeSecretFileCheck = original })
+	ran := false
+	beforeSecretFileCheck = func() {
+		if ran {
+			return
+		}
+		ran = true
+		competingEdit()
+	}
+}
+
+// TestEditSecretSpecFailsWhenFileChangesBeforeWrite pins the lost-update guard:
+// a direct save between parsing and installing the edit leaves the competing
+// bytes in place and returns a conflict, not an installed edit.
+func TestEditSecretSpecFailsWhenFileChangesBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: old\n  host: a.example\n"), 0o600))
+	competing := "FOO:\n  value: competing-secret\n  host: b.example\n"
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.WriteFile(path, []byte(competing), 0o600))
+	})
+
+	edit, err := EditSecretSpec(dir, "FOO", SecretSpec{Value: "new-secret", Host: "c.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	require.NotErrorIs(t, err, atomicwrite.ErrInstalled)
+	assert.Equal(t, SecretEdit{}, edit, "a conflict installs no edit")
+	assert.Equal(t, competing, readFile(t, path), "the competing edit must survive")
+	assert.Contains(t, err.Error(), path)
+	assert.Contains(t, err.Error(), "FOO")
+	assert.NotContains(t, err.Error(), "competing-secret")
+	assert.NotContains(t, err.Error(), "new-secret")
+}
+
+// TestWriteSecretSpecPreservesCompetingFileAndModeOnConflict pins that a
+// conflict changes neither the competing bytes nor the file's mode.
+func TestWriteSecretSpecPreservesCompetingFileAndModeOnConflict(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: old\n  host: a.example\n"), 0o644))
+	require.NoError(t, os.Chmod(path, 0o644))
+	competing := "FOO:\n  value: competing\n  host: b.example\n"
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.WriteFile(path, []byte(competing), 0o644))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "c.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	assert.Equal(t, competing, readFile(t, path))
+	info, statErr := os.Stat(path)
+	require.NoError(t, statErr)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+}
+
+// TestRemoveSecretSpecFailsWhenFileChangesBeforeWrite pins the same guard for a
+// removal: a competing save between parse and install aborts the removal and
+// leaves the competing file untouched.
+func TestRemoveSecretSpecFailsWhenFileChangesBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"FOO:\n  value: old\n  host: a.example\n"+
+			"BAR:\n  value: kept\n  host: b.example\n",
+	), 0o600))
+	competing := "FOO:\n  value: competing-secret\n  host: c.example\n" +
+		"BAR:\n  value: kept\n  host: b.example\n"
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.WriteFile(path, []byte(competing), 0o600))
+	})
+
+	err := RemoveSecretSpec(dir, "FOO")
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	assert.Equal(t, competing, readFile(t, path))
+	assert.Contains(t, err.Error(), path)
+	assert.Contains(t, err.Error(), "FOO")
+	assert.NotContains(t, err.Error(), "competing-secret")
+}
+
+// TestWriteSecretSpecFailsWhenFileCreatedBeforeWrite pins that an absent file
+// parsed at the start is not overwritten if another writer creates it before
+// the install.
+func TestWriteSecretSpecFailsWhenFileCreatedBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	competing := "BAR:\n  value: competing\n  host: b.example\n"
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.WriteFile(path, []byte(competing), 0o644))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "a.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	assert.Equal(t, competing, readFile(t, path))
+	info, statErr := os.Stat(path)
+	require.NoError(t, statErr)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+}
+
+// TestWriteSecretSpecFailsWhenFileDeletedBeforeWrite pins that a file parsed as
+// present is not recreated if another writer deletes it before the install.
+func TestWriteSecretSpecFailsWhenFileDeletedBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: old\n  host: a.example\n"), 0o600))
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.Remove(path))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "b.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	_, statErr := os.Stat(path)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not recreate a deleted file")
+}
+
+// TestRemoveSecretSpecFailsWhenFileDeletedBeforeWrite pins the deletion case
+// for removal too: the removal does not recreate or install an empty file.
+func TestRemoveSecretSpecFailsWhenFileDeletedBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: old\n  host: a.example\n"), 0o600))
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.Remove(path))
+	})
+
+	err := RemoveSecretSpec(dir, "FOO")
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	_, statErr := os.Stat(path)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not recreate a deleted file")
+}
+
+// TestWriteSecretSpecFailsWhenSymlinkRetargetedBeforeWrite pins that the
+// version check cannot be redirected: retargeting the link after the parse
+// aborts the write instead of editing the new destination.
+func TestWriteSecretSpecFailsWhenSymlinkRetargetedBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	originalTarget := filepath.Join(dir, "original.yaml")
+	newTarget := filepath.Join(dir, "new.yaml")
+	original := "FOO:\n  value: old\n  host: a.example\n"
+	competing := "FOO:\n  value: competing\n  host: b.example\n"
+	require.NoError(t, os.WriteFile(originalTarget, []byte(original), 0o600))
+	require.NoError(t, os.WriteFile(newTarget, []byte(competing), 0o600))
+	link := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.Symlink(originalTarget, link))
+	t.Cleanup(projectguard.Install(
+		[]string{dir},
+		map[string]projectguard.Approval{link: projectguard.ApprovalOf([]byte(original))},
+	))
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.Remove(link))
+		require.NoError(t, os.Symlink(newTarget, link))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "c.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	require.NotErrorIs(t, err, projectguard.ErrNotApproved)
+	assert.Equal(t, original, readFile(t, originalTarget), "the old target must not be rewritten")
+	assert.Equal(t, competing, readFile(t, newTarget), "the new target must not be rewritten")
+	info, lstatErr := os.Lstat(link)
+	require.NoError(t, lstatErr)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink, "the retargeted link must survive")
+	retarget, readlinkErr := os.Readlink(link)
+	require.NoError(t, readlinkErr)
+	assert.Equal(t, newTarget, retarget)
+}
+
+// TestSecretWriteConflictLeavesProjectguardApprovalUnchanged pins that a
+// conflict does not accept the competing bytes into the project guard: after
+// restoring the approved bytes, the guard still recognises them.
+func TestSecretWriteConflictLeavesProjectguardApprovalUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "env.secret.yaml")
+	original := "FOO:\n  value: old\n  host: a.example\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	t.Cleanup(projectguard.Install(
+		[]string{dir},
+		map[string]projectguard.Approval{path: projectguard.ApprovalOf([]byte(original))},
+	))
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: competing\n  host: b.example\n"), 0o600))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "c.example"})
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	approved, readErr := projectguard.ReadFile(path, os.ReadFile)
+	require.NoError(t, readErr, "the approved digest must still be the original bytes")
+	assert.Equal(t, original, string(approved))
+}
+
+// TestEditSecretSpecReportsInstalledEditOnErrInstalled pins that the existing
+// ErrInstalled contract is unchanged: an error after the rename still returns
+// the in-place edit, not a conflict.
+func TestEditSecretSpecReportsInstalledEditOnErrInstalled(t *testing.T) {
+	dir := t.TempDir()
+	original := writeSecretFile
+	t.Cleanup(func() { writeSecretFile = original })
+	writeSecretFile = func(path string, data []byte, perm os.FileMode) error {
+		if err := original(path, data, perm); err != nil {
+			return err
+		}
+		return fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+	}
+
+	edit, err := EditSecretSpec(dir, "FOO", SecretSpec{Value: "v", Host: "a.example"})
+
+	require.ErrorIs(t, err, atomicwrite.ErrInstalled)
+	require.NotErrorIs(t, err, ErrSecretFileChanged)
+	assert.False(t, edit.Existed)
+	assert.Equal(t, edit.After, []byte(readFile(t, secretPath(dir))))
+	assert.Equal(t, map[string]SecretSpec{"FOO": {Value: "v", Host: "a.example"}}, readBackSpecs(t, dir))
 }
