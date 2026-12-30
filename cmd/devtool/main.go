@@ -350,11 +350,7 @@ func runContext(
 	getenv func(string) string,
 ) int {
 	if len(args) == 0 {
-		fmt.Fprintln(
-			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift",
-		)
-		return 2
+		return writeMissingSubcommand(stderr)
 	}
 	switch args[0] {
 	case helpShort, helpLong:
@@ -403,9 +399,21 @@ func runContext(
 	case "upstream-drift":
 		return runUpstreamDrift(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
-		return 2
+		return writeUnknownSubcommand(stderr, args[0])
 	}
+}
+
+func writeMissingSubcommand(stderr io.Writer) int {
+	fmt.Fprintln(
+		stderr,
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift",
+	)
+	return 2
+}
+
+func writeUnknownSubcommand(stderr io.Writer, name string) int {
+	fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", name)
+	return 2
 }
 
 func runBackportAudit(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
