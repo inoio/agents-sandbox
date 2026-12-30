@@ -864,7 +864,11 @@ func TestEnumerateCandidatesReadOnlyReadsAllSources(t *testing.T) {
 		listReadOnlySandboxes = originalSandboxes
 	})
 	listReadOnlyImages = func(context.Context) ([]image.Info, error) {
-		return []image.Info{{Reference: naming.RunnerImageRef(imageSlug, "opencode")}}, nil
+		return []image.Info{
+			{Reference: "docker.io/library/foreign:1"},
+			{Reference: "manualimage:latest"},
+			{Reference: naming.RunnerImageRef(imageSlug, "opencode")},
+		}, nil
 	}
 	listReadOnlyVolumes = func(context.Context) ([]volume.VolumeInfo, error) {
 		return []volume.VolumeInfo{{
