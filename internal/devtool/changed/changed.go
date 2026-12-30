@@ -138,7 +138,10 @@ func hasGoFile(directory string, tags []string) bool {
 		}
 		if len(tags) > 0 {
 			matches, err := context.MatchFile(directory, entry.Name())
-			if err != nil || !matches {
+			if err != nil {
+				return true
+			}
+			if !matches {
 				continue
 			}
 		}

@@ -987,11 +987,11 @@ func TestHasGoFile(t *testing.T) {
 		}
 	})
 
-	t.Run("unreadable Go file is skipped by build tags", func(t *testing.T) {
+	t.Run("unreadable Go file keeps package selected", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "bad.go", "package bad\n\x00")
-		if hasGoFile(dir, []string{"integration"}) {
-			t.Fatal("hasGoFile counted a Go file MatchFile failed to read")
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile skipped a package whose Go file MatchFile failed to read")
 		}
 	})
 }
