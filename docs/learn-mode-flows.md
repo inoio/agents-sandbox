@@ -66,11 +66,13 @@ sequenceDiagram
     participant V as Home volume<br/>and agent
     end
     H->>L: Read and check
+    opt The host copy was on
+        L->>You: Switch the host copy off?
+    end
     L->>You: What do you want to take over?
     You->>L: Your choice
     L->>C: Settings, instructions, skills, keys
-    opt Host copy was switched on (plan, issue 1525)
-        L->>You: Switch the host copy off? (plan, issue 1525)
+    opt The home volume may hold an earlier copy
         L->>You: Start with a new home volume?
     end
     C->>V: Start: config and instructions
@@ -78,9 +80,10 @@ sequenceDiagram
     Note over You,V: Continues like way B from "You work"
 ```
 
-Not built yet:
-
-- Offer to switch the host copy off after an import (planned): [#1525](https://github.com/inoio/agents-sandbox/issues/1525)
+Learning needs the raw host copy off: while `provision-host-config` still resolves on, a learning start asks once to
+switch it off for this checkout. A yes writes `provision-host-config: false` to the per-repository config, a no keeps
+learning off, and a copy the project config or `AGENTS_SANDBOX_PROVISION_HOST_CONFIG` sets leaves learning off
+without a question.
 
 A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
 The old home volume may still hold host credentials, which is why a new one is offered.
@@ -115,6 +118,9 @@ sequenceDiagram
     end
     box Sandbox
     participant V as Home volume<br/>and agent
+    end
+    opt The host copy was on
+        L->>You: Switch the host copy off?
     end
     C->>V: Start (often with little config)
     You->>V: You work: sign in, change settings
