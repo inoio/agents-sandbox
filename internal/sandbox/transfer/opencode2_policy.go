@@ -78,6 +78,7 @@ const (
 	jsonTrue             = "true"
 	keyProvider          = "provider"
 	keyOptions           = "options"
+	keyIdentities        = "identities"
 	keyProviders         = "providers"
 	keySettings          = "settings"
 	keyPackage           = "package"

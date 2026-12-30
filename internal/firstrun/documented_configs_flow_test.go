@@ -171,12 +171,10 @@ var documentedConfigs = []documentedConfig{
 		outcome: documentedAsked,
 		refused: []string{
 			"statusLine: unsupported-path",
-			"preferredNotifChannel: unsupported-path",
 			"autoUpdatesChannel: unsupported-path",
 		},
 		asked: []string{
 			"decide statusLine",
-			"decide preferredNotifChannel",
 			"decide autoUpdatesChannel",
 		},
 		takes: []string{
