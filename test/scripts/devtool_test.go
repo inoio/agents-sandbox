@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -221,13 +222,17 @@ func TestDevtoolLauncherForwardsSignalToBuiltChild(t *testing.T) {
 	}
 }
 
-func testDevtoolLauncherForwardsSignal(
+type launcherSignalFixture struct {
+	command  *exec.Cmd
+	started  string
+	signaled string
+}
+
+func newLauncherSignalFixture(
 	t *testing.T,
-	signal syscall.Signal,
-	want int,
-	marker string,
 	args []string,
-) {
+	extraEnv map[string]string,
+) launcherSignalFixture {
 	t.Helper()
 	root := t.TempDir()
 	checkout := filepath.Join(root, "checkout")
@@ -272,7 +277,7 @@ chmod +x "$out"
 
 	started := filepath.Join(root, "started")
 	signaled := filepath.Join(root, "signaled")
-	cmd := scriptCommand(t, checkout, map[string]string{
+	environment := map[string]string{
 		"DEVTOOL":           "",
 		"DEVTOOL_REPO_ROOT": "",
 		"PATH": binDir + string(
@@ -282,24 +287,146 @@ chmod +x "$out"
 		), //testenv:allow the launcher build invokes go from PATH
 		"LAUNCHER_TEST_STARTED": started,
 		"LAUNCHER_TEST_SIGNAL":  signaled,
-	}, launcherPath, args...)
-	waited := startLauncherCommand(t, cmd)
+	}
+	maps.Copy(environment, extraEnv)
+	return launcherSignalFixture{
+		command:  scriptCommand(t, checkout, environment, launcherPath, args...),
+		started:  started,
+		signaled: signaled,
+	}
+}
+
+func testDevtoolLauncherForwardsSignal(
+	t *testing.T,
+	signal syscall.Signal,
+	want int,
+	marker string,
+	args []string,
+) {
+	t.Helper()
+	fixture := newLauncherSignalFixture(t, args, nil)
+	waited := startLauncherCommand(t, fixture.command)
 	waitFor(t, "the built child to start", func() bool {
-		_, err := os.Stat(started)
+		_, err := os.Stat(fixture.started)
 		return err == nil
 	})
-	if err := cmd.Process.Signal(signal); err != nil {
+	if err := fixture.command.Process.Signal(signal); err != nil {
 		t.Fatalf("signal launcher: %v", err)
 	}
 	if status := waited.wait(t, 5*time.Second); status != want {
 		t.Fatalf("launcher exit status = %d, want %d", status, want)
 	}
-	data, err := os.ReadFile(signaled)
+	data, err := os.ReadFile(fixture.signaled)
 	if err != nil {
 		t.Fatalf("read child signal marker: %v", err)
 	}
 	if got := strings.TrimSpace(string(data)); got != marker {
 		t.Fatalf("child received %q, want %s", got, marker)
+	}
+}
+
+// TestDevtoolLauncherForwardsSignalWhenChildStartsBeforePIDCapture pins that a
+// signal arriving after the background child reports ready but before the
+// launcher assigns child_pid=$! is deferred and forwarded to that child.
+func TestDevtoolLauncherForwardsSignalWhenChildStartsBeforePIDCapture(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name        string
+		want        int
+		marker      string
+		shellSignal string
+	}{
+		{name: "TERM", want: 143, marker: "term", shellSignal: "TERM"},
+		{name: "HUP", want: 129, marker: "hup", shellSignal: "HUP"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			bashEnvPath := filepath.Join(t.TempDir(), "inject-signal.sh")
+			bashEnv := `inject_signal() {
+	case "${BASH_COMMAND:-}" in
+	'child_pid=$!')
+		trap - DEBUG
+		attempts=0
+		while [ ! -f "$LAUNCHER_TEST_STARTED" ] && [ "$attempts" -lt 500 ]; do
+			sleep 0.01
+			attempts=$((attempts + 1))
+		done
+		kill -s "$LAUNCHER_TEST_FORWARD_SIGNAL" $$
+		;;
+	esac
+}
+trap inject_signal DEBUG
+`
+			if err := os.WriteFile(bashEnvPath, []byte(bashEnv), 0o600); err != nil {
+				t.Fatalf("write bash env: %v", err)
+			}
+			fixture := newLauncherSignalFixture(
+				t,
+				[]string{"wait-for-review", "42", strings.Repeat("a", 40)},
+				map[string]string{
+					"BASH_ENV":                     bashEnvPath,
+					"LAUNCHER_TEST_FORWARD_SIGNAL": testCase.shellSignal,
+				},
+			)
+			waited := startLauncherCommand(t, fixture.command)
+			waitFor(t, "the built child to start", func() bool {
+				_, err := os.Stat(fixture.started)
+				return err == nil
+			})
+			if status := waited.wait(t, 5*time.Second); status != testCase.want {
+				t.Fatalf("launcher exit status = %d, want %d", status, testCase.want)
+			}
+			data, err := os.ReadFile(fixture.signaled)
+			if err != nil {
+				t.Fatalf("read child signal marker: %v", err)
+			}
+			if got := strings.TrimSpace(string(data)); got != testCase.marker {
+				t.Fatalf("child received %q, want %s", got, testCase.marker)
+			}
+		})
+	}
+}
+
+// TestDevtoolLauncherKeepsFirstDeferredSignalBeforePIDCapture pins that a
+// second signal arriving before child_pid=$! does not replace the first
+// deferred signal forwarded to the child.
+func TestDevtoolLauncherKeepsFirstDeferredSignalBeforePIDCapture(t *testing.T) {
+	t.Parallel()
+	bashEnvPath := filepath.Join(t.TempDir(), "inject-signal.sh")
+	bashEnv := `inject_signal() {
+	case "${BASH_COMMAND:-}" in
+	'child_pid=$!')
+		trap - DEBUG
+		attempts=0
+		while [ ! -f "$LAUNCHER_TEST_STARTED" ] && [ "$attempts" -lt 500 ]; do
+			sleep 0.01
+			attempts=$((attempts + 1))
+		done
+		forward_signal 143 TERM
+		forward_signal 129 HUP
+		;;
+	esac
+}
+trap inject_signal DEBUG
+`
+	if err := os.WriteFile(bashEnvPath, []byte(bashEnv), 0o600); err != nil {
+		t.Fatalf("write bash env: %v", err)
+	}
+	fixture := newLauncherSignalFixture(
+		t,
+		[]string{"wait-for-review", "42", strings.Repeat("a", 40)},
+		map[string]string{"BASH_ENV": bashEnvPath},
+	)
+	waited := startLauncherCommand(t, fixture.command)
+	if status := waited.wait(t, 5*time.Second); status != 143 {
+		t.Fatalf("launcher exit status = %d, want 143", status)
+	}
+	data, err := os.ReadFile(fixture.signaled)
+	if err != nil {
+		t.Fatalf("read child signal marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "term" {
+		t.Fatalf("child received %q, want term", got)
 	}
 }
 

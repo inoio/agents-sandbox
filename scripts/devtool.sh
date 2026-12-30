@@ -33,10 +33,22 @@ cleanup() {
 }
 
 child_pid=
+launching_child=0
+deferred_signal_status=
+deferred_signal_name=
 # shellcheck disable=SC2329 # invoked by the HUP/INT/TERM traps
 forward_signal() {
 	exit_status=$1
 	signal_name=$2
+	# The child can report ready before child_pid=$! captures its pid; defer
+	# forwarding until the launch path has assigned it.
+	if [ -z "$child_pid" ] && [ "$launching_child" = 1 ]; then
+		if [ -z "$deferred_signal_name" ]; then
+			deferred_signal_status=$exit_status
+			deferred_signal_name=$signal_name
+		fi
+		return 0
+	fi
 	if [ -n "$child_pid" ]; then
 		kill -s "$signal_name" "$child_pid" 2>/dev/null || true
 		wait "$child_pid" 2>/dev/null || true
@@ -86,8 +98,13 @@ fi
 child_pid=
 # Async commands get /dev/null as stdin unless it is saved on another fd first.
 exec 3<&0
+launching_child=1
 "$binary" "$@" <&3 3<&- &
 child_pid=$!
+launching_child=0
+if [ -n "$deferred_signal_name" ]; then
+	forward_signal "$deferred_signal_status" "$deferred_signal_name"
+fi
 exec 3<&-
 wait "$child_pid" || status=$?
 exit "$status"
