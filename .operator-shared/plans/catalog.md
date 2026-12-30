@@ -41,6 +41,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`, `plans/2026-12-30-1383-upstream-drift-plan.md`, `plans/2026-12-30-1383-rebase-status-plan.md`, `plans/2026-12-30-1383-new-changelog-fragment-plan.md`, `plans/2026-12-30-1383-classify-changes-plan.md`, `plans/2026-12-30-1383-classifier-env-cleanup-plan.md`
   - Description: Five #1383 devtool port specs and their TDD plans: rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, TDD plan, classifier env cleanup
-- `plans/2026-12-30-1384-devtool-architecture.md`
-  - Description: #1380/#1384 devtool architecture slices: single context runner, shared proc error contract, command registry, dependency seams, cleanup-merged-branches port.
-  - Read If: #1384 deferred bash decision; removing legacy git API/seams, duplicate process errors, registry drift, package env/time reads; porting cleanup-merged-branches.
+- `plans/2026-12-30-1384-devtool-architecture.md`, `plans/2026-12-30-1384-devtool-architecture-plan.md`
+  - Description: #1380/#1384 devtool architecture slices: single context runner, shared proc error contract, command registry, dependency seams, cleanup-merged-branches port, and TDD plan.
+  - Read If: #1384 deferred bash decision; removing legacy git API/seams, duplicate process errors, registry drift, package env/time reads; porting cleanup-merged-branches; executing the devtool architecture plan.

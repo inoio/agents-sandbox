@@ -122,7 +122,7 @@ sweep timestamp and usage-error timestamp.
 
 **Acceptance:** `go test ./internal/devtool/checks ./internal/devtool/enqueue ./internal/devtool/coderabbit
 ./cmd/devtool ./test/scripts` and `make check`; no `os.Getenv` or `time.Now` in `internal/devtool` production code
-except `poll.Real` and the kernel clock.
+except `poll.Real` and `proc`'s real clock.
 
 ## Slice 5 — port `cleanup-merged-branches.sh`
 
