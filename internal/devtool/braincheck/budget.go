@@ -1,7 +1,9 @@
 package braincheck
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,9 +27,11 @@ func checkInjectedBudget(brain string) []string {
 	}
 	var violations []string
 	for _, surface := range surfaces {
-		content, err := os.ReadFile(filepath.Join(brain, filepath.FromSlash(surface.relative)))
+		content, err := readFile(filepath.Join(brain, filepath.FromSlash(surface.relative)))
 		if err != nil {
-			violations = append(violations, surface.relative+": missing injected file")
+			if errors.Is(err, fs.ErrNotExist) {
+				violations = append(violations, surface.relative+": missing injected file")
+			}
 			continue
 		}
 		if len(content) > surface.maximum {
@@ -52,8 +56,8 @@ func CatalogSize(root string) (int, bool) {
 func checkCatalogEntryBudget(brain string) []string {
 	var violations []string
 	for _, catalog := range catalogFiles(brain) {
-		content, ok := readFile(catalog)
-		if !ok {
+		content, err := readFile(catalog)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, catalog)

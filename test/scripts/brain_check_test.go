@@ -675,6 +675,7 @@ read_if: 'Working on the demo.'
 
 		assertStatus(t, result, 1)
 		output := brainCheckOutput(result)
+		assertContains(t, "output", output, "catalog.md: missing root catalog")
 		assertContains(t, "output", output, "catalog.md: guides/demo.md: no catalog entry")
 		if strings.Contains(output, "missing injected file") {
 			t.Errorf("output = %q, must not treat the root catalog as an injected file", output)

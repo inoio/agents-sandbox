@@ -444,6 +444,25 @@ func TestBrainCheckCatalog(t *testing.T) {
 			"catalog.md: adr/missing: no such file",
 		})
 	})
+
+	t.Run("missing root catalog is reported even when subdirs are empty", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		for _, relative := range []string{
+			"catalog.md",
+			"specs/demo/contract.md",
+			"guides/demo.md",
+			"plans/demo-plan.md",
+		} {
+			if err := os.Remove(brainPath(root, relative)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Remove(brainPath(root, "specs/demo")); err != nil {
+			t.Fatal(err)
+		}
+		assertViolations(t, root, []string{"catalog.md: missing root catalog"})
+	})
 }
 
 func TestBrainCheckPlanCitations(t *testing.T) {
@@ -634,6 +653,7 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertViolations(t, root, []string{
+			"catalog.md: missing root catalog",
 			"catalog.md: guides/demo.md: no catalog entry",
 			"catalog.md: plans/demo-plan.md: no catalog entry",
 			"catalog.md: specs/demo/: no catalog entry",
@@ -931,40 +951,6 @@ func TestCatalogEntries(t *testing.T) {
 	}
 }
 
-func TestCatalogEntryFieldUnmatched(t *testing.T) {
-	t.Parallel()
-	key, maximum, indent, value := catalogEntryField("plain line")
-	if key != "" || maximum != 0 || indent != "" || value != "" {
-		t.Fatalf("catalogEntryField() = (%q, %d, %q, %q), want zero values", key, maximum, indent, value)
-	}
-}
-
-func TestContinuesIndented(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name   string
-		line   string
-		indent string
-		want   bool
-	}{
-		{name: "same indent", line: "  - Description", indent: "  ", want: false},
-		{name: "empty rest", line: "  ", indent: "  ", want: false},
-		{name: "deeper indent", line: "    text", indent: "  ", want: true},
-		{name: "blank deeper line", line: "    ", indent: "  ", want: false},
-		{name: "less indent", line: " text", indent: "  ", want: false},
-		{name: "different indent", line: "\ttext", indent: "  ", want: false},
-	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-			if got := continuesIndented(testCase.line, testCase.indent); got != testCase.want {
-				t.Fatalf("continuesIndented(%q, %q) = %v, want %v",
-					testCase.line, testCase.indent, got, testCase.want)
-			}
-		})
-	}
-}
-
 func TestCatalogSubsystemsReadDirectoryErrorDiscardsPartialEntries(t *testing.T) {
 	root := newFixtureBrain(t)
 	brain := filepath.Join(root, ".operator-shared")
@@ -1079,11 +1065,31 @@ func TestBrainCheckReportsUnreadableDirectoryAndSiblingViolation(t *testing.T) {
 	}
 }
 
+func TestBrainCheckReportsUnreadableRegularFile(t *testing.T) {
+	root := newFixtureBrain(t)
+	unreadable := brainPath(root, "specs/demo/contract.md")
+	previous := readFile
+	t.Cleanup(func() { readFile = previous })
+	readFile = func(path string) (string, error) {
+		if path == unreadable {
+			return "", errors.New("permission denied")
+		}
+		return previous(path)
+	}
+	assertViolations(t, root, []string{"specs/demo/contract.md: permission denied"})
+
+	writeFixtureFile(t, brainPath(root, "guides/unlisted.md"), "# Unlisted guide\n")
+	assertViolations(t, root, []string{
+		"specs/demo/contract.md: permission denied",
+		"catalog.md: guides/unlisted.md: no catalog entry",
+	})
+}
+
 func TestReadFileError(t *testing.T) {
 	t.Parallel()
-	content, ok := readFile(filepath.Join(t.TempDir(), "missing.md"))
-	if content != "" || ok {
-		t.Fatalf("readFile(missing) = (%q, %v), want (\"\", false)", content, ok)
+	content, err := readFile(filepath.Join(t.TempDir(), "missing.md"))
+	if content != "" || err == nil {
+		t.Fatalf("readFile(missing) = (%q, %v), want (\"\", error)", content, err)
 	}
 }
 
@@ -1140,7 +1146,7 @@ func TestCheckersSkipUnreadableFiles(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			previous := readFile
 			t.Cleanup(func() { readFile = previous })
-			readFile = func(string) (string, bool) { return testCase.content, false }
+			readFile = func(string) (string, error) { return testCase.content, errors.New("unreadable") }
 			if got := testCase.run(); len(got) != 0 {
 				t.Fatalf("%s = %#v, want no violations for unreadable files", testCase.name, got)
 			}

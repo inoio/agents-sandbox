@@ -34,6 +34,7 @@ func Check(root string) []string {
 		return []string{brain + ": no such directory"}
 	}
 	violations := checkTreeReadErrors(brain)
+	violations = append(violations, checkFileReadErrors(brain)...)
 	violations = append(violations, checkFrontmatter(brain)...)
 	violations = append(violations, checkFrontmatterYAML(brain)...)
 	violations = append(violations, checkLinks(brain)...)
@@ -60,11 +61,23 @@ func checkTreeReadErrors(brain string) []string {
 	return violations
 }
 
+func checkFileReadErrors(brain string) []string {
+	var violations []string
+	for _, file := range regularFiles(brain) {
+		if _, err := readFile(file); err != nil {
+			violations = append(violations, fmt.Sprintf(
+				"%s: %v", relativeToBrain(brain, file), err,
+			))
+		}
+	}
+	return violations
+}
+
 func checkFrontmatter(brain string) []string {
 	var violations []string
 	for _, file := range markdownFiles(filepath.Join(brain, "index"), filepath.Join(brain, "specs")) {
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
@@ -81,8 +94,8 @@ func checkFrontmatter(brain string) []string {
 func checkFrontmatterYAML(brain string) []string {
 	var violations []string
 	for _, file := range markdownFiles(brain) {
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
@@ -96,8 +109,8 @@ func checkFrontmatterYAML(brain string) []string {
 func checkLinks(brain string) []string {
 	var violations []string
 	for _, file := range markdownFiles(brain) {
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
@@ -144,8 +157,8 @@ func checkBrainReferences(root, brain string) []string {
 		if strings.HasPrefix(relative, "plans/") {
 			continue
 		}
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		for _, target := range brainReferenceTargets(content) {
@@ -207,8 +220,13 @@ func hasBrainReferencePrefix(target string) bool {
 }
 
 func checkCatalog(brain string) []string {
+	var violations []string
+	if !isRegularFile(filepath.Join(brain, rootCatalogName)) {
+		violations = append(violations, rootCatalogName+": missing root catalog")
+	}
 	catalogs := catalogFiles(brain)
-	catalogued, rootEntries, violations := collectCatalogEntries(brain, catalogs)
+	catalogued, rootEntries, entryViolations := collectCatalogEntries(brain, catalogs)
+	violations = append(violations, entryViolations...)
 	for _, catalog := range catalogs {
 		relative := relativeToBrain(brain, catalog)
 		if relative == rootCatalogName {
@@ -308,8 +326,8 @@ func catalogSubsystems(brain string) []string {
 func checkPlanCitations(brain string) []string {
 	var violations []string
 	for _, file := range regularFiles(filepath.Join(brain, "specs")) {
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
@@ -327,8 +345,8 @@ func checkPlanCitations(brain string) []string {
 func checkReadIfStyle(brain string) []string {
 	var violations []string
 	for _, catalog := range catalogFiles(brain) {
-		content, ok := readFile(catalog)
-		if !ok {
+		content, err := readFile(catalog)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, catalog)
@@ -349,8 +367,8 @@ func checkPartitionIsolation(brain string) []string {
 		if filepath.Base(file) == "operator.md" {
 			continue
 		}
-		content, ok := readFile(file)
-		if !ok {
+		content, err := readFile(file)
+		if err != nil {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
@@ -403,12 +421,12 @@ func walkRegularFiles(roots []string, include func(string) bool) []string {
 	return files
 }
 
-var readFile = func(path string) (string, bool) {
+var readFile = func(path string) (string, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	return string(content), true
+	return string(content), nil
 }
 
 var readDirectory = os.ReadDir
@@ -427,4 +445,9 @@ func pathExists(path string) bool {
 func isDirectory(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }

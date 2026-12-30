@@ -153,11 +153,14 @@ func TestBrainCheckCommandMissingRootCatalog(t *testing.T) {
 	if strings.Contains(stdout.String(), "catalog.md is ") {
 		t.Fatalf("stdout = %q, must not report a missing catalog's size", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "catalog.md: missing root catalog\n") {
+		t.Fatalf("stdout = %q, want missing root catalog violation", stdout.String())
+	}
 	if !strings.Contains(stdout.String(), "catalog.md: guides/demo.md: no catalog entry\n") {
 		t.Fatalf("stdout = %q, want catalog coverage violations", stdout.String())
 	}
-	if stderr.String() != "brain-check: 3 violation(s)\n" {
-		t.Fatalf("stderr = %q, want three violations", stderr.String())
+	if stderr.String() != "brain-check: 4 violation(s)\n" {
+		t.Fatalf("stderr = %q, want four violations", stderr.String())
 	}
 }
 
