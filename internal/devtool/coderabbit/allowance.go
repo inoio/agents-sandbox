@@ -357,9 +357,6 @@ func evaluatePullRequestTriggers(
 		if err != nil {
 			return AllowanceResult{}, err
 		}
-		if len(triggers) == 0 {
-			continue
-		}
 		pullRequestCharged, pullRequestPending, err := collectPullRequestTriggers(
 			ctx,
 			runner,
