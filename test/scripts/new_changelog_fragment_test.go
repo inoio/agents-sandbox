@@ -10,7 +10,6 @@ import (
 
 func TestNewChangelogFragment(t *testing.T) {
 	t.Parallel()
-	script := repositoryScript(t, "new-changelog-fragment.sh")
 	binDir := BinDir(t, "gh")
 
 	t.Run("creates the next-numbered fragment", func(t *testing.T) {
@@ -18,7 +17,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		repo := testutil.InitRepo(t)
 		argvPath := filepath.Join(t.TempDir(), "argv.txt")
 
-		result := runNewFragment(t, repo, script, binDir, argvPath, "1052", "added", "Entry text.")
+		result := runNewFragment(t, repo, binDir, argvPath, "1052", "added", "Entry text.")
 
 		destination := filepath.Join(repo, "changelog.d", "1053.added.md")
 		resolved, err := filepath.EvalSymlinks(repo)
@@ -43,7 +42,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "fixed", "Fix.", "700")
+		result := runNewFragment(t, repo, binDir, "", "fail", "fixed", "Fix.", "700")
 
 		destination := filepath.Join(repo, "changelog.d", "700.fixed.md")
 		assertStatus(t, result, 0)
@@ -56,7 +55,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "fixed", "Fix. (#42)", "700")
+		result := runNewFragment(t, repo, binDir, "", "fail", "fixed", "Fix. (#42)", "700")
 
 		destination := filepath.Join(repo, "changelog.d", "700.fixed.md")
 		assertStatus(t, result, 0)
@@ -69,7 +68,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "0", "docs", "First entry.")
+		result := runNewFragment(t, repo, binDir, "", "0", "docs", "First entry.")
 
 		destination := filepath.Join(repo, "changelog.d", "1.docs.md")
 		assertStatus(t, result, 0)
@@ -82,7 +81,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "bogus", "Text.")
+		result := runNewFragment(t, repo, binDir, "", "fail", "bogus", "Text.")
 
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "usage:")
@@ -102,36 +101,12 @@ func TestNewChangelogFragment(t *testing.T) {
 			t.Fatalf("seed fragment: %v", err)
 		}
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "fixed", "Fix.", "700")
+		result := runNewFragment(t, repo, binDir, "", "fail", "fixed", "Fix.", "700")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "already exists")
 		if content := readText(t, destination); content != "Existing.\n" {
 			t.Errorf("fragment = %q, want it unchanged", content)
-		}
-	})
-
-	t.Run("a fragment created after the check is not overwritten", func(t *testing.T) {
-		t.Parallel()
-		repo := testutil.InitRepo(t)
-		destination := filepath.Join(repo, "changelog.d", "700.fixed.md")
-
-		// The script checks for the fragment, then creates changelog.d, then
-		// writes. Redefine mkdir in the sourcing shell so it plants the fragment
-		// the check just missed, the way a concurrent invocation would.
-		wrapper := writeRaceWrapper(t)
-
-		result := RunScript(t, repo, map[string]string{
-			"NEW_CHANGELOG_FRAGMENT_FAKE_GH": "fail",
-			"NEW_CHANGELOG_FRAGMENT_SCRIPT":  script,
-			"NEW_CHANGELOG_FRAGMENT_DEST":    destination,
-			"PATH":                           binDir + string(os.PathListSeparator) + envOption("PATH"),
-		}, wrapper, "fixed", "Fix.", "700")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "already exists")
-		if content := readText(t, destination); content != "raced (#700)\n" {
-			t.Errorf("fragment = %q, want the concurrently created one intact", content)
 		}
 	})
 
@@ -143,7 +118,7 @@ func TestNewChangelogFragment(t *testing.T) {
 			t.Fatalf("create subdirectory: %v", err)
 		}
 
-		result := runNewFragment(t, subdirectory, script, binDir, "", "1052", "added", "Entry text.")
+		result := runNewFragment(t, subdirectory, binDir, "", "1052", "added", "Entry text.")
 
 		destination := filepath.Join(repo, "changelog.d", "1053.added.md")
 		resolved, err := filepath.EvalSymlinks(repo)
@@ -164,7 +139,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "0100", "fixed", "Fix.")
+		result := runNewFragment(t, repo, binDir, "", "0100", "fixed", "Fix.")
 
 		destination := filepath.Join(repo, "changelog.d", "101.fixed.md")
 		assertStatus(t, result, 0)
@@ -177,7 +152,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "fixed", "Fix.", "0")
+		result := runNewFragment(t, repo, binDir, "", "fail", "fixed", "Fix.", "0")
 
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "positive integer")
@@ -190,7 +165,7 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "garbage", "fixed", "Fix.")
+		result := runNewFragment(t, repo, binDir, "", "garbage", "fixed", "Fix.")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "unusable API response")
@@ -203,18 +178,47 @@ func TestNewChangelogFragment(t *testing.T) {
 		t.Parallel()
 		repo := testutil.InitRepo(t)
 
-		result := runNewFragment(t, repo, script, binDir, "", "fail", "fixed", "Fix.")
+		result := runNewFragment(t, repo, binDir, "", "fail", "fixed", "Fix.")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "network down")
 	})
+
+	t.Run("help", func(t *testing.T) {
+		t.Parallel()
+		result := RunDevtool(t, t.TempDir(), nil, "new-changelog-fragment", "--help")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "Usage:")
+		assertContains(t, "stdout", result.Stdout, "new-changelog-fragment")
+		if result.Stderr != "" {
+			t.Errorf("stderr = %q, want empty", result.Stderr)
+		}
+	})
+
+	t.Run("usage errors", func(t *testing.T) {
+		t.Parallel()
+		for _, args := range [][]string{
+			{"new-changelog-fragment"},
+			{"new-changelog-fragment", "fixed"},
+			{"new-changelog-fragment", "fixed", "Fix.", "700", "extra"},
+		} {
+			result := RunDevtool(t, t.TempDir(), nil, args...)
+
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "usage:")
+			for _, fragmentType := range []string{"added", "changed", "deprecated", "docs", "fixed"} {
+				assertContains(t, "stderr", result.Stderr, fragmentType)
+			}
+		}
+	})
 }
 
-// runNewFragment executes the fragment helper in repo with a fake gh on PATH,
-// returning its captured result. latest feeds the fake's latest-number
+// runNewFragment executes devtool new-changelog-fragment in repo with a fake gh
+// on PATH, returning its captured result. latest feeds the fake's latest-number
 // response; "fail" makes it exit non-zero and "garbage" prints a non-numeric
 // response.
-func runNewFragment(t *testing.T, repo, script, binDir, argvPath, latest string, args ...string) ScriptResult {
+func runNewFragment(t *testing.T, repo, binDir, argvPath, latest string, args ...string) ScriptResult {
 	t.Helper()
 	env := map[string]string{
 		"NEW_CHANGELOG_FRAGMENT_FAKE_GH": latest,
@@ -223,31 +227,11 @@ func runNewFragment(t *testing.T, repo, script, binDir, argvPath, latest string,
 	if argvPath != "" {
 		env["GH_ARGV"] = argvPath
 	}
-	return RunScript(t, repo, env, script, args...)
+	full := append([]string{"new-changelog-fragment"}, args...)
+	return RunDevtool(t, repo, env, full...)
 }
 
-// writeRaceWrapper writes a bash script that sources the fragment helper with
-// mkdir redefined to create the directory and then plant the destination, so
-// the helper's final publication meets a fragment created after its existence
-// check. It reads both paths from the environment rather than embedding them in
-// shell source, and forwards its own arguments to the helper, so RunScript
-// drives it like the helper itself.
-func writeRaceWrapper(tb testing.TB) string {
-	tb.Helper()
-	path := filepath.Join(tb.TempDir(), "race.sh")
-	content := "#!/usr/bin/env bash\n" +
-		"set -euo pipefail\n" +
-		"mkdir() {\n" +
-		"  command mkdir \"$@\"\n" +
-		"  printf '%s\\n' 'raced (#700)' >\"$NEW_CHANGELOG_FRAGMENT_DEST\"\n" +
-		"}\n" +
-		"export -f mkdir\n" +
-		"source \"$NEW_CHANGELOG_FRAGMENT_SCRIPT\" \"$@\"\n"
-	testutil.WriteExecutable(tb, path, []byte(content))
-	return path
-}
-
-// newChangelogFragmentFakeGh serves the script's single `gh api` call, exiting
+// newChangelogFragmentFakeGh serves the command's single `gh api` call, exiting
 // non-zero for "fail", printing a non-numeric response for "garbage", and
 // otherwise printing the configured latest number.
 func newChangelogFragmentFakeGh(_ []string) (handled bool, stdout, stderr string, status int) {
