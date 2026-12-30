@@ -34,11 +34,16 @@ func resolveSlotAnchors(
 	}
 	ordered := slices.Clone(slots)
 	slices.SortStableFunc(ordered, compareTriggerOrder)
-	for index := range ordered {
-		slot := &ordered[index]
-		slot.anchor = slot.at
-		if err := resolver.resolve(ctx, slot); err != nil {
-			return nil, err
+	for _, labelPass := range []bool{false, true} {
+		for index := range ordered {
+			slot := &ordered[index]
+			if slot.labelFiltered != labelPass {
+				continue
+			}
+			slot.anchor = slot.at
+			if err := resolver.resolve(ctx, slot); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return ordered, nil
@@ -74,6 +79,7 @@ func (r *slotAnchorResolver) resolve(ctx context.Context, slot *trigger) error {
 	if found {
 		r.used[bestID] = true
 		slot.anchor = bestAt
+		slot.runAnchored = true
 	}
 	return nil
 }

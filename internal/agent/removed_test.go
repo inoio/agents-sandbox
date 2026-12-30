@@ -30,6 +30,26 @@ func TestSelectionErrorNamesRemovedReplacement(t *testing.T) {
 	}
 }
 
+func TestLifecycleNames(t *testing.T) {
+	names := agent.LifecycleNames()
+	if !slices.IsSorted(names) {
+		t.Errorf("LifecycleNames() = %v, want sorted", names)
+	}
+	for _, name := range agent.Names() {
+		if !slices.Contains(names, name) {
+			t.Errorf("LifecycleNames() missing registered profile %q: %v", name, names)
+		}
+	}
+	if !slices.Contains(names, "opencode") {
+		t.Errorf("LifecycleNames() missing removed profile opencode: %v", names)
+	}
+	for i := 1; i < len(names); i++ {
+		if names[i] == names[i-1] {
+			t.Errorf("LifecycleNames() has duplicate %q: %v", names[i], names)
+		}
+	}
+}
+
 func TestResolveLifecycleName(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/spf13/cobra"
 )
 
 // optionalFlagValueMatchers reports, per flag pflag gives an implicit value via
@@ -26,10 +28,19 @@ var optionalFlagValueMatchers = map[string]func(string) bool{
 	flagOpenLinks: isOpenLinksValue,
 }
 
+// notifyModes are the --notify values the completion surface enumerates.
+var notifyModes = []string{"on", "off", "desktop", "audio"}
+
+// optionalFlagCompletionValues maps an optional-value flag with an enumerated
+// completion surface to its completion candidates.
+var optionalFlagCompletionValues = map[string][]string{
+	flagNotify: notifyModes,
+}
+
 // isNotifyValue reports whether token is a --notify value spelling: a notify
 // mode (on/off/desktop/audio) or any boolean literal.
 func isNotifyValue(token string) bool {
-	return oneOfFold("on", "off", "desktop", "audio")(token) || isBoolLiteral(token)
+	return oneOfFold(notifyModes...)(token) || isBoolLiteral(token)
 }
 
 // isOpenLinksValue reports whether token is an --open-links value spelling: the
@@ -66,12 +77,17 @@ func isBoolLiteral(token string) bool {
 // the word "off" to the agent, and --open-links 0 would leave the implicit true
 // in place while forwarding the "0". Only a following token the flag's matcher
 // accepts is taken as the value; a plain word (--notify fix) stays a positional
-// argument for the agent, as docs/commands.md documents. The rewrite applies
-// only to a --long flag: a dash-less token spelled like the flag (run notify me)
-// and the captured value of another flag (-w notify) are left untouched. The =
-// form, a bare flag (whose NoOptDefVal still applies), and everything after a
-// bare -- are left alone.
+// argument for the agent, as docs/commands.md documents. In a completion
+// request a prefix of a completion candidate is also taken as the value, so a
+// partial space-form token like `run --notify of` reaches the flag's completer.
+// The rewrite applies only to a --long flag: a dash-less token spelled like the
+// flag (run notify me) and the captured value of another flag (-w notify) are
+// left untouched. The = form, a bare flag (whose NoOptDefVal still applies), and
+// everything after a bare -- are left alone.
 func normalizeOptionalFlagValues(args []string) []string {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="with a single argument the loop has no lookahead token to rewrite, so completion cannot change the result"
+	completion := len(args) > 0 &&
+		(args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
 	normalized := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -81,8 +97,10 @@ func normalizeOptionalFlagValues(args []string) []string {
 		}
 		if strings.HasPrefix(arg, "--") {
 			flag, _, attached := strings.Cut(arg, "=")
-			matches, optional := optionalFlagValueMatchers[strings.TrimPrefix(flag, "--")]
-			if !attached && optional && i+1 < len(args) && matches(args[i+1]) {
+			flagName := strings.TrimPrefix(flag, "--")
+			matches, optional := optionalFlagValueMatchers[flagName]
+			if !attached && optional && i+1 < len(args) &&
+				(matches(args[i+1]) || completion && matchesCompletionPrefix(flagName, args[i+1])) {
 				normalized = append(normalized, arg+"="+args[i+1])
 				i++
 				continue
@@ -91,4 +109,10 @@ func normalizeOptionalFlagValues(args []string) []string {
 		normalized = append(normalized, arg)
 	}
 	return normalized
+}
+
+func matchesCompletionPrefix(flagName, token string) bool {
+	return slices.ContainsFunc(optionalFlagCompletionValues[flagName], func(value string) bool {
+		return strings.HasPrefix(value, token)
+	})
 }

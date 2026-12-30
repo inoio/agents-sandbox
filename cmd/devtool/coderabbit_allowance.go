@@ -18,8 +18,12 @@ request inside the hour only earns a rate-limit notice. The command reads
 triggers from the last 24 hours on that author's pull requests - an
 @coderabbitai review or full review comment outside code (fenced or indented
 blocks and inline spans, which CodeRabbit ignores), or a review-ready label
-add - and charges a trigger only when a CodeRabbit review ran for it; a pending
-trigger counts until a review, head/base move, or no-review notice resolves it.
+add the repository's .coderabbit.yaml label path accepts (not a draft when
+drafts is false, the repository default branch or a base branch matching
+base_branches, and an author outside ignore_usernames) - and charges a trigger
+only when a CodeRabbit review ran for
+it; a pending trigger counts until a review, head/base move, or no-review
+notice resolves it. Explicit review comments bypass the label filters.
 It prints one line:
 
   coderabbit-allowance: free - request CodeRabbit
@@ -35,6 +39,10 @@ Usage:
 
 Options:
   -h, --help   Show this help.
+
+Environment:
+  DEVTOOL_REPO_ROOT  Checkout holding .coderabbit.yaml (default: the current
+                     directory).
 
 Exit status: 0 when a slot is free, 3 when both are spent, 1 when a read
 fails, 2 on a usage error.

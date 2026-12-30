@@ -162,6 +162,31 @@ func TestNormalizeOptionalFlagValues(t *testing.T) {
 			args: []string{"run", "--workspace", "true"},
 			want: []string{"run", "--workspace", "true"},
 		},
+		{
+			name: "a completion request rewrites a partial notify value",
+			args: []string{"__complete", "run", "--notify", "of"},
+			want: []string{"__complete", "run", "--notify=of"},
+		},
+		{
+			name: "a no-description completion request rewrites a partial notify value",
+			args: []string{"__completeNoDesc", "run", "--notify", "of"},
+			want: []string{"__completeNoDesc", "run", "--notify=of"},
+		},
+		{
+			name: "a completion request leaves a non-matching notify token positional",
+			args: []string{"__complete", "run", "--notify", "zzz"},
+			want: []string{"__complete", "run", "--notify", "zzz"},
+		},
+		{
+			name: "a non-completion partial notify token stays positional",
+			args: []string{"run", "--notify", "of"},
+			want: []string{"run", "--notify", "of"},
+		},
+		{
+			name: "a completion request does not rewrite open-links",
+			args: []string{"__complete", "run", "--open-links", "tr"},
+			want: []string{"__complete", "run", "--open-links", "tr"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

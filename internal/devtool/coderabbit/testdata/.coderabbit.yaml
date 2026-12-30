@@ -1,0 +1,9 @@
+reviews:
+  auto_review:
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^release/.*$"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "github-actions[bot]"

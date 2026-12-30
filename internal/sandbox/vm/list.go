@@ -8,10 +8,14 @@ package vm
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/catalog"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 )
 
 // Info holds raw list values for a sandbox VM: status, timestamps, and labels.
@@ -55,28 +59,76 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 		if cfg != nil {
 			labels = cfg.Labels
 		}
-		if naming.SandboxIdentity(name, labels).Task && !opt.IncludeTasks {
-			continue
-		}
-		status := h.Status()
-		if !statusMatchesFilter(status, opt) {
+		if !sandboxMatches(name, labels, h.Status(), opt) {
 			continue
 		}
 		result = append(result, Info{
 			Name:      name,
-			Status:    status,
+			Status:    h.Status(),
 			Image:     h.Image(),
 			CreatedAt: h.CreatedAt(),
 			UpdatedAt: h.UpdatedAt(),
 			Labels:    labels,
 		})
 	}
-	if opt.Limit != nil &&
-		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at len(result) == limit the truncation keeps the same elements, so > and >= agree"
-		uint32(len(result)) > *opt.Limit { //nolint:gosec // G115: len(result) is bounded by the sandbox count
-		result = result[:*opt.Limit]
+	return limitSandboxes(result, opt.Limit), nil
+}
+
+// ListSandboxesReadOnly lists sandboxes recorded in the private microsandbox
+// catalog without loading the SDK or creating SQLite sidecar files. A missing
+// catalog is an empty list. Image is empty because the read-only view carries
+// only persisted identity, lifecycle, label, and timestamp fields.
+func ListSandboxesReadOnly(ctx context.Context, opt ListOption) ([]Info, error) {
+	databasePath := filepath.Join(runtime.PrivateHome(), "db", "msb.db")
+	records, err := catalog.ReadSandboxes(ctx, databasePath)
+	if err != nil {
+		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
-	return result, nil
+	var result []Info
+	for _, record := range records {
+		labels := record.Labels
+		if !labelsContain(labels, opt.Labels) {
+			continue
+		}
+		status := msb.SandboxStatus(strings.ToLower(record.Status))
+		if !sandboxMatches(record.Name, labels, status, opt) {
+			continue
+		}
+		result = append(result, Info{
+			Name:      record.Name,
+			Status:    status,
+			Image:     "",
+			CreatedAt: record.CreatedAt,
+			UpdatedAt: record.UpdatedAt,
+			Labels:    labels,
+		})
+	}
+	return limitSandboxes(result, opt.Limit), nil
+}
+
+func sandboxMatches(name string, labels map[string]string, status msb.SandboxStatus, opt ListOption) bool {
+	if naming.SandboxIdentity(name, labels).Task && !opt.IncludeTasks {
+		return false
+	}
+	return statusMatchesFilter(status, opt)
+}
+
+func labelsContain(labels, required map[string]string) bool {
+	for key, value := range required {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func limitSandboxes(result []Info, limit *uint32) []Info {
+	if limit != nil &&
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at len(result) == limit the truncation keeps the same elements, so > and >= agree"
+		uint32(len(result)) > *limit { //nolint:gosec // G115: len(result) is bounded by the sandbox count
+		return result[:*limit]
+	}
+	return result
 }
 
 // statusMatchesFilter reports whether a sandbox status passes the running/

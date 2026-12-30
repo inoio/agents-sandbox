@@ -449,9 +449,13 @@ func sandboxLabels(h msb.SandboxHandle) (map[string]string, error) {
 // prunable reports whether a project VM should be reclaimed: a stopped VM older
 // than the age threshold.
 func prunable(h msb.SandboxHandle, age time.Duration) bool {
-	if !msb.IsSandboxInactive(h.Status()) {
+	return prunableAt(h.Status(), h.UpdatedAt(), age)
+}
+
+func prunableAt(status msb.SandboxStatus, updatedAt time.Time, age time.Duration) bool {
+	if !msb.IsSandboxInactive(status) {
 		return false
 	}
 	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="the boundary is an exact nanosecond equality between time.Since and the threshold, with no injectable clock to hit it; >= and > agree on every reachable input"
-	return time.Since(h.UpdatedAt()) >= age
+	return time.Since(updatedAt) >= age
 }
