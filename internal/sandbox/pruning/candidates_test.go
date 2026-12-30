@@ -14,10 +14,12 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
@@ -843,4 +845,111 @@ func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
 	if len(candidates) != 1 || candidates[0].Slug != orphanSlug {
 		t.Fatalf("candidates = %+v, want only the orphan %q after the owned volumes", candidates, orphanSlug)
 	}
+}
+
+func TestEnumerateCandidatesReadOnlyReadsAllSources(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	const (
+		imageSlug   = "readonlyimage-1mjusbm3wikhb0"
+		volumeSlug  = "readonlyvolume-1mjusbm3wikhb0"
+		sandboxSlug = "readonlysandbox-1mjusbm3wikhb0"
+	)
+	originalImages := listReadOnlyImages
+	originalVolumes := listReadOnlyVolumes
+	originalSandboxes := listReadOnlySandboxes
+	t.Cleanup(func() {
+		listReadOnlyImages = originalImages
+		listReadOnlyVolumes = originalVolumes
+		listReadOnlySandboxes = originalSandboxes
+	})
+	listReadOnlyImages = func(context.Context) ([]image.Info, error) {
+		return []image.Info{
+			{Reference: "docker.io/library/foreign:1"},
+			{Reference: "manualimage:latest"},
+			{Reference: naming.RunnerImageRef(imageSlug, "opencode")},
+		}, nil
+	}
+	listReadOnlyVolumes = func(context.Context) ([]volume.VolumeInfo, error) {
+		return []volume.VolumeInfo{{
+			Name:      naming.HomeVolumeName(volumeSlug, "opencode", "20260101T000000"),
+			CreatedAt: time.Now().Add(-2 * time.Hour),
+		}}, nil
+	}
+	listReadOnlySandboxes = func(context.Context, vm.ListOption) ([]vm.Info, error) {
+		return []vm.Info{{
+			Name:      "agents-sandbox-vm-" + sandboxSlug,
+			Status:    msb.SandboxStatusStopped,
+			UpdatedAt: time.Now().Add(-48 * time.Hour),
+			Labels: map[string]string{
+				naming.LabelType:  naming.SandboxTypeProject,
+				naming.LabelSlug:  sandboxSlug,
+				naming.LabelAgent: "opencode",
+			},
+		}}, nil
+	}
+
+	candidates, err := EnumerateCandidatesReadOnly(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnumerateCandidatesReadOnly() error = %v", err)
+	}
+	var slugs []string
+	keysBySlug := map[string][]state.Key{}
+	for _, candidate := range candidates {
+		slugs = append(slugs, candidate.Slug)
+		keysBySlug[candidate.Slug] = candidate.Keys
+	}
+	slices.Sort(slugs)
+	want := []string{imageSlug, sandboxSlug, volumeSlug}
+	slices.Sort(want)
+	if !slices.Equal(slugs, want) {
+		t.Errorf("candidate slugs = %v, want %v", slugs, want)
+	}
+	wantKeys := map[string][]state.Key{
+		imageSlug:   {{Slug: imageSlug, Agent: "opencode"}},
+		sandboxSlug: {{Slug: sandboxSlug, Agent: "opencode"}},
+		volumeSlug:  {{Slug: volumeSlug, Agent: "opencode"}},
+	}
+	if diff := cmp.Diff(wantKeys, keysBySlug); diff != "" {
+		t.Errorf("candidate keys = %v, want %v (-want +got):\n%s", keysBySlug, wantKeys, diff)
+	}
+}
+
+func TestEnumerateCandidatesReadOnlyPropagatesSourceErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	ctx := context.Background()
+
+	t.Run("volumes", func(t *testing.T) {
+		original := listReadOnlyVolumes
+		listReadOnlyVolumes = func(context.Context) ([]volume.VolumeInfo, error) {
+			return nil, errBoom
+		}
+		t.Cleanup(func() { listReadOnlyVolumes = original })
+		if _, err := EnumerateCandidatesReadOnly(ctx, time.Hour); !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want %v", err, errBoom)
+		}
+	})
+
+	t.Run("images", func(t *testing.T) {
+		original := listReadOnlyImages
+		listReadOnlyImages = func(context.Context) ([]image.Info, error) {
+			return nil, errBoom
+		}
+		t.Cleanup(func() { listReadOnlyImages = original })
+		if _, err := EnumerateCandidatesReadOnly(ctx, time.Hour); !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want %v", err, errBoom)
+		}
+	})
+
+	t.Run("sandboxes", func(t *testing.T) {
+		original := listReadOnlySandboxes
+		listReadOnlySandboxes = func(context.Context, vm.ListOption) ([]vm.Info, error) {
+			return nil, errBoom
+		}
+		t.Cleanup(func() { listReadOnlySandboxes = original })
+		if _, err := EnumerateCandidatesReadOnly(ctx, time.Hour); !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want %v", err, errBoom)
+		}
+	})
 }

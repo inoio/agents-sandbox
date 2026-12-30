@@ -23,4 +23,5 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 
 - `main.go`, `cli.go`, `commands.go` — entry point, Cobra root, injection seams (msb/docker mocks), and root/tree/version/upgrade wiring.
 - `commands_*.go` — one file per command area (run/shell, system, config incl. `config paths`, `config learn`, and `config harden`, inspect, storage/`df`); `<area>_output.go` — renderers (inspect rendering lives in `internal/view`); `constants.go`/`tree.go` — command and flag names plus `tree`.
+- `completion.go`, `completion_test.go` — Cobra-native argument and flag value completion (dynamic read-only catalog sources, static enum and path completers, preflight isolation; `specs/cli/shell-completion.md`) and its tests.
 - `cli_*_test.go` — CLI integration tests, one per command/area.

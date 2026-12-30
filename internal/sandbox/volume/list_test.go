@@ -2,12 +2,18 @@ package volume
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -119,5 +125,114 @@ func TestListVolumes_PopulatesMetadata(t *testing.T) {
 	}
 	if !v.CreatedAt.Equal(created) {
 		t.Errorf("CreatedAt = %v, want %v", v.CreatedAt, created)
+	}
+}
+
+func seedVolumeCatalog(t *testing.T) string {
+	t.Helper()
+	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		t.Fatalf("create catalog directory: %v", err)
+	}
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatalf("open seeded catalog: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`CREATE TABLE volume (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		quota_mib INTEGER,
+		capacity_bytes INTEGER,
+		created_at TEXT,
+		kind TEXT NOT NULL DEFAULT 'dir'
+	)`); err != nil {
+		t.Fatalf("create volume table: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO volume (name, quota_mib, capacity_bytes, created_at, kind) VALUES (?, ?, ?, ?, ?)`,
+		"aaa-other-volume",
+		nil,
+		nil,
+		"2026-12-01 00:00:00",
+		"dir",
+	); err != nil {
+		t.Fatalf("insert foreign volume: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO volume (name, quota_mib, capacity_bytes, created_at, kind) VALUES (?, ?, ?, ?, ?)`,
+		"agents-sandbox-home-proj-1mjusbm3wikhb0-opencode-20260812T123456",
+		uint32(1024),
+		uint64(2*1024*1024*1024),
+		"2026-12-02 03:04:05",
+		"disk",
+	); err != nil {
+		t.Fatalf("insert home volume: %v", err)
+	}
+	return databasePath
+}
+
+func TestListVolumesReadOnlyMissingCatalogIsEmpty(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	result, err := ListVolumesReadOnly(context.Background())
+	if err != nil {
+		t.Fatalf("ListVolumesReadOnly() error = %v", err)
+	}
+	if result != nil {
+		t.Errorf("ListVolumesReadOnly() = %+v, want nil", result)
+	}
+}
+
+func TestListVolumesReadOnlyReadsPrivateCatalog(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seedVolumeCatalog(t)
+
+	result, err := ListVolumesReadOnly(context.Background())
+	if err != nil {
+		t.Fatalf("ListVolumesReadOnly() error = %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("ListVolumesReadOnly() returned %d volumes, want 1", len(result))
+	}
+	got := result[0]
+	if got.Name != "agents-sandbox-home-proj-1mjusbm3wikhb0-opencode-20260812T123456" {
+		t.Errorf("Name = %q", got.Name)
+	}
+	if got.Kind != "disk" {
+		t.Errorf("Kind = %q, want disk", got.Kind)
+	}
+	if got.QuotaMiB == nil || *got.QuotaMiB != 1024 {
+		t.Errorf("QuotaMiB = %v, want 1024", got.QuotaMiB)
+	}
+	if got.CapacityBytes == nil || *got.CapacityBytes != 2*1024*1024*1024 {
+		t.Errorf("CapacityBytes = %v, want 2 GiB", got.CapacityBytes)
+	}
+	if got.CreatedAt.Format("2006-01-02 15:04:05") != "2026-12-02 03:04:05" {
+		t.Errorf("CreatedAt = %v, want catalog timestamp", got.CreatedAt)
+	}
+}
+
+func TestListVolumesReadOnlyPropagatesCatalogError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		t.Fatalf("create catalog directory: %v", err)
+	}
+	if err := os.WriteFile(databasePath, []byte("not a database"), 0o600); err != nil {
+		t.Fatalf("write corrupt catalog: %v", err)
+	}
+
+	result, err := ListVolumesReadOnly(context.Background())
+	if err == nil {
+		t.Fatal("ListVolumesReadOnly() error = nil, want catalog error")
+	}
+	if !strings.Contains(err.Error(), "list volumes:") {
+		t.Errorf("ListVolumesReadOnly() error = %v, want list volumes wrap", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListVolumesReadOnly() error = %v, want wrapped catalog cause", err)
+	}
+	if result != nil {
+		t.Errorf("ListVolumesReadOnly() = %+v, want nil", result)
 	}
 }
