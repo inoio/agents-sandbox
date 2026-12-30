@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -168,7 +170,7 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 			t.Run(name+"/"+base.name, func(t *testing.T) {
 				t.Parallel()
 				tag := "agents-sandbox/it-all-" + sanitizeTag(name) + "-" + base.name
-				t.Cleanup(func() { removeTestImage(tag) })
+				t.Cleanup(func() { removeTestImage(t, tag) })
 
 				buildDockerfileTag(
 					t,
@@ -209,10 +211,8 @@ func TestHermesToolTreeOwnershipWithDockerAndCompose(t *testing.T) {
 	t.Cleanup(func() { docker.Get = origGet })
 
 	configpathstest.WithRealConfigPaths(t)
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 	a, ok := agent.Lookup("hermes")
 	if !ok {
 		t.Fatal("hermes agent not registered")
@@ -220,7 +220,7 @@ func TestHermesToolTreeOwnershipWithDockerAndCompose(t *testing.T) {
 	version := integrationAgentVersion(t, a)
 	composeOn := options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true}
 	tag := "agents-sandbox/it-hermes-docker-compose"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 
 	buildDockerfileTagSetting(
 		t, a, renderBytesVersion(t, a, version, nil, composeOn), version, composeOn, tag,
@@ -257,15 +257,13 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	}
 	version := integrationAgentVersion(t, a)
 
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 
 	// debian:trixie-slim ships no curl; the runner image supplies the static
 	// helper from its cached tool stage, so the build invokes no base curl.
 	tag := "agents-sandbox/it-opencode2-without-curl"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 	buildDockerfileTag(
 		t, a,
 		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
@@ -274,31 +272,37 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	requireNoCurlCommand(t, tag, "built runner image")
 	requireNoCurlCommand(t, "debian:trixie-slim", "custom base image")
 
-	if out, err := exec.Command("docker", "run", "--rm", tag, "test", "-x", guest.HelperPath).
-		CombinedOutput(); err != nil {
-		t.Fatalf("%s is not executable in the built image: %v\n%s", guest.HelperPath, err, out)
+	result := runDockerCLI(t, "run", "--rm", tag, "test", "-x", guest.HelperPath)
+	if result.err != nil {
+		t.Fatalf(
+			"%s is not executable in the built image: %v\n%s",
+			guest.HelperPath,
+			result.err,
+			result.combinedOutput(),
+		)
 	}
 
-	command := exec.Command("docker", "run", "--rm", tag, guest.HelperPath)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	helperRun := runDockerCLI(t, "run", "--rm", tag, guest.HelperPath)
+	exitErr, ok := errors.AsType[*exec.ExitError](helperRun.err)
 	if !ok {
-		t.Fatalf("run the helper with no arguments: %v (stdout %q, stderr %q)", err, stdout.String(), stderr.String())
+		t.Fatalf(
+			"run the helper with no arguments: %v (stdout %q, stderr %q)",
+			helperRun.err,
+			string(helperRun.stdout),
+			string(helperRun.stderr),
+		)
 	}
 	if exitErr.ExitCode() != guest.ExitUsage {
 		t.Errorf(
 			"helper exit code = %d, want %d (stdout %q, stderr %q)",
-			exitErr.ExitCode(), guest.ExitUsage, stdout.String(), stderr.String(),
+			exitErr.ExitCode(), guest.ExitUsage, string(helperRun.stdout), string(helperRun.stderr),
 		)
 	}
-	if stdout.Len() != 0 {
-		t.Errorf("helper stdout = %q, want empty", stdout.String())
+	if len(helperRun.stdout) != 0 {
+		t.Errorf("helper stdout = %q, want empty", string(helperRun.stdout))
 	}
-	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
-		t.Errorf("helper stderr = %q, want usage", stderr.String())
+	if !strings.Contains(string(helperRun.stderr), "usage: agents-sandbox-guest") {
+		t.Errorf("helper stderr = %q, want usage", string(helperRun.stderr))
 	}
 }
 
@@ -317,13 +321,11 @@ func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
 	}
 	version := integrationAgentVersion(t, a)
 
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 
 	tag := "agents-sandbox/it-helper-ancestors"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 	project := []byte(
 		"FROM debian:trixie-slim\n" +
 			"RUN mkdir -p /opt/agents-sandbox/libexec && " +
@@ -343,17 +345,22 @@ func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
 		{"/opt/agents-sandbox/libexec", "711 root:root"},
 		{guest.HelperPath, "755 root:root"},
 	} {
-		out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%a %U:%G", tc.path).Output()
-		if err != nil {
-			t.Fatalf("stat %s in built image: %v", tc.path, err)
+		result := runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%a %U:%G", tc.path)
+		if result.err != nil {
+			t.Fatalf("stat %s in built image: %v", tc.path, result.err)
 		}
-		if got := strings.TrimSpace(string(out)); got != tc.want {
+		if got := strings.TrimSpace(string(result.stdout)); got != tc.want {
 			t.Errorf("%s = %q, want %s", tc.path, got, tc.want)
 		}
 	}
-	if out, err := exec.Command("docker", "run", "--rm", "--user", "dev", tag, "test", "-x", guest.HelperPath).
-		CombinedOutput(); err != nil {
-		t.Fatalf("%s is not traversable/executable by dev: %v\n%s", guest.HelperPath, err, out)
+	result := runDockerCLI(t, "run", "--rm", "--user", "dev", tag, "test", "-x", guest.HelperPath)
+	if result.err != nil {
+		t.Fatalf(
+			"%s is not traversable/executable by dev: %v\n%s",
+			guest.HelperPath,
+			result.err,
+			result.combinedOutput(),
+		)
 	}
 }
 
@@ -373,16 +380,14 @@ func TestRenderDockerfileMissingRuntimeLibFailsBuild(t *testing.T) {
 	}
 	version := integrationAgentVersion(t, a)
 
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 
 	// debian:trixie-slim ships no libatomic.so.1, so the runner's library check
 	// must stop the build. The hermes install in the agent stage runs first, so
 	// this build is slow.
 	tag := "agents-sandbox/it-missing-runtime-lib"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 
 	var lines []string
 	req := testBuildRequest(
@@ -467,7 +472,7 @@ func TestRenderDockerfileOwnsToolTreeOnPreProvidedDevBase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tag := "agents-sandbox/it-owns-dev-" + tc.name
-			t.Cleanup(func() { removeTestImage(tag) })
+			t.Cleanup(func() { removeTestImage(t, tag) })
 
 			buildDockerfileTag(
 				t,
@@ -478,45 +483,40 @@ func TestRenderDockerfileOwnsToolTreeOnPreProvidedDevBase(t *testing.T) {
 				tag,
 			)
 
-			out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub").
-				Output()
-			if err != nil {
-				t.Fatalf("stat the owned tool path: %v", err)
+			result := runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub")
+			if result.err != nil {
+				t.Fatalf("stat the owned tool path: %v", result.err)
 			}
-			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
+			if got := strings.TrimSpace(string(result.stdout)); got != "dev:dev" {
 				t.Errorf("owned tool path is %q, want dev:dev", got)
 			}
-			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub/marker").
-				Output()
-			if err != nil {
-				t.Fatalf("stat the owned tool path file: %v", err)
+			result = runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub/marker")
+			if result.err != nil {
+				t.Fatalf("stat the owned tool path file: %v", result.err)
 			}
-			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
+			if got := strings.TrimSpace(string(result.stdout)); got != "dev:dev" {
 				t.Errorf("owned tool path file is %q, want dev:dev", got)
 			}
-			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin").
-				Output()
-			if err != nil {
-				t.Fatalf("stat the root-owned tool bin: %v", err)
+			result = runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin")
+			if result.err != nil {
+				t.Fatalf("stat the root-owned tool bin: %v", result.err)
 			}
-			if got := strings.TrimSpace(string(out)); got != "root:root" {
+			if got := strings.TrimSpace(string(result.stdout)); got != "root:root" {
 				t.Errorf("tool bin is %q, want root:root", got)
 			}
-			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin/stub-marker").
-				Output()
-			if err != nil {
-				t.Fatalf("stat the root-owned launcher binary: %v", err)
+			result = runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin/stub-marker")
+			if result.err != nil {
+				t.Fatalf("stat the root-owned launcher binary: %v", result.err)
 			}
-			if got := strings.TrimSpace(string(out)); got != "root:root" {
+			if got := strings.TrimSpace(string(result.stdout)); got != "root:root" {
 				t.Errorf("launcher binary is %q, want root:root", got)
 			}
 			if tc.wantGID != "" {
-				out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%g", "/opt/agents-sandbox/stub").
-					Output()
-				if err != nil {
-					t.Fatalf("stat the owned tool path's group id: %v", err)
+				result := runDockerCLI(t, "run", "--rm", tag, "stat", "-c", "%g", "/opt/agents-sandbox/stub")
+				if result.err != nil {
+					t.Fatalf("stat the owned tool path's group id: %v", result.err)
 				}
-				if got := strings.TrimSpace(string(out)); got != tc.wantGID {
+				if got := strings.TrimSpace(string(result.stdout)); got != tc.wantGID {
 					t.Errorf(
 						"owned tool path group id is %s, want %s (an existing dev group must not be moved onto USER_GID)",
 						got,
@@ -571,7 +571,7 @@ func TestRenderDockerfileNodeAgentNodeRuns(t *testing.T) {
 		t.Run(base.name, func(t *testing.T) {
 			t.Parallel()
 			tag := "agents-sandbox/it-npm-agent-node-" + base.name
-			t.Cleanup(func() { removeTestImage(tag) })
+			t.Cleanup(func() { removeTestImage(t, tag) })
 
 			buildDockerfileTag(t, a, renderBytesVersion(t, a, version, base.project, dockerOff), version, false, tag)
 
@@ -579,9 +579,9 @@ func TestRenderDockerfileNodeAgentNodeRuns(t *testing.T) {
 				requireLibraryAbsent(t, tag, "libatomic.so.1")
 			}
 			for _, command := range []string{"node --version", "npm --version"} {
-				out, err := exec.Command("docker", "run", "--rm", tag, "bash", "-lc", command).CombinedOutput()
-				if err != nil {
-					t.Errorf("%q failed in the built image: %v\n%s", command, err, out)
+				result := runDockerCLI(t, "run", "--rm", tag, "bash", "-lc", command)
+				if result.err != nil {
+					t.Errorf("%q failed in the built image: %v\n%s", command, result.err, result.combinedOutput())
 				}
 			}
 		})
@@ -593,12 +593,12 @@ func TestRenderDockerfileNodeAgentNodeRuns(t *testing.T) {
 // against a base that provides it.
 func requireLibraryAbsent(t *testing.T, tag, library string) {
 	t.Helper()
-	out, err := exec.Command("docker", "run", "--rm", tag, "/usr/sbin/ldconfig", "-p").CombinedOutput()
-	if err != nil {
-		t.Fatalf("listing the linker cache failed: %v\n%s", err, out)
+	result := runDockerCLI(t, "run", "--rm", tag, "/usr/sbin/ldconfig", "-p")
+	if result.err != nil {
+		t.Fatalf("listing the linker cache failed: %v\n%s", result.err, result.combinedOutput())
 	}
-	if strings.Contains(string(out), library) {
-		t.Fatalf("the base must not provide %s for this guard to be meaningful:\n%s", library, out)
+	if strings.Contains(string(result.stdout), library) {
+		t.Fatalf("the base must not provide %s for this guard to be meaningful:\n%s", library, result.stdout)
 	}
 }
 
@@ -629,7 +629,7 @@ func TestRenderDockerfileToolLayersStayCached(t *testing.T) {
 			"RUN echo body-v2\n")
 
 	tag := "agents-sandbox/it-cache"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 
 	// Prime the cache with the first body.
 	buildDockerfileTag(t, a, renderBytesVersion(t, a, version, base, dockerOn), version, true, tag)
@@ -675,7 +675,7 @@ func TestRenderDockerfileAgentVersionRebuildsInstall(t *testing.T) {
 			"RUN dnf install -y curl tar iptables git procps-ng xz slirp4netns iproute && dnf clean all\n")
 
 	tag := "agents-sandbox/it-agent-version"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 
 	// Prime the image with an older release, then rebuild with a newer one. Both
 	// are real published pi releases and differ, so the rebuild has a version
@@ -710,13 +710,13 @@ func imageAgentVersion(t *testing.T, tag string, a agent.Agent) string {
 		t.Fatalf("agent %s has no version provider", a.Name())
 	}
 	command := provider.VersionCmd()
-	out, err := exec.Command("docker", "run", "--rm", tag, "bash", "-lc", command).CombinedOutput()
-	if err != nil {
-		t.Fatalf("%q failed in the built image: %v\n%s", command, err, out)
+	result := runDockerCLI(t, "run", "--rm", tag, "bash", "-lc", command)
+	if result.err != nil {
+		t.Fatalf("%q failed in the built image: %v\n%s", command, result.err, result.combinedOutput())
 	}
-	version, err := provider.ParseVersion(string(out))
+	version, err := provider.ParseVersion(result.combinedOutput())
 	if err != nil {
-		t.Fatalf("parse agent version from %q: %v\n%s", command, err, out)
+		t.Fatalf("parse agent version from %q: %v\n%s", command, err, result.combinedOutput())
 	}
 	return version
 }
@@ -787,7 +787,7 @@ func buildDockerfile(t *testing.T, a agent.Agent, dockerfile []byte, agentVersio
 	t.Helper()
 	tag := "agents-sandbox/it-" + sanitizeTag(t.Name())
 	buildDockerfileTag(t, a, dockerfile, agentVersion, dockerEnabled, tag)
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 }
 
 func buildDockerfileTag(
@@ -842,10 +842,8 @@ func buildDockerfileTagSettingOutput(
 ) {
 	t.Helper()
 
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 
 	var captured []string
 	line := func(s string) {
@@ -894,13 +892,11 @@ func TestIntegrationBuildContextCarriesBuildCA(t *testing.T) {
 		t.Skip("no build CA discovered; the host is not intercepted")
 	}
 
-	ctx := context.Background()
-	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	requireDockerDaemon(t, ctx)
 
 	tag := "agents-sandbox/it-build-ca-context"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 	buildDockerfileTagOutput(
 		t,
 		agentOpencode(t),
@@ -910,16 +906,17 @@ func TestIntegrationBuildContextCarriesBuildCA(t *testing.T) {
 		"", false, tag, nil,
 	)
 
-	created, err := exec.Command("docker", "create", tag).Output()
-	if err != nil {
-		t.Fatalf("docker create %s: %v", tag, err)
+	created := runDockerCLI(t, "create", tag)
+	if created.err != nil {
+		t.Fatalf("docker create %s: %v", tag, created.err)
 	}
-	containerID := strings.TrimSpace(string(created))
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", containerID).Run() })
+	containerID := strings.TrimSpace(string(created.stdout))
+	t.Cleanup(func() { reportStalledCleanup(t, runDockerCLI(t, "rm", "-f", containerID)) })
 
 	copied := t.TempDir()
-	if out, err := exec.Command("docker", "cp", containerID+":/ca.crt", copied).CombinedOutput(); err != nil {
-		t.Fatalf("docker cp %s:/ca.crt: %v\n%s", containerID, err, out)
+	copiedResult := runDockerCLI(t, "cp", containerID+":/ca.crt", copied)
+	if copiedResult.err != nil {
+		t.Fatalf("docker cp %s:/ca.crt: %v\n%s", containerID, copiedResult.err, copiedResult.combinedOutput())
 	}
 	got, err := os.ReadFile(filepath.Join(copied, "ca.crt"))
 	if err != nil {
@@ -1058,14 +1055,14 @@ func TestRenderDockerfileLoginShellHasImagePath(t *testing.T) {
 	project := []byte("FROM agents-sandbox/runner-base:latest\nENV PATH=\"/opt/my-tools:${PATH}\"\n")
 
 	tag := "agents-sandbox/it-login-path"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 	buildDockerfileTag(t, a, renderBytesVersion(t, a, version, project, dockerOff), version, false, tag)
 
-	out, err := exec.Command("docker", "run", "--rm", tag, "bash", "-lc", `printf '%s' "$PATH"`).Output()
-	if err != nil {
-		t.Fatalf("docker run: %v", err)
+	result := runDockerCLI(t, "run", "--rm", tag, "bash", "-lc", `printf '%s' "$PATH"`)
+	if result.err != nil {
+		t.Fatalf("docker run: %v", result.err)
 	}
-	loginPath := string(out)
+	loginPath := string(result.stdout)
 	for _, want := range []string{"/opt/agents-sandbox/bin", "/opt/my-tools"} {
 		if !strings.Contains(loginPath, want) {
 			t.Errorf("login PATH %q missing %q", loginPath, want)
@@ -1093,23 +1090,27 @@ func TestRenderDockerfileTrustHelperRunsInImage(t *testing.T) {
 	version := integrationAgentVersion(t, a)
 
 	tag := "agents-sandbox/it-trust-helper"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 	buildDockerfileTag(t, a, renderBytesVersion(t, a, version, nil, dockerOff), version, false, tag)
 
-	out, err := exec.Command("docker", "run", "--rm", tag, "msb-trust", "java", "--help").CombinedOutput()
-	if err != nil {
-		t.Fatalf("msb-trust java --help failed in the built image: %v\n%s", err, out)
+	out := runDockerCLI(t, "run", "--rm", tag, "msb-trust", "java", "--help")
+	if out.err != nil {
+		t.Fatalf("msb-trust java --help failed in the built image: %v\n%s", out.err, out.combinedOutput())
 	}
-	if !strings.Contains(string(out), "/.msb/tls/ca.pem") {
-		t.Errorf("helper output does not name the guest interception CA:\n%s", out)
+	if !strings.Contains(out.combinedOutput(), "/.msb/tls/ca.pem") {
+		t.Errorf("helper output does not name the guest interception CA:\n%s", out.combinedOutput())
 	}
 
-	license, err := exec.Command("docker", "run", "--rm", tag, "cat", trustHelperLicenseDest).CombinedOutput()
-	if err != nil {
-		t.Fatalf("reading the installed trust helper license failed: %v\n%s", err, license)
+	license := runDockerCLI(t, "run", "--rm", tag, "cat", trustHelperLicenseDest)
+	if license.err != nil {
+		t.Fatalf("reading the installed trust helper license failed: %v\n%s", license.err, license.combinedOutput())
 	}
-	if !strings.Contains(string(license), "Apache License") {
-		t.Errorf("installed license at %s is not the vendored Apache-2.0 text:\n%s", trustHelperLicenseDest, license)
+	if !strings.Contains(license.combinedOutput(), "Apache License") {
+		t.Errorf(
+			"installed license at %s is not the vendored Apache-2.0 text:\n%s",
+			trustHelperLicenseDest,
+			license.combinedOutput(),
+		)
 	}
 }
 
@@ -1151,7 +1152,7 @@ func TestRenderDockerfileDockerPlugins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tag := "agents-sandbox/it-plugins-" + tc.name
-			t.Cleanup(func() { removeTestImage(tag) })
+			t.Cleanup(func() { removeTestImage(t, tag) })
 
 			rendered := renderBytesVersion(t, a, version, tc.project, tc.docker)
 			buildDockerfileTagSetting(t, a, rendered, version, tc.docker, tag)
@@ -1295,7 +1296,7 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 	t.Run("working plugins preserved", func(t *testing.T) {
 		t.Parallel()
 		tag := "agents-sandbox/it-base-plugins-working"
-		t.Cleanup(func() { removeTestImage(tag) })
+		t.Cleanup(func() { removeTestImage(t, tag) })
 
 		rendered := renderBytesVersion(t, a, version, baseWithPlugins(workingSetup), composeOn)
 		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
@@ -1338,7 +1339,7 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 	t.Run("symlink-target plugins preserved", func(t *testing.T) {
 		t.Parallel()
 		tag := "agents-sandbox/it-base-plugins-symlink-target"
-		t.Cleanup(func() { removeTestImage(tag) })
+		t.Cleanup(func() { removeTestImage(t, tag) })
 
 		rendered := renderBytesVersion(t, a, version, baseWithPlugins(symlinkSetup), composeOn)
 		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
@@ -1388,7 +1389,7 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 	t.Run("home-local plugins do not suppress system links", func(t *testing.T) {
 		t.Parallel()
 		tag := "agents-sandbox/it-base-plugins-home-local"
-		t.Cleanup(func() { removeTestImage(tag) })
+		t.Cleanup(func() { removeTestImage(t, tag) })
 
 		rendered := renderBytesVersion(t, a, version, baseWithPlugins(homeLocalSetup), composeOn)
 		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
@@ -1439,13 +1440,11 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 	t.Run("broken plugin fails the build", func(t *testing.T) {
 		t.Parallel()
 		tag := "agents-sandbox/it-base-plugins-broken"
-		t.Cleanup(func() { removeTestImage(tag) })
+		t.Cleanup(func() { removeTestImage(t, tag) })
 
 		rendered := renderBytesVersion(t, a, version, baseWithPlugins(brokenSetup), dockerOn)
-		ctx := context.Background()
-		if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
-			t.Skipf("docker daemon not available: %v", err)
-		}
+		ctx := imageBuildContext(t)
+		requireDockerDaemon(t, ctx)
 		req := testBuildRequest(rendered, version, "", "", imageIdentity{})
 		req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, version)
 		req.buildCACertificates = integrationBuildCACertificates(t)
@@ -1476,6 +1475,250 @@ func requireRenderedOmitsPluginStages(t *testing.T, rendered []byte) {
 	}
 }
 
+// imageBuildTimeout bounds a daemon call that builds or inspects a runner
+// image. A cold, uncached CI build of the integration suite takes about 10
+// minutes, so 15 leaves headroom while failing a wedged call before the suite's
+// 20-minute test timeout fires.
+const imageBuildTimeout = 15 * time.Minute
+
+// dockerCLITimeout bounds one host docker CLI child; dockerCLIWaitDelay closes
+// its output pipes shortly after cancellation so a child that left a pipe open
+// cannot hold the test past the deadline.
+const (
+	dockerCLITimeout   = 5 * time.Minute
+	dockerCLIWaitDelay = 10 * time.Second
+)
+
+// imageBuildContext returns a context with a deadline for a Docker daemon call,
+// cancelled when the test finishes.
+func imageBuildContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), imageBuildTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// requireDockerDaemon pings the Docker daemon under the bounded build context.
+// It skips the test only when the daemon is unreachable; when the context has
+// expired the daemon is wedged rather than absent, so the test fails instead of
+// passing a hung job green. It returns the ping for callers that inspect it.
+func requireDockerDaemon(t *testing.T, ctx context.Context) client.PingResult {
+	t.Helper()
+	ping, err := docker.Get().Ping(ctx, client.PingOptions{})
+	if err != nil {
+		if dockerDaemonUnreachable(ctx) {
+			t.Skipf("docker daemon not available: %v", err)
+		}
+		t.Fatalf("docker daemon did not answer within %s: %v", imageBuildTimeout, err)
+	}
+	return ping
+}
+
+// dockerDaemonUnreachable reports whether a failed Ping means the daemon is
+// absent — the context is still live, so the test skips — rather than the bounded
+// context having expired, which means the daemon is wedged and the test must
+// fail.
+func dockerDaemonUnreachable(ctx context.Context) bool {
+	return ctx.Err() == nil
+}
+
+func TestDockerDaemonUnreachable(t *testing.T) {
+	if !dockerDaemonUnreachable(t.Context()) {
+		t.Error("dockerDaemonUnreachable(live context) = false, want true")
+	}
+
+	expired, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	<-expired.Done()
+	if dockerDaemonUnreachable(expired) {
+		t.Error("dockerDaemonUnreachable(expired context) = true, want false")
+	}
+}
+
+// TestRequireDockerDaemonSkipsWhenDaemonUnreachable pins the skip branch: an
+// unreachable daemon under a live context skips rather than fails. The fail
+// branch (a wedged daemon, expired context) cannot be asserted here because a
+// failing subtest fails the suite; TestDockerDaemonUnreachable pins that
+// decision.
+func TestRequireDockerDaemonSkipsWhenDaemonUnreachable(t *testing.T) {
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		PingFn: func(context.Context, client.PingOptions) (client.PingResult, error) {
+			return client.PingResult{}, errors.New("cannot connect to the Docker daemon")
+		},
+	})
+
+	var sub *testing.T
+	ran := t.Run("ping", func(st *testing.T) {
+		sub = st
+		requireDockerDaemon(st, st.Context())
+	})
+	if !ran {
+		t.Fatal("requireDockerDaemon() failed the test for an unreachable daemon, want a skip")
+	}
+	if !sub.Skipped() {
+		t.Error("requireDockerDaemon() did not skip for an unreachable daemon")
+	}
+}
+
+// dockerCLIResult is the captured command line, output and error of one docker
+// CLI child.
+type dockerCLIResult struct {
+	command string
+	stdout  []byte
+	stderr  []byte
+	err     error
+}
+
+func (r dockerCLIResult) combinedOutput() string {
+	return string(r.stdout) + string(r.stderr)
+}
+
+// runDockerCLI runs the docker CLI with a deadline and WaitDelay so a wedged
+// child cannot hang the suite. The returned error names the command line when
+// the call timed out or its pipes were cut short, so a caller — including a
+// cleanup that would otherwise discard the error — can report it.
+func runDockerCLI(t *testing.T, args ...string) dockerCLIResult {
+	t.Helper()
+	return runDockerCLIWithin(t, dockerCLITimeout, dockerCLIWaitDelay, args...)
+}
+
+func runDockerCLIWithin(
+	t *testing.T,
+	timeout, waitDelay time.Duration,
+	args ...string,
+) dockerCLIResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, "docker", args...)
+	command.WaitDelay = waitDelay
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	commandLine := "docker " + strings.Join(args, " ")
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		t.Logf("docker CLI command timed out after %s: %s", timeout, commandLine)
+		timeoutErr := fmt.Errorf("%s timed out after %s: %w", commandLine, timeout, ctxErr)
+		if err == nil {
+			err = timeoutErr
+		} else {
+			err = errors.Join(err, timeoutErr)
+		}
+	} else if errors.Is(err, exec.ErrWaitDelay) {
+		// The command exited but left an inherited pipe open; WaitDelay cut the
+		// wait short before the context deadline, so name the command here.
+		err = fmt.Errorf("%s: %w", commandLine, err)
+	}
+	return dockerCLIResult{
+		command: commandLine,
+		stdout:  stdout.Bytes(),
+		stderr:  stderr.Bytes(),
+		err:     err,
+	}
+}
+
+// stalledCleanupError reports whether a docker CLI error means the call was cut
+// short by its deadline or WaitDelay — a cleanup that never finished and must
+// not pass silently — as opposed to an ordinary best-effort failure.
+func stalledCleanupError(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay)
+}
+
+// reportStalledCleanup fails the test when a cleanup docker CLI call was cut
+// short by its deadline or WaitDelay, naming the command and its output. The
+// t.Logf in runDockerCLIWithin is invisible without -v, so a stalled cleanup
+// gets a real failure. Any other cleanup error stays best-effort.
+func reportStalledCleanup(t *testing.T, result dockerCLIResult) {
+	t.Helper()
+	if result.err != nil && stalledCleanupError(result.err) {
+		t.Errorf(
+			"docker cleanup %s did not finish: %v\noutput:\n%s",
+			result.command, result.err, result.combinedOutput(),
+		)
+	}
+}
+
+func TestStalledCleanupError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: true},
+		{name: "wait delay", err: exec.ErrWaitDelay, want: true},
+		{
+			name: "wrapped deadline",
+			err:  fmt.Errorf("docker rmi x: %w", context.DeadlineExceeded),
+			want: true,
+		},
+		{name: "ordinary failure", err: errors.New("exit status 1"), want: false},
+		{name: "no error", err: nil, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stalledCleanupError(tc.err); got != tc.want {
+				t.Errorf("stalledCleanupError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunDockerCLIBoundsATimedOutChild pins the timeout and WaitDelay: a child
+// that leaves an output pipe open cannot hold the test past the deadline, and
+// the error names the command that timed out.
+func TestRunDockerCLIBoundsATimedOutChild(t *testing.T) {
+	binDir := t.TempDir()
+	script := filepath.Join(binDir, "docker")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	result := runDockerCLIWithin(t, 200*time.Millisecond, 100*time.Millisecond, "run", "fake-image")
+	if result.err == nil {
+		t.Fatal("runDockerCLIWithin() error = nil, want a deadline error")
+	}
+	if !errors.Is(result.err, context.DeadlineExceeded) {
+		t.Errorf("runDockerCLIWithin() error = %v, want context.DeadlineExceeded", result.err)
+	}
+	if !strings.Contains(result.err.Error(), "docker run fake-image") {
+		t.Errorf("runDockerCLIWithin() error = %q, want it to name the timed-out command", result.err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("runDockerCLIWithin() took %s after a 200ms deadline; WaitDelay is not bounding it", elapsed)
+	}
+}
+
+// TestRunDockerCLIWrapsWaitDelayWithCommandLine pins that a command exiting
+// while a background child still holds its output pipes is reported with the
+// command line: exec returns a bare ErrWaitDelay before the context expires, so
+// without the wrap the failure would not name the command that wedged.
+func TestRunDockerCLIWrapsWaitDelayWithCommandLine(t *testing.T) {
+	binDir := t.TempDir()
+	script := filepath.Join(binDir, "docker")
+	// The parent exits at once; the background child inherits the output pipes
+	// and keeps them open, so WaitDelay cuts the wait short with ErrWaitDelay.
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 &\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// A deadline far beyond the wait delay: the context must stay live so only
+	// the ErrWaitDelay path is exercised, not the timeout join.
+	start := time.Now()
+	result := runDockerCLIWithin(t, time.Minute, 200*time.Millisecond, "run", "fake-image")
+	if !errors.Is(result.err, exec.ErrWaitDelay) {
+		t.Fatalf("runDockerCLIWithin() error = %v, want exec.ErrWaitDelay", result.err)
+	}
+	if !strings.Contains(result.err.Error(), "docker run fake-image") {
+		t.Errorf("runDockerCLIWithin() error = %q, want it to name the command", result.err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("runDockerCLIWithin() took %s; WaitDelay is not bounding the abandoned child", elapsed)
+	}
+}
+
 func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	t.Helper()
 	return dockerRunOutputAs(t, "", tag, args...)
@@ -1492,9 +1735,8 @@ func dockerRunOutputAs(t *testing.T, user, tag string, args ...string) (string, 
 	}
 	dockerArgs = append(dockerArgs, tag)
 	dockerArgs = append(dockerArgs, args...)
-	command := exec.Command("docker", dockerArgs...)
-	out, err := command.CombinedOutput()
-	return string(out), err
+	result := runDockerCLI(t, dockerArgs...)
+	return result.combinedOutput(), result.err
 }
 
 // requireToolTreeOwnership checks the tool-tree ownership contract in a built
@@ -1570,15 +1812,12 @@ func requireRootOwnedPath(t *testing.T, tag, description, path string, directory
 // image.
 func requireNoCurlCommand(t *testing.T, tag, description string) {
 	t.Helper()
-	command := exec.Command("docker", "run", "--rm", tag, "sh", "-c", "command -v curl || true")
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
+	result := runDockerCLI(t, "run", "--rm", tag, "sh", "-c", "command -v curl || true")
+	if result.err != nil {
 		t.Fatalf("check %s (%s) lacks curl: %v\nstdout:\n%s\nstderr:\n%s",
-			description, tag, err, stdout.String(), stderr.String())
+			description, tag, result.err, result.stdout, result.stderr)
 	}
-	if path := strings.TrimSpace(stdout.String()); path != "" {
+	if path := strings.TrimSpace(string(result.stdout)); path != "" {
 		t.Fatalf("%s (%s) provides curl at %s, want curl absent", description, tag, path)
 	}
 }
@@ -1639,23 +1878,23 @@ func requirePlainDockerBuildUsesBuildKit(t *testing.T, tag string) {
 		t.Fatalf("write build context Dockerfile: %v", err)
 	}
 	inImageTag := "agents-sandbox/it-inimage-build"
-	t.Cleanup(func() { removeTestImage(inImageTag) })
+	t.Cleanup(func() { removeTestImage(t, inImageTag) })
 
 	// Run as root: on a rootless dev daemon the host socket's owner maps to
 	// container root, so the image's dev user cannot reach the bind-mounted
 	// socket even though it is the engine's runtime user in a real VM.
-	command := exec.Command(
-		"docker", "run", "--rm", "--user", "0:0",
+	result := runDockerCLI(
+		t,
+		"run", "--rm", "--user", "0:0",
 		"-v", hostSocket+":"+hostSocket,
 		"-v", contextDir+":/context:ro",
 		tag,
 		"docker", "build", "--progress=plain", "-t", inImageTag, "/context",
 	)
-	out, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("in-image plain docker build failed: %v\n%s", err, out)
+	if result.err != nil {
+		t.Fatalf("in-image plain docker build failed: %v\n%s", result.err, result.combinedOutput())
 	}
-	output := string(out)
+	output := result.combinedOutput()
 	if strings.Contains(output, "DEPRECATED: The legacy builder") {
 		t.Errorf("plain docker build emitted the legacy-builder deprecation warning:\n%s", output)
 	}
@@ -1668,11 +1907,11 @@ func requirePlainDockerBuildUsesBuildKit(t *testing.T, tag string) {
 // Docker API.
 func engineIsPodman(t *testing.T) bool {
 	t.Helper()
-	out, err := exec.Command("docker", "version", "--format", "{{range .Server.Components}}{{.Name}};{{end}}").Output()
-	if err != nil {
-		t.Fatalf("read the engine's components: %v", err)
+	result := runDockerCLI(t, "version", "--format", "{{range .Server.Components}}{{.Name}};{{end}}")
+	if result.err != nil {
+		t.Fatalf("read the engine's components: %v", result.err)
 	}
-	return strings.Contains(string(out), "Podman")
+	return strings.Contains(string(result.stdout), "Podman")
 }
 
 // removeTestImage removes a test image by tag while preserving the shared build
@@ -1680,8 +1919,9 @@ func engineIsPodman(t *testing.T) bool {
 // images the classic builder uses as its layer cache, forcing every later build
 // (and every later run) to re-run the node/agent/docker installs. The leftover
 // image is dangling and harmless.
-func removeTestImage(tag string) {
-	_, _ = exec.Command("docker", "rmi", "--no-prune", "--force", tag).CombinedOutput()
+func removeTestImage(t *testing.T, tag string) {
+	t.Helper()
+	reportStalledCleanup(t, runDockerCLI(t, "rmi", "--no-prune", "--force", tag))
 }
 
 // sanitizeTag renders a test name into a docker-tag-safe lowercase string.
