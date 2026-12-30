@@ -998,6 +998,149 @@ func TestRunChangedTargetsDefaultsRepositoryToWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestRunChangedHandlersCancelSilently(t *testing.T) {
+	for _, args := range [][]string{
+		{"changed-files", "--repo", "/repo", "branch"},
+		{"changed-packages", "--repo", "/repo", "branch"},
+		{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+		{"release-branch", "--repo", "/repo"},
+	} {
+		t.Run("pre-canceled "+args[0], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := runContext(ctx, args, &stdout, &stderr, envMap())
+			if status != 1 || stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"status=%d stdout=%q stderr=%q, want silent status 1",
+					status,
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+
+	tests := []struct {
+		name  string
+		args  []string
+		seams func(context.CancelFunc) testSeams
+	}{
+		{
+			name: "changed-files branch during file discovery",
+			args: []string{"changed-files", "--repo", "/repo", "--base", "main", "branch"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+					files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
+						cancel()
+						return nil, changed.ErrUnresolvableBase
+					},
+				}
+			},
+		},
+		{
+			name: "changed-packages branch during file discovery",
+			args: []string{"changed-packages", "--repo", "/repo", "--base", "main", "branch"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+					packages: func(
+						context.Context,
+						devtoolgit.Runner,
+						string,
+						string,
+						changed.Mode,
+						...string,
+					) ([]string, error) {
+						cancel()
+						return []string{"./..."}, nil
+					},
+				}
+			},
+		},
+		{
+			name: "changed-targets local during head check",
+			args: []string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+					fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+						return []string{"lint"}, nil
+					},
+					headExists: func(context.Context, devtoolgit.Runner, string) bool {
+						cancel()
+						return false
+					},
+					selectAll: func([]string) []string { return []string{"lint"} },
+				}
+			},
+		},
+		{
+			name: "changed-targets branch during file discovery",
+			args: []string{
+				"changed-targets",
+				"--repo", "/repo",
+				"--make-root", "/root",
+				"--base", "main",
+				"branch",
+			},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+					fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+						return []string{"lint"}, nil
+					},
+					files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
+						cancel()
+						return nil, changed.ErrUnresolvableBase
+					},
+					selectAll: func([]string) []string { return []string{"lint"} },
+				}
+			},
+		},
+		{
+			name: "release-branch during branch lookup",
+			args: []string{"release-branch", "--repo", "/repo"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					latestBranch: func(
+						context.Context,
+						devtoolgit.Runner,
+						string,
+					) (release.Branch, bool, error) {
+						cancel()
+						return release.Branch{
+							Major: "0",
+							Minor: "1",
+							Ref:   "refs/heads/release/0.1",
+							Name:  "release/0.1",
+						}, true, nil
+					},
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			withSeams(t, tt.seams(cancel))
+			var stdout, stderr bytes.Buffer
+			status := runContext(ctx, tt.args, &stdout, &stderr, envMap())
+			if status != 1 || stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"status=%d stdout=%q stderr=%q, want silent status 1",
+					status,
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+}
+
 func TestRunChangedOptionsUsageErrors(t *testing.T) {
 	tests := []struct {
 		name   string

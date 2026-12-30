@@ -45,6 +45,9 @@ func Files(ctx context.Context, runner git.Runner, opts Options) ([]string, erro
 	switch opts.Mode {
 	case Branch:
 		mergeBase, err := runner.Run(ctx, opts.Repo, "merge-base", opts.Base, "HEAD")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil || mergeBase == "" {
 			return nil, ErrUnresolvableBase
 		}

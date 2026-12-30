@@ -214,6 +214,24 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("branch cancellation is a context error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		runner := stubGit(t, func(_ string, args ...string) (string, error) {
+			if gitKey(args) != "merge-base main HEAD" {
+				t.Fatalf("unexpected git command: %v", args)
+			}
+			cancel()
+			return "", context.Canceled
+		})
+		_, err := Files(ctx, runner, Options{Repo: "/repo", Base: "main", Mode: Branch})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, ErrUnresolvableBase) {
+			t.Fatalf("err = %v, want context.Canceled rather than ErrUnresolvableBase", err)
+		}
+	})
+
 	t.Run("local diff failure is returned", func(t *testing.T) {
 		diffErr := errors.New("diff failed")
 		runner := stubLocalGit(t, localGitFixture{headExists: true, diffErr: diffErr})

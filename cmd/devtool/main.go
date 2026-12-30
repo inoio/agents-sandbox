@@ -594,6 +594,9 @@ func parsePullRequestNumber(value string) (int, bool) {
 }
 
 func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
 	options := parseChangedOptions(changedFilesCommand, args, stdout, stderr, true, false, false)
 	if options.status != 0 {
 		return options.status
@@ -602,10 +605,12 @@ func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Write
 		return 0
 	}
 	gitRunner := git.DefaultRunner()
-	if !gitIsRepository(ctx, gitRunner, options.repo) {
-		if ctx.Err() == nil {
-			fmt.Fprintf(stderr, "changed-files: not a git repository: %s\n", options.repo)
-		}
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
+		fmt.Fprintf(stderr, "changed-files: not a git repository: %s\n", options.repo)
 		return 2
 	}
 	files, err := changedFiles(ctx, gitRunner, changed.Options{
@@ -614,6 +619,9 @@ func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Write
 		Mode:       changed.Mode(options.mode),
 		WithStatus: options.withStatus,
 	})
+	if ctx.Err() != nil {
+		return 1
+	}
 	if errors.Is(err, changed.ErrUnresolvableBase) {
 		fmt.Fprintf(stderr, "changed-files: cannot resolve base ref: %s\n", options.base)
 		return 3
@@ -626,6 +634,9 @@ func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Write
 }
 
 func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
 	options := parseChangedOptions(changedPackagesCommand, args, stdout, stderr, false, false, true)
 	if options.status != 0 {
 		return options.status
@@ -634,10 +645,12 @@ func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Wr
 		return 0
 	}
 	gitRunner := git.DefaultRunner()
-	if !gitIsRepository(ctx, gitRunner, options.repo) {
-		if ctx.Err() == nil {
-			fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
-		}
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
+		fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
 		return 2
 	}
 	packages, err := changedPackages(
@@ -648,6 +661,9 @@ func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Wr
 		changed.Mode(options.mode),
 		options.tags...,
 	)
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
@@ -656,6 +672,9 @@ func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Wr
 }
 
 func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if ctx.Err() != nil {
+		return 1
+	}
 	options := parseChangedOptions(changedTargetsCommand, args, stdout, stderr, false, true, false)
 	if options.status != 0 {
 		return options.status
@@ -664,10 +683,12 @@ func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Wri
 		return 0
 	}
 	gitRunner := git.DefaultRunner()
-	if !gitIsRepository(ctx, gitRunner, options.repo) {
-		if ctx.Err() == nil {
-			fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
-		}
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
+		fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
 		return 2
 	}
 	repoRoot, err := resolveTargetsRoot(options.makeRoot, getenv("DEVTOOL_REPO_ROOT"))
@@ -676,20 +697,27 @@ func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Wri
 		return 2
 	}
 	allTargets, err := changedFullTargets(ctx, proc.Default(), repoRoot, getenv("MAKE"))
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
-		if ctx.Err() == nil {
-			fmt.Fprintf(
-				stderr,
-				"changed-targets: cannot read CHECK_TARGETS from %s\n",
-				filepath.Join(repoRoot, "Makefile"),
-			)
-		}
+		fmt.Fprintf(
+			stderr,
+			"changed-targets: cannot read CHECK_TARGETS from %s\n",
+			filepath.Join(repoRoot, "Makefile"),
+		)
 		return 2
 	}
 
 	var targets []string
-	if changed.Mode(options.mode) == changed.Local && !gitHeadExists(ctx, gitRunner, options.repo) {
-		targets = changedSelectAll(allTargets)
+	if changed.Mode(options.mode) == changed.Local {
+		headExists := gitHeadExists(ctx, gitRunner, options.repo)
+		if ctx.Err() != nil {
+			return 1
+		}
+		if !headExists {
+			targets = changedSelectAll(allTargets)
+		}
 	}
 	if len(targets) == 0 {
 		files, filesErr := changedFiles(ctx, gitRunner, changed.Options{
@@ -698,6 +726,9 @@ func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Wri
 			Mode:       changed.Mode(options.mode),
 			WithStatus: false,
 		})
+		if ctx.Err() != nil {
+			return 1
+		}
 		switch {
 		case changed.Mode(options.mode) == changed.Branch && errors.Is(filesErr, changed.ErrUnresolvableBase):
 			fmt.Fprintf(stderr, "changed-files: cannot resolve base ref: %s\n", options.base)
@@ -742,6 +773,9 @@ func writeGitStderr(stderr io.Writer, err error) {
 }
 
 func runReleaseBranch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
 	repo := ""
 	for remaining := args; len(remaining) > 0; {
 		argument := remaining[0]
@@ -771,6 +805,9 @@ func runReleaseBranch(ctx context.Context, args []string, stdout, stderr io.Writ
 		repo = workdir
 	}
 	branch, found, err := releaseLatestBranch(ctx, git.DefaultRunner(), repo)
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
