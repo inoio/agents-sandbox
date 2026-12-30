@@ -2981,6 +2981,39 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 	}
 }
 
+// A unit file removed on the host leaves the VM holding its old content, which
+// a baseline without the file would report as the session's change, so the
+// baseline is dropped like a changed unit file's.
+func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T) {
+	const member = "/home/dev/.config/opencode/opencode.json"
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+		return nil, true
+	})
+	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+	// The VM started holding the unit file; the host removed its home: entry.
+	configFiles := &reprovision.ConfigFiles{}
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(map[string][]byte{
+		guest.HelperPath:                      []byte("helper"),
+		"/tmp/agents-sandbox-home-files.json": []byte(`{"` + member + `":"written"}`),
+	})}
+	ui := termiotest.NewTestMock(t)
+
+	guardWriteBackBaseline(k, configFiles, func() {
+		if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+	}, &ui)
+
+	if _, err := learn.ReadManagedBaseline(k); err == nil {
+		t.Error("ReadManagedBaseline = nil, want the baseline dropped over a removed unit file")
+	}
+}
+
 func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)

@@ -96,7 +96,7 @@ structural and secrecy checks.
   attaches, the effect of the unit the launcher provisioned, once provisioning wrote all of it (a failed or
   partial provisioning, or a main config left unread, records none): its content for the managed file (the merged host
   snippets, or the host drop-in without them) and any other member it wrote (a mirror file, or a `home:` file the
-  running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started records no
+  running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started, or that the host removed and provisioning did not already remove or replace in the VM, records no
   baseline, drops one a continued session retained, and asks for `agents-sandbox stop` before learning), never the agent-editable VM files, so an edit an earlier session left in the home volume is
   still compared. The sidecar also names the members the launcher provisioned, as an empty list
   when it provisioned none; a sidecar without the list records nothing. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its

@@ -91,6 +91,7 @@ func TestProvisionNamesHomeFilesChangedOnTheHostSinceTheVMStarted(t *testing.T) 
 				cf.HomeFiles[filepath.Join(VMHomeDir, target)] = []byte("b")
 			}
 		}, ": .a, .b, .c, .d, .e, .ssh/config"},
+		"removed": {func(cf *ConfigFiles) { delete(cf.HomeFiles, gitconfigFile) }, ": .gitconfig"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
@@ -117,6 +118,30 @@ func TestUnappliedHomeFilesAreThoseChangedSinceTheVMStarted(t *testing.T) {
 
 	if got := cf.UnappliedHomeFiles(); !slices.Equal(got, []string{gitconfigFile}) {
 		t.Errorf("UnappliedHomeFiles() = %q, want the changed file", got)
+	}
+}
+
+// A removal this run's provisioning applied — it deleted the path from the VM
+// or another source now writes it — leaves the VM holding what the host wants,
+// so it is not unapplied; a removal it did not apply is.
+func TestHomeFilesChangedSinceOmitsRemovalsProvisioningApplied(t *testing.T) {
+	written := map[string]string{gitconfigFile: "a digest"}
+	for name, tc := range map[string]struct {
+		removed []string
+		cf      *ConfigFiles
+		want    []string
+	}{
+		"deleted-from-vm":       {removed: []string{gitconfigFile}, cf: &ConfigFiles{}, want: nil},
+		"marked-but-left-in-vm": {cf: &ConfigFiles{Remove: []string{gitconfigFile}}, want: []string{gitconfigFile}},
+		"drop-in-copy":          {cf: &ConfigFiles{Provisioned: map[string][]byte{gitconfigFile: {}}}, want: nil},
+		"mirror":                {cf: &ConfigFiles{Mirror: map[string][]byte{gitconfigFile: {}}}, want: nil},
+		"left-in-vm":            {cf: &ConfigFiles{}, want: []string{gitconfigFile}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := homeFilesChangedSince(tc.cf, tc.removed, written); !slices.Equal(got, tc.want) {
+				t.Errorf("homeFilesChangedSince() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -206,6 +231,71 @@ func TestLoadConfigFilesDoesNotRemoveHomeTargets(t *testing.T) {
 		if slices.Contains(cf.Remove, target) {
 			t.Errorf("Remove = %v, must not contain the home target %s", cf.Remove, target)
 		}
+	}
+}
+
+// The host removed a home: entry whose target is a stale config file, so the
+// real loader marks the target for removal and Provision deletes it from the VM
+// before comparing the written record. The removal is applied: the attach
+// neither names the file nor counts it as unapplied.
+func TestProvisionDoesNotNameAHomeFileRemovalItApplied(t *testing.T) {
+	hostHome := t.TempDir()
+	configpathstest.WithMockConfigPaths(t)
+	userDir := configpathstest.CreateDir(configpaths.Get().UserConfigDir())
+	testutil.WriteFile(t, userDir, "config.yaml",
+		"home:\n  .config/opencode/opencode.json: opencode.json\n")
+	testutil.WriteFile(t, userDir, "opencode.json", "{}")
+	loadUI := termiotest.NewTestMock(t)
+	load := func() *ConfigFiles {
+		t.Helper()
+		cf, err := LoadConfigFilesForHost(agent.Resolve(opencodeTestAgent()), "", hostHome, VMHomeDir, &loadUI, false)
+		if err != nil {
+			t.Fatalf("LoadConfigFilesForHost: %v", err)
+		}
+		return cf
+	}
+
+	// The VM start writes the home file and records its digest.
+	afterStart, _ := provisionAndCollect(t, load(), nil)
+
+	// The host removes the home: entry; the target is now a stale config file.
+	testutil.WriteFile(t, userDir, "config.yaml", "")
+	attached := load()
+
+	fs := newProvisionTestFS(afterStart)
+	ui := testLogger(t)
+	if err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, attached, ui); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	const target = "/home/dev/.config/opencode/opencode.json"
+	if !slices.Contains(fs.Removed, target) {
+		t.Errorf("Removed = %v, want the stale target %s removed from the VM", fs.Removed, target)
+	}
+	if got := attached.UnappliedHomeFiles(); len(got) != 0 {
+		t.Errorf("UnappliedHomeFiles() = %q, want none: provisioning applied the removal", got)
+	}
+	if len(ui.InfoCalls) != 0 {
+		t.Errorf("messages = %v, want none for a removal provisioning applied", ui.InfoCalls)
+	}
+}
+
+// A removal that failed leaves the file in the VM, so provisioning did not
+// apply it: the attach still names it.
+func TestProvisionNamesAHomeFileRemovalThatFailed(t *testing.T) {
+	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
+
+	changed := homeConfigFiles(nil)
+	changed.Remove = []string{gitconfigFile}
+	fs := removeFailingFS{TestFS: newProvisionTestFS(afterStart), failPath: gitconfigFile}
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+
+	if err := Provision(context.Background(), sb, changed, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	if got := changed.UnappliedHomeFiles(); !slices.Equal(got, []string{gitconfigFile}) {
+		t.Errorf("UnappliedHomeFiles() = %q, want the file the VM still holds", got)
 	}
 }
 

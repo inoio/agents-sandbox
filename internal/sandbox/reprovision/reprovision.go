@@ -65,14 +65,15 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
-	removeStalePaths(ctx, fs, pathsOutsideBindMounts(slices.Concat(cf.Remove, cf.Retired), cf.BindMountTargets), ui)
+	stalePaths := pathsOutsideBindMounts(slices.Concat(cf.Remove, cf.Retired), cf.BindMountTargets)
+	removed := removeStalePaths(ctx, fs, stalePaths, ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
 	var reconcileErr error
 	reconciled, reconcileErr = reconcileMainConfig(store, cf)
 	if reconcileErr != nil {
 		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
 	}
-	homeFiles, record := homeFilesForThisRun(store.read, cf, ui)
+	homeFiles, record := homeFilesForThisRun(store.read, cf, removed, ui)
 	homeFileRecord = record
 	groups := []struct {
 		files map[string][]byte
@@ -184,14 +185,19 @@ func chmodFile(ctx context.Context, sb msb.SandboxExecutor, path string, mode os
 // is reported, so a path that disappears has a visible cause. Failures are
 // non-fatal and also reported: the merged config is written to the last-loaded
 // filename (e.g., opencode.jsonc), so a failed removal does not break the write.
-func removeStalePaths(ctx context.Context, fs msb.SandboxFS, remove []string, ui termio.Logger) {
+// It returns the paths it removed, so the home-file comparison knows which
+// removals the VM applied.
+func removeStalePaths(ctx context.Context, fs msb.SandboxFS, remove []string, ui termio.Logger) []string {
+	var removed []string
 	for _, p := range remove {
 		if err := fs.Remove(ctx, p); err != nil {
 			ui.Verbosef("remove stale config %s failed: %v", p, err)
 			continue
 		}
 		ui.Verbosef("removed stale config %s", p)
+		removed = append(removed, p)
 	}
+	return removed
 }
 
 // pathsOutsideBindMounts returns paths that are not at or below a configured
