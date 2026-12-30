@@ -84,6 +84,17 @@ func offerMemoryRaiseAfterAttach(
 	return outcome
 }
 
+// shouldOfferPermanentRaise reports whether a confirmed supervisor growth
+// should be offered as a permanent memory setting: only when memory grew and
+// the post-session repair offer neither persisted a raise nor already answered
+// the session's explicit-ceiling question.
+func shouldOfferPermanentRaise(
+	outcome autogrow.Outcome,
+	raiseOutcome resourceproposal.MemoryRaiseOutcome,
+) bool {
+	return outcome.GrownToMiB > 0 && !raiseOutcome.RaisePersisted && !raiseOutcome.CeilingAnswered
+}
+
 // supervisorConfig resolves the auto-grow policy for the attach. A disabled
 // switch yields a zero config, which makes the supervisor a no-op. The applied
 // memory is the plan's limit, so an unset memory resolves the launcher's
