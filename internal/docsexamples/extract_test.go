@@ -682,6 +682,71 @@ func TestExtractRejectsMarkerInDifferentContainer(t *testing.T) {
 	})
 }
 
+func TestExtractHandlesContainerFences(t *testing.T) {
+	t.Run("unclosed list-item fence ends with its list item", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- item\n"+
+				"\n"+
+				"  ```sh\n"+
+				"  echo hi\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"bad: [\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   7,
+			Schema: SchemaYAML,
+			Body:   "bad: [\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("closed list-item console fence is ignored", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- item\n"+
+				"\n"+
+				"  ```console\n"+
+				"  echo hi\n"+
+				"  ```\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   8,
+			Schema: SchemaYAML,
+			Body:   "key: value\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+}
+
 func TestExtractReportsFilesystemErrors(t *testing.T) {
 	t.Run("missing root", func(t *testing.T) {
 		if _, _, err := Extract(filepath.Join(t.TempDir(), "missing")); err == nil {

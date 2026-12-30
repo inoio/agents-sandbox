@@ -10,7 +10,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // Schema names the validator that owns a marked YAML example.
@@ -46,9 +49,16 @@ func (v Violation) String() string {
 	return fmt.Sprintf("%s:%d: %s", v.Path, v.Line, v.Message)
 }
 
+const (
+	containerFenceMessage  = "fenced code blocks must start at top level, not inside a blockquote or list"
+	columnZeroFenceMessage = "YAML example must be a top-level fence starting at column 0"
+	unclosedCommentMessage = "HTML comments must open and close on the same line"
+)
+
 var (
 	validMarkerPattern  = regexp.MustCompile(`^[ \t]*<!--[ \t]*doc-example:[ \t]*(config|secret|yaml)[ \t]*-->[ \t]*$`)
 	markerPrefixPattern = regexp.MustCompile(`^[ \t]*<!--[ \t]*doc-example:`)
+	listMarkerPattern   = regexp.MustCompile(`^(?:[-+*]|[0-9]+[.)])[ \t]+`)
 	readFile            = os.ReadFile
 	walkDir             = filepath.WalkDir
 )
@@ -61,39 +71,10 @@ const (
 	markerUnknown
 )
 
-type openFence struct {
-	marker    byte
-	length    int
-	yaml      bool
-	line      int
-	openIndex int
-	body      []string
+type byteSpan struct {
+	start int
+	stop  int
 }
-
-type skippedFence struct {
-	marker byte
-	length int
-}
-
-func (f *skippedFence) closes(line string) bool {
-	rest, _ := stripContainerPrefixes(line)
-	return isClosingFence(rest, f.marker, f.length)
-}
-
-func skippedFenceFor(line string) *skippedFence {
-	rest := line
-	containerPrefixed := containerPrefixedFence(line)
-	if containerPrefixed {
-		rest, _ = stripContainerPrefixes(line)
-	}
-	marker, length, _, ok := parseOpenFence(strings.TrimLeft(rest, " \t"))
-	if !ok || (!containerPrefixed && !nonTopLevelYAMLFence(line)) {
-		return nil
-	}
-	return &skippedFence{marker: marker, length: length}
-}
-
-var listMarkerPattern = regexp.MustCompile(`^(?:[-+*]|[0-9]+[.)])[ \t]+`)
 
 // Extract scans root-level Markdown files and Markdown files under docs/,
 // excluding docs/superpowers, docs/_site, and docs/vendor. Every YAML fence
@@ -204,246 +185,183 @@ func isIgnoredDocsDirectory(rel string) bool {
 
 func extractFile(rel, content string) ([]Example, []Violation) {
 	lines := strings.Split(content, "\n")
+	lineStarts := lineStartOffsets(lines)
+	source := []byte(content)
+	document := goldmark.DefaultParser().Parse(text.NewReader(source))
+
 	var examples []Example
 	var violations []Violation
-	var fence *openFence
-	var skippedFence *skippedFence
+	fenceLines := make([]bool, len(lines))
+	var codeSpans []byteSpan
 
-	for index := range lines {
-		line := strings.TrimSuffix(lines[index], "\r")
-		lineNumber := index + 1
-		if fence == nil {
-			if skippedFence != nil {
-				if skippedFence.closes(line) {
-					skippedFence = nil
+	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch typed := node.(type) {
+		case *ast.CodeSpan:
+			for child := typed.FirstChild(); child != nil; child = child.NextSibling() {
+				if span, ok := child.(*ast.Text); ok && span.Segment.Len() > 0 {
+					codeSpans = append(codeSpans, byteSpan{start: span.Segment.Start, stop: span.Segment.Stop})
 				}
-				continue
 			}
-			fence = openLineFence(line, lineNumber, index)
-			if fence != nil {
-				continue
+		case *ast.FencedCodeBlock:
+			fenceExamples, fenceViolations := processFence(rel, typed, lines, lineStarts, source)
+			examples = append(examples, fenceExamples...)
+			violations = append(violations, fenceViolations...)
+			openLine := lineIndex(lineStarts, typed.Pos())
+			lastLine := min(len(lines)-1, openLine+typed.Lines().Len())
+			for line := openLine; line <= lastLine; line++ {
+				fenceLines[line] = true
 			}
-			violations = appendLineViolations(violations, rel, lineNumber, line)
-			skippedFence = skippedFenceFor(line)
-			continue
 		}
-		if isClosingFence(line, fence.marker, fence.length) {
-			if fence.yaml {
-				examples, violations = closeYAMLExample(examples, violations, rel, lines, fence)
-			}
-			fence = nil
-			continue
-		}
-		if fence.yaml {
-			fence.body = append(fence.body, line)
-		}
-	}
+		return ast.WalkContinue, nil
+	})
 
-	violations = appendUnterminatedYAML(violations, rel, fence)
+	violations = append(violations, commentViolations(rel, lines, lineStarts, fenceLines, codeSpans)...)
+	sort.SliceStable(violations, func(i, j int) bool {
+		return violations[i].Line < violations[j].Line
+	})
 	return examples, violations
 }
 
-func appendLineViolations(violations []Violation, rel string, lineNumber int, line string) []Violation {
-	if containerPrefixedFence(line) {
-		return append(violations, Violation{
-			Path:    rel,
-			Line:    lineNumber,
-			Message: "fenced code blocks must start at top level, not inside a blockquote or list",
-		})
+func lineStartOffsets(lines []string) []int {
+	starts := make([]int, len(lines))
+	offset := 0
+	for index, line := range lines {
+		starts[index] = offset
+		offset += len(line) + 1
 	}
-	if nonTopLevelYAMLFence(line) {
-		return append(violations, Violation{
-			Path:    rel,
-			Line:    lineNumber,
-			Message: "YAML example must be a top-level fence starting at column 0",
-		})
+	return starts
+}
+
+func lineIndex(starts []int, offset int) int {
+	return sort.Search(len(starts), func(i int) bool { return starts[i] > offset }) - 1
+}
+
+func processFence(
+	rel string,
+	fence *ast.FencedCodeBlock,
+	lines []string,
+	lineStarts []int,
+	source []byte,
+) ([]Example, []Violation) {
+	openLine := lineIndex(lineStarts, fence.Pos())
+	rawLine := strings.TrimSuffix(lines[openLine], "\r")
+	info := ""
+	if fence.Info != nil {
+		info = string(fence.Info.Segment.Value(source))
 	}
-	if hasUnclosedHTMLComment(line) {
-		return append(violations, Violation{
-			Path:    rel,
-			Line:    lineNumber,
-			Message: "HTML comments must open and close on the same line",
-		})
+	if !isYAMLInfo(info) {
+		if lineHasContainerPrefix(rawLine) {
+			return nil, []Violation{{Path: rel, Line: openLine + 1, Message: containerFenceMessage}}
+		}
+		return nil, nil
+	}
+	parentDocument := fence.Parent() != nil && fence.Parent().Kind() == ast.KindDocument
+	atColumnZero := fence.Pos() == lineStarts[openLine]
+	if !parentDocument || !atColumnZero {
+		message := columnZeroFenceMessage
+		if lineHasContainerPrefix(rawLine) {
+			message = containerFenceMessage
+		}
+		return nil, []Violation{{Path: rel, Line: openLine + 1, Message: message}}
+	}
+
+	bodyLineCount := fence.Lines().Len()
+	if !fenceHasClosingLine(lines, openLine, bodyLineCount) {
+		return nil, []Violation{{Path: rel, Line: openLine + 1, Message: "unterminated YAML example"}}
+	}
+
+	body := ""
+	if bodyLineCount > 0 {
+		bodyLines := make([]string, bodyLineCount)
+		for index := range bodyLineCount {
+			bodyLines[index] = strings.TrimSuffix(lines[openLine+1+index], "\r")
+		}
+		body = strings.Join(bodyLines, "\n") + "\n"
+	}
+
+	schema, unknownSchema, status := findMarker(lines, openLine)
+	if status == markerValid {
+		return []Example{{
+			Path:   rel,
+			Line:   openLine + 1,
+			Schema: schema,
+			Body:   body,
+		}}, nil
+	}
+	message := "YAML example needs a <!-- doc-example: config|secret|yaml --> marker"
+	if status == markerUnknown {
+		message = fmt.Sprintf("unknown doc-example marker %q", unknownSchema)
+	}
+	return nil, []Violation{{Path: rel, Line: openLine + 1, Message: message}}
+}
+
+// A closed fence leaves its closing line after the parsed body; an unclosed
+// top-level fence consumes the rest of the file, leaving only the trailing
+// empty element produced by a final newline.
+func fenceHasClosingLine(lines []string, openLine, bodyLineCount int) bool {
+	closingLine := openLine + bodyLineCount + 1
+	return closingLine < len(lines) && lines[closingLine] != ""
+}
+
+func lineHasContainerPrefix(line string) bool {
+	rest := strings.TrimLeft(line, " \t")
+	return strings.HasPrefix(rest, ">") || listMarkerPattern.MatchString(rest)
+}
+
+func commentViolations(
+	rel string,
+	lines []string,
+	lineStarts []int,
+	fenceLines []bool,
+	codeSpans []byteSpan,
+) []Violation {
+	var violations []Violation
+	for index, raw := range lines {
+		if fenceLines[index] {
+			continue
+		}
+		line := strings.TrimSuffix(raw, "\r")
+		if hasUnclosedHTMLComment(line, lineStarts[index], codeSpans) {
+			violations = append(violations, Violation{
+				Path:    rel,
+				Line:    index + 1,
+				Message: unclosedCommentMessage,
+			})
+		}
 	}
 	return violations
 }
 
-func openLineFence(line string, lineNumber, openIndex int) *openFence {
-	marker, length, info, ok := parseOpeningFence(line)
-	yaml := isYAMLInfo(info)
-	if !ok || (yaml && !startsAtColumnZero(line)) {
-		return nil
-	}
-	return &openFence{
-		marker:    marker,
-		length:    length,
-		yaml:      yaml,
-		line:      lineNumber,
-		openIndex: openIndex,
-		body:      nil,
-	}
-}
-
-func parseOpeningFence(line string) (byte, int, string, bool) {
-	content := strings.TrimLeft(line, " ")
-	if len(line)-len(content) > 3 {
-		return 0, 0, "", false
-	}
-	return parseOpenFence(content)
-}
-
-func startsAtColumnZero(line string) bool {
-	return len(line) > 0 && (line[0] == '`' || line[0] == '~')
-}
-
-func stripContainerPrefixes(line string) (string, bool) {
-	rest := line
-	hadContainer := false
+func hasUnclosedHTMLComment(line string, lineStart int, codeSpans []byteSpan) bool {
+	offset := 0
 	for {
-		rest = strings.TrimLeft(rest, " \t")
-		if strings.HasPrefix(rest, ">") {
-			hadContainer = true
-			rest = strings.TrimPrefix(rest[1:], " ")
-			continue
-		}
-		location := listMarkerPattern.FindStringIndex(rest)
-		if location == nil {
-			return rest, hadContainer
-		}
-		hadContainer = true
-		rest = rest[location[1]:]
-	}
-}
-
-func containerPrefixedFence(line string) bool {
-	rest, hadContainer := stripContainerPrefixes(line)
-	if !hadContainer {
-		return false
-	}
-	_, _, _, ok := parseOpenFence(rest)
-	return ok
-}
-
-func nonTopLevelYAMLFence(line string) bool {
-	rest, _ := stripContainerPrefixes(line)
-	_, _, info, ok := parseOpenFence(rest)
-	return ok && isYAMLInfo(info)
-}
-
-func hasUnclosedHTMLComment(line string) bool {
-	rest := line
-	inComment := false
-	for {
-		if inComment {
-			end := strings.Index(rest, "-->")
-			if end < 0 {
-				return true
-			}
-			rest = rest[end+3:]
-			inComment = false
-			continue
-		}
-		start := strings.Index(rest, "<!--")
+		start := strings.Index(line[offset:], "<!--")
 		if start < 0 {
 			return false
 		}
-		if tick := strings.IndexByte(rest[:start], '`'); tick >= 0 {
-			rest = skipInlineCodeSpan(rest[tick:])
+		open := offset + start
+		if inCodeSpan(lineStart+open, codeSpans) {
+			offset = open + len("<!--")
 			continue
 		}
-		rest = rest[start+4:]
-		inComment = true
+		end := strings.Index(line[open+len("<!--"):], "-->")
+		if end < 0 {
+			return true
+		}
+		offset = open + len("<!--") + end + len("-->")
 	}
 }
 
-func skipInlineCodeSpan(rest string) string {
-	run := 0
-	for run < len(rest) && rest[run] == '`' {
-		run++
-	}
-	after := rest[run:]
-	for offset := 0; offset < len(after); {
-		index := strings.IndexByte(after[offset:], '`')
-		if index < 0 {
-			return after
+func inCodeSpan(offset int, codeSpans []byteSpan) bool {
+	for _, span := range codeSpans {
+		if offset >= span.start && offset < span.stop {
+			return true
 		}
-		position := offset + index
-		closingRun := 0
-		for position+closingRun < len(after) && after[position+closingRun] == '`' {
-			closingRun++
-		}
-		if closingRun == run {
-			return after[position+closingRun:]
-		}
-		offset = position + closingRun
 	}
-	return after
-}
-
-func appendUnterminatedYAML(violations []Violation, rel string, fence *openFence) []Violation {
-	if fence == nil || !fence.yaml {
-		return violations
-	}
-	return append(violations, Violation{
-		Path:    rel,
-		Line:    fence.line,
-		Message: "unterminated YAML example",
-	})
-}
-
-func closeYAMLExample(
-	examples []Example,
-	violations []Violation,
-	rel string,
-	lines []string,
-	fence *openFence,
-) ([]Example, []Violation) {
-	schema, unknownSchema, status := findMarker(lines, fence.openIndex)
-	switch status {
-	case markerValid:
-		body := ""
-		if len(fence.body) > 0 {
-			body = strings.Join(fence.body, "\n") + "\n"
-		}
-		examples = append(examples, Example{
-			Path:   rel,
-			Line:   fence.line,
-			Schema: schema,
-			Body:   body,
-		})
-	case markerUnknown:
-		violations = append(violations, Violation{
-			Path:    rel,
-			Line:    fence.line,
-			Message: fmt.Sprintf("unknown doc-example marker %q", unknownSchema),
-		})
-	case markerMissing:
-		violations = append(violations, Violation{
-			Path:    rel,
-			Line:    fence.line,
-			Message: "YAML example needs a <!-- doc-example: config|secret|yaml --> marker",
-		})
-	}
-	return examples, violations
-}
-
-func parseOpenFence(line string) (byte, int, string, bool) {
-	if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
-		return 0, 0, "", false
-	}
-	marker := line[0]
-	length := 0
-	for length < len(line) && line[length] == marker {
-		length++
-	}
-	if length < 3 {
-		return 0, 0, "", false
-	}
-	info := line[length:]
-	if marker == '`' && strings.ContainsRune(info, '`') {
-		return 0, 0, "", false
-	}
-	return marker, length, info, true
+	return false
 }
 
 func isYAMLInfo(info string) bool {
@@ -456,23 +374,6 @@ func isYAMLInfo(info string) bool {
 		return true
 	}
 	return false
-}
-
-func isClosingFence(line string, marker byte, length int) bool {
-	content := strings.TrimLeft(line, " ")
-	if len(line)-len(content) > 3 {
-		return false
-	}
-	trimmed := strings.TrimRightFunc(content, unicode.IsSpace)
-	if len(trimmed) < length {
-		return false
-	}
-	for index := range len(trimmed) {
-		if trimmed[index] != marker {
-			return false
-		}
-	}
-	return true
 }
 
 func findMarker(lines []string, openIndex int) (Schema, string, markerStatus) {
