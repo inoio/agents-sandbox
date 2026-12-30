@@ -351,14 +351,21 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 With `experimental.strict-config-transfer` on, agents-sandbox saves changed `model`, `review_model`,
 `model_reasoning_effort`, `plan_mode_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
 `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed TUI settings (`tui.theme`,
-`tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session. It names
-and leaves out size limits and other reviewed `features`. A removed setting is not removed from your managed config.
+`tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session, and the
+reviewed security settings: `sandbox_mode` with its three values, `approval_policy = "on-request"`, and `web_search`
+with its reviewed values. The security settings are offered as one choice and start under **Leave out** until you switch
+them on, because they change each other's meaning. For the same reason, if agents-sandbox cannot save one of the changed
+security settings, it saves none of them and names them. It names and leaves out size limits and other reviewed `features`. A
+removed setting is not removed from your managed config.
 
 Every other reviewed setting is fixed. If the session changes or removes `model_provider`, a `model_providers` entry,
-`approval_policy`, `sandbox_mode`, `web_search`, or another fixed setting, agents-sandbox saves nothing from that session.
-The `profile` selector and the full `profiles` table are fixed too, so any session change under them refuses the whole
-save. Profile `openai_base_url` and `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse
-the save. Settings agents-sandbox has not reviewed are named and left out.
+or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
+`web_search` refuses the whole save too, and so does replacing a reviewed value with `approval_policy = "never"`.
+`approval_policy = "never"` stays unreviewed: an added value is named and left out, and `approval_policy = "untrusted"` or
+a non-string `approval_policy`, such as a `granular` table, refuses the save. The `profile` selector and the full
+`profiles` table are fixed too, so any session change under them refuses the whole save. Profile `openai_base_url` and
+`chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse the save. Settings agents-sandbox
+has not reviewed are named and left out.
 
 A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
 provider table unchanged in the launcher config when you accept the save. If any of those changed since the session

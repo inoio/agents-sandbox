@@ -189,14 +189,18 @@ const (
 	ConsentPermission
 	// ConsentPermissionMode is a default permission mode that asks less.
 	ConsentPermissionMode
+	// ConsentSecurity is a security-relevant setting changed on save, such as
+	// codex's sandbox mode, approval policy or web search.
+	ConsentSecurity
 )
 
-// Consent is one individual consent a write-back addition needs.
+// Consent is one individual consent a write-back change needs.
 type Consent struct {
 	Kind     ConsentKind
 	Provider string
 	Host     string
-	// Integration is the reviewed endpoint or exact package selector.
+	// Integration is the reviewed endpoint, exact package selector, or the
+	// setting a ConsentSecurity changes.
 	Integration string
 	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
 	// write that secret declaration. A ConsentProvider leaves it empty.
@@ -229,7 +233,7 @@ type TransferPolicy interface {
 // depends on it.
 type WriteBackPolicy interface {
 	TransferPolicy
-	// Consent reports the individual consent a write-back addition at path
+	// Consent reports the individual consent a write-back change at path
 	// needs; a model target names its provider in the value.
 	Consent(path []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
 	// UnitFiles lists the home-relative paths of the files the harness reads

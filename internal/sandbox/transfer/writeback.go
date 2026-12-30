@@ -63,6 +63,9 @@ type WriteBackResult struct {
 	LeftOut, Dependent []string
 	// consentPaths are the consents by the path each admits.
 	consentPaths []consentAt
+	// savedTogether are, per part saved as a whole, the members the session
+	// changed, whether or not Changes still holds them.
+	savedTogether [][][]string
 	// request is what the result was derived from.
 	request WriteBackRequest
 }
@@ -88,6 +91,49 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 		)
 	}
 	return settings
+}
+
+// PartSplit are the changes left after holding back every part that lost a
+// member.
+type PartSplit struct {
+	Kept [][]string
+	// Held are the members held back, and Missing those whose absence did it.
+	Held, Missing [][]string
+}
+
+// WholeParts holds back the changes of a part saved as a whole when changes
+// lacks another member of it that the session changed.
+func (r WriteBackResult) WholeParts(changes [][]string) PartSplit {
+	split := PartSplit{Kept: changes, Held: nil, Missing: nil}
+	for _, members := range r.savedTogether {
+		var present, absent [][]string
+		for _, member := range members {
+			within := func(change []string) bool { return PathWithin(change, member) }
+			if slices.ContainsFunc(changes, within) {
+				present = append(present, member)
+			} else {
+				absent = append(absent, member)
+			}
+		}
+		if len(present) > 0 && len(absent) > 0 {
+			split.Kept = slices.DeleteFunc(slices.Clone(split.Kept), func(change []string) bool {
+				return slices.ContainsFunc(present, func(member []string) bool { return PathWithin(change, member) })
+			})
+			split.Held = append(split.Held, present...)
+			split.Missing = append(split.Missing, absent...)
+		}
+	}
+	return split
+}
+
+func changedMembersSavedTogether(parts []settingPart, changed [][]string) [][][]string {
+	var together [][][]string
+	for _, part := range parts {
+		if part.savedTogether {
+			together = append(together, offeredPartPaths(part, changed))
+		}
+	}
+	return together
 }
 
 // ConsentsFor returns each consent whose admitted path holds a change or lies
@@ -168,7 +214,7 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 		if configuredPluginList(document, addition.path[0]) {
 			return addition.path[0]
 		}
-	case ConsentProvider, ConsentAPIKey, ConsentPermission, ConsentPermissionMode:
+	case ConsentProvider, ConsentAPIKey, ConsentPermission, ConsentPermissionMode, ConsentSecurity:
 	}
 	return ""
 }
@@ -204,6 +250,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	}
 	// The installed members have the originals' shape, so their merge holds.
 	installed, _ := MergeUnit(req.Policy, walked.installed())
+	removeUnreviewedSaveValues(req.Policy, installed.Root)
 	comparison := writeBackComparison{
 		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
 		file: walked.lastFile(), userPatterns: req.UserPatterns, held: req.Held, unnamed: 0, consents: nil,
@@ -213,8 +260,10 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	if refusals := comparison.integrity(); len(refusals) > 0 {
 		return refusedWriteBack(refusals)
 	}
-	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
+	compared := comparison.changes(nil, original.Root)
+	changes, dependent := comparison.withoutDependent(compared)
 	parts := writeBackParts(req.Policy, original)
+	savedTogether := changedMembersSavedTogether(parts, slices.Concat(compared, comparison.leftOut))
 	settings := writeBackSettingLines(req.Policy, original, walked.walk, req.Files, parts, changes)
 	changes = selectedWriteBackChanges(req.SelectedParts, parts, changes)
 	result := WriteBackResult{
@@ -223,6 +272,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
+		savedTogether: savedTogether,
 	}
 	for _, consent := range comparison.consents {
 		result.Consents = appendUniqueConsent(result.Consents, consent.consent)
@@ -407,6 +457,9 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		// A mode the baseline lacked is the agent's default, which asks first.
 		comparison, _ := c.baseline.Compare(keyPath, node)
 		return comparison == NodeChanged || comparison == NodeAbsent && node.Scalar != claudeDefaultMode
+	case ConsentSecurity:
+		comparison, _ := c.baseline.Compare(keyPath, node)
+		return comparison != NodeEqual
 	case ConsentAPIKey:
 		return !c.baseline.Holds(keyPath)
 	case ConsentProvider:
@@ -519,6 +572,28 @@ func (c *writeBackComparison) importOnlyChanges() []UnitRefusal {
 	return refusals
 }
 
+// unreviewedValuePolicy is the optional policy role marking a value the walk
+// keeps in the effect for comparison but never saves.
+type unreviewedValuePolicy interface {
+	unreviewedForSave(keyPath []string, node *configdecode.TransferValue) bool
+}
+
+func unreviewedForSave(
+	policy WriteBackPolicy, keyPath []string, node *configdecode.TransferValue,
+) bool {
+	marker, ok := policy.(unreviewedValuePolicy)
+	return ok && marker.unreviewedForSave(keyPath, node)
+}
+
+// removeUnreviewedSaveValues removes from the effect the top-level values the
+// save never writes, keeping the walk's decision to compare them against the
+// baseline.
+func removeUnreviewedSaveValues(policy WriteBackPolicy, node *configdecode.TransferValue) {
+	node.Members = slices.DeleteFunc(node.Members, func(member configdecode.TransferMember) bool {
+		return unreviewedForSave(policy, []string{member.Key}, member.Value)
+	})
+}
+
 // comparedPaths compares each path the policy compares as a whole and descends
 // only through paths it does not compare, and through a changed one that holds
 // an unreviewed setting: that setting is left out of the write, so it refuses
@@ -540,6 +615,12 @@ func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode
 func (c *writeBackComparison) comparedPathRefusals(
 	keyPath []string, node *configdecode.TransferValue, mode CompareMode,
 ) []UnitRefusal {
+	if unreviewedForSave(c.policy, keyPath, node) {
+		if comparison, _ := c.baseline.Compare(keyPath, node); comparison == NodeChanged {
+			return []UnitRefusal{c.refusal(keyPath)}
+		}
+		return nil
+	}
 	switch mode {
 	case CompareNone, CompareElements, CompareHeld:
 		if node.Kind == configdecode.TransferObject {
@@ -647,7 +728,8 @@ func (c *writeBackComparison) changes(keyPath []string, node *configdecode.Trans
 		if comparison == NodeEqual {
 			continue
 		}
-		if holdsPath(c.walked.unreviewed, memberPath) {
+		if holdsPath(c.walked.unreviewed, memberPath) ||
+			unreviewedForSave(c.policy, memberPath, member.Value) {
 			c.leftOut = append(c.leftOut, memberPath)
 			continue
 		}
