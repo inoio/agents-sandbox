@@ -13,8 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
@@ -193,42 +191,6 @@ const (
 	repoFlag  = "--repo"
 )
 
-const rootHelp = `devtool - repository maintenance helpers.
-
-Usage:
-  devtool <subcommand> [options]
-
-Subcommands:
-  changed-files       Print the paths a diff touched, one per line.
-  changed-packages    Print the Go package directories a diff touched.
-  changed-targets     Map the changed files to the make check targets to run.
-  release-branch      Print the highest release branch as "major minor ref name".
-  backport-audit      Report merged needs-backport PRs missing from the newest release line.
-  open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
-  pr-review-state     Snapshot a pull request's review state to a table and JSON file.
-  pr-review-record    Post a review record marker at the current head.
-  pr-review-resolve   Reply to and resolve a pull request review thread.
-  pr-review-gate      Decide whether a pull request may enter the merge queue.
-  coderabbit-allowance  Report whether a pull request author's hourly CodeRabbit allowance is free or spent
-                        (with no PR: the gh account's own pool).
-  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
-  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
-  wait-for-checks           Wait for a pull request's checks to settle at one head.
-  wait-for-review           Wait, bounded, for a review at one head.
-  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
-  enqueue-pr                Enqueue a pull request or stack into the merge queue.
-  journeys-summary          Render the harness-journey test2json stream as a report.
-  brain-check               Check the Operator brain's structural rules.
-  rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
-  upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
-  new-changelog-fragment    Create a changelog fragment under changelog.d/.
-  classify-changes          Classify a changed-file list into code, exec, and harness flags.
-
-Exit status: 0 on success (each command documents its other clean or domain
-exit codes); 2 on a usage error; git and gh failures propagate their stderr and
-non-zero exit status.
-`
-
 const backportAuditHelp = `devtool backport-audit - report fixes merged to the default branch but not ported to the latest release line.
 
 Usage:
@@ -266,30 +228,6 @@ error; 3 already fully ported; 4 PR opened but the carried changelog fragment
 could not be renamed and pushed, or another gh/git failure propagates its stderr
 and exit status.
 `
-
-var cancellationAwareCommands = map[string]struct{}{
-	"backport-audit":            {},
-	"open-backport-pr":          {},
-	"pr-review-state":           {},
-	"pr-review-record":          {},
-	"pr-review-resolve":         {},
-	"pr-review-gate":            {},
-	"coderabbit-allowance":      {},
-	"request-coderabbit":        {},
-	"request-coderabbit-review": {},
-	"wait-for-checks":           {},
-	"wait-for-review":           {},
-	"wait-for-greptile":         {},
-	"enqueue-pr":                {},
-}
-
-func commandHonorsCancellation(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	_, known := cancellationAwareCommands[args[0]]
-	return known
-}
 
 // commandCancelsChildrenOnSignal reports whether a foreground command runs
 // process-group-isolated children that must be torn down when the foreground
@@ -384,89 +322,27 @@ func runContext(
 
 func dispatchSubcommand(
 	ctx context.Context,
-	command string,
+	name string,
 	args []string,
 	stdout, stderr io.Writer,
 	getenv func(string) string,
 ) int {
-	if status, handled := dispatchStandaloneSubcommand(ctx, command, args, stdout, stderr, getenv); handled {
-		return status
-	}
-	switch command {
-	case helpShort, helpLong:
-		fmt.Fprint(stdout, rootHelp)
+	if name == helpShort || name == helpLong {
+		fmt.Fprint(stdout, rootHelp())
 		return 0
-	case "pr-review-state":
-		return runPrReviewState(ctx, args, stdout, stderr)
-	case "pr-review-record":
-		return runPrReviewRecord(ctx, args, stdout, stderr)
-	case "pr-review-resolve":
-		return runPrReviewResolve(ctx, args, stdout, stderr)
-	case "pr-review-gate":
-		return runPrReviewGate(ctx, args, stdout, stderr)
-	case "coderabbit-allowance":
-		return runCoderabbitAllowance(ctx, args, stdout, stderr)
-	case "request-coderabbit":
-		return runRequestCoderabbit(ctx, args, stdout, stderr)
-	case "request-coderabbit-review":
-		return runRequestCoderabbitReview(ctx, args, stdout, stderr, getenv)
-	case "wait-for-checks":
-		return runWaitForChecks(ctx, args, stdout, stderr, getenv)
-	case "wait-for-review":
-		return runWaitForReview(ctx, args, stdout, stderr, getenv)
-	case "wait-for-greptile":
-		return runWaitForGreptile(ctx, args, stdout, stderr, getenv)
-	case "enqueue-pr":
-		return runEnqueuePr(ctx, args, stdout, stderr, getenv)
-	case "journeys-summary":
-		return runJourneysSummary(args, os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
-	case "brain-check":
-		return runBrainCheck(args, stdout, stderr, getenv, workingDirectory)
-	case "rebase-status":
-		return runRebaseStatus(args, stdout, stderr)
-	case "upstream-drift":
-		return runUpstreamDrift(args, stdout, stderr)
-	case "new-changelog-fragment":
-		return runNewChangelogFragment(args, stdout, stderr)
-	case "classify-changes":
-		return runClassifyChanges(args, stdout, stderr)
-	default:
-		return writeUnknownSubcommand(stderr, command)
 	}
-}
-
-func dispatchStandaloneSubcommand(
-	ctx context.Context,
-	command string,
-	args []string,
-	stdout, stderr io.Writer,
-	getenv func(string) string,
-) (int, bool) {
-	switch command {
-	case changedFilesCommand:
-		return runChangedFiles(ctx, args, stdout, stderr), true
-	case changedPackagesCommand:
-		return runChangedPackages(ctx, args, stdout, stderr), true
-	case changedTargetsCommand:
-		return runChangedTargets(ctx, args, stdout, stderr, getenv), true
-	case releaseBranchCommand:
-		return runReleaseBranch(ctx, args, stdout, stderr), true
-	case "backport-audit":
-		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
-	case "open-backport-pr":
-		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
-	default:
-		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller ignores the status when handled is false"
-		return 0, false
+	for _, entry := range commands {
+		if entry.name == name {
+			return entry.run(commandContext{
+				ctx:    ctx,
+				args:   args,
+				stdout: stdout,
+				stderr: stderr,
+				getenv: getenv,
+			})
+		}
 	}
-}
-
-func writeMissingSubcommand(stderr io.Writer) int {
-	fmt.Fprintln(
-		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
-	)
-	return 2
+	return writeUnknownSubcommand(stderr, name)
 }
 
 func writeUnknownSubcommand(stderr io.Writer, name string) int {

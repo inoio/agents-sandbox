@@ -63,7 +63,7 @@ trap 'forward_signal 129 HUP' HUP
 trap 'forward_signal 130 INT' INT
 trap 'forward_signal 143 TERM' TERM
 
-# Keep in sync with cancellationAwareCommands in cmd/devtool/main.go. Commands
+# Keep in sync with the cancellation-aware entries in cmd/devtool/registry.go. Commands
 # outside this set stay in the foreground so Ctrl+C reaches their children
 # normally instead of inheriting the ignored SIGINT of an async command.
 honors_cancellation() {

@@ -89,6 +89,7 @@ func runRequestCoderabbitReview(
 	case prReviewParseOK:
 	}
 	deps := coderabbit.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return requestCoderabbitReview(ctx, options, deps, stdout, stderr)
 }
 

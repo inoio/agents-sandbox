@@ -32,7 +32,7 @@ func TestRunRebaseStatusHelp(t *testing.T) {
 				return "", nil
 			})
 			var stdout, stderr bytes.Buffer
-			status := runRebaseStatus([]string{argument}, &stdout, &stderr)
+			status := runRebaseStatus(context.Background(), []string{argument}, &stdout, &stderr)
 			if status != 0 {
 				t.Fatalf("status = %d, want 0", status)
 			}
@@ -64,7 +64,7 @@ func TestRunRebaseStatusUsageErrors(t *testing.T) {
 				return 1
 			})
 			var stdout, stderr bytes.Buffer
-			status := runRebaseStatus(tc.args, &stdout, &stderr)
+			status := runRebaseStatus(context.Background(), tc.args, &stdout, &stderr)
 			if status != 2 {
 				t.Fatalf("status = %d, want 2", status)
 			}
@@ -102,7 +102,7 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 		return "", nil
 	})
 	var stdout, stderr bytes.Buffer
-	status := runRebaseStatus([]string{"--repo", "/some/repo"}, &stdout, &stderr)
+	status := runRebaseStatus(context.Background(), []string{"--repo", "/some/repo"}, &stdout, &stderr)
 	if status != 17 {
 		t.Fatalf("status = %d, want 17", status)
 	}
@@ -135,7 +135,7 @@ func TestRunRebaseStatusDefaultWorkingDirectory(t *testing.T) {
 		return "/default/cwd", nil
 	})
 	var stdout, stderr bytes.Buffer
-	if status := runRebaseStatus(nil, &stdout, &stderr); status != 0 {
+	if status := runRebaseStatus(context.Background(), nil, &stdout, &stderr); status != 0 {
 		t.Fatalf("status = %d, want 0", status)
 	}
 	if gotOptions.Repo != "/default/cwd" {
@@ -152,7 +152,7 @@ func TestRunRebaseStatusWorkingDirectoryFailure(t *testing.T) {
 		return "", errors.New("cwd unavailable")
 	})
 	var stdout, stderr bytes.Buffer
-	status := runRebaseStatus(nil, &stdout, &stderr)
+	status := runRebaseStatus(context.Background(), nil, &stdout, &stderr)
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}

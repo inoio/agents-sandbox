@@ -16,8 +16,8 @@ import (
 )
 
 // TestDevtoolLauncherCancellationListMatchesCommands pins that the launcher's
-// honors_cancellation case list stays in sync with cancellationAwareCommands
-// in cmd/devtool/main.go.
+// honors_cancellation case list stays in sync with the cancellation-aware
+// entries in cmd/devtool/registry.go.
 func TestDevtoolLauncherCancellationListMatchesCommands(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
@@ -32,20 +32,26 @@ func TestDevtoolLauncherCancellationListMatchesCommands(t *testing.T) {
 	}
 	launcherCommands := strings.Split(string(shellMatch[1]), "|")
 
-	mainSource, err := os.ReadFile(filepath.Join(root, "cmd", "devtool", "main.go"))
+	registrySource, err := os.ReadFile(filepath.Join(root, "cmd", "devtool", "registry.go"))
 	if err != nil {
-		t.Fatalf("read devtool main: %v", err)
+		t.Fatalf("read devtool registry: %v", err)
 	}
-	mapPattern := regexp.MustCompile(`(?s)cancellationAwareCommands = map\[string\]struct\{\}\{(.*?)\n\}`)
-	mapMatch := mapPattern.FindSubmatch(mainSource)
-	if mapMatch == nil {
-		t.Fatal("could not find cancellationAwareCommands in cmd/devtool/main.go")
+	entryPattern := regexp.MustCompile(`(?ms)^\t\{\n(.*?)^\t\},`)
+	namePattern := regexp.MustCompile(`(?m)^\t\tname:\s*"([a-z0-9-]+)",`)
+	cancelPattern := regexp.MustCompile(`(?m)^\t\tcancellationAware:\s+true,`)
+	entries := entryPattern.FindAllSubmatch(registrySource, -1)
+	if len(entries) == 0 {
+		t.Fatal("could not find commands in cmd/devtool/registry.go")
 	}
-	entryPattern := regexp.MustCompile(`"([a-z0-9-]+)":`)
-	matches := entryPattern.FindAllSubmatch(mapMatch[1], -1)
-	commandSet := make(map[string]struct{}, len(matches))
-	for _, match := range matches {
-		commandSet[string(match[1])] = struct{}{}
+	commandSet := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		nameMatch := namePattern.FindSubmatch(entry[1])
+		if nameMatch == nil {
+			t.Fatal("registry entry is missing a name")
+		}
+		if cancelPattern.Match(entry[1]) {
+			commandSet[string(nameMatch[1])] = struct{}{}
+		}
 	}
 	launcherSet := make(map[string]struct{}, len(launcherCommands))
 	for _, command := range launcherCommands {
