@@ -145,11 +145,9 @@ func (v *removedValues) addNested(under string, node *configdecode.TransferValue
 	}
 }
 
-// addScalars adds every scalar at or below node that is no variable reference.
+// addScalars adds every scalar at or below node.
 func (v *removedValues) addScalars(node *configdecode.TransferValue) {
-	if !isVariableReference(node.Scalar) {
-		v.add(node.Scalar)
-	}
+	v.add(node.Scalar)
 	for _, member := range node.Members {
 		v.addScalars(member.Value)
 	}
@@ -165,7 +163,13 @@ func isVariableReference(value string) bool {
 	return (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name)
 }
 
+// add counts a possible credential of eight characters or more. A value that is,
+// as a whole, a ${NAME} or {env:NAME} reference names a declared variable and is
+// no literal, so a member may use the same reference.
 func (v *removedValues) add(value string) {
+	if isVariableReference(value) {
+		return
+	}
 	if len(value) >= minSecretLength {
 		*v = append(*v, value)
 	}

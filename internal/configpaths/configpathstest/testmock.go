@@ -124,6 +124,16 @@ func WithBareCheckoutLocator(t *testing.T, locator configpaths.BareCheckoutLocat
 	t.Cleanup(func() { configpaths.UseBareCheckoutLocator(previous) })
 }
 
+// WithWorkspaceRootLocator installs locator for the test and restores the
+// previous one on cleanup. Tests that exercise group discovery through the real
+// resolver pass git.BindRoot or a fixture locator.
+func WithWorkspaceRootLocator(t *testing.T, locator configpaths.WorkspaceRootLocator) {
+	t.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only affects the stack trace a failing test reports, so removing it cannot change observable test behaviour"
+	previous := configpaths.GetWorkspaceRootLocator()
+	configpaths.UseWorkspaceRootLocator(locator)
+	t.Cleanup(func() { configpaths.UseWorkspaceRootLocator(previous) })
+}
+
 // pinProjectCWD returns dir when the resolver reads it as the relative project
 // base, panicking otherwise — i.e. when dir sits inside a bare checkout and
 // resolves to that checkout's bare root, so the pin could not isolate the base.
@@ -216,6 +226,10 @@ func (m *mockConfigPaths) IgnoredWorktreeConfigDir() string {
 	return ""
 }
 
+func (m *mockConfigPaths) WorkspaceRoot() string {
+	return ""
+}
+
 // failFastConfigPaths is the default ConfigPaths installed for tests. Any of
 // its methods panicking signals that a test called production code without
 // installing an isolated or explicit config-paths implementation.
@@ -270,6 +284,11 @@ func (f *failFastConfigPaths) ProjectConfigDir() string  { f.mustMock(); return 
 func (f *failFastConfigPaths) ProjectDockerfile() string { f.mustMock(); return "" }
 
 func (f *failFastConfigPaths) IgnoredWorktreeConfigDir() string {
+	f.mustMock()
+	return ""
+}
+
+func (f *failFastConfigPaths) WorkspaceRoot() string {
 	f.mustMock()
 	return ""
 }

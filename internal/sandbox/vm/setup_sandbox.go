@@ -378,6 +378,43 @@ type SandboxSetup struct {
 	Seams              SetupSeams
 }
 
+// setupProjectVMLock returns the per-project lock for this setup's
+// written-home-files handover: the injected seam when a test set one, else the
+// shared host flock the ensure-vm stage uses. The injected seam is keyed by
+// options.ProjectVMKey, so this adapter maps the state.Key the setup carries,
+// like projectVMLock does for the creation path.
+func setupProjectVMLock(seams SetupSeams) func(state.Key) (func(), error) {
+	if seams.ProjectVMLock != nil {
+		injectedLock := seams.ProjectVMLock
+		return func(k state.Key) (func(), error) {
+			return injectedLock(options.ProjectVMKey{Slug: k.Slug, Agent: k.Agent})
+		}
+	}
+	return acquireProjectVMLock
+}
+
+// provisionWrittenHomeFiles performs the written-home-files handover under the
+// exclusive per-project lock: a boot-scoped run's record removal, this
+// provisioning's read of the record that decides the home files, and the
+// provisioning's record write. Provisioning is idempotent, bounded, and
+// non-disruptive, so the lock is brief; it releases before provenance
+// recording, hooks, and daemon work, so no slow boot step holds it.
+func provisionWrittenHomeFiles(
+	ctx context.Context, setup *SandboxSetup, ui termio.Logger,
+) (bool, error) {
+	release, lockErr := setupProjectVMLock(setup.Seams)(setup.Key)
+	if lockErr != nil {
+		return false, fmt.Errorf("acquire project flock: %w", lockErr)
+	}
+	defer release()
+	if owesBootHooks(*setup) {
+		if err := reprovision.ForgetWrittenHomeFiles(ctx, setup.Sandbox); err != nil {
+			return false, err
+		}
+	}
+	return provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
+}
+
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
 // and then either restarts the agent daemon (restart, for a config change a VM
@@ -394,18 +431,13 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	// A run that owes the boot hooks writes their scripts again, whatever an
 	// interrupted setup or the agent left on the VM's /tmp.
 	dropSupersededPending(ui, &setup)
-	if owesBootHooks(setup) {
-		if err := reprovision.ForgetWrittenHomeFiles(ctx, setup.Sandbox); err != nil {
-			return "", err
-		}
-	}
 
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned, err := provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
+	provisioned, err := provisionWrittenHomeFiles(ctx, &setup, ui)
 	if err != nil {
 		return "", err
 	}

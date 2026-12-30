@@ -24,7 +24,7 @@ import (
 // before its first write: a managed copy already in place, an invalid secret
 // file, or a secret file the install would have to write through a link.
 func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admitted []admittedTransfer) bool {
-	return envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug)) == nil &&
+	return envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(run.paths, run.slug)) == nil &&
 		len(run.existingCopies(policy)) == 0 && (!writesSecrets(admitted) || !run.secretFileIsLink())
 }
 
@@ -64,6 +64,9 @@ func (run seedRun) admitTransferred(
 	for _, file := range installs {
 		introduced := map[string]bool{}
 		for _, credential := range file.result.Credentials {
+			if declared.GroupOwned[credential.EnvVar] {
+				return nil, file.hostPath + " (" + credential.EnvVar + " is declared by a project group, which overrides the seed's secret)"
+			}
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {

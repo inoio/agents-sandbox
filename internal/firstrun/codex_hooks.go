@@ -129,18 +129,21 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.selected.leftOut = review.Blocked
 		return choice
 	}
+	needs, groupOnly, err := run.hookNeeds(sources.document, review.Runnable)
+	if err != nil {
+		choice.outcome.Problems = append(choice.outcome.Problems, hookNeedsFailed(err))
+		return choice
+	}
 	selected, accepted := run.selectHooks(HookOffer{
-		Agent:         run.agentName,
-		HostPath:      sources.paths[0],
-		MoreHostPaths: sources.paths[1:],
-		Runnable:      review.Runnable,
-		Blocked:       review.Blocked,
-		Needs: run.hookNeeds(
-			sources.document,
-			review.Runnable,
-		),
-		NeedsNode:       run.hookScripts.needingNode(review.Runnable),
-		TurnedOffOnHost: sources.turnedOff,
+		Agent:              run.agentName,
+		HostPath:           sources.paths[0],
+		MoreHostPaths:      sources.paths[1:],
+		Runnable:           review.Runnable,
+		Blocked:            review.Blocked,
+		Needs:              needs,
+		GroupOnlyVariables: groupOnly,
+		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		TurnedOffOnHost:    sources.turnedOff,
 	}, opts)
 	if !accepted {
 		choice.outcome.Declined = true
@@ -271,6 +274,10 @@ func (run seedRun) presentCodexHooks() string {
 func unscreenedCodexHooks(unreadableConfigs []string) string {
 	return fmt.Sprintf("left out the codex hooks: %s could not be read, so its secrets cannot be screened for",
 		strings.Join(unreadableConfigs, ", "))
+}
+
+func hookNeedsFailed(err error) string {
+	return fmt.Sprintf("left out the codex hooks: could not read the configured env and secret files: %v", err)
 }
 
 func keptCodexHooks(path string) string {

@@ -92,7 +92,8 @@ type EnvSecrets struct {
 
 // LoadEnvAndSecrets reads every config scope's env and secret-spec files and
 // merges them into the desired env and secrets. Scopes are ordered lowest
-// precedence first, so later scopes override earlier ones. Secret specs are
+// precedence first (generic user, group scopes outer to inner, per-slug user,
+// project), so later scopes override earlier ones. Secret specs are
 // format-tiered: every scope's legacy specs merge before any scope's YAML specs,
 // so a YAML entry beats a legacy entry for the same key even across scopes.
 // allowPlaceholderFor is the retired secrets.common.allow-placeholder-for

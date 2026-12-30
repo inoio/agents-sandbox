@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // ErrNotApproved reports a project file read whose bytes differ from the
@@ -32,15 +33,41 @@ type Approval struct {
 }
 
 type guard struct {
-	roots     []string
-	reads     map[string]Approval
+	roots []string
+	reads map[string]Approval
+	// locations record where each guarded root resolved when the guard was
+	// installed, so a relinked root is refused even when its new target is
+	// approved for another scope.
+	locations []rootLocation
+	// groups record the identity of each approved group directory, including
+	// directories with no input yet, so replacing an empty group with a link
+	// to another approved group is refused before a later read can borrow the
+	// outer approval at inner-group precedence.
+	groups    []GroupDir
 	violation error
+}
+
+// GroupDir is an approved group configuration directory paired with its
+// identity captured when the group's projection was computed. The guard checks
+// later reads against that recorded identity instead of sampling the directory
+// again at installation, so a directory replaced between projection and
+// installation is refused.
+type GroupDir struct {
+	dir      string
+	location rootLocation
+}
+
+// CaptureGroupDir records dir's identity now, for InstallWithGroupDirs. Capture
+// it while computing the group's projection, before approval can be followed by
+// a replacement.
+func CaptureGroupDir(dir string) GroupDir {
+	return GroupDir{dir: lexical(dir), location: locationOf(dir)}
 }
 
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
-	current = &guard{roots: nil, reads: nil, violation: nil}
+	current = &guard{roots: nil, reads: nil, locations: nil, groups: nil, violation: nil}
 )
 
 // Install makes reads the approval for this command: every file under roots
@@ -49,19 +76,85 @@ var (
 // symlink-resolved, however they are spelled. Before any Install every read
 // passes. It returns a function restoring the previous approval.
 func Install(roots []string, reads map[string]Approval) func() {
+	return InstallWithGroups(roots, nil, nil, reads)
+}
+
+// InstallWithGroups is Install plus the approved group directories whose
+// identity is checked on every read and absence, even when the directory
+// holds no input yet, and the exact-file roots that stay scoped to the named
+// file whatever their symlink target is. A group input names one file: a
+// symlinked env file whose target is a directory must not guard the whole
+// target directory as a read root.
+func InstallWithGroups(
+	roots, exactFileRoots, groupDirs []string, reads map[string]Approval,
+) func() {
+	groups := make([]GroupDir, 0, len(groupDirs))
+	for _, dir := range groupDirs {
+		if dir != "" {
+			groups = append(groups, CaptureGroupDir(dir))
+		}
+	}
+	return InstallWithGroupDirs(roots, exactFileRoots, groups, reads)
+}
+
+// InstallWithGroupDirs is InstallWithGroups with group directory identities
+// captured earlier by CaptureGroupDir. A group replaced between its projection
+// and this installation is refused against the captured identity rather than
+// accepted with the replacement's identity.
+func InstallWithGroupDirs(
+	roots, exactFileRoots []string, groupDirs []GroupDir, reads map[string]Approval,
+) func() {
 	normalized := make(map[string]Approval, len(reads))
 	for path, approval := range reads {
 		normalized[absolute(path)] = approval
 	}
+	var expanded []string
+	for _, root := range roots {
+		expanded = append(expanded, rootForms(root)...)
+	}
+	for _, root := range exactFileRoots {
+		expanded = append(expanded, exactFileRootForms(root)...)
+	}
+	groups := make([]GroupDir, 0, len(groupDirs))
+	for _, group := range groupDirs {
+		if group.dir != "" {
+			groups = append(groups, group)
+		}
+	}
 	mutex.Lock()
 	defer mutex.Unlock()
 	previous := current
-	current = &guard{roots: roots, reads: normalized, violation: nil}
+	locations := make([]rootLocation, len(expanded))
+	for index, root := range expanded {
+		// A file root records its parent; a directory root records itself, so
+		// a relinked group directory is refused even when its new target is
+		// approved for another group. A root that does not exist yet records
+		// no identity and keeps the guard's existing behaviour.
+		locations[index] = locationOf(root)
+	}
+	current = &guard{roots: expanded, reads: normalized, locations: locations, groups: groups, violation: nil}
 	return func() {
 		mutex.Lock()
 		defer mutex.Unlock()
 		current = previous
 	}
+}
+
+// groupRelocated reports that an approved group directory covering path
+// resolved to a different location than the one recorded when the guard was
+// installed. It runs for every path, approved or not, so a group replaced by
+// a link to another approved group cannot silently borrow that group's
+// approval.
+func (g *guard) groupRelocated(lexicalPath string) bool {
+	for _, group := range g.groups {
+		if !covers(group.dir, lexicalPath) {
+			continue
+		}
+		if !group.location.known || locationOf(group.dir) != group.location {
+			return true
+		}
+	}
+	return false
 }
 
 // Violation returns the first read that did not match the approval, or nil.
@@ -79,20 +172,34 @@ func Violation() error {
 func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	mutex.Lock()
 	defer mutex.Unlock()
+	lexicalPath := lexical(path)
+	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+		return nil, current.record(
+			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
+		)
+	}
 	absolutePath := absolute(path)
-	approval, approved := current.reads[absolutePath]
-	switch {
-	case approval.Absent:
-		return nil, fmt.Errorf("read %s: %w", path, fs.ErrNotExist)
-	case !approved && !current.guarded(absolutePath):
-		return read(path)
-	case !approved:
+	approval, approved := current.approvalFor(absolutePath)
+	if !approved {
+		if current.escaped(lexicalPath, absolutePath) {
+			return nil, current.record(
+				fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
+			)
+		}
+		// A guarded spelled path that resolved outside (escaped above) was
+		// refused; a path whose resolved location is unguarded reads through.
+		if !current.guarded(absolutePath) {
+			return read(path)
+		}
 		if _, statErr := os.Lstat(absolutePath); statErr != nil {
 			return nil, statErr
 		}
 		return nil, current.record(
 			fmt.Errorf("%w: %s is not part of the approved project config", ErrNotApproved, path),
 		)
+	}
+	if approval.Absent {
+		return nil, fmt.Errorf("read %s: %w", path, fs.ErrNotExist)
 	}
 	data, err := read(path)
 	if err != nil {
@@ -135,13 +242,82 @@ func (g *guard) record(err error) error {
 
 func (g *guard) guarded(path string) bool {
 	for _, root := range g.roots {
-		// Both paths are absolute, so Rel cannot fail.
-		rel, _ := filepath.Rel(root, path)
-		if inside(rel) {
+		if covers(root, path) {
 			return true
 		}
 	}
 	return false
+}
+
+// covers reports whether path lies at or below root. Both paths are absolute,
+// so Rel only fails for an empty path, whose relative result lies under nothing.
+func covers(root, path string) bool {
+	if root == "" {
+		return false
+	}
+	rel, _ := filepath.Rel(root, path)
+	return inside(rel)
+}
+
+// escaped reports an unapproved path whose spelled location is guarded but
+// whose symlink-resolved location leaves every guarded root: the directory
+// holding it changed identity after the approval was installed. A path the
+// approval holds is verified by its digest, so an approved home source under a
+// symlinked subdirectory passes.
+func (g *guard) escaped(lexicalPath, absolutePath string) bool {
+	return g.guarded(lexicalPath) && !g.guarded(absolutePath)
+}
+
+// relocated reports that a guarded root covering path resolves to a different
+// location than the one recorded when the guard was installed, so a relinked
+// file or directory cannot borrow another approved group's approval. Every
+// covering root is checked: an unchanged enclosing root cannot hide a changed
+// inner one when the path was approved for another scope.
+func (g *guard) relocated(lexicalPath string) bool {
+	for index, root := range g.roots {
+		if !covers(root, lexicalPath) {
+			continue
+		}
+		want := g.locations[index]
+		if !want.known {
+			continue
+		}
+		got := locationOf(root)
+		if got != want {
+			return true
+		}
+	}
+	return false
+}
+
+// rootLocation is what identifies a guarded root across relinks: the resolved
+// directory holding it (itself for a directory, the parent for a file), with
+// its device and inode where the host reports them.
+type rootLocation struct {
+	known    bool
+	resolved string
+	dev, ino uint64
+}
+
+func locationOf(root string) rootLocation {
+	info, err := os.Stat(root)
+	if err != nil {
+		return rootLocation{}
+	}
+	dir := filepath.Dir(root)
+	if info.IsDir() {
+		dir = root
+	}
+	identity, ok := identityOf(dir)
+	return rootLocation{known: ok, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
+}
+
+// approvalFor returns the approval recorded for path. Approvals are keyed and
+// looked up by the parent-resolved absolute path, so both sides normalize the
+// same way.
+func (g *guard) approvalFor(absolutePath string) (Approval, bool) {
+	approval, ok := g.reads[absolutePath]
+	return approval, ok
 }
 
 // absolute returns path made absolute and its parent directory symlink-free,
@@ -164,6 +340,66 @@ func absolute(path string) string {
 	return filepath.Join(resolvedDir, name)
 }
 
+// lexical returns path made absolute and cleaned without resolving symlinks,
+// so a later symlink change is still visible under the path the approval named.
+func lexical(path string) string {
+	absolutePath, _ := filepath.Abs(path)
+	if absolutePath == "" {
+		return ""
+	}
+	return filepath.Clean(absolutePath)
+}
+
+// rootForms returns a guarded root as spelled and, when the root is a
+// directory or does not exist yet, symlink-resolved, so a root that does not
+// exist yet still covers the directory created later. A root that is an
+// existing file (an exact group input) keeps only the parent-resolved form:
+// guarding its symlink target would refuse an unrelated file that target names.
+func rootForms(root string) []string {
+	spelled := lexical(root)
+	if spelled == "" {
+		return nil
+	}
+	forms := []string{spelled}
+	info, statErr := os.Stat(spelled)
+	if statErr == nil && !info.IsDir() {
+		if parentResolved := absolute(spelled); parentResolved != spelled {
+			forms = append(forms, parentResolved)
+		}
+		return forms
+	}
+	resolved, err := filepath.EvalSymlinks(spelled)
+	if errors.Is(err, fs.ErrNotExist) {
+		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(spelled))
+		if parentErr != nil {
+			return forms
+		}
+		resolved = filepath.Join(parent, filepath.Base(spelled))
+	} else if err != nil {
+		return forms
+	}
+	if resolved != spelled {
+		forms = append(forms, resolved)
+	}
+	return forms
+}
+
+// exactFileRootForms returns an exact-file root as spelled and, when its
+// parent resolves, parent-resolved. It never adds the symlink target, so a
+// group input symlinked to a directory does not guard that directory and
+// unrelated files under it stay readable.
+func exactFileRootForms(root string) []string {
+	spelled := lexical(root)
+	if spelled == "" {
+		return nil
+	}
+	forms := []string{spelled}
+	if parentResolved := absolute(spelled); parentResolved != spelled {
+		forms = append(forms, parentResolved)
+	}
+	return forms
+}
+
 func digestOf(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -183,9 +419,19 @@ func Missing(paths ...string) error {
 	mutex.Lock()
 	defer mutex.Unlock()
 	for _, path := range paths {
+		lexicalPath := lexical(path)
+		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
+		}
 		absolutePath := absolute(path)
-		approval, approved := current.reads[absolutePath]
-		if !approved || approval.Absent {
+		approval, approved := current.approvalFor(absolutePath)
+		if !approved {
+			if current.escaped(lexicalPath, absolutePath) {
+				return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
+			}
+			continue
+		}
+		if approval.Absent {
 			continue
 		}
 		if _, err := os.Stat(absolutePath); err != nil {
@@ -216,7 +462,36 @@ func CheckListing(root string, listed []string, relevant func(rel string) bool) 
 	return nil
 }
 
+// directoryIdentity is what identifies a resolved directory across relinks:
+// its resolved path and, on a host that reports inodes, its device and inode.
+type directoryIdentity struct {
+	resolved string
+	dev, ino uint64
+}
+
+func identityOf(dir string) (directoryIdentity, bool) {
+	info, statErr := os.Stat(dir)
+	resolved, resolveErr := filepath.EvalSymlinks(dir)
+	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL reason="Stat and EvalSymlinks fail for the same missing, looping or unreadable path, so either check alone rejects it"
+	if statErr != nil || resolveErr != nil {
+		return directoryIdentity{}, false
+	}
+	return identityFromInfo(resolved, info), true
+}
+
+func identityFromInfo(resolved string, info fs.FileInfo) directoryIdentity {
+	sys, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return directoryIdentity{resolved: resolved, dev: 0, ino: 0}
+	}
+	return directoryIdentity{
+		resolved: resolved,
+		dev:      uint64(sys.Dev), //nolint:unconvert // sys.Dev is int32 on darwin
+		ino:      sys.Ino,
+	}
+}
+
 // inside reports whether a path relative to a root lies at or below it.
 func inside(rel string) bool {
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

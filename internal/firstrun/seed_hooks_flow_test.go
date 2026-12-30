@@ -11,10 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -531,21 +532,91 @@ func TestStrictSeedNamesWhatImportedHooksNeedThatTheSandboxLacks(t *testing.T) {
 	}, needs)
 }
 
-func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
+func TestHookOfferNamesTheVariablesOnlyAProjectGroupSupplies(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
-	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
-	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml",
-		"FROM_SECRET:\n  value: x\n  host: example.com\n")
-	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir(), nil)}
-	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET $MISSING"}
-	provided := transfer.Hook{Command: "echo $FROM_ENV_FILE"}
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	writeHostFile(t, groupConfig, "env", "GROUP_TOKEN=x\n")
+	writeHostFile(
+		t,
+		home,
+		".codex/hooks.json",
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo $GROUP_TOKEN"}]}]}}`,
+	)
+	paths = groupHookPaths{ConfigPaths: paths, root: projectRoot}
+	facts, err := BuildFacts("codex", "widget-abc", home, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	var offers []HookOffer
+	_, err = SeedFromHost(facts, paths, home, SeedOptions{SelectHooks: recordOffers(&offers)})
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t,
+		map[transfer.Hook][]string{offers[0].Runnable[0]: {"GROUP_TOKEN"}},
+		offers[0].GroupOnlyVariables)
+	require.Empty(t, offers[0].Needs, "the group supplies the variable, so no missing-variable warning")
+}
+
+// TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid pins that the seed
+// gates on the same group secret files launch validates, so it never commits a
+// managed copy the next launch would reject.
+func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid(t *testing.T) {
+	paths := groupWorkspaceFixture(t)
+	hostHome := t.TempDir()
+	settings := `{"model":"claude-sonnet-4-5","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-` +
+		strings.Repeat("A", 40) + `"}}`
+	writeHostFile(t, hostHome, ".claude/settings.json", settings)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
 	require.NoError(t, err)
 
-	needs := run.hookNeeds(document, []transfer.Hook{hook, provided})
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
-	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
+}
+
+// TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks pins that
+// a guarded group read refused while the hooks are offered refuses the transfer
+// unit instead of persisting a managed config the next launch would reject.
+func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	groupSecret := filepath.Join(groupConfig, configpaths.EnvSecretFileName+".yaml")
+	writeHostFile(t, groupConfig, configpaths.EnvSecretFileName+".yaml",
+		"GROUP_SECRET:\n  value: original\n  host: example.com\n")
+	projection, err := projecttrust.ComputeGroup(groupConfig)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	projecttrust.GuardLayers(projecttrust.GroupGuardLayer(groupConfig, projection))
+	paths = groupHookPaths{ConfigPaths: paths, root: projectRoot}
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	changed := false
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ChooseSettings: takeEverySetting,
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			changed = true
+			require.NoError(t, os.WriteFile(groupSecret,
+				[]byte("GROUP_SECRET:\n  value: changed\n  host: example.com\n"), 0o600))
+			return importAllHooks(offer)
+		},
+	})
+	require.True(t, changed, "the hooks offer ran")
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
 }
 
 // The warnings are about the default image, whatever the answer about node.
@@ -837,4 +908,34 @@ func TestStrictSeedLeavesOutAHookWhoseScriptHoldsAReferencedValue(t *testing.T) 
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
 	require.Len(t, offers, 1)
 	require.Contains(t, offers[0].Blocked[0].Reason, "holds the value of CORP_TOKEN")
+}
+
+// TestStrictSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead pins that a
+// secret file that cannot be parsed keeps the hook offer from being made with
+// missing-variable needs: the hooks are left out instead.
+func TestStrictSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	var offers []HookOffer
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{SelectHooks: recordOffers(&offers)})
+	require.NoError(t, err)
+	require.Len(t, offers, 1, "baseline: the fixture offers hooks without an invalid secret file")
+
+	configpathstest.WithMockConfigPaths(t)
+	paths = configpaths.Get()
+	writeHostFile(t, paths.UserConfigDir(), "env.secret.yaml", "BROKEN: [unclosed\n")
+	hostHome = t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err = BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	offers = nil
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{SelectHooks: recordOffers(&offers)})
+
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
 }

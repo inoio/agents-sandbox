@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +13,54 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+// TestDevtoolLauncherCancellationListMatchesCommands pins that the launcher's
+// honors_cancellation case list stays in sync with cancellationAwareCommands
+// in cmd/devtool/main.go.
+func TestDevtoolLauncherCancellationListMatchesCommands(t *testing.T) {
+	t.Parallel()
+	root := repositoryRoot(t)
+	launcher, err := os.ReadFile(filepath.Join(root, "scripts", "devtool.sh"))
+	if err != nil {
+		t.Fatalf("read devtool launcher: %v", err)
+	}
+	shellListPattern := regexp.MustCompile(`(?s)honors_cancellation\(\) \{\s*case "\$\{1:-\}" in\s*(.*?)\)`)
+	shellMatch := shellListPattern.FindSubmatch(launcher)
+	if shellMatch == nil {
+		t.Fatal("could not find honors_cancellation in scripts/devtool.sh")
+	}
+	launcherCommands := strings.Split(string(shellMatch[1]), "|")
+
+	mainSource, err := os.ReadFile(filepath.Join(root, "cmd", "devtool", "main.go"))
+	if err != nil {
+		t.Fatalf("read devtool main: %v", err)
+	}
+	mapPattern := regexp.MustCompile(`(?s)cancellationAwareCommands = map\[string\]struct\{\}\{(.*?)\n\}`)
+	mapMatch := mapPattern.FindSubmatch(mainSource)
+	if mapMatch == nil {
+		t.Fatal("could not find cancellationAwareCommands in cmd/devtool/main.go")
+	}
+	entryPattern := regexp.MustCompile(`"([a-z0-9-]+)":`)
+	matches := entryPattern.FindAllSubmatch(mapMatch[1], -1)
+	commandSet := make(map[string]struct{}, len(matches))
+	for _, match := range matches {
+		commandSet[string(match[1])] = struct{}{}
+	}
+	launcherSet := make(map[string]struct{}, len(launcherCommands))
+	for _, command := range launcherCommands {
+		launcherSet[strings.TrimSpace(command)] = struct{}{}
+	}
+	for command := range commandSet {
+		if _, ok := launcherSet[command]; !ok {
+			t.Errorf("launcher honors_cancellation is missing %q", command)
+		}
+	}
+	for command := range launcherSet {
+		if _, ok := commandSet[command]; !ok {
+			t.Errorf("launcher honors_cancellation lists unknown command %q", command)
+		}
+	}
+}
 
 func startLauncherCommand(t *testing.T, cmd *exec.Cmd) *commandWait {
 	t.Helper()
@@ -144,7 +193,8 @@ func TestDevtoolLauncherRejectsNonExecutableOverride(t *testing.T) {
 
 // TestDevtoolLauncherForwardsSignalToBuiltChild pins that a signal delivered
 // only to the launcher is forwarded to the built devtool child instead of
-// letting the child outlive the launcher.
+// letting the child outlive the launcher, across the cancellation-aware
+// commands the launcher runs in the background.
 func TestDevtoolLauncherForwardsSignalToBuiltChild(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -156,27 +206,48 @@ func TestDevtoolLauncherForwardsSignalToBuiltChild(t *testing.T) {
 		{name: "TERM", signal: syscall.SIGTERM, want: 143, marker: "term"},
 		{name: "HUP", signal: syscall.SIGHUP, want: 129, marker: "hup"},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			checkout := filepath.Join(root, "checkout")
-			scriptDir := filepath.Join(checkout, "scripts")
-			if err := os.MkdirAll(scriptDir, 0o750); err != nil {
-				t.Fatalf("create scripts dir: %v", err)
-			}
-			launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
-			if err != nil {
-				t.Fatalf("read devtool launcher: %v", err)
-			}
-			launcherPath := filepath.Join(scriptDir, "devtool.sh")
-			testutil.WriteExecutable(t, launcherPath, launcher)
+		for _, command := range []string{
+			"wait-for-review",
+			"request-coderabbit-review",
+			"wait-for-greptile",
+			"enqueue-pr",
+		} {
+			args := []string{command, "42", strings.Repeat("a", 40)}
+			t.Run(testCase.name+"/"+command, func(t *testing.T) {
+				t.Parallel()
+				testDevtoolLauncherForwardsSignal(t, testCase.signal, testCase.want, testCase.marker, args)
+			})
+		}
+	}
+}
 
-			binDir := filepath.Join(root, "bin")
-			if err := os.MkdirAll(binDir, 0o750); err != nil {
-				t.Fatalf("create bin dir: %v", err)
-			}
-			fakeGo := filepath.Join(binDir, "go")
-			testutil.WriteExecutable(t, fakeGo, []byte(`#!/bin/sh
+func testDevtoolLauncherForwardsSignal(
+	t *testing.T,
+	signal syscall.Signal,
+	want int,
+	marker string,
+	args []string,
+) {
+	t.Helper()
+	root := t.TempDir()
+	checkout := filepath.Join(root, "checkout")
+	scriptDir := filepath.Join(checkout, "scripts")
+	if err := os.MkdirAll(scriptDir, 0o750); err != nil {
+		t.Fatalf("create scripts dir: %v", err)
+	}
+	launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+	if err != nil {
+		t.Fatalf("read devtool launcher: %v", err)
+	}
+	launcherPath := filepath.Join(scriptDir, "devtool.sh")
+	testutil.WriteExecutable(t, launcherPath, launcher)
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	fakeGo := filepath.Join(binDir, "go")
+	testutil.WriteExecutable(t, fakeGo, []byte(`#!/bin/sh
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -199,38 +270,36 @@ BINARY
 chmod +x "$out"
 `))
 
-			started := filepath.Join(root, "started")
-			signaled := filepath.Join(root, "signaled")
-			cmd := scriptCommand(t, checkout, map[string]string{
-				"DEVTOOL":           "",
-				"DEVTOOL_REPO_ROOT": "",
-				"PATH": binDir + string(
-					os.PathListSeparator,
-				) + os.Getenv(
-					"PATH",
-				), //testenv:allow the launcher build invokes go from PATH
-				"LAUNCHER_TEST_STARTED": started,
-				"LAUNCHER_TEST_SIGNAL":  signaled,
-			}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
-			waited := startLauncherCommand(t, cmd)
-			waitFor(t, "the built child to start", func() bool {
-				_, err := os.Stat(started)
-				return err == nil
-			})
-			if err := cmd.Process.Signal(testCase.signal); err != nil {
-				t.Fatalf("signal launcher: %v", err)
-			}
-			if status := waited.wait(t, 5*time.Second); status != testCase.want {
-				t.Fatalf("launcher exit status = %d, want %d", status, testCase.want)
-			}
-			data, err := os.ReadFile(signaled)
-			if err != nil {
-				t.Fatalf("read child signal marker: %v", err)
-			}
-			if got := strings.TrimSpace(string(data)); got != testCase.marker {
-				t.Fatalf("child received %q, want %s", got, testCase.marker)
-			}
-		})
+	started := filepath.Join(root, "started")
+	signaled := filepath.Join(root, "signaled")
+	cmd := scriptCommand(t, checkout, map[string]string{
+		"DEVTOOL":           "",
+		"DEVTOOL_REPO_ROOT": "",
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the launcher build invokes go from PATH
+		"LAUNCHER_TEST_STARTED": started,
+		"LAUNCHER_TEST_SIGNAL":  signaled,
+	}, launcherPath, args...)
+	waited := startLauncherCommand(t, cmd)
+	waitFor(t, "the built child to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if err := cmd.Process.Signal(signal); err != nil {
+		t.Fatalf("signal launcher: %v", err)
+	}
+	if status := waited.wait(t, 5*time.Second); status != want {
+		t.Fatalf("launcher exit status = %d, want %d", status, want)
+	}
+	data, err := os.ReadFile(signaled)
+	if err != nil {
+		t.Fatalf("read child signal marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != marker {
+		t.Fatalf("child received %q, want %s", got, marker)
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestRequestCoderabbit drives `devtool request-coderabbit` through a fake gh:
@@ -27,7 +25,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "review-ready label")
 		assertContains(t, "argv", h.argv(), "pr edit 42 --add-label review-ready")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
-		assertContains(t, "argv", h.argv(), "api user")
+		assertContains(t, "argv", h.argv(), "issues/comments")
 	})
 
 	t.Run("allows exactly one hundred files", func(t *testing.T) {
@@ -54,7 +52,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "Greptile")
 		assertNotContains(t, "argv", h.argv(), "pr edit")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
-		assertNotContains(t, "argv", h.argv(), "api user")
+		assertNotContains(t, "argv", h.argv(), "issues/comments")
 	})
 
 	t.Run("requests by comment when the label is already present", func(t *testing.T) {
@@ -251,6 +249,7 @@ func (h *requestCoderabbitHarness) writePR(changedFiles int, labeled bool) {
 	writeJSON(h.t, filepath.Join(h.dataDir, "pr.json"), map[string]any{
 		"changedFiles": changedFiles,
 		"labels":       labels,
+		"author":       map[string]any{"login": "me"},
 	})
 }
 
@@ -271,11 +270,6 @@ func (h *requestCoderabbitHarness) writePostError(message string) {
 
 func (h *requestCoderabbitHarness) argv() string {
 	return readText(h.t, h.argvPath)
-}
-
-func writeExecutable(tb testing.TB, path, content string) {
-	tb.Helper()
-	testutil.WriteExecutable(tb, path, []byte(content))
 }
 
 // requestCoderabbitFakeGh serves the PR metadata read, the label/comment post,
