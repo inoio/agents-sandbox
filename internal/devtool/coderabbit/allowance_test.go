@@ -1325,6 +1325,7 @@ func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
 	cutoff := now.Add(-time.Hour).Unix()
 
 	t.Run("cleared trigger", func(t *testing.T) {
+		reviewAt := now.Add(-10 * time.Minute)
 		triggers := []trigger{
 			{at: now.Add(-40 * time.Minute), url: "a"},
 			{at: now.Add(-20 * time.Minute), url: "b"},
@@ -1334,19 +1335,20 @@ func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
 			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
 		}
 		reviews := []gh.Review{
-			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), diffA),
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffA),
 		}
 
 		charged, _, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
 		if err != nil {
 			t.Fatalf("pairChargedTriggers: %v", err)
 		}
-		if len(charged) != 1 || charged[0].commit != diffA {
-			t.Fatalf("charged = %+v, want commit %s", charged, diffA)
+		if len(charged) != 1 || charged[0].commit != diffA || !charged[0].reviewedAt.Equal(reviewAt) {
+			t.Fatalf("charged = %+v, want commit %s reviewed at %s", charged, diffA, reviewAt)
 		}
 	})
 
 	t.Run("reviewed notice", func(t *testing.T) {
+		reviewedAt := now.Add(-5 * time.Minute)
 		triggers := []trigger{
 			{at: now.Add(-40 * time.Minute), url: "a"},
 			{at: now.Add(-20 * time.Minute), url: "b"},
@@ -1358,7 +1360,7 @@ func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
 			coderabbitRateLimitedSummaryComment(
 				diffA,
 				now.Add(-55*time.Minute),
-				now.Add(-5*time.Minute),
+				reviewedAt,
 			),
 		}
 
@@ -1366,8 +1368,8 @@ func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pairChargedTriggers: %v", err)
 		}
-		if len(charged) != 1 || charged[0].commit != diffA {
-			t.Fatalf("charged = %+v, want commit %s", charged, diffA)
+		if len(charged) != 1 || charged[0].commit != diffA || !charged[0].reviewedAt.Equal(reviewedAt) {
+			t.Fatalf("charged = %+v, want commit %s reviewed at %s", charged, diffA, reviewedAt)
 		}
 	})
 }

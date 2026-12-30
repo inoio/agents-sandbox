@@ -732,6 +732,22 @@ func TestSlotAnchorResolverBestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("malformed started_at is not eligible", func(t *testing.T) {
+		bad := "not-a-time"
+		run := testRun(42, "completed", "Finished", nil)
+		run.StartedAt = &bad
+		started, eligible, err := newResolver().eligibleRunStart(
+			run,
+			trigger{at: slotAt, url: "trigger", commit: "c"},
+		)
+		if err == nil {
+			t.Fatal("eligibleRunStart err = nil, want error")
+		}
+		if eligible || !started.IsZero() {
+			t.Fatalf("eligibleRunStart = (%s, %t), want zero time and eligible false", started, eligible)
+		}
+	})
+
 	t.Run("equal start times keep the lower id already chosen", func(t *testing.T) {
 		runs := []gh.CheckRun{
 			testRun(10, "completed", "Finished", &earlier),
