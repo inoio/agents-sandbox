@@ -1087,7 +1087,7 @@ func TestChooseExitAnsweringSecretHostQuestionExitErrors(t *testing.T) {
 func TestAnswerSecretHostQuestionTickReportsMisnamedQuestionAndExit(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 		"printf '"+secretHostQuestionLine("other.example")+"'; sleep 5")
-	if err := ses.WaitForMarker(secretHostQuestionMarker, 5*time.Second); err != nil {
+	if err := ses.WaitForMarker(secretHostQuestionLine("other.example"), 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	offset := 0
@@ -1146,8 +1146,9 @@ func TestCompleteLearnPromptRequiresTheAnswerSuffixOfBothPromptKinds(t *testing.
 
 func TestAnswerPromptTickWritesNothingWhileThePromptIsIncomplete(t *testing.T) {
 	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
+	release := filepath.Join(t.TempDir(), "release")
 	script := `printf '%s' ` + shellQuote(partialHost) + `; ` +
-		`sleep 0.3; printf '[y/N]: '; ` +
+		`while [ ! -e ` + shellQuote(release) + ` ]; do sleep 0.02; done; printf '[y/N]: '; ` +
 		`read answer && [ "$answer" = y ] || exit 7; exit 0`
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := ses.WaitForMarker(partialHost, 5*time.Second); err != nil {
@@ -1156,6 +1157,12 @@ func TestAnswerPromptTickWritesNothingWhileThePromptIsIncomplete(t *testing.T) {
 	offset := 0
 	if done, err := answerApplyPromptTick(ses, &offset, stubHost); done || err != nil {
 		t.Errorf("tick on a partial prompt = %v, %v; want to wait", done, err)
+	}
+	if offset != 0 {
+		t.Errorf("tick on a partial prompt moved the offset to %d", offset)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := ses.WaitForMarker("[y/N]: ", 5*time.Second); err != nil {
 		t.Fatal(err)

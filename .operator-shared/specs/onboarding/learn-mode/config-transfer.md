@@ -250,7 +250,7 @@ structural and secrecy checks.
   variable and hosts quoted for the terminal and never the value, default No, after discarding type-ahead; Save all
   does not answer it. Yes stores the secret bound to that host together with the finding's config write. No, end of
   input, no terminal, or a non-interactive or preview run stores nothing: the finding, with its config write, is
-  skipped and its result keeps the review open without recording a decline, and the warning says to declare the secret by hand in `env.secret.yaml`.
+  skipped without recording a decline, so a live review that accepted nothing stays open, and the warning says to declare the secret by hand in `env.secret.yaml`.
   A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
