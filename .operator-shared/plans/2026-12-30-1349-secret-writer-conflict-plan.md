@@ -36,3 +36,11 @@ Verify and, if needed, tighten `learnapply`'s handling of `envsecret.ErrSecretFi
 - Ensure a secret write/removal conflict during `writeAcceptedFinding`/`executeWrite` yields `OutcomeFailed` with the conflict message, preserves the competing edit, records neither applied state nor a decline, and leaves earlier saved-secrets reporting accurate. Add the smallest seam needed to simulate the conflict deterministically.
 - Add tests in `apply_test.go` covering a conflict on a secret write/remove and retry eligibility. If existing error propagation already satisfies the contract, add regression tests only.
 - Run `make test PKGS='./internal/sandbox/learnapply/...'` and `make lint-changed`. Commit on the branch.
+
+## Task 4: heuristic seed reports a secret-file conflict
+
+Close the remaining firstrun gap: `seedHeuristic`/`installAdmitted`/`installHostFile` currently discard the install error and report only the host file as unseedable.
+
+- When the heuristic host-file install hits `envsecret.ErrSecretFileChanged`, preserve the user's edited secret file (no rollback or managed copy), report the changed secret file and retry/reconcile guidance through the seed skip/error reporting, and never report the file as migrated or claim secrets the install did not leave.
+- Add focused tests in `seed_test.go` (and any existing heuristic flow test) covering the conflict on a heuristic seed with a real-like conflicting edit seam, a pre-existing secret file preserved, and no managed copy written.
+- Run `make test PKGS='./internal/firstrun/...'` and `make lint-changed`. Commit on the branch.
