@@ -354,6 +354,55 @@ func addReviewedTrigger(
 	))
 }
 
+func TestDefaultDeps(t *testing.T) {
+	t.Setenv("DEVTOOL_REPO_ROOT", "/trusted/checkout")
+
+	deps := DefaultDeps()
+
+	if deps.GH == nil || deps.Clock == nil || deps.Sleeper == nil {
+		t.Errorf("deps = %+v, want non-nil production seams", deps)
+	}
+	if deps.RepoRoot != "/trusted/checkout" {
+		t.Errorf("RepoRoot = %q, want /trusted/checkout", deps.RepoRoot)
+	}
+	if deps.Classifier != nil {
+		t.Errorf("Classifier = %v, want nil", deps.Classifier)
+	}
+}
+
+func TestWithDefaults(t *testing.T) {
+	t.Setenv("DEVTOOL_REPO_ROOT", "/from/env")
+
+	filled := Deps{}.withDefaults()
+
+	if filled.GH == nil || filled.Clock == nil || filled.Sleeper == nil {
+		t.Fatalf("withDefaults() = %+v, want non-nil production seams", filled)
+	}
+	if filled.RepoRoot != "/from/env" {
+		t.Errorf("RepoRoot = %q, want /from/env", filled.RepoRoot)
+	}
+
+	runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+		t.Error("injected runner must be preserved")
+		return "", nil
+	})
+	clock := poll.ClockFunc(func() time.Time { return allowanceTestNow })
+	sleeper := poll.SleeperFunc(func(context.Context, time.Duration) error { return nil })
+	kept := Deps{
+		GH:       runner,
+		Clock:    clock,
+		Sleeper:  sleeper,
+		RepoRoot: "/explicit",
+	}.withDefaults()
+
+	if kept.GH == nil || kept.Clock == nil || kept.Sleeper == nil {
+		t.Fatalf("withDefaults() = %+v, want the injected seams preserved", kept)
+	}
+	if kept.RepoRoot != "/explicit" {
+		t.Errorf("RepoRoot = %q, want /explicit", kept.RepoRoot)
+	}
+}
+
 func TestAllowanceFree(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)

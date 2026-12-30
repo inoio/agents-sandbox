@@ -9,7 +9,7 @@
   - Description: This catalog.
   - Read If: Auto-injected.
 - `README.md`
-  - Description: Operator Memory overview and install instructions.
+  - Description: Operator Memory overview.
   - Read If: Onboarding to Operator / setting up the plugin.
 
 ### `adr/` - Architecture decision records
@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review procedure: sources, request order and budget, recording steps, reviewer rounds, behaviour flips, CodeRabbit limits and config; the gate contract lives in `specs/ci/review-gate.md`.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/request-coderabbit-review.sh`.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/devtool.sh request-coderabbit-review`.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -226,9 +226,6 @@
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
-- `plans/2026-12-28-group-shared-env-secrets.md`, `plans/2026-12-28-group-shared-env-secrets-plan.md`
-  - Description: Slice 1 (#1554): group discovery, boundaries, staging helper, shared env/secrets.
-  - Read If: Group env/secrets, `WorkspaceRoot`, `ScopeGroup`, `ConfigScopesWithGroups`, bare/anchor rules.
 - `plans/2026-12-28-group-shared-project-config.md`, `plans/2026-12-28-group-shared-project-config-plan.md`
   - Description: Slice 2 (#1556): group launcher/agent/home/hooks readers+labels.
   - Read If: Group `config.yaml`, agent/home scopes, `ConfigSource` labels, `config paths` group rows.

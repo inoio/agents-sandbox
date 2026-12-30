@@ -1,22 +1,20 @@
 package scripts
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-// TestWaitForGreptile drives scripts/wait-for-greptile.sh through a fake gh:
-// it polls the issue comments for a greptile_summary comment whose footer names
+// TestWaitForGreptile drives `devtool wait-for-greptile` through a fake gh: it
+// polls the issue comments for a greptile_summary comment whose footer names
 // the requested head, prints its score and findings, writes the adoption body,
-// and optionally records it.
+// and records it in-process through pr-review-record.
 func TestWaitForGreptile(t *testing.T) {
 	t.Parallel()
 
-	const head = "5a1edcb8985e8364b918328248b89143f85979d5"
+	const head = "5a1edcb8985e8364b918328248b89143f85979a1"
 	const otherHead = "1111111111111111111111111111111111111111"
 
 	t.Run("finds the in-place-updated summary for the head and prints it", func(t *testing.T) {
@@ -88,13 +86,13 @@ func TestWaitForGreptile(t *testing.T) {
 		h.writeComments(1, greptileComment(otherHead, "2026-12-20T11:15:53Z", "Old finding"))
 		h.writeComments(2, greptileComment(head, "2026-12-20T13:23:13Z", "New finding"))
 
-		result := h.runWithFakeSleep("42", head, "--poll", "1")
+		result := h.run("42", head, "--poll", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "New finding")
 		assertNotContains(t, "stdout", result.Stdout, "Old finding")
-		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1"}) {
-			t.Errorf("sleep calls = %v, want one 1s poll delay", got)
+		if got := readText(t, filepath.Join(h.dataDir, "read-count")); strings.TrimSpace(got) != "2" {
+			t.Errorf("comment reads = %q, want 2", got)
 		}
 	})
 
@@ -145,7 +143,7 @@ func TestWaitForGreptile(t *testing.T) {
 		h.writeCommentsError(1, "HTTP 502: Bad Gateway\n")
 		h.writeComments(2, greptileComment(head, "2026-12-20T13:23:13Z", "Finding after retry"))
 
-		result := h.runWithFakeSleep("42", head, "--poll", "1")
+		result := h.run("42", head, "--poll", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "Finding after retry")
@@ -163,7 +161,7 @@ func TestWaitForGreptile(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
 	})
 
-	t.Run("--record posts the adoption body through pr-review-record.sh", func(t *testing.T) {
+	t.Run("--record posts the adoption body through pr-review-record", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForGreptileHarness(t)
 		h.writeComments(1, greptileComment(head, "2026-12-20T13:23:13Z", "Recorded finding"))
@@ -171,22 +169,25 @@ func TestWaitForGreptile(t *testing.T) {
 		result := h.run("42", head, "--record")
 
 		assertStatus(t, result, 0)
-		log := readText(t, h.recordLog)
-		assertContains(t, "record log", log, "42 greptile "+head+" --body-file ")
-		assertContains(t, "recorded body", readText(t, h.recordedBody), "Recorded finding")
-		assertContains(t, "recorded body", readText(t, h.recordedBody), "Reviewed commit: "+head)
+		assertContains(t, "stdout", result.Stdout, "pr-review-record: PR #42: posted greptile record at "+head)
+		assertContains(t, "argv", h.argv(), "pr review 42 --comment --body-file ")
+		posted := readText(t, filepath.Join(h.dataDir, "posted-body"))
+		assertContains(t, "posted body", posted, "<!-- review-record source=greptile sha="+head+" -->")
+		assertContains(t, "posted body", posted, "Recorded finding")
+		assertContains(t, "posted body", posted, "Reviewed commit: "+head)
 	})
 
 	t.Run("fails when recording fails", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForGreptileHarness(t)
 		h.writeComments(1, greptileComment(head, "2026-12-20T13:23:13Z", "Finding"))
-		h.extraEnv = map[string]string{"FAKE_RECORD_STATUS": "1"}
+		writeDoc(t, filepath.Join(h.dataDir, "post-error.txt"), "HTTP 422: Validation Failed\n")
 
 		result := h.run("42", head, "--record")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "could not record the Greptile review")
+		assertContains(t, "stderr", result.Stderr, "Validation Failed")
 	})
 
 	t.Run("usage errors", func(t *testing.T) {
@@ -199,6 +200,8 @@ func TestWaitForGreptile(t *testing.T) {
 			"bad timeout":        {"42", head, "soon"},
 			"unknown option":     {"42", head, "--fast"},
 			"body file no value": {"42", head, "--body-file"},
+			"poll no value":      {"42", head, "--poll"},
+			"zero poll":          {"42", head, "--poll", "0"},
 			"extra argument":     {"42", head, "60", "extra"},
 		}
 		for name, args := range cases {
@@ -210,6 +213,7 @@ func TestWaitForGreptile(t *testing.T) {
 
 				assertStatus(t, result, 2)
 				assertContains(t, "stderr", result.Stderr, "wait-for-greptile:")
+				assertContains(t, "stderr", result.Stderr, "Usage:")
 			})
 		}
 	})
@@ -222,20 +226,17 @@ func TestWaitForGreptile(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "Usage:")
-		assertContains(t, "stdout", result.Stdout, "wait-for-greptile.sh <PR> <SHA>")
+		assertContains(t, "stdout", result.Stdout, "devtool wait-for-greptile <PR> <SHA>")
+		assertContains(t, "stdout", result.Stdout, "Exit status:")
 	})
 }
 
 type waitForGreptileHarness struct {
-	t            *testing.T
-	workDir      string
-	dataDir      string
-	argvPath     string
-	sleepLogPath string
-	recordLog    string
-	recordedBody string
-	recordScript string
-	extraEnv     map[string]string
+	t        *testing.T
+	workDir  string
+	dataDir  string
+	binDir   string
+	argvPath string
 }
 
 func newWaitForGreptileHarness(t *testing.T) *waitForGreptileHarness {
@@ -246,73 +247,38 @@ func newWaitForGreptileHarness(t *testing.T) *waitForGreptileHarness {
 		t.Fatalf("create data dir: %v", err)
 	}
 	h := &waitForGreptileHarness{
-		t:            t,
-		workDir:      root,
-		dataDir:      dataDir,
-		argvPath:     filepath.Join(root, "argv.txt"),
-		sleepLogPath: filepath.Join(root, "sleep.log"),
-		recordLog:    filepath.Join(root, "record.log"),
-		recordedBody: filepath.Join(root, "recorded-body.md"),
-		recordScript: filepath.Join(root, "fake-record.sh"),
+		t:        t,
+		workDir:  root,
+		dataDir:  dataDir,
+		binDir:   BinDir(t, "gh"),
+		argvPath: filepath.Join(root, "argv.txt"),
 	}
-	writeExecutable(t, h.recordScript, `#!/usr/bin/env bash
-printf '%s\n' "$*" > "$FAKE_RECORD_LOG"
-if [[ "${4:-}" == "--body-file" && -n "${5:-}" ]]; then
-  cp "$5" "$FAKE_RECORDED_BODY"
-fi
-printf 'pr-review-record: recorded\n'
-exit "${FAKE_RECORD_STATUS:-0}"
-`)
+	h.writeHead(waitForGreptileHead)
+	writeJSON(t, filepath.Join(dataDir, "user.json"), map[string]any{"login": "loop-bot"})
+	writeJSON(t, filepath.Join(dataDir, "reviews.json"), []any{})
 	return h
 }
+
+const waitForGreptileHead = "5a1edcb8985e8364b918328248b89143f85979a1"
 
 func (h *waitForGreptileHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	env := map[string]string{
+	return RunDevtool(h.t, h.workDir, map[string]string{
 		"WAIT_FOR_GREPTILE_FAKE_GH": "1",
 		"WAIT_FOR_GREPTILE_DIR":     h.dataDir,
-		"WAIT_FOR_GREPTILE_RECORD":  h.recordScript,
-		"FAKE_RECORD_LOG":           h.recordLog,
-		"FAKE_RECORDED_BODY":        h.recordedBody,
 		"GH_ARGV":                   h.argvPath,
-		"PATH":                      BinDir(h.t, "gh") + string(os.PathListSeparator) + envOption("PATH"),
-	}
-	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-greptile.sh"), args...)
+		"PATH":                      h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}, append([]string{"wait-for-greptile"}, args...)...)
 }
 
-func (h *waitForGreptileHarness) runWithFakeSleep(args ...string) ScriptResult {
-	h.t.Helper()
-	_ = os.Remove(h.argvPath)
-	_ = os.Remove(h.sleepLogPath)
-	env := map[string]string{
-		"WAIT_FOR_GREPTILE_FAKE_GH":      "1",
-		"WAIT_FOR_GREPTILE_DIR":          h.dataDir,
-		"WAIT_FOR_GREPTILE_RECORD":       h.recordScript,
-		"WAIT_FOR_GREPTILE_POLL_SECONDS": "1",
-		"FAKE_RECORD_LOG":                h.recordLog,
-		"FAKE_RECORDED_BODY":             h.recordedBody,
-		"WAIT_FOR_GREPTILE_SLEEP_LOG":    h.sleepLogPath,
-		"GH_ARGV":                        h.argvPath,
-		"PATH": BinDir(h.t, "gh") + string(os.PathListSeparator) +
-			BinDir(h.t, "sleep") + string(os.PathListSeparator) + envOption("PATH"),
-	}
-	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-greptile.sh"), args...)
+func (h *waitForGreptileHarness) argv() string {
+	return readText(h.t, h.argvPath)
 }
 
-func (h *waitForGreptileHarness) fakeSleeps() []string {
+func (h *waitForGreptileHarness) writeHead(sha string) {
 	h.t.Helper()
-	data, err := os.ReadFile(h.sleepLogPath)
-	if err != nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
+	writeJSON(h.t, filepath.Join(h.dataDir, "head.json"), map[string]any{"headRefOid": sha})
 }
 
 func (h *waitForGreptileHarness) writeComments(read int, comments ...map[string]any) {
@@ -348,15 +314,33 @@ func greptileComment(sha, updatedAt, finding string) map[string]any {
 	}
 }
 
-// waitForGreptileFakeGh serves the issue-comment read for the Greptile waiter.
+// waitForGreptileFakeGh serves the Greptile waiter's issue-comment reads and
+// the in-process pr-review-record reads and post. It activates only when its
+// own tests set WAIT_FOR_GREPTILE_FAKE_GH.
 func waitForGreptileFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
 	if envOption("WAIT_FOR_GREPTILE_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
 	}
-	if args[0] != "api" || !strings.Contains(strings.Join(args, " "), "/issues/") {
-		return false, "", "", 0
-	}
 	dir := envOption("WAIT_FOR_GREPTILE_DIR")
+	joined := strings.Join(args, " ")
+	switch {
+	case args[0] == "api" && strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/") &&
+		strings.HasSuffix(args[1], "/comments"):
+		return waitForGreptileFakeComments(dir)
+	case args[0] == "api" && args[1] == "user":
+		return waitForGreptileServeFile(dir, "user.json", "{\"login\":\"loop-bot\"}\n")
+	case args[0] == "api" && strings.Contains(joined, "/reviews"):
+		return waitForGreptileServeSlurped(dir, "reviews.json", "[]")
+	case args[0] == "pr" && args[1] == "view":
+		return waitForGreptileServeFile(dir, "head.json", "{\"headRefOid\":\""+waitForGreptileHead+"\"}\n")
+	case args[0] == "pr" && args[1] == "review":
+		return waitForGreptileRecordPost(args, dir)
+	default:
+		return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+	}
+}
+
+func waitForGreptileFakeComments(dir string) (bool, string, string, int) {
 	read, err := waitForChecksBumpCount(filepath.Join(dir, "read-count"))
 	if err != nil {
 		return true, "", "fake gh: record comment read: " + err.Error() + "\n", 1
@@ -372,4 +356,50 @@ func waitForGreptileFakeGh(args []string) (handled bool, stdout, stderr string, 
 		return true, "", "fake gh: read comments: " + err.Error() + "\n", 1
 	}
 	return true, "[" + string(data) + "]\n", "", 0
+}
+
+func waitForGreptileServeFile(dir, name, fallback string) (bool, string, string, int) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err == nil {
+		return true, string(data), "", 0
+	}
+	if os.IsNotExist(err) {
+		return true, fallback, "", 0
+	}
+	return true, "", "fake gh: " + err.Error() + "\n", 1
+}
+
+func waitForGreptileServeSlurped(dir, name, fallback string) (bool, string, string, int) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err == nil {
+		return true, "[" + string(data) + "]\n", "", 0
+	}
+	if os.IsNotExist(err) {
+		return true, "[" + fallback + "]\n", "", 0
+	}
+	return true, "", "fake gh: " + err.Error() + "\n", 1
+}
+
+func waitForGreptileRecordPost(args []string, dir string) (bool, string, string, int) {
+	bodyPath := ""
+	for index := 0; index+1 < len(args); index++ {
+		if args[index] == "--body-file" {
+			bodyPath = args[index+1]
+			break
+		}
+	}
+	if bodyPath == "" {
+		return true, "", "fake gh: post without --body-file\n", 1
+	}
+	body, err := os.ReadFile(bodyPath)
+	if err != nil {
+		return true, "", "fake gh: read body file: " + err.Error() + "\n", 1
+	}
+	if err := os.WriteFile(filepath.Join(dir, "posted-body"), body, 0o600); err != nil {
+		return true, "", "fake gh: record posted body: " + err.Error() + "\n", 1
+	}
+	if message, err := os.ReadFile(filepath.Join(dir, "post-error.txt")); err == nil {
+		return true, "", string(message), 1
+	}
+	return true, "", "", 0
 }

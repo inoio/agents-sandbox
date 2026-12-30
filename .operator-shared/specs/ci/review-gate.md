@@ -161,7 +161,7 @@ at the head is failing, pending, or missing, or its checks list cannot be read; 
 verdict or exit status, and trivial pull requests read no checks. The optional `<sha>` names the revision the
 caller read: with it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass
 certifies that exact revision rather than whatever the head is when the gate starts. An explicitly empty or
-malformed second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
+malformed second argument is a usage error, never the one-argument form. `devtool enqueue-pr` calls the
 one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
 again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
 the gate's lines; a passing gate's output carrying a warning is printed to stderr rather than swallowed.

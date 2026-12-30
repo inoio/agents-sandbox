@@ -131,3 +131,53 @@ func TestDeclaredForTransferRecordsAnAnyHostSecretApartFromTheAuthorizedOnes(t *
 	require.NotContains(t, declared.Hosts, "ANYHOST")
 	require.Contains(t, declared.Hosts, "PINNED")
 }
+
+// TestDeclaredForTransferTreatsGroupWinnersAsUnauthorizing pins the
+// launch-equivalent declaration view: a group winner contributes no reference
+// authorization to the shared per-slug target, a group-only name is undeclared,
+// and an overridden generic declaration is not revived.
+func TestDeclaredForTransferTreatsGroupWinnersAsUnauthorizing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	home, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err = filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "SHARED",
+		SecretSpec{Value: "v", Hosts: []string{"generic.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "SHARED",
+		SecretSpec{Value: "v", Hosts: []string{"group.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "GROUP_ONLY",
+		SecretSpec{Value: "v", Hosts: []string{"only.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "GROUP_ANY",
+		SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "SLUG_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"group.example"}}))
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "SLUG_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"slug.example"}}))
+	writeLegacySecrets(t, paths.UserSlugConfigDir("widget-abc"), "SHARED=v@legacy.example\n")
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string][]string{"SLUG_WINS": {"slug.example"}}, declared.Hosts)
+	require.Equal(t, map[string]bool{"GROUP_ANY": true}, declared.AnyHost)
+	require.Equal(
+		t,
+		map[string]bool{"SHARED": true, "GROUP_ONLY": true, "GROUP_ANY": true},
+		declared.GroupOwned,
+		"a group winner is recorded as group-owned even when it allows any host, so admission refuses the shared target",
+	)
+}

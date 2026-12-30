@@ -187,6 +187,8 @@ func scopeName(kind configpaths.ScopeKind) string {
 		return "user"
 	case configpaths.ScopePerSlugUser:
 		return "repository user"
+	case configpaths.ScopeGroup:
+		return "group"
 	case configpaths.ScopeProject:
 	}
 	return projectScope

@@ -59,8 +59,8 @@ func TestOhMyPiImageSpec(t *testing.T) {
 	if len(spec.AgentEnv) != 0 {
 		t.Errorf("AgentEnv = %v, want none", spec.AgentEnv)
 	}
-	if spec.OwnsToolTree {
-		t.Error("OwnsToolTree = true, want false (omp never writes into its install tree)")
+	if len(spec.OwnedToolPaths) > 0 {
+		t.Errorf("OwnedToolPaths = %v, want none (omp never writes into its install tree)", spec.OwnedToolPaths)
 	}
 }
 

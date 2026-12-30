@@ -548,6 +548,70 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxBakesGroupEnvAndSecrets pins the full run flow for a
+// project under a directory group: the group env and secret are baked into the
+// created VM and its fingerprint, project values still win, and a sibling
+// group's secret does not leak.
+func TestPrepareSandboxBakesGroupEnvAndSecrets(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	home := filepath.Dir(filepath.Dir(groupConfigDir))
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ENV=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, "env.secret.yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(t, filepath.Join(projectConfigDir, configpaths.EnvFileName), "PROJECT_ENV=project\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, "env.secret.yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "sibling", configpaths.ProjectConfigDir), 0o750))
+	testutil.WritePath(
+		t,
+		filepath.Join(home, "sibling", configpaths.ProjectConfigDir, "env.secret.yaml"),
+		"SIBLING_SECRET:\n  value: sibling-secret\n  host: api.example.com\n",
+	)
+
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+	seedPrepareHomeState(t, key, "1.5.0")
+
+	var loaded []msb.SecretEntry
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent: "opencode2",
+			SecretsLoaded: func(secrets []msb.SecretEntry) {
+				loaded = secrets
+			},
+		}),
+		false,
+		&ui,
+	)
+	require.NoError(t, err)
+	defer sess.Cleanup()
+
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+	spec := mock.CreatedSandboxCalls[0].Spec
+	require.Equal(t, "group", spec.Env["GROUP_ENV"])
+	require.Equal(t, "project", spec.Env["PROJECT_ENV"])
+	byVar := make(map[string]msb.SecretEntry, len(spec.Secrets))
+	for _, secret := range spec.Secrets {
+		byVar[secret.EnvVar] = secret
+	}
+	require.Equal(t, "group-secret", byVar["GROUP_SECRET"].Value)
+	require.Equal(t, "project-secret", byVar["PROJECT_SECRET"].Value)
+	require.NotContains(t, byVar, "SIBLING_SECRET")
+	require.Equal(t, spec.Secrets, loaded)
+}
+
 // TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv pins the one-load
 // agreement for a freshly created VM: the env and secrets read from the host
 // files are exactly what the VM is configured with and what its persisted

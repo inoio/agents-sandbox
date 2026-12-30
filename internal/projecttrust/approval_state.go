@@ -19,3 +19,20 @@ func approveProjectLayer(root *state.RootState, checkoutSlug string, approval st
 	}
 	root.ProjectTrust[checkoutSlug] = approval
 }
+
+// approvedGroupLayer returns the approval recorded for a project group's config
+// dir. The caller passes the canonical dir; the approval map is keyed by it.
+func approvedGroupLayer(root *state.RootState, groupDir string) (state.ApprovedProjectLayer, bool) {
+	approval, ok := root.GroupTrust[groupDir]
+	return approval, ok
+}
+
+// approveGroupLayer records a project group's approval in the given root
+// document, replacing any earlier one. The caller commits through its root
+// transaction.
+func approveGroupLayer(root *state.RootState, groupDir string, approval state.ApprovedProjectLayer) {
+	if root.GroupTrust == nil {
+		root.GroupTrust = map[string]state.ApprovedProjectLayer{}
+	}
+	root.GroupTrust[groupDir] = approval
+}

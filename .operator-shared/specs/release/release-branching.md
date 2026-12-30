@@ -58,7 +58,7 @@ read_if: 'Deciding where a release tag or a fix lands, cherry-picking a fix down
   an adapted port, whose hand-resolved patch-id differs from the source). An **open** backport PR
   does not clear it — it is annotated and de-duplicated, not a clearance — so a stale label cannot
   mask an unported fix and a cleared-then-failed port cannot lose its record.
-- The marker's **durable home is the issue**. `scripts/enqueue-pr.sh` also copies it from the linked
+- The marker's **durable home is the issue**. `scripts/devtool.sh enqueue-pr` also copies it from the linked
   issue onto the PR at enqueue time, but that copy is the convenience, not the record: a PR merged by
   the raw `enqueuePullRequest` mutation or "Merge when ready" never gets the copy. The audit (below)
   therefore reads **both** — merged PRs carrying the label, and merged PRs that close a

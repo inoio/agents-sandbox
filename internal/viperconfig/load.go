@@ -40,6 +40,7 @@ func ConfigLayers(paths configpaths.ConfigPaths, slug string) []ConfigLayer {
 // name for a kind ConfigScopes emits.
 var scopeLayerNames = map[configpaths.ScopeKind]string{
 	configpaths.ScopeGenericUser: LayerNameGenericUserConfig,
+	configpaths.ScopeGroup:       LayerNameGroupConfig,
 	configpaths.ScopePerSlugUser: LayerNamePerSlugUserConfig,
 	configpaths.ScopeProject:     LayerNameProjectConfig,
 }

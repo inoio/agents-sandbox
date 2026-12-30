@@ -81,6 +81,57 @@ func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
 	}
 }
 
+// TestPreviewSandboxValidatesGroupSecretFiles pins that preview validates a
+// group secret file just as a real run does, naming the file.
+func TestPreviewSandboxValidatesGroupSecretFiles(t *testing.T) {
+	groupConfigDir, _ := withGroupConfigScopes(t)
+	broken := filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml")
+	testutil.WritePath(t, broken, "API_KEY: [\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PreviewSandbox(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: "widget-abc"}),
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), broken) {
+		t.Fatalf("PreviewSandbox error = %v, want one naming %s", err, broken)
+	}
+}
+
+// TestPreviewSandboxRefusesInterceptOffWithGroupSecret pins that preview loads
+// a group secret into its secret validation, so interception-off refuses it
+// without printing the value.
+func TestPreviewSandboxRefusesInterceptOffWithGroupSecret(t *testing.T) {
+	groupConfigDir, _ := withGroupConfigScopes(t)
+	const secretValue = "group-sk-never-shown"
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"API_KEY:\n  value: "+secretValue+"\n  host: api.example.com\n",
+	)
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PreviewSandbox(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{
+			Agent:      "opencode2",
+			ConfigSlug: "widget-abc",
+			Network:    network.Policy{InterceptTLS: network.InterceptOff},
+		}),
+		&ui,
+	)
+	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
+		t.Fatalf("PreviewSandbox error = %v, want ErrInterceptOffWithSecrets", err)
+	}
+	if !strings.Contains(err.Error(), "API_KEY") {
+		t.Errorf("PreviewSandbox error = %q, want it to name the group secret", err)
+	}
+	if strings.Contains(err.Error(), secretValue) {
+		t.Errorf("PreviewSandbox error = %q, want no secret value", err)
+	}
+}
+
 // TestPreviewSandboxRefusesInterceptionOffWithSecrets pins that the preview
 // reports the refusal a real run ends in, and that a learning run, which turns
 // interception on for its session, and `off` without a secret are not refused.

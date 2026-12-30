@@ -26,6 +26,7 @@ func (relativeConfigPaths) ProjectDockerfile() string {
 	return filepath.Join(".agents-sandbox", "Dockerfile")
 }
 func (relativeConfigPaths) IgnoredWorktreeConfigDir() string { return "" }
+func (relativeConfigPaths) WorkspaceRoot() string            { return "" }
 
 // withRelativeStateRoot points the config-path factory at relativeConfigPaths
 // and pins the CWD to a temp dir, so a write made with the guard removed lands

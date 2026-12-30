@@ -76,10 +76,10 @@ func (qwenCodeProfile) ImageSpec() ImageSpec {
 			`tar -xzf "$qwen_dir/$qwen_asset" -C ` + qwenCodeInstallDir + ` --strip-components=1 && rm -rf "$qwen_dir" && ` +
 			qwenCodeLauncherShim + ` && ` +
 			`/opt/agents-sandbox/bin/qwen --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// qwen keeps its sessions, managed tools, and caches under ~/.qwen on the
 		// home volume, so the tool tree stays root-owned.
-		OwnsToolTree: false,
 		// The bundled Node and the prebuilt native modules link the C++ runtime.
 		RuntimeLibs: []string{"libstdc++.so.6", "libgcc_s.so.1"},
 	}

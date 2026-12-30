@@ -22,6 +22,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -35,6 +38,87 @@ func runStartupHooks(
 	interactive bool,
 ) bool {
 	return runHooksInPhase(ctx, sb, hooks, homeconfig.HookPhaseStartup, ui, interactive)
+}
+
+// TestSetupProjectVMLockSeamResolution pins the seam contract: a nil
+// SetupSeams.ProjectVMLock uses the production default (acquireProjectVMLock),
+// and an injected lock is keyed by the setup's own state key.
+func TestSetupProjectVMLockSeamResolution(t *testing.T) {
+	orig := acquireProjectVMLock
+	t.Cleanup(func() { acquireProjectVMLock = orig })
+
+	defaultErr := errors.New("default lock refused")
+	acquireProjectVMLock = func(state.Key) (func(), error) { return func() {}, defaultErr }
+	if _, err := setupProjectVMLock(SetupSeams{})(testVMKey()); !errors.Is(err, defaultErr) {
+		t.Errorf("setupProjectVMLock with a nil seam error = %v, want the production default", err)
+	}
+
+	seamErr := errors.New("seam refusal")
+	seamKey := options.ProjectVMKey{}
+	acquireProjectVMLock = func(state.Key) (func(), error) {
+		t.Error("the injected seam was ignored")
+		return func() {}, errors.New("the injected seam should have been used")
+	}
+	_, err := setupProjectVMLock(SetupSeams{ProjectVMLock: func(k options.ProjectVMKey) (func(), error) {
+		seamKey = k
+		return func() {}, seamErr
+	}})(testVMKey())
+	if !errors.Is(err, seamErr) {
+		t.Errorf("setupProjectVMLock with an injected seam error = %v, want the seam's", err)
+	}
+	if seamKey != (options.ProjectVMKey{Slug: testVMKey().Slug, Agent: testVMKey().Agent}) {
+		t.Errorf("seam key = %+v, want the setup's own key", seamKey)
+	}
+}
+
+// TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning pins the
+// forget-failure path of the handover: it reports no provisioning and propagates
+// the removal failure, so SetUpSandbox keeps failing and the next run retries
+// the home files.
+func TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning(t *testing.T) {
+	fs := removeFailingFS{newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte("{}")})}
+	setup := SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:        VMBootStarted,
+		Seams:       SetupSeams{ProjectVMLock: noProjectVMLock},
+	}
+	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	if !errors.Is(err, errRemoveBoom) {
+		t.Errorf("provisionWrittenHomeFiles error = %v, want the failed record removal", err)
+	}
+	if provisioned {
+		t.Error("provisionWrittenHomeFiles provisioning = true, want false after the failed removal")
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("writes = %q, want the provisioning to be skipped", fs.Writes)
+	}
+}
+
+// TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock pins the refused-lock
+// path: the handover reports no provisioning and propagates the acquire
+// failure, so the setup fails instead of provisioning the home files ungated.
+func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
+	lockErr := errors.New("lock held elsewhere")
+	setup := SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm"},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:        VMBootConnected,
+		Seams: SetupSeams{ProjectVMLock: func(options.ProjectVMKey) (func(), error) {
+			return nil, lockErr
+		}},
+	}
+	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	if !errors.Is(err, lockErr) {
+		t.Errorf("provisionWrittenHomeFiles error = %v, want the lock acquire failure", err)
+	}
+	if provisioned {
+		t.Error("provisionWrittenHomeFiles provisioning = true, want false after a refused lock")
+	}
 }
 
 // TestRunStartupHooksExecutesEachHook pins how a hook is run: as the default
