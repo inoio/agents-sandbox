@@ -349,10 +349,25 @@ func isModelCatalog(key string, child any) bool {
 // opencode keeps a provider's baseURL.
 func entryEndpointHosts(entry map[string]any) []string {
 	hosts := endpointHosts(entry)
-	if options, ok := entry["options"].(map[string]any); ok {
-		hosts = append(hosts, endpointHosts(options)...)
+	for _, key := range providerOptionKeys {
+		if options, ok := entry[key].(map[string]any); ok {
+			hosts = append(hosts, endpointHosts(options)...)
+		}
 	}
 	return hosts
+}
+
+// providerOptionKeys name the object of a provider entry that holds its key and
+// endpoint: opencode's "options" and opencode2's native "settings".
+var providerOptionKeys = []string{"options", "settings"}
+
+// EndpointHost returns the host an endpoint field names, or "" when key names
+// no endpoint or value holds no host.
+func EndpointHost(key, value string) string {
+	if !isEndpointKey(key) {
+		return ""
+	}
+	return endpointHost(value)
 }
 
 // endpointHosts returns the host each endpoint field of node names. A value that
@@ -744,7 +759,7 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 			return
 		}
 		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
-			provider:     secretshape.NormalizeToken(provider),
+			provider:     provider,
 			hosts:        hosts,
 			headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 		})
@@ -768,6 +783,11 @@ func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
 		if !slices.Equal(other.hosts, first.hosts) {
 			// gomutants:disable-next-line RETURN_TRUE reason="returning the zero binding with ok=true is equivalent: envKeyDestinations then maps the name to an empty provider and no hosts, which documentEnvCredentials leaves hostless just as an absent entry does"
 			return envKeyBinding{}, false
+		}
+		// Entries that spell the provider differently name none, so no
+		// catalogue host is claimed.
+		if other.provider != first.provider {
+			first.provider = ""
 		}
 		if !slices.Equal(other.headerFields, first.headerFields) {
 			first.headerFields = nil
@@ -843,26 +863,18 @@ func configInlineCredentials(home string, manifest Manifest) []Credential {
 // scoped by an env-var name. A non-string value (a token count) and a value that
 // is a reference are not credentials; the header field is left to the harness.
 // The keys are visited in sorted order, so the output does not depend on map
-// iteration order. provider is the entry's raw provider token: Credential.Provider
-// takes the normalized form (the endpoint-map key), while a derived env-var name
-// keeps the token's word boundaries. path is the entry's decoded location, which
+// iteration order. provider is the entry's provider ID as spelled, which
+// Credential.Provider keeps, so no folded spelling claims a catalogue host. path is the entry's decoded location, which
 // each credential extends by its own key, options.<key>, or env.<key>.
 func entryCredentials(entry map[string]any, provider string, path []string, source string) []Credential {
 	hosts := entryEndpointHosts(entry)
-	normalizedProvider := secretshape.NormalizeToken(provider)
-	credentials := inlineKeyCredentials(entry, provider, normalizedProvider, path, source, hosts)
-	if options, ok := entry["options"].(map[string]any); ok {
-		credentials = append(
-			credentials,
-			inlineKeyCredentials(
-				options,
-				provider,
-				normalizedProvider,
-				appendPathSegment(path, "options"),
-				source,
-				hosts,
-			)...,
-		)
+	credentials := inlineKeyCredentials(entry, provider, path, source, hosts)
+	for _, key := range providerOptionKeys {
+		if options, ok := entry[key].(map[string]any); ok {
+			optionsPath := appendPathSegment(path, key)
+			credentials = append(credentials,
+				inlineKeyCredentials(options, provider, optionsPath, source, hosts)...)
+		}
 	}
 	env, _ := entry["env"].(map[string]any)
 	for _, key := range slices.Sorted(maps.Keys(env)) {
@@ -879,7 +891,7 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 			credentials = append(credentials, Credential{
 				Kind:     CredentialStatic,
 				Source:   source,
-				Provider: normalizedProvider,
+				Provider: provider,
 				// A key the entry declares is the env-var name it scopes by,
 				// and it wins over the derived one.
 				EnvVar:       key,
@@ -899,7 +911,7 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 // location, which a credential extends by its own key.
 func inlineKeyCredentials(
 	node map[string]any,
-	provider, normalizedProvider string,
+	provider string,
 	path []string,
 	source string,
 	hosts []string,
@@ -913,7 +925,7 @@ func inlineKeyCredentials(
 			credentials = append(credentials, Credential{
 				Kind:         CredentialStatic,
 				Source:       source,
-				Provider:     normalizedProvider,
+				Provider:     provider,
 				EnvVar:       DerivedEnvVarName(provider),
 				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 				Hosts:        hosts,

@@ -839,6 +839,14 @@ learn mode reports the key but doesn't move it when:
   session without the values the host learning needs. Start a learning run that uses the key instead.
 - The key's name is already claimed differently, for example by a secret you declared for another host.
 
+With `experimental.strict-config-transfer` on, learn mode stores a key without asking only for its provider's models.dev
+host, for an endpoint in the config agents-sandbox provisioned when the session started (opencode2, Claude Code and
+codex), and for opencode2 also for the reviewed Context7 and GitHub MCP servers. For any other host learn mode asks
+whether to store the key for that host, naming the variable and host but never the value; the default is No. Yes
+stores the key bound to that host. No, end of input, or a non-interactive run stores nothing, and the warning names the
+variable and host and tells you to declare the secret for that host in
+[`env.secret.yaml`]({% link configuration/secrets.md %}) yourself. **Save all** does not answer this question.
+
 ## Review a session later
 
 A session stays recorded when you choose **Later**, when **Review and save** or **Save all** accepts nothing and leaves a

@@ -3,11 +3,13 @@ package learnapply
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -43,11 +45,14 @@ const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal;
 var acquireApplyLock = state.AcquireSlugLock
 
 // ApplyUI is the role set the applier needs to decide and ask whether to apply
-// a finding: terminal interactivity, per-finding selection, and the
-// non-interactive notice.
+// a finding: terminal interactivity, per-finding selection, the host
+// confirmation question with its stale-input discard, and the non-interactive
+// notice.
 type ApplyUI interface {
 	IsInteractive() bool
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Confirm(prompt string, defaultYes bool) (bool, error)
+	DiscardTypeAhead()
 	Acknowledge(message string) error
 }
 
@@ -106,7 +111,7 @@ var ErrComparisonChanged = errors.New("the agent config the launcher provisions 
 // none: if the project removal fails, the per-slug addition does not run.
 func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 	if opts.Mode.Previews() {
-		return allSkipped(findings, previewNote)
+		return allSkipped(findings, opts, previewNote)
 	}
 	if opts.UI == nil || !opts.UI.IsInteractive() {
 		if opts.UI != nil {
@@ -114,7 +119,7 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 			// non-interactive terminal, returns without waiting.
 			_ = opts.UI.Acknowledge(nonInteractiveNotice)
 		}
-		return allSkipped(findings, nonInteractiveNote)
+		return allSkipped(findings, opts, nonInteractiveNote)
 	}
 	batch := newApplyBatch(findings)
 	results := make([]ApplyResult, 0, len(findings))
@@ -174,11 +179,17 @@ func (batch applyBatch) planning(finding analyser.Finding) applyBatch {
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
-// writing.
-func allSkipped(findings []analyser.Finding, note string) []ApplyResult {
+// writing. A finding with an untrusted secret host gets the reason it could not
+// be stored instead, and the warning to declare the secret by hand.
+func allSkipped(findings []analyser.Finding, opts ApplyOptions, note string) []ApplyResult {
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
-		results = append(results, newApplyResult(finding, OutcomeSkipped, note))
+		findingNote := note
+		for _, secret := range untrustedSecretHosts(finding) {
+			warnUntrustedSecretHost(opts, secret)
+			findingNote = untrustedSecretHostNote
+		}
+		results = append(results, newApplyResult(finding, OutcomeSkipped, findingNote))
 	}
 	return results
 }
@@ -201,6 +212,10 @@ const (
 	declinedNote       = "declined for this evidence"
 	previewNote        = "preview: the run makes no changes"
 	nonInteractiveNote = "no interactive terminal"
+	// untrustedSecretHostNote explains a finding whose secret is bound to a host
+	// none of strict transfer's trust rules admits and was not confirmed: the
+	// question was answered No or ended, or could not be asked.
+	untrustedSecretHostNote = "the secret's host was not confirmed"
 )
 
 // SkipStatedElsewhere reports whether a skip note states a reason the user
@@ -258,6 +273,17 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 
+	confirmed, err := confirmUntrustedSecretHosts(finding, opts)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return result
+	}
+	if !confirmed {
+		result.Outcome = OutcomeSkipped
+		result.Note = untrustedSecretHostNote
+		return result
+	}
 	if !selectedByDialog {
 		shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
 		accepted, err := askApplyOrAcceptAll(opts, shown)
@@ -328,6 +354,102 @@ func managedConfigWrite(finding analyser.Finding) *analyser.ManagedConfigWrite {
 		}
 	}
 	return nil
+}
+
+// untrustedSecretHosts returns each non-removal secret write of finding that
+// names a host none of strict transfer's trust rules admits.
+func untrustedSecretHosts(finding analyser.Finding) []*analyser.SecretWrite {
+	var secrets []*analyser.SecretWrite
+	for _, write := range finding.Writes {
+		secret := write.Secret()
+		if secret == nil || secret.Remove || len(secret.UntrustedHosts) == 0 {
+			continue
+		}
+		secrets = append(secrets, secret)
+	}
+	return secrets
+}
+
+// confirmUntrustedSecretHosts asks once per secret of finding that names an
+// untrusted host, before the finding is written. AcceptAll does not answer
+// this question. No or end of input skips the finding without recording a
+// decline and logs the instruction to declare the secret by hand; a read error
+// fails it.
+func confirmUntrustedSecretHosts(finding analyser.Finding, opts ApplyOptions) (bool, error) {
+	for _, secret := range untrustedSecretHosts(finding) {
+		opts.UI.DiscardTypeAhead()
+		confirmed, err := opts.UI.Confirm(secretHostQuestion(secret), false)
+		if errors.Is(err, io.EOF) {
+			confirmed, err = false, nil
+		}
+		if err != nil {
+			// gomutants:disable-next-line RETURN_TRUE,ERRORF_WRAP reason="the caller checks the error first, and ApplyResult.Err keeps only the rendered text, where %w and %v are the same"
+			return false, fmt.Errorf("ask whether to store the secret %q for its host: %w", secret.EnvVar, err)
+		}
+		if !confirmed {
+			warnUntrustedSecretHost(opts, secret)
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// secretHostQuestion asks whether to store secret bound to its untrusted
+// hosts, naming the variable and each host but never the value.
+func secretHostQuestion(secret *analyser.SecretWrite) string {
+	hosts := displayedHosts(secret.UntrustedHosts)
+	return fmt.Sprintf(
+		"Store the secret %s for %s? That host is neither the catalogue host of its provider nor an endpoint "+
+			"the session was started with.",
+		strconv.QuoteToASCII(secret.EnvVar), hosts,
+	)
+}
+
+// warnUntrustedSecretHost tells the user how to declare a secret whose
+// untrusted host question was declined, naming the variable and hosts but never
+// the value.
+func warnUntrustedSecretHost(opts ApplyOptions, secret *analyser.SecretWrite) {
+	logger := opts.Logger
+	if logger == nil {
+		if loggingUI, ok := opts.UI.(termio.Logger); ok {
+			logger = loggingUI
+		}
+	}
+	if logger == nil {
+		return
+	}
+	logger.Warn(secretHostRefusal(secret))
+}
+
+// secretHostRefusal is the instruction after refusing a secret for a host none
+// of strict transfer's trust rules admits.
+func secretHostRefusal(secret *analyser.SecretWrite) string {
+	return fmt.Sprintf(
+		"Did not store the secret %s or any config that uses it: %s is neither the catalogue host of its "+
+			"provider nor an endpoint the session was started with. To keep it on the host, declare it for "+
+			"that host in env.secret.yaml yourself.",
+		strconv.QuoteToASCII(secret.EnvVar), quotedHostSlice(secret.UntrustedHosts),
+	)
+}
+
+// displayedHosts renders hosts for the terminal, quoting each so control and
+// non-ASCII characters are escaped.
+func displayedHosts(hosts []string) string {
+	displayed := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		displayed = append(displayed, strconv.QuoteToASCII(host))
+	}
+	return strings.Join(displayed, ", ")
+}
+
+// quotedHostSlice renders hosts as the bracketed list the refusal message has
+// always shown.
+func quotedHostSlice(hosts []string) string {
+	displayed := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		displayed = append(displayed, strconv.QuoteToASCII(host))
+	}
+	return "[" + strings.Join(displayed, " ") + "]"
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write

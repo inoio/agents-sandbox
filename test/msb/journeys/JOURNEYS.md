@@ -27,9 +27,11 @@ Scenario: uc1-learn-by-using
   Then the harness TUI comes up
   When the user sends the prompt "hello"
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on codex
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And no project scaffolding appears
   # check
@@ -61,9 +63,13 @@ Scenario: uc4-learn-from-host
   Then the harness TUI comes up
   When the user sends the prompt "hello"
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on pi
+  # check
+  And the secret host question named the stub host, only on oh-my-pi
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the per-slug scope excludes the host login store
 ```
@@ -143,7 +149,9 @@ Scenario: config-learn-replay
   When the user runs `agents-sandbox config learn`
   And the user applies every proposal
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the per-slug scope holds no managed agent config
   # check
@@ -237,9 +245,11 @@ Scenario: attribution-observed-pair
   # check
   Then the learn proxy attributed the real credential to the stub's host
   When the host removes the secret declaration the session started with
-  When the user answers the exit prompt with Save all
+  When the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on opencode2
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the learned network policy is no wider than the run's
   # check

@@ -89,6 +89,8 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})
+	gate := a.secretHostGate()
+	gate.Admit(findings)
 	managed, err := analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
 		Paths:         a.Paths,
 		Slug:          a.Slug,
@@ -107,7 +109,13 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(findings, managed...), nil
+	return append(findings, gate.Admit(managed)...), nil
+}
+
+func (a Analysis) secretHostGate() analyser.SecretHostGate {
+	return analyser.SecretHostGate{
+		StrictTransfer: a.StrictTransfer, Agent: a.Agent, Home: a.Home, Baseline: a.ManagedBaseline,
+	}
 }
 
 // derivedFindings reads the home back and derives the findings; for the strict

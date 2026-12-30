@@ -663,12 +663,19 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
-	ses := driver.MustStartUnderPTY(
-		t, t.TempDir(), nil, "sh", "-c", "printf 'Apply this change?\\n'; read first; read second; exit 0",
-	)
+// completeApplyPrompt is the full select prompt a finding is accepted through,
+// ending in the answer suffix its default line writes before it reads input.
+const completeApplyPrompt = "Apply this change?\n  a) Apply - write the proposed change\n" +
+	"  s) Skip (default) - leave it unchanged\n  default [s]\n"
 
-	if err := answerApplyPrompts(ses, 10*time.Second); err != nil {
+func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
+	script := "printf '%s' " + shellQuote(completeApplyPrompt) +
+		"; read first && [ \"$first\" = a ] || exit 4; " +
+		"printf '%s' " + shellQuote(completeApplyPrompt) +
+		"; read second && [ \"$second\" = a ] || exit 5; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+
+	if err := answerApplyPrompts(ses, 10*time.Second, stubHost); err != nil {
 		t.Fatalf("answerApplyPrompts: %v", err)
 	}
 }
@@ -704,9 +711,9 @@ func TestStepAcceptAllProposalsWithSaveSelectionWaitsForExitAndRequiresTheSelect
 func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf 'done\\n'; exit 0")
 
-	err := answerApplyPrompts(ses, 10*time.Second)
+	err := answerApplyPrompts(ses, 10*time.Second, stubHost)
 
-	if err == nil || !strings.Contains(err.Error(), `without showing "Apply this change?"`) {
+	if err == nil || !strings.Contains(err.Error(), "without showing an apply prompt") {
 		t.Fatalf("answerApplyPrompts = %v, want the missing-apply-prompt error", err)
 	}
 }
@@ -714,7 +721,7 @@ func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
 func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "while read line; do :; done")
 
-	err := answerApplyPrompts(ses, time.Second)
+	err := answerApplyPrompts(ses, time.Second, stubHost)
 
 	if err == nil || !strings.Contains(err.Error(), "while answering the apply prompts") {
 		t.Fatalf("answerApplyPrompts = %v, want the answering budget to run out", err)
@@ -723,10 +730,11 @@ func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 
 func TestAnswerApplyPromptsReportsANonZeroExit(t *testing.T) {
 	ses := driver.MustStartUnderPTY(
-		t, t.TempDir(), nil, "sh", "-c", "printf 'Apply this change?\\n'; read answer; exit 3",
+		t, t.TempDir(), nil, "sh", "-c",
+		"printf '%s' "+shellQuote(completeApplyPrompt)+"; read answer; exit 3",
 	)
 
-	err := answerApplyPrompts(ses, 10*time.Second)
+	err := answerApplyPrompts(ses, 10*time.Second, stubHost)
 
 	if err == nil || !strings.Contains(err.Error(), "exited 3") {
 		t.Fatalf("answerApplyPrompts = %v, want the non-zero exit", err)
@@ -900,4 +908,367 @@ func TestStepAcceptAllProposalsWithSaveSelectionFailsWithoutSessionOrSelection(t
 			t.Fatalf("err = %v, want the text-before-the-heading failure", err)
 		}
 	})
+}
+
+type stubHostStub struct{ fakeStubProvider }
+
+func (stubHostStub) Addr() string { return "http://" + stubHost }
+
+func stubHostContext(t *testing.T, ses *driver.Session) *Context {
+	t.Helper()
+	return &Context{TB: t, Session: ses, Stub: stubHostStub{}}
+}
+
+func secretHostQuestionLine(host string) string {
+	return `Store the secret "STUB_API_KEY" for "` + host + `"? That host is neither the catalogue host of its ` +
+		`provider nor an endpoint the session was started with. [y/N]: `
+}
+
+func TestRequireSecretHostQuestionNamesStubHost(t *testing.T) {
+	if err := requireSecretHostQuestionNamesStubHost("before "+secretHostQuestionLine(stubHost), stubHost); err != nil {
+		t.Errorf("a question naming the stub host: %v", err)
+	}
+	if err := requireSecretHostQuestionNamesStubHost(
+		secretHostQuestionMarker+`"STUB_API_KEY" for "`+stubHost+`"`, stubHost); err != nil {
+		t.Errorf("a question without a question mark: %v", err)
+	}
+	if err := requireSecretHostQuestionNamesStubHost("no question here", stubHost); err == nil ||
+		!strings.Contains(err.Error(), "no secret host question") {
+		t.Errorf("no question: err = %v, want the missing-question error", err)
+	}
+	if err := requireSecretHostQuestionNamesStubHost(secretHostQuestionLine("other.example"), stubHost); err == nil ||
+		!strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("another host: err = %v, want the wrong-host error", err)
+	}
+	if err := requireSecretHostQuestionNamesStubHost(
+		secretHostQuestionMarker+"?"+stubHost, stubHost,
+	); err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("a host after the question mark: err = %v, want the wrong-host error", err)
+	}
+	if err := requireSecretHostQuestionNamesStubHost(
+		secretHostQuestionLine(stubHost)+secretHostQuestionLine("other.example"), stubHost,
+	); err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("one question misnamed: err = %v, want the wrong-host error", err)
+	}
+	if !secretHostQuestionShown(secretHostQuestionLine(stubHost)) {
+		t.Error("the secret host question was not recognised")
+	}
+	if secretHostQuestionShown("only an apply prompt") {
+		t.Error("plain output was taken for the secret host question")
+	}
+}
+
+func TestStepAssertSecretHostQuestionShown(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf '"+secretHostQuestionLine(stubHost)+"'; exit 0")
+	if _, err := ses.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	ses.DrainOutput(time.Second)
+	if err := StepAssertSecretHostQuestionShown().Run(stubHostContext(t, ses)); err != nil {
+		t.Errorf("a named question: %v", err)
+	}
+	if err := StepAssertSecretHostQuestionShown().Run(&Context{TB: t}); err == nil ||
+		!strings.Contains(err.Error(), "no session") {
+		t.Errorf("without a session: err = %v, want the missing-session error", err)
+	}
+	if err := StepAssertSecretHostQuestionShown().Run(&Context{TB: t, Session: ses}); err == nil ||
+		!strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("without a stub: err = %v, want the missing-stub error", err)
+	}
+	noQuestion := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
+	if _, err := noQuestion.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	noQuestion.DrainOutput(time.Second)
+	if err := StepAssertSecretHostQuestionShown().Run(stubHostContext(t, noQuestion)); err == nil ||
+		!strings.Contains(err.Error(), "no secret host question") {
+		t.Errorf("without a question: err = %v, want the missing-question error", err)
+	}
+	wrongHost := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf '"+secretHostQuestionLine("other.example")+"'; exit 0")
+	if _, err := wrongHost.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	wrongHost.DrainOutput(time.Second)
+	err := StepAssertSecretHostQuestionShown().Run(stubHostContext(t, wrongHost))
+	if err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("a misnamed question: err = %v, want the wrong-host error", err)
+	}
+	if err != nil && errors.Unwrap(err) == nil {
+		t.Errorf("the step error does not wrap its cause: %v", err)
+	}
+}
+
+func TestStepChooseExitAnsweringSecretHostQuestion(t *testing.T) {
+	script := `read choice && [ "$choice" = s ] || exit 3; ` +
+		`printf '` + secretHostQuestionLine(stubHost) + `'; ` +
+		`read answer && [ "$answer" = y ] || exit 4; exit 0`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		stubHostContext(t, ses),
+	); err != nil {
+		t.Fatalf("StepChooseExitAnsweringSecretHostQuestion: %v", err)
+	}
+
+	twoQuestions := `read choice && [ "$choice" = s ] || exit 3; ` +
+		`printf '` + secretHostQuestionLine(stubHost) + `'; ` +
+		`read first && [ "$first" = y ] || exit 4; ` +
+		`printf '` + secretHostQuestionLine(stubHost) + `'; ` +
+		`read second && [ "$second" = y ] || exit 5; exit 0`
+	second := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", twoQuestions)
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		stubHostContext(t, second),
+	); err != nil {
+		t.Fatalf("two host questions: %v", err)
+	}
+
+	noQuestion := driver.MustStartUnderPTY(
+		t, t.TempDir(), nil, "sh", "-c", `read choice && [ "$choice" = s ] || exit 3; exit 0`,
+	)
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		stubHostContext(t, noQuestion),
+	); err != nil {
+		t.Fatalf("without a host question: %v", err)
+	}
+
+	nonZero := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", `read choice; exit 3`)
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		stubHostContext(t, nonZero),
+	); err == nil || !strings.Contains(err.Error(), "exited 3, want 0") {
+		t.Errorf("non-zero exit: err = %v, want the exit error", err)
+	}
+
+	wrongHost := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		`read choice; printf '`+secretHostQuestionLine("other.example")+`'; read answer; exit 0`)
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		stubHostContext(t, wrongHost),
+	); err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("wrong host: err = %v, want the wrong-host error", err)
+	}
+
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		&Context{TB: t},
+	); err == nil || !strings.Contains(err.Error(), "no session") {
+		t.Errorf("without a session: err = %v, want the missing-session error", err)
+	}
+	if err := StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey).Run(
+		&Context{TB: t, Session: ses},
+	); err == nil || !strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("without a stub: err = %v, want the missing-stub error", err)
+	}
+}
+
+func TestChooseExitAnsweringSecretHostQuestionExitErrors(t *testing.T) {
+	closed := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
+	closed.Close()
+	if err := chooseExitAnsweringSecretHostQuestion(closed, exitSaveAllKey, time.Second, stubHost); err == nil ||
+		!strings.Contains(err.Error(), "use of closed file") {
+		t.Errorf("a closed session: err = %v, want the write error", err)
+	}
+
+	slow := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 30")
+	if err := chooseExitAnsweringSecretHostQuestion(slow, exitSaveAllKey, 300*time.Millisecond, stubHost); err == nil ||
+		!strings.Contains(err.Error(), "the launcher did not exit within 300ms after the exit prompt") {
+		t.Errorf("a run that does not exit: err = %v, want the timeout", err)
+	}
+
+	alive := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 30")
+	start := time.Now()
+	err := waitLauncherExit(alive)
+	if err == nil || !strings.Contains(err.Error(), "did not exit") || time.Since(start) < 900*time.Millisecond {
+		t.Errorf("waitLauncherExit on a running child: err = %v after %s, want its timeout", err, time.Since(start))
+	}
+	if err != nil && errors.Unwrap(err) == nil {
+		t.Errorf("waitLauncherExit does not wrap its cause: %v", err)
+	}
+}
+
+func TestAnswerSecretHostQuestionTickReportsMisnamedQuestionAndExit(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf '"+secretHostQuestionLine("other.example")+"'; sleep 5")
+	if err := ses.WaitForMarker(secretHostQuestionMarker, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	offset := 0
+	if done, err := answerSecretHostQuestionTick(ses, &offset, stubHost); done ||
+		err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("tick on a misnamed question = %v, %v; want the wrong-host error", done, err)
+	}
+
+	sleeping := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
+	if done, err := answerSecretHostQuestionTick(sleeping, &offset, stubHost); done || err != nil {
+		t.Errorf("tick without a question = %v, %v; want to wait", done, err)
+	}
+	exited := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
+	if _, err := exited.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := answerSecretHostQuestionTick(exited, &offset, stubHost); !done || err != nil {
+		t.Errorf("tick on an exited session = %v, %v; want done", done, err)
+	}
+	if done, err := answerApplyPromptTick(exited, &offset, stubHost); !done || err != nil {
+		t.Errorf("apply tick on an exited session = %v, %v; want done", done, err)
+	}
+}
+
+func TestCompleteLearnPromptRequiresTheAnswerSuffixOfBothPromptKinds(t *testing.T) {
+	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
+	partialApply := strings.TrimSuffix(completeApplyPrompt, "  default [s]\n")
+	if _, ok := completeLearnPrompt(partialHost, []learnPrompt{secretHostPrompt}); ok {
+		t.Error("a host question without its suffix was complete")
+	}
+	if _, ok := completeLearnPrompt(partialApply, []learnPrompt{applyChangePrompt}); ok {
+		t.Error("an apply prompt without its suffix was complete")
+	}
+	if _, ok := completeLearnPrompt(
+		partialHost+"\n"+completeApplyPrompt, []learnPrompt{secretHostPrompt, applyChangePrompt},
+	); ok {
+		t.Error("a later complete prompt was read past a partly read earlier one")
+	}
+	if got, ok := completeLearnPrompt(
+		secretHostQuestionLine(stubHost), []learnPrompt{secretHostPrompt, applyChangePrompt},
+	); !ok || !got.hostQuestion {
+		t.Errorf("host prompt = %+v, %v; want the complete host question", got, ok)
+	}
+	if got, ok := completeLearnPrompt(
+		completeApplyPrompt, []learnPrompt{secretHostPrompt, applyChangePrompt},
+	); !ok || got.hostQuestion || string(got.answer) != applyFindingKey+"\n" {
+		t.Errorf("apply prompt = %+v, %v; want the complete apply prompt", got, ok)
+	}
+	if got, ok := completeLearnPrompt(
+		completeApplyPrompt+secretHostQuestionLine(stubHost),
+		[]learnPrompt{secretHostPrompt, applyChangePrompt},
+	); !ok || got.hostQuestion {
+		t.Errorf("both prompts = %+v, %v; want the earliest complete prompt", got, ok)
+	}
+}
+
+func TestAnswerPromptTickWritesNothingWhileThePromptIsIncomplete(t *testing.T) {
+	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
+	script := `printf '%s' ` + shellQuote(partialHost) + `; ` +
+		`sleep 0.3; printf '[y/N]: '; ` +
+		`read answer && [ "$answer" = y ] || exit 7; exit 0`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := ses.WaitForMarker(partialHost, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	offset := 0
+	if done, err := answerApplyPromptTick(ses, &offset, stubHost); done || err != nil {
+		t.Errorf("tick on a partial prompt = %v, %v; want to wait", done, err)
+	}
+	if err := ses.WaitForMarker("[y/N]: ", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := answerApplyPromptTick(ses, &offset, stubHost); done || err != nil {
+		t.Errorf("tick on the completed prompt = %v, %v; want to answer", done, err)
+	}
+	if code, waitErr := ses.WaitExit(5 * time.Second); waitErr != nil || code != 0 {
+		t.Errorf("after the completed prompt: exit %d, %v; want 0", code, waitErr)
+	}
+}
+
+func TestStepAnswerApplyPromptsNeedsSessionAndStub(t *testing.T) {
+	if err := StepAnswerApplyPrompts().Run(&Context{TB: t}); err == nil ||
+		!strings.Contains(err.Error(), "no session") {
+		t.Errorf("without a session: err = %v, want the missing-session error", err)
+	}
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
+	if err := StepAnswerApplyPrompts().Run(&Context{TB: t, Session: ses}); err == nil ||
+		!strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("without a stub: err = %v, want the missing-stub error", err)
+	}
+}
+
+func TestAnswerApplyPromptsAnswersHostQuestionThenApplyPrompt(t *testing.T) {
+	script := `printf '` + secretHostQuestionLine(stubHost) + `'; ` +
+		`read answer && [ "$answer" = y ] || exit 4; ` +
+		`printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
+		`read second && [ "$second" = a ] || exit 5; exit 0`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+
+	if err := answerApplyPrompts(ses, 2*time.Second, stubHost); err != nil {
+		t.Fatalf("answerApplyPrompts: %v", err)
+	}
+}
+
+func TestVerifyApplyPromptsOutputChecksTheHostQuestion(t *testing.T) {
+	run := func(t *testing.T, script string) error {
+		t.Helper()
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		if _, err := ses.WaitExit(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		ses.DrainOutput(time.Second)
+		return verifyApplyPromptsOutput(ses, stubHost)
+	}
+	if err := run(t, `printf 'Apply this change?\n'`); err != nil {
+		t.Errorf("apply prompt without a host question: %v", err)
+	}
+	if err := run(t, `printf '`+secretHostQuestionLine(stubHost)+`\nApply this change?\n'`); err != nil {
+		t.Errorf("named host question: %v", err)
+	}
+	err := run(t, `printf '`+secretHostQuestionLine("other.example")+`\nApply this change?\n'`)
+	if err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("misnamed host question: err = %v, want the wrong-host error", err)
+	}
+	if err != nil && errors.Unwrap(err) == nil {
+		t.Errorf("the output error does not wrap its cause: %v", err)
+	}
+	if err := run(t, `printf 'done\n'`); err == nil ||
+		!strings.Contains(err.Error(), "without showing an apply prompt") {
+		t.Errorf("no apply prompt: err = %v, want the missing-prompt error", err)
+	}
+}
+
+func TestAnswerApplyPromptsAnswersSecretHostQuestionWithYes(t *testing.T) {
+	script := `printf '` + secretHostQuestionLine(stubHost) + `'; ` +
+		`read answer && [ "$answer" = y ] || exit 4; ` +
+		`printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
+		`read second && [ "$second" = a ] || exit 5; exit 0`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := answerApplyPrompts(ses, 10*time.Second, stubHost); err != nil {
+		t.Fatalf("answerApplyPrompts: %v", err)
+	}
+
+	wrongHost := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		`printf '`+secretHostQuestionLine("other.example")+`'; read answer; exit 3`)
+	err := answerApplyPrompts(wrongHost, 5*time.Second, stubHost)
+	if err == nil || !strings.Contains(err.Error(), "did not name the stub host") {
+		t.Errorf("wrong host: answerApplyPrompts = %v, want the wrong-host error", err)
+	}
+}
+
+// TestAnswerApplyPromptsWaitsForAFullyReadPromptAfterAnAnswer pins that a partly
+// printed host question after the first answer is not mistaken for an apply
+// prompt: the step waits for the host question's answer suffix and sends no
+// Apply answer into it.
+func TestAnswerApplyPromptsWaitsForAFullyReadPromptAfterAnAnswer(t *testing.T) {
+	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
+	script := `printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
+		`read first && [ "$first" = a ] || exit 4; ` +
+		`printf '%s' ` + shellQuote(partialHost) + `; ` +
+		`sleep 0.3; ` +
+		`printf '[y/N]: '; ` +
+		`read second && [ "$second" = y ] || exit 5; exit 0`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := answerApplyPrompts(ses, 5*time.Second, stubHost); err != nil {
+		t.Fatalf("answerApplyPrompts: %v", err)
+	}
+}
+
+func TestSecretHostQuestionIsJudgedOnlyWhenCompleteAndByTheExactHost(t *testing.T) {
+	t.Parallel()
+	line := secretHostQuestionLine("stub.example")
+
+	if secretHostQuestionShown(strings.TrimSuffix(line, "[y/N]: ")) || !secretHostQuestionShown(line) {
+		t.Error("the question is shown exactly when its answer suffix is read")
+	}
+	if err := requireSecretHostQuestionNamesStubHost(line, "stub.example"); err != nil {
+		t.Errorf("the stub host = %v, want it accepted", err)
+	}
+	other := secretHostQuestionLine("stub.example.evil")
+	if err := requireSecretHostQuestionNamesStubHost(other, "stub.example"); err == nil {
+		t.Error("a host that only starts with the stub host was accepted")
+	}
 }

@@ -124,8 +124,8 @@ func TestFindingsPassTheStrictSwitchToTheSecretFindings(t *testing.T) {
 	analysis := Analysis{
 		Agent: "codex", StrictTransfer: true,
 		ReadBack: readback.ReadBack{Static: []readback.Credential{{
-			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
-			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example.com"},
+			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "openai",
+			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.openai.com"},
 			Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 		}}},
 	}

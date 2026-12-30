@@ -2133,3 +2133,56 @@ func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
 		})
 	}
 }
+
+func TestSecretFindingsNameNoProviderForSourcesThatDisagreeOnIt(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+			Hosts: []string{"api.openai.com"},
+		}
+	}
+	for _, order := range [][2]string{{"openai", "open-ai"}, {"a-openai", "openai"}} {
+		facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+			Static: []readback.Credential{credential(order[0]), credential(order[1])},
+		}}
+
+		findings := facts.secretFindings(nil)
+
+		require.Len(t, findings, 1)
+		require.Empty(t, findings[0].Writes[0].Secret().Provider, order)
+	}
+}
+
+func TestSecretFindingsKeepTheProviderBesideASourceThatNamesNone(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+			Hosts: []string{"api.openai.com"},
+		}
+	}
+	facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+		Static: []readback.Credential{credential("openai"), credential("")},
+	}}
+
+	findings := facts.secretFindings(nil)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, "openai", findings[0].Writes[0].Secret().Provider)
+}
+
+func TestSecretFindingsKeepTheFirstProviderWithoutStrictTransfer(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+			Hosts: []string{"gateway.example"},
+		}
+	}
+	facts := SessionFacts{Agent: "opencode2", ReadBack: readback.ReadBack{
+		Static: []readback.Credential{credential("openai"), credential("anthropic")},
+	}}
+
+	findings := facts.secretFindings(nil)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, "openai", findings[0].Writes[0].Secret().Provider)
+}

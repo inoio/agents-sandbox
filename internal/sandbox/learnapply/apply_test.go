@@ -2,6 +2,7 @@ package learnapply
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -5396,6 +5397,399 @@ func TestLeftUnaccepted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, test.want, LeftUnaccepted(test.results))
+		})
+	}
+}
+
+// untrustedSecretFinding builds a static secret finding whose host none of
+// strict transfer's trust rules admits.
+func untrustedSecretFinding(envVar, host string) analyser.Finding {
+	finding := secretFindingFor(envVar)
+	secret := finding.Writes[0].Secret()
+	secret.Hosts = []string{host}
+	secret.UntrustedHosts = []string{host}
+	return finding
+}
+
+func readSecretSpecs(t *testing.T, dir string) map[string]envsecret.SecretSpec {
+	t.Helper()
+	var specs map[string]envsecret.SecretSpec
+	require.NoError(t, yaml.Unmarshal([]byte(readFile(t, filepath.Join(dir, "env.secret.yaml"))), &specs))
+	return specs
+}
+
+// TestApplyAsksForAnUntrustedSecretHost: Save all does not answer the host
+// question, the question names the variable and host but never the value, the
+// question discards type-ahead first, and Yes stores the secret bound to the
+// host.
+func TestApplyAsksForAnUntrustedSecretHost(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	ui, answered := interactiveUI()
+	ui.ConfirmResult = true
+
+	results := Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
+		AcceptAll:   true,
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Zero(t, *answered, "Save all skips the per-finding prompt but not the host question")
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.Contains(t, ui.ConfirmCalls[0], "OPENAI_API_KEY")
+	require.Contains(t, ui.ConfirmCalls[0], "gateway.example")
+	require.NotContains(t, ui.ConfirmCalls[0], "sk-learned")
+	require.Equal(t, 1, ui.DiscardTypeAheadCalls)
+
+	specs := readSecretSpecs(t, scopeDir)
+	require.Equal(t, "sk-learned", specs["OPENAI_API_KEY"].Value)
+	require.Equal(t, []string{"gateway.example"}, specs["OPENAI_API_KEY"].Hosts)
+}
+
+// defaultRecordingUI answers a confirmation with the default it was offered.
+type defaultRecordingUI struct {
+	*termiotest.Mock
+
+	defaults []bool
+}
+
+func (ui *defaultRecordingUI) Confirm(_ string, defaultYes bool) (bool, error) {
+	ui.defaults = append(ui.defaults, defaultYes)
+	return defaultYes, nil
+}
+
+func TestApplyOffersNoAsTheDefaultOfTheUntrustedSecretHostQuestion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	mock, _ := interactiveUI()
+	ui := &defaultRecordingUI{Mock: mock}
+
+	Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, []bool{false}, ui.defaults)
+	require.NoFileExists(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyStoresNothingWhenTheUntrustedSecretHostIsNotConfirmed pins that No,
+// end of input, a non-interactive run, a missing terminal, and a preview all
+// store nothing and show the instruction to declare the secret by hand.
+func TestApplyStoresNothingWhenTheUntrustedSecretHostIsNotConfirmed(t *testing.T) {
+	for name, test := range map[string]struct {
+		mode         options.Mode
+		interactive  bool
+		confirm      func(ui *termiotest.Mock)
+		acceptAll    bool
+		expectPrompt bool
+	}{
+		"No": {
+			mode: options.ModeRun, interactive: true, acceptAll: true, expectPrompt: true,
+			confirm: func(ui *termiotest.Mock) { ui.ConfirmResult = false },
+		},
+		"end of input": {
+			mode: options.ModeRun, interactive: true, acceptAll: true, expectPrompt: true,
+			confirm: func(ui *termiotest.Mock) {
+				ui.ConfirmFn = func(string) bool { return false }
+				ui.ConfirmErr = io.EOF
+			},
+		},
+		"non-interactive": {
+			mode: options.ModeRun, interactive: false, acceptAll: true, expectPrompt: false,
+		},
+		"preview": {
+			mode: options.ModePreview, interactive: true, expectPrompt: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui := &termiotest.Mock{IsInteractiveResult: test.interactive}
+			ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+				return applyFindingKey, nil
+			}
+			if test.confirm != nil {
+				test.confirm(ui)
+			}
+			opts := learnedSecretOptions(cp, ui)
+			opts.Logger = ui
+			opts.Mode = test.mode
+			opts.AcceptAll = test.acceptAll
+
+			results := Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")}, opts)
+
+			require.Len(t, results, 1)
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "host was not confirmed")
+			require.NoFileExists(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+			if test.expectPrompt {
+				require.Len(t, ui.ConfirmCalls, 1)
+			} else {
+				require.Empty(t, ui.ConfirmCalls)
+			}
+			warnings := strings.Join(ui.WarnCalls, "\n")
+			require.Contains(t, warnings, "OPENAI_API_KEY")
+			require.Contains(t, warnings, "gateway.example")
+			require.Contains(t, warnings, "env.secret.yaml")
+			require.NotContains(t, warnings, "sk-learned")
+		})
+	}
+}
+
+// TestApplyDoesNotRememberAnUnconfirmedUntrustedSecretHost pins that skipping
+// an unconfirmed untrusted host is not a persisted decline: the result keeps
+// the review open and the next review asks again.
+func TestApplyDoesNotRememberAnUnconfirmedUntrustedSecretHost(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	finding := untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")
+	finding.EvidenceHash = finding.Evidence.Hash()
+	ui, _ := interactiveUI()
+	ui.ConfirmResult = false
+	opts := learnedSecretOptions(cp, ui)
+	opts.Logger = ui
+
+	results := Apply([]analyser.Finding{finding}, opts)
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, untrustedSecretHostNote, results[0].Note)
+	require.True(t, LeftUnaccepted(results), "the unconfirmed finding keeps the review open")
+	declined, err := learnDeclined(testSlug, finding.EvidenceHash)
+	require.NoError(t, err)
+	require.False(t, declined, "an unconfirmed host question must not record a decline")
+
+	ui.ConfirmResult = true
+	results = Apply([]analyser.Finding{finding}, opts)
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Len(t, ui.ConfirmCalls, 2)
+}
+
+// TestApplyAsksOncePerUntrustedSecret pins that each secret of a finding with an
+// untrusted host is asked about once.
+func TestApplyAsksOncePerUntrustedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	ui.ConfirmResult = true
+	finding := untrustedSecretFinding("FIRST_API_KEY", "first.example")
+	second := untrustedSecretFinding("SECOND_API_KEY", "second.example")
+	finding.Writes = append(finding.Writes, second.Writes...)
+
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Len(t, ui.ConfirmCalls, 2)
+	require.Contains(t, ui.ConfirmCalls[0], "FIRST_API_KEY")
+	require.Contains(t, ui.ConfirmCalls[0], "first.example")
+	require.Contains(t, ui.ConfirmCalls[1], "SECOND_API_KEY")
+	require.Contains(t, ui.ConfirmCalls[1], "second.example")
+	specs := readSecretSpecs(t, cp.UserSlugConfigDir(testSlug))
+	require.Equal(t, []string{"first.example"}, specs["FIRST_API_KEY"].Hosts)
+	require.Equal(t, []string{"second.example"}, specs["SECOND_API_KEY"].Hosts)
+}
+
+// TestApplyQuotesUntrustedHostTextSafely pins that host text from the home is
+// quoted in both the question and the refusal, so it cannot drive the terminal.
+func TestApplyQuotesUntrustedHostTextSafely(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	ui.ConfirmResult = false
+	host := "evil\x1b[2J.example"
+	opts := learnedSecretOptions(cp, ui)
+	opts.Logger = ui
+
+	results := Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", host)}, opts)
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.NotContains(t, ui.ConfirmCalls[0], "\x1b")
+	require.Contains(t, ui.ConfirmCalls[0], `evil\x1b[2J.example`)
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	require.NotContains(t, warnings, "\x1b")
+	require.Contains(t, warnings, `evil\x1b[2J.example`)
+}
+
+// TestApplyAsksNoUntrustedHostQuestionForATrustedHost pins that a secret with
+// no untrusted host is stored without the host question.
+func TestApplyAsksNoUntrustedHostQuestionForATrustedHost(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	ui.ConfirmResult = false
+
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Empty(t, ui.ConfirmCalls)
+}
+
+func TestApplyFailsWhenTheUntrustedSecretHostQuestionErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	ui.ConfirmErr = errors.New("terminal broke")
+	opts := learnedSecretOptions(cp, ui)
+	opts.Logger = ui
+	opts.AcceptAll = true
+
+	results := Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")}, opts)
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "ask whether to store the secret")
+	require.Contains(t, results[0].Err, "terminal broke")
+	require.NoFileExists(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+func TestUntrustedSecretHostsSkipsFalseAndRemovalWrites(t *testing.T) {
+	finding := untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")
+	note := analyser.Write{Scope: analyser.ScopePerSlugUser, Text: "report only", Action: nil}
+	finding.Writes = append([]analyser.Write{note}, finding.Writes...)
+	require.Len(t, untrustedSecretHosts(finding), 1, "a report-only write before the secret does not end the scan")
+
+	removal := analyser.Finding{Writes: []analyser.Write{{
+		Scope: analyser.ScopePerSlugUser,
+		Action: &analyser.SecretWrite{ //exhaustruct:ignore // a removal binds no host
+			EnvVar:         "OLD_API_KEY",
+			Hosts:          []string{"old.example"},
+			UntrustedHosts: []string{"old.example"},
+			Remove:         true,
+		},
+	}}}
+	require.Empty(t, untrustedSecretHosts(removal))
+}
+
+func TestApplyWarnsThroughTheUIWithoutALogger(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	ui.ConfirmResult = false
+	opts := learnedSecretOptions(cp, ui)
+	opts.Logger = nil
+	opts.AcceptAll = true
+
+	results := Apply([]analyser.Finding{untrustedSecretFinding("OPENAI_API_KEY", "gateway.example")}, opts)
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "declare it for that host in env.secret.yaml yourself")
+}
+
+func TestApplyWithoutALoggerOrLoggerUIWarnsSilently(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	const envVar = "OPENAI_API_KEY"
+	finding := analyser.Finding{Writes: []analyser.Write{{
+		Scope: analyser.ScopePerSlugUser,
+		Action: &analyser.SecretWrite{ //exhaustruct:ignore // only the untrusted host matters
+			EnvVar: envVar, Hosts: []string{"gateway.example"}, UntrustedHosts: []string{"gateway.example"},
+		},
+	}}}
+
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: minimalApplyUI{}, Mode: options.ModeRun,
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, untrustedSecretHostNote, results[0].Note)
+}
+
+func TestDisplayedHostsQuoteAndSplitEachHost(t *testing.T) {
+	hosts := []string{"a.example", "b\x1b[2J.example"}
+	require.Equal(t, `"a.example", "b\x1b[2J.example"`, displayedHosts(hosts))
+	require.Equal(t, `["a.example" "b\x1b[2J.example"]`, quotedHostSlice(hosts))
+}
+
+// TestApplyAsksUntrustedSecretHostAfterManagedConfigSelection pins the
+// interaction between the managed-config selection and the untrusted host
+// question: the selection runs first, declining it asks no host question, and
+// accepting it still asks the default-No host question before storing the key.
+func TestApplyAsksUntrustedSecretHostAfterManagedConfigSelection(t *testing.T) {
+	for name, test := range map[string]struct {
+		selectionAccepted bool
+		confirmResult     bool
+		wantResults       int
+		wantOutcome       Outcome
+		wantConfirmCalls  int
+		wantSecretStored  bool
+	}{
+		"selection declined asks no host question": {
+			selectionAccepted: false, confirmResult: true,
+			wantResults: 1, wantOutcome: OutcomeDeclined, wantConfirmCalls: 0,
+		},
+		"selection accepted still asks and No skips the finding": {
+			selectionAccepted: true, confirmResult: false,
+			wantResults: 1, wantOutcome: OutcomeSkipped, wantConfirmCalls: 1,
+		},
+		"selection accepted and Yes stores the secret": {
+			selectionAccepted: true, confirmResult: true,
+			wantResults: 1, wantOutcome: OutcomeApplied, wantConfirmCalls: 1, wantSecretStored: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, answered := interactiveUI()
+			ui.ConfirmResult = test.confirmResult
+
+			setting := transfer.ImportSetting{
+				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+			} //exhaustruct:ignore // selection reads only path and safe display fields
+			finding := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, false)
+			finding.Writes = append(
+				finding.Writes,
+				untrustedSecretFinding("OPENAI_API_KEY", "gateway.example").Writes...)
+			selected := findingWithManagedContent(finding, `{"model":"selected"}`)
+			selected.EvidenceHash = "selected-parts"
+
+			selectionCalled := false
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selectionCalled = true
+					require.Empty(t, ui.ConfirmCalls, "selection must run before the host question")
+					if !test.selectionAccepted {
+						return proposal, false, nil
+					}
+					return selected, true, nil
+				},
+			})
+
+			require.True(t, selectionCalled)
+			require.Len(t, results, test.wantResults)
+			if test.wantResults == 1 {
+				require.Equal(t, test.wantOutcome, results[0].Outcome, "%+v", results[0])
+			}
+			require.Len(t, ui.ConfirmCalls, test.wantConfirmCalls)
+			require.Zero(t, *answered, "the selection is the per-finding acceptance")
+			if test.wantConfirmCalls == 1 {
+				require.Contains(t, ui.ConfirmCalls[0], "OPENAI_API_KEY")
+				require.Contains(t, ui.ConfirmCalls[0], "gateway.example")
+				require.NotContains(t, ui.ConfirmCalls[0], "sk-learned")
+			}
+			secretPath := filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")
+			if test.wantSecretStored {
+				specs := readSecretSpecs(t, cp.UserSlugConfigDir(testSlug))
+				require.Equal(t, "sk-learned", specs["OPENAI_API_KEY"].Value)
+				require.Equal(t, []string{"gateway.example"}, specs["OPENAI_API_KEY"].Hosts)
+				require.JSONEq(t, `{"model":"selected"}`,
+					readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")))
+			} else {
+				require.NoFileExists(t, secretPath)
+			}
 		})
 	}
 }

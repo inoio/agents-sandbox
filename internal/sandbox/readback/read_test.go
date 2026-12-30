@@ -212,6 +212,40 @@ func TestReadBindsATopLevelEnvKeyToItsProviderEntry(t *testing.T) {
 	require.Equal(t, []string{"dashscope.aliyuncs.com"}, rb.Static[0].Hosts)
 }
 
+func TestReadKeepsTheSpelledProviderIDOfAnEnvKeyBinding(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".qwen/settings.json", `{
+		"env": {"X_API_KEY": "sk-inline"},
+		"modelProviders": {"open-ai": [{"baseUrl": "https://api.openai.com/v1", "envKey": "X_API_KEY"}]}
+	}`)
+
+	rb, err := Read(home, "qwen-code", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "open-ai", rb.Static[0].Provider)
+}
+
+func TestReadNamesNoProviderForAnEnvKeyBoundUnderTwoSpellings(t *testing.T) {
+	for _, order := range [][2]string{{"openai", "open-ai"}, {"a-openai", "openai"}} {
+		home := t.TempDir()
+		writeFile(t, home, ".qwen/settings.json", `{
+			"env": {"X_API_KEY": "sk-inline"},
+			"modelProviders": {
+				"`+order[0]+`": [{"baseUrl": "https://api.openai.com/v1", "envKey": "X_API_KEY"}],
+				"`+order[1]+`": [{"baseUrl": "https://api.openai.com/v1", "envKey": "X_API_KEY"}]
+			}
+		}`)
+
+		rb, err := Read(home, "qwen-code", Manifest{})
+
+		require.NoError(t, err)
+		require.Len(t, rb.Static, 1)
+		require.Empty(t, rb.Static[0].Provider)
+		require.Equal(t, []string{"api.openai.com"}, rb.Static[0].Hosts)
+	}
+}
+
 // TestReadLeavesATopLevelEnvKeyUnbound: a top-level env key names no
 // destination itself, and a provider entry that does not name the key only
 // declares that provider's endpoint. The credential must stay hostless rather
@@ -1148,8 +1182,7 @@ func TestReadInlineSecretOrderIsDeterministic(t *testing.T) {
 
 // TestReadInlineSecretDerivesEnvVarFromRawProvider: the derived env-var name
 // keeps the raw provider token's word boundaries, so github-copilot yields
-// GITHUB_COPILOT_API_KEY, while Credential.Provider stays the normalized form
-// the endpoint-map key uses.
+// GITHUB_COPILOT_API_KEY, and Credential.Provider keeps the ID as spelled.
 func TestReadInlineSecretDerivesEnvVarFromRawProvider(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".config/opencode/opencode.jsonc",
@@ -1159,9 +1192,21 @@ func TestReadInlineSecretDerivesEnvVarFromRawProvider(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, rb.Static, 1)
-	require.Equal(t, "githubcopilot", rb.Static[0].Provider, "the endpoint-map key is normalized")
+	require.Equal(t, "github-copilot", rb.Static[0].Provider)
 	require.Equal(t, "GITHUB_COPILOT_API_KEY", rb.Static[0].EnvVar,
 		"the derived name keeps the raw token's word boundaries")
+}
+
+func TestReadKeepsTheSpelledProviderID(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".config/opencode/opencode.jsonc",
+		`{"provider":{"open-ai":{"options":{"apiKey":"sk-inline"}}}}`)
+
+	rb, err := Read(home, "opencode2", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, "open-ai", rb.Static[0].Provider)
 }
 
 // TestReadClassifiesInlineSecretFromProviderOptions: opencode keeps a provider's
@@ -1942,4 +1987,19 @@ func TestInlineCredentialsInLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
 			require.Equal(t, test.headerFields, credentials[0].HeaderFields)
 		})
 	}
+}
+
+func TestReadInlineSecretReadsANativeProviderSettingsObject(t *testing.T) {
+	credentials := InlineCredentialsIn(".config/opencode/opencode.json",
+		[]byte(`{"providers":{"custom":{"settings":{"apiKey":"sk-inline","base_url":"https://gateway.example/v1"}}}}`))
+
+	require.Len(t, credentials, 1)
+	require.Equal(t, CredentialStatic, credentials[0].Kind)
+	require.Equal(t, []string{"gateway.example"}, credentials[0].Hosts)
+	require.Equal(t, []string{"providers", "custom", "settings", "apiKey"}, credentials[0].Path)
+}
+
+func TestEndpointHostNamesTheHostOfAnEndpointFieldOnly(t *testing.T) {
+	require.Equal(t, "gateway.example", EndpointHost("base_url", "https://gateway.example/v1"))
+	require.Empty(t, EndpointHost("homepage", "https://gateway.example/v1"))
 }

@@ -262,11 +262,15 @@ type SecretWrite struct {
 	// Value is the literal read at the setting a config write replaces, so it is
 	// never looked up by name. Empty elsewhere.
 	//exhaustruct:optional
-	Value        string
-	EnvVar       string
-	Provider     string
-	Hosts        []string
-	HeaderFields []string
+	Value    string
+	EnvVar   string
+	Provider string
+	Hosts    []string
+	// UntrustedHosts are hosts none of strict transfer's trust rules admits:
+	// the applier asks the user before storing the secret bound to them.
+	//exhaustruct:optional
+	UntrustedHosts []string
+	HeaderFields   []string
 	// Placeholder is the guest-visible value the rewritten declaration keeps
 	// when the finding rewrites a secret the user already declared. It is empty
 	// for a new declaration, which takes the env-var placeholder.
