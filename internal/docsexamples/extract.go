@@ -60,12 +60,13 @@ const (
 )
 
 type openFence struct {
-	marker    byte
-	length    int
-	yaml      bool
-	line      int
-	openIndex int
-	body      []string
+	marker     byte
+	length     int
+	yaml       bool
+	blockquote bool
+	line       int
+	openIndex  int
+	body       []string
 }
 
 // Extract scans root-level Markdown files and Markdown files under docs/,
@@ -194,12 +195,13 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 				continue
 			}
 			fence = &openFence{
-				marker:    marker,
-				length:    length,
-				yaml:      isYAMLInfo(info),
-				line:      lineNumber,
-				openIndex: index,
-				body:      nil,
+				marker:     marker,
+				length:     length,
+				yaml:       isYAMLInfo(info),
+				blockquote: hasBlockquotePrefix(line),
+				line:       lineNumber,
+				openIndex:  index,
+				body:       nil,
 			}
 			continue
 		}
@@ -211,7 +213,11 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 			continue
 		}
 		if fence.yaml {
-			fence.body = append(fence.body, stripBlockquotePrefix(line))
+			bodyLine := line
+			if fence.blockquote {
+				bodyLine = stripBlockquotePrefix(line)
+			}
+			fence.body = append(fence.body, bodyLine)
 		}
 	}
 
@@ -265,6 +271,12 @@ func closeYAMLExample(
 // and markers match the way ci/check-docs.sh sees them.
 func recognitionLine(line string) string {
 	return strings.TrimLeft(stripBlockquotePrefix(line), " \t")
+}
+
+// hasBlockquotePrefix reports whether line starts with a blockquote marker,
+// allowing leading whitespace before it.
+func hasBlockquotePrefix(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " \t"), ">")
 }
 
 // stripBlockquotePrefix removes leading blockquote markers (`>` plus at most

@@ -282,6 +282,33 @@ func TestExtractStripsBlockquotePrefixFromFences(t *testing.T) {
 	}
 }
 
+func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "docs/page.md",
+		"<!-- doc-example: config -->\n"+
+			"```yaml\n"+
+			"message: >\n"+
+			"  > text\n"+
+			"```\n")
+
+	examples, violations, err := Extract(root)
+	if err != nil {
+		t.Fatalf("Extract() error = %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("Extract() violations = %v, want none", violations)
+	}
+	want := []Example{{
+		Path:   "docs/page.md",
+		Line:   2,
+		Schema: SchemaConfig,
+		Body:   "message: >\n  > text\n",
+	}}
+	if !reflect.DeepEqual(examples, want) {
+		t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+	}
+}
+
 func TestViolationString(t *testing.T) {
 	violation := Violation{Path: "docs/page.md", Line: 4, Message: "broken"}
 	if got, want := violation.String(), "docs/page.md:4: broken"; got != want {
