@@ -125,7 +125,7 @@ func (opencodeProfile) WorktreeParseProject(string) (WorktreeProject, bool) {
 
 // WorktreeListCmd lists worktrees via v1's global route.
 func (opencodeProfile) WorktreeListCmd(WorktreeProject) string {
-	return "curl -sf http://127.0.0.1:4096/experimental/worktree"
+	return "curl -sS " + worktreeStatusWriteOut + " http://127.0.0.1:4096/experimental/worktree"
 }
 
 // WorktreeParseList decodes v1's list — path strings or {directory} objects —
@@ -167,14 +167,19 @@ func (opencodeProfile) WorktreeCreateCmd(spec WorktreeSpec, _ WorktreeProject) s
 	if spec.Base != "" {
 		body = fmt.Sprintf(`{"name":%q,"startCommand":"git reset --hard %s"}`, spec.Name, spec.Base)
 	}
-	return fmt.Sprintf(
-		"curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '%s'",
-		body,
-	)
+	return "curl -sS " + worktreeStatusWriteOut +
+		fmt.Sprintf(
+			" -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '%s'",
+			body,
+		)
 }
 
 func (opencodeProfile) WorktreeParseDir(stdout string) (string, bool) {
 	return parseWorktreeDirectory(stdout)
+}
+
+func (opencodeProfile) WorktreeParseError(body string) string {
+	return parseWorktreeErrorMessage(body)
 }
 
 func (opencodeProfile) LatestVersion(ctx context.Context) (string, error) {
