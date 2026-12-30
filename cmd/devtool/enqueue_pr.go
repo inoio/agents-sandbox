@@ -185,7 +185,6 @@ func buildEnqueuePrOptions(
 	if version := getenv("ENQUEUE_PR_API_VERSION"); version != "" {
 		options.APIVersion = version
 	}
-	options.GateDeps = prreview.DefaultDeps()
 	return options, true
 }
 
