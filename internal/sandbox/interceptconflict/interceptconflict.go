@@ -105,7 +105,7 @@ func setToAuto(source viperconfig.InterceptOffSource) string {
 func (l Launch) secretFiles() map[string][]string {
 	files := map[string][]string{}
 	silent := termio.DiscardLogger()
-	for _, scope := range configpaths.ConfigScopes(l.Paths, l.Slug) {
+	for _, scope := range configpaths.ConfigScopesWithGroups(l.Paths, l.Slug) {
 		declare := func(file string, specs map[string]envsecret.SecretSpec) {
 			shown := fmt.Sprintf("%s (%s)", termio.EscapeControl(file), sharedBy[scope.Kind])
 			for name := range specs {
@@ -121,6 +121,7 @@ func (l Launch) secretFiles() map[string][]string {
 // sharedBy says who loads the secret files of each config scope.
 var sharedBy = map[configpaths.ScopeKind]string{
 	configpaths.ScopeGenericUser: "shared by all your repositories",
+	configpaths.ScopeGroup:       "shared by projects in this directory group",
 	configpaths.ScopePerSlugUser: "shared by every clone and agent of this repository",
 	configpaths.ScopeProject:     "shared by every agent of this project",
 }

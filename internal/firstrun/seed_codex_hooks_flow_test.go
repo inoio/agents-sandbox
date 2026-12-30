@@ -746,3 +746,21 @@ func TestCodexSeedLeavesOutAHookWhoseScriptTheProjectReplaces(t *testing.T) {
 	require.Zero(t, result.CodexHooks.Imported)
 	require.NoFileExists(t, host.managed("hooks/guard.sh"))
 }
+
+// TestCodexSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead pins that a secret
+// file that cannot be parsed keeps the codex hook offer from being made with
+// wrong needs: the hooks are left out and the problem says why.
+func TestCodexSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks.json": codexStopHooks,
+	})
+	writeHostFile(t, host.paths.UserConfigDir(), "env.secret.yaml", "BROKEN: [unclosed\n")
+	var offers []HookOffer
+
+	result, err := host.seed(t, true, SeedOptions{SelectHooks: recordOffers(&offers)})
+
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
+	require.Len(t, result.CodexHooks.Problems, 1)
+	require.Contains(t, result.CodexHooks.Problems[0], "could not read the configured env and secret files")
+}

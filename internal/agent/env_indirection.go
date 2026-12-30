@@ -17,3 +17,15 @@ func AsEnvIndirectionDescriber(a Agent) (EnvIndirectionDescriber, bool) {
 	p, ok := a.(EnvIndirectionDescriber)
 	return p, ok
 }
+
+// NativeEnvIndirectionKey returns the config key the agent's harness reads an
+// environment variable's name from, or "" when the harness takes a ${VAR}
+// placeholder verbatim. An unknown agent yields "".
+func NativeEnvIndirectionKey(agentName string) string {
+	profile, _ := Lookup(agentName)
+	describer, ok := AsEnvIndirectionDescriber(profile)
+	if !ok {
+		return ""
+	}
+	return describer.EnvIndirectionKey()
+}

@@ -736,6 +736,7 @@ func (unresolvableConfigPaths) UserHomeDir() (string, error)      { return "home
 func (unresolvableConfigPaths) ProjectConfigDir() string          { return ".agents-sandbox" }
 func (unresolvableConfigPaths) ProjectConfigDirAbs() string       { return "" }
 func (unresolvableConfigPaths) IgnoredWorktreeConfigDir() string  { return "" }
+func (unresolvableConfigPaths) WorkspaceRoot() string             { return "" }
 
 func (unresolvableConfigPaths) ProjectDockerfile() string {
 	return filepath.Join(".agents-sandbox", "Dockerfile")

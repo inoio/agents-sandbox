@@ -198,7 +198,7 @@ func (run seedRun) dryRunInstall(
 		return nil, false
 	}
 	admitted, unbound := run.admitTransferred(unit.installs, unit.declared)
-	_, refusal := run.addCreatedSecrets(decl.created, admitted)
+	_, refusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
 	return admitted, unbound == "" && refusal == "" && run.installPreconditionsHold(policy, admitted)
 }
 

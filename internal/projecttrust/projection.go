@@ -87,8 +87,12 @@ type Projection struct {
 	Inputs []Input
 	// reads holds the digest of every byte the projection was computed from,
 	// keyed by path, so the run's own reads can be verified against exactly what
-	// was approved (Guard). It is never persisted.
+	// was approved (GuardLayers). It is never persisted.
 	reads map[string]projectguard.Approval
+	// groupDirIdentity is the identity of the group directory captured by
+	// ComputeGroup while the projection was read, so the guard verifies later
+	// reads against it instead of sampling the directory at installation.
+	groupDirIdentity *projectguard.GroupDir
 }
 
 // Empty reports whether the project layer contributes nothing the launcher
@@ -206,13 +210,19 @@ func (c inputCollector) projection() Projection {
 	for _, key := range slices.Sorted(maps.Keys(c.byKey)) {
 		inputs = append(inputs, c.byKey[key])
 	}
-	return Projection{Inputs: inputs, reads: c.reads}
+	return Projection{Inputs: inputs, reads: c.reads, groupDirIdentity: nil}
 }
 
 // readParsedFile reads a file the projection parses, once, and records the
-// digest of those bytes. A missing or non-regular path reads as absent.
+// digest of those bytes. A missing or non-regular path reads as absent; any
+// other stat failure is an error, so an unreadable directory cannot project as
+// empty.
 func (c inputCollector) readParsedFile(path string) ([]byte, bool, error) {
-	if !isRegularFile(path) {
+	regular, err := isRegularFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read project input %s: %w", path, err)
+	}
+	if !regular {
 		return nil, false, nil
 	}
 	data, err := configread.ReadFile(path)
@@ -402,16 +412,56 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Guard makes the run verify every later read of the project layer against
-// the bytes this projection was computed from, with the project config dir as
-// the root under which no other file may be read.
-//
-// The guard's lifetime is the whole process: it is installed from a command's
-// PersistentPreRunE, before the command body performs the guarded reads, so a
-// caller cannot restore it around its own work. The reset is owned by execute
-// in cmd/agents-sandbox/cli.go.
-func Guard(projection Projection, projectConfigDir string) {
-	projectguard.Install(withResolved(projectConfigDir), projection.reads)
+// GuardLayer is one approved config layer whose reads must be verified. Roots
+// are the dirs or exact file paths under which the layer may be read.
+type GuardLayer struct {
+	Projection Projection
+	Roots      []string
+	// ExactFileRoots are roots that guard the named file only, never its
+	// symlink target: a group input symlinked to a directory must not guard
+	// that whole directory.
+	ExactFileRoots []string
+	// GroupDirs are approved group configuration directories whose identity
+	// must stay unchanged for the whole command, even when they hold no input
+	// yet, so an empty group cannot be replaced by a link to another group.
+	GroupDirs []string
+	// GroupLocations are approved group directories paired with the identity
+	// captured when their projections were computed. GuardLayers verifies later
+	// reads against that identity instead of sampling it at installation.
+	GroupLocations []projectguard.GroupDir
+}
+
+// GuardLayers makes the run verify every later read of the approved layers
+// against the bytes their projections were computed from. The guard's lifetime
+// is the whole process: it is installed from a command's PersistentPreRunE,
+// before the command body performs the guarded reads, so a caller cannot
+// restore it around its own work. The reset is owned by execute in
+// cmd/agents-sandbox/cli.go.
+func GuardLayers(layers ...GuardLayer) {
+	var roots []string
+	var exactFileRoots []string
+	var groupLocations []projectguard.GroupDir
+	reads := map[string]projectguard.Approval{}
+	for _, layer := range layers {
+		for _, root := range layer.Roots {
+			if root != "" {
+				roots = append(roots, root)
+			}
+		}
+		for _, root := range layer.ExactFileRoots {
+			if root != "" {
+				exactFileRoots = append(exactFileRoots, root)
+			}
+		}
+		for _, dir := range layer.GroupDirs {
+			if dir != "" {
+				groupLocations = append(groupLocations, projectguard.CaptureGroupDir(dir))
+			}
+		}
+		groupLocations = append(groupLocations, layer.GroupLocations...)
+		maps.Copy(reads, layer.Projection.reads)
+	}
+	projectguard.InstallWithGroupDirs(roots, exactFileRoots, groupLocations, reads)
 }
 
 // guestWritable reports whether path lies inside one of the guest-writable
@@ -460,9 +510,17 @@ func within(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func isRegularFile(path string) bool {
+// isRegularFile reports whether path is a regular file. A missing path and a
+// non-regular path are not; any other stat failure is returned.
+func isRegularFile(path string) (bool, error) {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 // contentLines returns a file's lines, marking a missing final newline.

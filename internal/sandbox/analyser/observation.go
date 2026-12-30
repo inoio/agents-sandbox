@@ -602,7 +602,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 		)
 		if s.needsManualEnvIndirection(name) {
 			finding.Writes[0].Text += fmt.Sprintf(" Your launcher config needs %s = %q for the provider, "+
-				"in place of the literal token.", nativeEnvIndirectionKey(s.Agent), name)
+				"in place of the literal token.", agent.NativeEnvIndirectionKey(s.Agent), name)
 		}
 		findings = append(findings, finding)
 	}
@@ -683,7 +683,7 @@ func outsideUnit(policy transfer.WriteBackPolicy, credentials []readback.Credent
 // path the strict write-back keeps fixed, so the launcher config must name it
 // by its native environment-variable key.
 func (s SessionFacts) needsManualEnvIndirection(envVar string) bool {
-	if !s.StrictTransfer || nativeEnvIndirectionKey(s.Agent) == "" {
+	if !s.StrictTransfer || agent.NativeEnvIndirectionKey(s.Agent) == "" {
 		return false
 	}
 	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)

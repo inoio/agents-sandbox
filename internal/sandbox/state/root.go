@@ -24,6 +24,9 @@ type RootState struct {
 	// ProjectTrust records, per checkout slug, the project config layer the
 	// user approved. See ApprovedProjectLayer.
 	ProjectTrust map[string]ApprovedProjectLayer `yaml:"project_trust,omitempty"`
+	// GroupTrust records, per canonical project-group config dir, the group
+	// config layer the user approved. See ApprovedProjectLayer.
+	GroupTrust map[string]ApprovedProjectLayer `yaml:"group_trust,omitempty"`
 	// LearnDeclines records, per repo slug, the learn-mode findings the user
 	// declined. See LearnDecline.
 	LearnDeclines map[string][]LearnDecline `yaml:"learn_declines,omitempty"`

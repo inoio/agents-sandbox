@@ -1,12 +1,14 @@
 package interceptconflict
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -87,6 +89,48 @@ func TestLaunchRefusalNamesTheCauseAndWorkingRemedies(t *testing.T) {
 			require.NoError(t, launchCodex(t, paths), "removing the secret starts the agent")
 		})
 	}
+}
+
+// TestLaunchRefusalNamesGroupSecretFile pins that a secret declared only in an
+// ancestor project-group file is attributed to that file with the group sharing
+// label, and its value never shown.
+func TestLaunchRefusalNamesGroupSecretFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	testutil.UnsetEnv(t, interceptEnv)
+	configpathstest.WithRealConfigPaths(t)
+	home, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err = filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	project := filepath.Join(home, "group", "proj")
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectConfig := filepath.Join(project, configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupConfig, 0o755))
+	require.NoError(t, os.MkdirAll(projectConfig, 0o755))
+	testutil.WriteFile(t, groupConfig, yamlSecrets, "GROUP_KEY: {value: "+secretValue+", host: a.example}\n")
+	testutil.WriteFile(t, projectConfig, configFile, sharedOff)
+	t.Chdir(project)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return project, true })
+
+	paths := configpaths.Get()
+	resolver, err := viperconfig.NewResolver(nil, paths, slug)
+	require.NoError(t, err)
+	loaded, err := envsecret.LoadEnvAndSecrets(
+		termio.DiscardLogger(), configpaths.ConfigScopesWithGroups(paths, slug), nil,
+	)
+	require.NoError(t, err)
+	err = Launch{
+		Paths: paths, Slug: slug, Agent: "codex", Policy: resolver.Config().NetworkFor("codex").Effective(),
+	}.Validate(loaded.Secrets)
+
+	require.ErrorIs(t, err, network.ErrInterceptOffWithSecrets)
+	require.ErrorContains(t, err, "GROUP_KEY from "+filepath.Join(groupConfig, yamlSecrets)+
+		" (shared by projects in this directory group)")
+	require.NotContains(t, err.Error(), secretValue)
 }
 
 // TestLaunchRefusalFollowsTheEnvironment pins that a variable that turns

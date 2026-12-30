@@ -34,6 +34,11 @@ Probes that worked:
   writes elsewhere (`/etc`, `/root`, `/usr`) is lost. Either relocate it into the tool tree through an environment
   variable the agent honours (qwen's `QWEN_CODE_SYSTEM_SETTINGS_PATH`), or return the file from
   `ReportingHooks()`, which the runner stage copies to its path (grok's `/etc/grok/requirements.toml`).
+- **Tool-tree ownership.** Launcher binaries stay root-owned. If the agent writes into its own installation at runtime,
+  list those absolute paths under `/opt/agents-sandbox` in `ImageSpec.OwnedToolPaths`; the runner copies each with
+  `--chown=dev:dev` and `bin` root-owned, so every other file the install creates must live under `bin` (owned paths
+  are rejected with `RequiresNode`, which installs extra top-level directories). Hermes owns `/opt/agents-sandbox/hermes`
+  and `/opt/agents-sandbox/hermes-home`.
 - **The integration build does not prove the ancillary final-stage content.** `TestRenderDockerfileBuildsEveryAgent`
   builds the full final Dockerfile and runs the agent's version probe in the built final image, so the agent binary is
   proven. It does not assert ancillary final-stage content (files from `ReportingHooks()` such as grok's

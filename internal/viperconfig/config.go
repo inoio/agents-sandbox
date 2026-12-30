@@ -221,6 +221,7 @@ type ConfigLayer struct {
 // label the env and flag layers without duplicating the strings.
 const (
 	LayerNameGenericUserConfig = "generic user config"
+	LayerNameGroupConfig       = "group config"
 	LayerNamePerSlugUserConfig = "per-project user config"
 	LayerNameProjectConfig     = "project config"
 	LayerNameEnv               = "env"

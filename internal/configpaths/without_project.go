@@ -18,13 +18,19 @@ func (withoutProjectLayer) ProjectConfigDirAbs() string      { return "" }
 func (withoutProjectLayer) ProjectDockerfile() string        { return "" }
 func (withoutProjectLayer) IgnoredWorktreeConfigDir() string { return "" }
 
-// WithProjectLayer undoes WithoutProjectLayer and returns any other paths
-// unchanged.
+// WithProjectLayer undoes WithoutProjectLayer (and any group-approval filter)
+// and returns any other paths unchanged.
 func WithProjectLayer(paths ConfigPaths) ConfigPaths {
-	if excluded, ok := paths.(withoutProjectLayer); ok {
-		return excluded.ConfigPaths
+	for {
+		switch wrapped := paths.(type) {
+		case withoutProjectLayer:
+			paths = wrapped.ConfigPaths
+		case groupApprovedPaths:
+			paths = wrapped.ConfigPaths
+		default:
+			return paths
+		}
 	}
-	return paths
 }
 
 // Use makes factory the process path factory Get and returns a function that

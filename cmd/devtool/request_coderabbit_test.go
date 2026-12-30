@@ -239,18 +239,21 @@ func TestRunRequestCoderabbit(t *testing.T) {
 	})
 
 	t.Run("usage errors", func(t *testing.T) {
-		cases := map[string][]string{
-			"no arguments":   {},
-			"non-numeric PR": {"zero"},
-			"unknown option": {"42", "--label"},
-			"extra argument": {"42", "extra"},
+		cases := map[string]struct {
+			args    []string
+			message string
+		}{
+			"no arguments":   {args: []string{}, message: expectedPullRequestNumber},
+			"non-numeric PR": {args: []string{"zero"}, message: "expected a pull request number: zero"},
+			"unknown option": {args: []string{"42", "--label"}, message: "unknown option --label"},
+			"extra argument": {args: []string{"42", "extra"}, message: "unexpected argument extra"},
 		}
-		for name, args := range cases {
+		for name, testCase := range cases {
 			t.Run(name, func(t *testing.T) {
 				var capture requestCoderabbitCapture
 				stubRequestCoderabbit(t, &capture)
 				var stdout, stderr bytes.Buffer
-				status := run(append([]string{"request-coderabbit"}, args...), &stdout, &stderr, envMap())
+				status := run(append([]string{"request-coderabbit"}, testCase.args...), &stdout, &stderr, envMap())
 				if status != 2 {
 					t.Fatalf("status = %d, want 2", status)
 				}
@@ -260,9 +263,10 @@ func TestRunRequestCoderabbit(t *testing.T) {
 				if stdout.Len() != 0 {
 					t.Errorf("stdout = %q, want empty", stdout.String())
 				}
-				if !strings.HasPrefix(stderr.String(), "request-coderabbit: ") ||
+				wantFirstLine := "request-coderabbit: " + testCase.message + "\n"
+				if !strings.HasPrefix(stderr.String(), wantFirstLine) ||
 					!strings.Contains(stderr.String(), "Usage:") {
-					t.Errorf("stderr = %q, want prefixed usage error", stderr.String())
+					t.Errorf("stderr = %q, want prefix %q and usage", stderr.String(), wantFirstLine)
 				}
 			})
 		}
