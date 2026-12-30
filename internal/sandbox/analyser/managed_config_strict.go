@@ -49,6 +49,20 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		f.warnUnitRefusals([]transfer.UnitRefusal{*refusal})
 		return nil, nil
 	}
+	managedName := path.Base(policy.ManagedFile())
+	layers := f.snippetLayers(managedName)
+	if layers == nil {
+		return nil, nil
+	}
+	existing, _, ok, err := f.perSlugConfig(layers.perSlugFile)
+	if !ok {
+		return nil, err
+	}
+	encodedExisting, _ := configdecode.Encode(existing)
+	current := f.provisionedWith(layers, string(encodedExisting))
+	if current == nil {
+		return nil, nil
+	}
 	declared := envsecret.DeclaredForTransfer(f.Paths, f.Slug)
 	result := transfer.WriteBack(transfer.WriteBackRequest{
 		Policy:   policy,
@@ -63,17 +77,13 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		DeclaredEnvVars:     declared.Hosts,
 		HeaderScopes:        declared.HeaderBound,
 		LiteralPlaceholders: declared.LiteralPlaceholders,
+		Current:             current,
 	})
 	if len(result.Refusals) > 0 {
 		f.warnUnitRefusals(result.Refusals)
 		return nil, nil
 	}
 	f.warnLeftOut(result)
-	managedName := path.Base(policy.ManagedFile())
-	layers := f.snippetLayers(managedName)
-	if layers == nil {
-		return nil, nil
-	}
 	others := otherMembers(policy, files)
 	changes, unselectable := selectableWriteBackChanges(result.Settings, result.Changes)
 	f.warnUnselectableSettings(unselectable)
@@ -107,8 +117,14 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	if !ok {
 		return nil
 	}
-	requires := sortedUnique(referencedNames(write.written))
-	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, requires)
+	requires := referencedNames(write.written)
+	for _, credential := range write.credentials {
+		requires = append(requires, credential.EnvVar)
+	}
+	for _, reference := range write.references {
+		requires = append(requires, reference.EnvVar)
+	}
+	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, sortedUnique(requires))
 	finding.Writes[0].ManagedConfig().Replaces = write.replaces
 	finding.Writes[0].ManagedConfig().CreatesFirstSnippet = !layers.snippets
 	finding.Writes[0].ManagedConfig().ProvisionHostConfig = f.ProvisionHostConfig
@@ -306,8 +322,8 @@ type strictWrite struct {
 func newStrictWrite(result transfer.WriteBackResult, changes [][]string) *strictWrite {
 	return &strictWrite{
 		content: "", replaces: ManagedConfigAbsent, changes: changes, written: effectAt(result.Effect, changes),
-		credentials: writtenItems(result.Credentials, credentialPath, changes),
-		references:  writtenItems(result.References, referencePath, changes),
+		credentials: result.WrittenCredentials(changes),
+		references:  result.WrittenReferences(changes),
 	}
 }
 
@@ -423,24 +439,6 @@ func (f ManagedConfigFacts) warnUnitRefusals(refusals []transfer.UnitRefusal) {
 		f.warnf("%s", transfer.Render(file, f.Agent, transfer.TransferWriteBack, byFile[file]))
 	}
 }
-
-// writtenItems keeps the items whose path a change holds: a credential or
-// reference under a setting the session left unchanged is not written.
-func writtenItems[T any](items []T, pathOf func(T) []string, changes [][]string) []T {
-	var kept []T
-	for _, item := range items {
-		if slices.ContainsFunc(changes, func(change []string) bool {
-			return transfer.PathWithin(pathOf(item), change)
-		}) {
-			kept = append(kept, item)
-		}
-	}
-	return kept
-}
-
-func credentialPath(credential readback.Credential) []string { return credential.Path }
-
-func referencePath(reference transfer.CredentialReference) []string { return reference.Path }
 
 // secretWrites returns one secret write per env-var name of the credentials,
 // each holding the value read at its setting. False after reporting when a name

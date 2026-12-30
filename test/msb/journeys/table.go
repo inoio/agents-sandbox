@@ -21,6 +21,7 @@ var Journeys = []Journey{
 	reviewSaveJourney,
 	strictCodexSeedJourney,
 	strictCodexSaveJourney,
+	strictNewProviderJourney,
 	importedKeyUpstreamJourney,
 	coreSessionJourney,
 	loginJourney,
@@ -171,6 +172,11 @@ var Exemptions = map[string]map[string]string{
 	strictCodexSaveJourney.Name: exemptionsFor(
 		strictCodexSaveJourney,
 		"the journey saves a reviewed plain setting from Codex config.toml; the other harnesses have their own save journeys or no reviewed write-back policy (#1459)",
+		nil,
+	),
+	strictNewProviderJourney.Name: exemptionsFor(
+		strictNewProviderJourney,
+		"the journey saves a new provider with its key and model for claude-code and codex; the other harnesses have no reviewed write-back policy (#1459)",
 		nil,
 	),
 	importedKeyUpstreamJourney.Name: exemptionsFor(

@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // writeBackOf compares a session's opencode.jsonc candidate against the
@@ -182,7 +183,7 @@ func TestWriteBackSettingsListOnlyChangedPathsOfAJointPart(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(candidate), 1<<20)
 	require.NoError(t, err)
 	files := []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}}
-	parts := writeBackParts(policy, document)
+	parts := writeBackParts(policy, document, nil, nil)
 
 	apiKey := writeBackSettingLines(policy, document, UnitWalk{}, files, parts,
 		[][]string{{"env", "ANTHROPIC_API_KEY"}})
@@ -1101,4 +1102,52 @@ func TestWholePartsHoldsBackAPartThatLostAChange(t *testing.T) {
 	require.Equal(t,
 		PartSplit{Kept: [][]string{model}, Held: [][]string{search}, Missing: [][]string{sandbox}},
 		result.WholeParts([][]string{model, search}))
+}
+
+func TestChangedMembersSavedTogetherCollectsEachChangedMemberOfASavedPart(t *testing.T) {
+	t.Parallel()
+	parts := []settingPart{
+		{paths: [][]string{{"unsaved"}}},
+		{savedTogether: true, paths: [][]string{{"group"}}},
+		{savedTogether: true, paths: [][]string{{"empty"}}},
+	}
+	changed := [][]string{{"unsaved"}, {"group", "a"}, {"group", "a"}, {"other"}}
+
+	require.Equal(t, [][][]string{{{"group", "a"}}}, changedMembersSavedTogether(parts, changed))
+}
+
+func TestRenameChangePathsAndRenamedPath(t *testing.T) {
+	t.Parallel()
+	renames := [][2][]string{{{"a", "b"}, {"a", "e"}}}
+	changes := [][]string{{"a", "b"}, {"d"}}
+
+	require.Equal(t, [][]string{{"a", "e"}, {"d"}}, renameChangePaths(renames, changes))
+	require.Equal(t, [][]string{{"a", "e", "c"}}, renameChangePaths(renames, [][]string{{"a", "b", "c"}}))
+	require.Equal(t, [][]string{{"d"}}, renameChangePaths(nil, [][]string{{"d"}}))
+	require.Nil(t, renameChangePaths(renames, nil))
+	require.Equal(t, []string{"a", "e", "c"}, renamedPath(renames, []string{"a", "b", "c"}))
+	require.Equal(t, []string{"d"}, renamedPath(renames, []string{"d"}))
+	long := [][2][]string{{{"a", "b", "c"}, {"x"}}}
+	require.Equal(t, []string{"x", "d"}, renamedPath(long, []string{"a", "b", "c", "d"}))
+}
+
+func TestWriteBackRefusalNumbersAnUnnamedKeyFromOne(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"provider":{"bad id":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.NotEmpty(t, result.Refusals)
+	require.Equal(t, []string{"provider", "<key 1>"}, result.Refusals[0].Refusal.Location)
+}
+
+func TestWrittenCredentialsAndReferencesFilterByChanges(t *testing.T) {
+	t.Parallel()
+	result := WriteBackResult{
+		Credentials: []readback.Credential{{Path: []string{"a", "token"}}},
+		References:  []CredentialReference{{Path: []string{"b", "ref"}}},
+		renames:     [][2][]string{{{"a", "token"}, {"a", "env_key"}}},
+	}
+	require.Len(t, result.WrittenCredentials([][]string{{"a", "env_key"}}), 1)
+	require.Empty(t, result.WrittenCredentials([][]string{{"other"}}))
+	require.Len(t, result.WrittenReferences([][]string{{"b", "ref"}}), 1)
+	require.Empty(t, result.WrittenReferences([][]string{{"other"}}))
 }

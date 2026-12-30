@@ -1035,3 +1035,94 @@ func TestStrictSaveStoresNoProvisionedKeyOfAnEntryTheSessionRedirected(t *testin
 
 	require.Empty(t, save.secrets())
 }
+
+func TestStrictSaveWritesAClaudeCodeNewProviderWithItsKey(t *testing.T) {
+	const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	save := newStrictSave(t, "claude-code", `{}`, map[string]string{
+		claudeConfig: `{"model":"opus","env":{"ANTHROPIC_API_KEY":"` + secret + `",` +
+			`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+	})
+	save.ui.ConfirmResult = true
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	spec := save.secrets()["ANTHROPIC_API_KEY"]
+	require.Equal(t, secret, spec.Value)
+	require.Equal(t, []string{"llm.example.com"}, spec.Hosts)
+	require.Equal(t, []string{"x-api-key"}, spec.HeaderFields)
+	content, err := os.ReadFile(filepath.Join(
+		configpaths.ConfigScope{
+			Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+		}.AgentConfigDir("claude"), "settings.json",
+	))
+	require.NoError(t, err)
+	require.Contains(t, string(content), "${ANTHROPIC_API_KEY}")
+	require.Contains(t, string(content), "https://llm.example.com")
+	require.Contains(t, string(content), "opus")
+	require.NotContains(t, string(content), secret)
+}
+
+func TestStrictSaveDeclinesAClaudeCodeNewProviderWithoutWritingSecretOrConfig(t *testing.T) {
+	const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	for name, acceptAll := range map[string]bool{"asked": false, "save all": true} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "claude-code", `{}`, map[string]string{
+				claudeConfig: `{"model":"opus","env":{"ANTHROPIC_API_KEY":"` + secret + `",` +
+					`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			})
+			save.accept = false
+			save.ui.ConfirmResult = true
+
+			results := save.apply(t, acceptAll)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+			require.Equal(t, 1, save.prompts, "the new provider is asked for")
+			require.Empty(t, save.secrets())
+			require.NoFileExists(t, filepath.Join(
+				configpaths.ConfigScope{
+					Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+				}.AgentConfigDir("claude"), "settings.json",
+			))
+		})
+	}
+}
+
+func TestStrictSaveWritesACodexNewProviderWithItsKey(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	const baseline = `model = "gpt-5"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	save.ui.ConfirmResult = true
+	save.ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		return choices[0].Key, nil
+	}
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	spec := save.secrets()["CORP_API_KEY"]
+	require.Equal(t, token, spec.Value)
+	require.Equal(t, []string{"llm.corp.example"}, spec.Hosts)
+	require.Equal(t, []string{"authorization"}, spec.HeaderFields)
+	content, err := os.ReadFile(filepath.Join(save.managedDir(), "config.toml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(content), token)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, content)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	providers := saved["model_providers"].(map[string]any)["corp"].(map[string]any)
+	require.Equal(t, "CORP_API_KEY", providers["env_key"])
+	require.Equal(t, "https://llm.corp.example/v1", providers["base_url"])
+}

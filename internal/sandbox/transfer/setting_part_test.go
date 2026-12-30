@@ -124,7 +124,11 @@ func TestWriteBackPartsGroupOpenCode2MCPAsOnePart(t *testing.T) {
 	opencodePolicy, ok := WriteBackPolicyFor(opencode2PolicyName)
 	require.True(t, ok)
 
-	require.Equal(t, []string{"model", "mcp", "snapshot"}, partNames(writeBackParts(opencodePolicy, document)))
+	require.Equal(
+		t,
+		[]string{"model", "mcp", "snapshot"},
+		partNames(writeBackParts(opencodePolicy, document, nil, nil)),
+	)
 }
 
 func TestWriteBackPartsGroupCodexSecuritySettingsAsOnePart(t *testing.T) {
@@ -137,7 +141,7 @@ func TestWriteBackPartsGroupCodexSecuritySettingsAsOnePart(t *testing.T) {
 	require.True(t, ok)
 
 	require.Equal(t, []string{"model", "sandbox_mode+approval_policy+web_search", "file_opener"},
-		partNames(writeBackParts(codexPolicy, document)))
+		partNames(writeBackParts(codexPolicy, document, nil, nil)))
 	require.Equal(t, []string{"model", "sandbox_mode", "approval_policy", "web_search", "file_opener"},
 		partNames(settingParts(t, codexPolicyName, content)), "import still reviews them separately")
 }
@@ -188,7 +192,11 @@ func TestWriteBackPartsKeepClaudeMCPServersSeparate(t *testing.T) {
 	claudePolicy, ok := WriteBackPolicyFor("claude-code")
 	require.True(t, ok)
 
-	require.Equal(t, []string{"mcpServers.docs", "mcpServers.jira"}, partNames(writeBackParts(claudePolicy, document)))
+	require.Equal(
+		t,
+		[]string{"mcpServers.docs", "mcpServers.jira"},
+		partNames(writeBackParts(claudePolicy, document, nil, nil)),
+	)
 }
 
 func TestWriteBackPartsDoesNotGroupAnotherPolicyNamedMCP(t *testing.T) {
@@ -201,7 +209,7 @@ func TestWriteBackPartsDoesNotGroupAnotherPolicyNamedMCP(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, []string{"mcp.one", "mcp.two"},
-		partNames(writeBackParts(renamedWriteBackPolicy{opencode2Policy: policy}, document)))
+		partNames(writeBackParts(renamedWriteBackPolicy{opencode2Policy: policy}, document, nil, nil)))
 }
 
 func TestWriteBackPartsReturnNoneForAPolicyWithoutPartRows(t *testing.T) {
@@ -211,7 +219,7 @@ func TestWriteBackPartsReturnNoneForAPolicyWithoutPartRows(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"model":"openai/gpt-4o"}`), 1<<20)
 	require.NoError(t, err)
 
-	require.Nil(t, writeBackParts(unpartitionedWriteBackPolicy{WriteBackPolicy: policy}, document))
+	require.Nil(t, writeBackParts(unpartitionedWriteBackPolicy{WriteBackPolicy: policy}, document, nil, nil))
 }
 
 func TestAPathNoRowMatchesIsOnePartAlsoAboveADeeperRow(t *testing.T) {
@@ -468,4 +476,241 @@ func TestMentionsAreFoundAcrossTheFilesOfAUnit(t *testing.T) {
 	second := settingParts(t, opencode2PolicyName, `{"mcp":{"jira":{"cwd":"/jira"}},"permission":{"jira_*":"ask"}}`)
 
 	require.Equal(t, []string{"permission"}, mentions(opencode2PolicyName, append(first, second...)))
+}
+
+func TestGroupClaudeNewProviderPartsKeepsTheProviderAndModelTogether(t *testing.T) {
+	t.Parallel()
+	empty := EffectFingerprint{}
+	for name, test := range map[string]struct {
+		content string
+		parts   []string
+		saved   bool
+	}{
+		"model first": {
+			content: `{"model":"opus","env":{"ANTHROPIC_API_KEY":"x"}}`,
+			parts:   []string{"env.ANTHROPIC_API_KEY+model"},
+			saved:   true,
+		},
+		"env first": {
+			content: `{"env":{"ANTHROPIC_API_KEY":"x"},"model":"opus"}`,
+			parts:   []string{"env.ANTHROPIC_API_KEY+model"},
+			saved:   true,
+		},
+		"key without model": {
+			content: `{"theme":"dark","env":{"ANTHROPIC_API_KEY":"x"}}`,
+			parts:   []string{"theme", "env.ANTHROPIC_API_KEY"},
+			saved:   true,
+		},
+		"base url alone": {
+			content: `{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			parts:   []string{"env.ANTHROPIC_BASE_URL"},
+			saved:   false,
+		},
+		"model alone": {
+			content: `{"model":"opus"}`,
+			parts:   []string{"model"},
+			saved:   false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, err := configdecode.ParseTransfer(
+				configdecode.FormatJSON, []byte(test.content), 1<<20,
+			)
+			require.NoError(t, err)
+			parts := claudeCodeTable.parts(document)
+			grouped := groupClaudeNewProviderParts(parts, document, empty, nil)
+			require.Equal(t, test.parts, partNames(grouped))
+			if test.saved {
+				require.True(t, grouped[len(grouped)-1].savedTogether)
+			} else {
+				for _, part := range grouped {
+					require.False(t, part.savedTogether)
+				}
+			}
+		})
+	}
+	document, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON, []byte(`{"model":"opus","env":{"ANTHROPIC_API_KEY":"x"}}`), 1<<20,
+	)
+	require.NoError(t, err)
+	baseline, err := FingerprintEffect(claudeCodePolicy{}, parsedEffect(t, `{"env":{"ANTHROPIC_API_KEY":"old"}}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"model", "env.ANTHROPIC_API_KEY"},
+		partNames(groupClaudeNewProviderParts(
+			claudeCodeTable.parts(document), document, baseline, nil,
+		)))
+	current := parsedEffect(t, `{"env":{"ANTHROPIC_API_KEY":"old"}}`)
+	require.Equal(t, []string{"model", "env.ANTHROPIC_API_KEY"},
+		partNames(groupClaudeNewProviderParts(
+			claudeCodeTable.parts(document), document, empty, current,
+		)))
+	modelOnly := groupClaudeNewProviderParts(
+		[]settingPart{{paths: [][]string{{"model"}}}}, document, empty, nil,
+	)
+	require.Equal(t, []string{"model"}, partNames(modelOnly))
+	require.False(t, modelOnly[0].savedTogether)
+	multiPathModel := []settingPart{
+		{paths: [][]string{{"env", keyAnthropicAPIKey}}},
+		{paths: [][]string{{"model"}, {"extra"}}},
+	}
+	grouped := groupClaudeNewProviderParts(multiPathModel, document, empty, nil)
+	require.Equal(t, []string{"env.ANTHROPIC_API_KEY", "model+extra"},
+		partNames(grouped), "a multi-path part whose first path is model is not the model part")
+}
+
+func TestClaudeProviderPartMatchesOnlyProviderSettings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		paths [][]string
+		want  bool
+	}{
+		"api key":      {[][]string{{"env", keyAnthropicAPIKey}}, true},
+		"auth token":   {[][]string{{"env", keyAnthropicAuthToken}}, true},
+		"base url":     {[][]string{{"env", keyAnthropicBaseURL}}, true},
+		"other env":    {[][]string{{"env", "OTHER"}}, false},
+		"wrong prefix": {[][]string{{"other", keyAnthropicAPIKey}}, false},
+		"wrong depth":  {[][]string{{"env"}}, false},
+		"deeper":       {[][]string{{"env", keyAnthropicAPIKey, "x"}}, false},
+		"empty":        {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, claudeProviderPart(settingPart{paths: test.paths}))
+		})
+	}
+}
+
+func TestGroupCodexNewProviderPartsMergesTheProviderItsModelSelectorAndModels(t *testing.T) {
+	t.Parallel()
+	const content = `{"model":"m","review_model":"r","model_provider":"corp","file_opener":"vscode",` +
+		`"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
+	require.NoError(t, err)
+	grouped := groupCodexNewProviderParts(codexTable.parts(document), document, EffectFingerprint{}, nil)
+
+	require.Equal(t, []string{
+		"file_opener",
+		"model_providers.corp+model+review_model+model_provider",
+	}, partNames(grouped))
+	require.True(t, grouped[1].savedTogether)
+
+	baseline, err := FingerprintEffect(codexPolicy{}, document)
+	require.NoError(t, err)
+	require.Equal(t, []string{"model", "review_model", "model_provider", "file_opener", "model_providers.corp"},
+		partNames(groupCodexNewProviderParts(codexTable.parts(document), document, baseline, nil)))
+
+	current := parsedEffect(t, `{"model_providers":{"corp":{}}}`)
+	require.Equal(t, []string{"model", "review_model", "model_provider", "file_opener", "model_providers.corp"},
+		partNames(groupCodexNewProviderParts(codexTable.parts(document), document, EffectFingerprint{}, current)))
+}
+
+func TestGroupCodexNewProviderPartsHandlesAnUnselectedOrMalformedProvider(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"model":"m","model_provider":"other","model_providers":{"corp":{"base_url":"u"}}}`),
+		1<<20,
+	)
+	require.NoError(t, err)
+	parts := codexTable.parts(document)
+	grouped := groupCodexNewProviderParts(parts, document, EffectFingerprint{}, nil)
+	require.Equal(t, []string{"model", "model_provider", "model_providers.corp"}, partNames(grouped))
+	require.True(t, grouped[2].savedTogether, "the new provider's entry is still saved whole")
+
+	malformed, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"model_provider":1,"model_providers":{"1":{"base_url":"u"}}}`),
+		1<<20,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []string{"model_provider", "model_providers.1"},
+		partNames(groupCodexNewProviderParts(codexTable.parts(malformed), malformed, EffectFingerprint{}, nil)))
+}
+
+func TestCodexNewProviderPrimarySkipsOtherParts(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{
+		"model_provider":"corp",
+		"model_providers":{"corp":{"base_url":"u"}}
+	}`)
+	parts := []settingPart{
+		{paths: [][]string{{"model"}}},
+		{paths: [][]string{{"other", "corp"}}},
+		{paths: [][]string{{"model_providers", "corp", "x"}}},
+		{paths: [][]string{{"model_providers", "corp"}}},
+	}
+	primary := codexNewProviderPrimary(parts, document, EffectFingerprint{}, nil)
+	require.Equal(t, 3, primary)
+	require.True(t, parts[3].savedTogether)
+	for index := range 3 {
+		require.False(t, parts[index].savedTogether)
+	}
+	existing := EffectFingerprint{}
+	existing[pathDigest([]string{"model_providers", "corp"})] = FingerprintEntry{Value: "x"}
+	require.Equal(t, -1, codexNewProviderPrimary(parts, document, existing, nil))
+	require.Equal(t, -1, codexNewProviderPrimary(
+		parts, document, EffectFingerprint{}, parsedEffect(t, `{"model_providers":{"corp":{}}}`),
+	))
+}
+
+func TestCodexMergedProviderPartMergesOnlyModelParts(t *testing.T) {
+	t.Parallel()
+	provider := settingPart{paths: [][]string{{"model_providers", "corp"}}}
+	parts := []settingPart{
+		provider,
+		{paths: [][]string{{"model"}}},
+		{paths: [][]string{{"review_model"}}},
+		{paths: [][]string{{"model_provider"}}},
+		{paths: [][]string{{"file_opener"}}},
+	}
+	merged, consumed := codexMergedProviderPart(parts, 0)
+	require.Equal(
+		t,
+		[]string{"model_providers.corp+model+review_model+model_provider"},
+		partNames([]settingPart{merged}),
+	)
+	require.Equal(t, map[int]bool{1: true, 2: true, 3: true}, consumed)
+}
+
+func TestCodexModelUsingProviderMatchesOnlySingleModelParts(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		paths [][]string
+		want  bool
+	}{
+		"model provider": {[][]string{{"model_provider"}}, true},
+		"model":          {[][]string{{"model"}}, true},
+		"review model":   {[][]string{{"review_model"}}, true},
+		"other":          {[][]string{{"file_opener"}}, false},
+		"nested":         {[][]string{{"model", "name"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, codexModelUsingProvider(settingPart{paths: test.paths}))
+		})
+	}
+}
+
+func TestGroupCodexNewProviderPartsHandlesAprimaryAtTheFirstIndex(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"model":"m","model_provider":"corp","model_providers":{"corp":{}}}`)
+	parts := []settingPart{
+		{paths: [][]string{{"model_providers", "corp"}}},
+		{paths: [][]string{{"model_provider"}}},
+		{paths: [][]string{{"model"}}},
+	}
+	grouped := groupCodexNewProviderParts(parts, document, EffectFingerprint{}, nil)
+	require.Equal(t, []string{"model_providers.corp+model_provider+model"}, partNames(grouped))
+	require.True(t, grouped[0].savedTogether)
+}
+
+func TestCodexNewProviderPrimarySkipsAMultiPathPart(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"model_provider":"corp","model_providers":{"corp":{}}}`)
+	parts := []settingPart{
+		{paths: [][]string{{"model_providers", "corp"}, {"extra"}}},
+	}
+	require.Equal(t, -1, codexNewProviderPrimary(parts, document, EffectFingerprint{}, nil))
+	require.False(t, parts[0].savedTogether)
 }

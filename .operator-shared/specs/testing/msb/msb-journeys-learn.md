@@ -131,6 +131,10 @@ a shell that the sentinel is absent and the selected setting is present. Codex's
 fresh home. The sentinel fails the journey when the old home is reused; it does not detect an old volume that was
 replaced but left behind.
 
+**New provider journey.** `strict-new-provider` (claude-code, codex) writes a new provider with its key and model
+into the guest config, switches its one asked selection line on, and asserts the per-slug managed config and secret
+scope hold it, then checks the same config in a replaced home volume.
+
 **Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
 hooks of a host `hooks.json` and `config.toml`, declines one, leaves out the MCP server of the `config.toml`, and answers codex's own startup review with "Trust all and
 continue". It asserts that the imported hook wrote its file, that the guard blocked a command, that neither the scope nor
