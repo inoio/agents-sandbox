@@ -399,9 +399,7 @@ func resolvePathPrefix(path string) string {
 	if err == nil {
 		return resolved
 	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return path
-	}
-	return filepath.Join(resolvePathPrefix(parent), filepath.Base(path))
+	// Resolution stops at "/" or ".", both of which EvalSymlinks resolves even
+	// when the suffix below them is missing.
+	return filepath.Join(resolvePathPrefix(filepath.Dir(path)), filepath.Base(path))
 }

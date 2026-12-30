@@ -387,6 +387,46 @@ func TestWriteSecretSpecReplacesDanglingSymlink(t *testing.T) {
 	assert.ErrorIs(t, statErr, os.ErrNotExist, "the dangling link's target must not be created")
 }
 
+// TestWriteSecretSpecReplacesRelativeDanglingSymlink pins that a dangling
+// relative symlink is read as absent and replaced by a regular file, never
+// resolved against the wrong directory or leaving its target created.
+func TestWriteSecretSpecReplacesRelativeDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.Symlink("missing.yaml", link))
+
+	require.NoError(t, WriteSecretSpec(dir, "FOO", SecretSpec{Value: "v", Host: "a.example"}))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	assert.Zero(t, info.Mode()&os.ModeSymlink, "the dangling link must be replaced by a regular file")
+	assert.Equal(t, map[string]SecretSpec{"FOO": {Value: "v", Host: "a.example"}}, readBackSpecs(t, dir))
+	_, statErr := os.Stat(filepath.Join(dir, "missing.yaml"))
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the dangling link's target must not be created")
+}
+
+// TestWriteSecretSpecFailsWhenRelativeDanglingSymlinkRetargeted pins that a
+// relative dangling link's resolved destination is part of its version: a
+// competing retarget to another relative missing path is a conflict.
+func TestWriteSecretSpecFailsWhenRelativeDanglingSymlinkRetargeted(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.Symlink("missing.yaml", link))
+	afterSecretParsingBeforeWrite(t, func() {
+		require.NoError(t, os.Remove(link))
+		require.NoError(t, os.Symlink("other-missing.yaml", link))
+	})
+
+	err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "v", Host: "a.example"})
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	linkTarget, readErr := os.Readlink(link)
+	require.NoError(t, readErr)
+	assert.Equal(t, "other-missing.yaml", linkTarget)
+	_, statErr := os.Stat(filepath.Join(dir, "other-missing.yaml"))
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not create the new link's target")
+}
+
 // TestWriteSecretSpecRefusesUnapprovedSymlinkedProjectFile pins that a symlinked
 // project secret file is verified at its link path, where the guard keys the
 // approval: a link whose resolved bytes differ from the approved bytes is
