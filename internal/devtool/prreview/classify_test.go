@@ -15,7 +15,16 @@ func TestClassifyChanges(t *testing.T) {
 		{name: "empty list", paths: nil, want: false},
 		{name: "docs only", paths: []string{"docs/guide.md"}, want: false},
 		{name: "markdown only", paths: []string{"README.md"}, want: false},
-		{name: "inert directories", paths: []string{".operator-shared/specs/x.md", ".agents/skills/a.yaml", "opencode.jsonc", ".coderabbit.yaml"}, want: false},
+		{
+			name: "inert directories",
+			paths: []string{
+				".operator-shared/specs/x.md",
+				".agents/skills/a.yaml",
+				"opencode.jsonc",
+				".coderabbit.yaml",
+			},
+			want: false,
+		},
 		{name: "code", paths: []string{"internal/thing.go"}, want: true},
 		{name: "mixed docs and code", paths: []string{"docs/guide.md", "internal/thing.go"}, want: true},
 		{name: "harness path", paths: []string{"internal/agent/opencode2.go"}, want: true},

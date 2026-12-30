@@ -34,8 +34,8 @@ is a usage error, never the one-argument form.
 The gate decides clauses 2-4 of the landing gate; clause 1, no standing
 CHANGES_REQUESTED, is enqueue-pr's own check.
 
-  2. it is trivial - ci/classify-changes.sh reports code=false for its changed
-     files, so the change cannot alter behaviour - or it carries a review of its
+  2. it is trivial - the in-process classifier reports code=false for its
+     changed files, so the change cannot alter behaviour - or it carries a review of its
      current content from an accepted source: CodeRabbit, Greptile, a review
      whose body starts with a review-record marker naming a commit the review is
      attached to, or a review by a non-bot account with write permission, other

@@ -97,7 +97,11 @@ func TestPathsInertAlternatives(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			got := Paths([]string{path})
-			want := Result{Code: false, Exec: path == "docs/guide.md" || path == "docs/configuration/networking.md", Harness: false}
+			want := Result{
+				Code:    false,
+				Exec:    path == "docs/guide.md" || path == "docs/configuration/networking.md",
+				Harness: false,
+			}
 			if got != want {
 				t.Fatalf("Paths(%q) = %+v, want %+v", path, got, want)
 			}
@@ -116,10 +120,26 @@ func TestPathsCodeAndDocs(t *testing.T) {
 		{name: "docs only", paths: []string{"docs/guide.md"}, want: Result{Exec: true}},
 		{name: "all inert", paths: []string{"README.md", ".operator-shared/note.md"}, want: Result{}},
 		{name: "code only", paths: []string{"internal/thing.go"}, want: Result{Code: true, Exec: true}},
-		{name: "mixed code and docs", paths: []string{"docs/guide.md", "internal/thing.go"}, want: Result{Code: true, Exec: true}},
-		{name: "interior blank line is code", paths: []string{"README.md", "", "README.md"}, want: Result{Code: true, Exec: true}},
-		{name: "testutil is code", paths: []string{"internal/testutil/testgit.go"}, want: Result{Code: true, Exec: true}},
-		{name: "non-harness code", paths: []string{"internal/devtool/classify/classify.go"}, want: Result{Code: true, Exec: true}},
+		{
+			name:  "mixed code and docs",
+			paths: []string{"docs/guide.md", "internal/thing.go"},
+			want:  Result{Code: true, Exec: true},
+		},
+		{
+			name:  "interior blank line is code",
+			paths: []string{"README.md", "", "README.md"},
+			want:  Result{Code: true, Exec: true},
+		},
+		{
+			name:  "testutil is code",
+			paths: []string{"internal/testutil/testgit.go"},
+			want:  Result{Code: true, Exec: true},
+		},
+		{
+			name:  "non-harness code",
+			paths: []string{"internal/devtool/classify/classify.go"},
+			want:  Result{Code: true, Exec: true},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -817,7 +817,7 @@ func TestPrReviewStateAttention(t *testing.T) {
 
 // TestPrReviewStateLiveGate drives the GATE column through the real review gate
 // in-process for named PRs, with a real git checkout, fake gh, and the real
-// ci/classify-changes.sh classifier.
+// in-process classifier.
 func TestPrReviewStateLiveGate(t *testing.T) {
 	t.Parallel()
 

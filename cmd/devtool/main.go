@@ -366,22 +366,13 @@ func dispatchSubcommand(
 	stdout, stderr io.Writer,
 	getenv func(string) string,
 ) int {
+	if status, handled := dispatchStandaloneSubcommand(ctx, command, args, stdout, stderr, getenv); handled {
+		return status
+	}
 	switch command {
 	case helpShort, helpLong:
 		fmt.Fprint(stdout, rootHelp)
 		return 0
-	case "changed-files":
-		return runChangedFiles(args, stdout, stderr)
-	case "changed-packages":
-		return runChangedPackages(args, stdout, stderr)
-	case "changed-targets":
-		return runChangedTargets(args, stdout, stderr, getenv)
-	case "release-branch":
-		return runReleaseBranch(args, stdout, stderr)
-	case "backport-audit":
-		return runBackportAudit(ctx, args, stdout, stderr, getenv)
-	case "open-backport-pr":
-		return runOpenBackportPR(ctx, args, stdout, stderr, getenv)
 	case "pr-review-state":
 		return runPrReviewState(ctx, args, stdout, stderr, getenv)
 	case "pr-review-record":
@@ -418,6 +409,31 @@ func dispatchSubcommand(
 		return runClassifyChanges(args, stdout, stderr)
 	default:
 		return writeUnknownSubcommand(stderr, command)
+	}
+}
+
+func dispatchStandaloneSubcommand(
+	ctx context.Context,
+	command string,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) (int, bool) {
+	switch command {
+	case "changed-files":
+		return runChangedFiles(args, stdout, stderr), true
+	case "changed-packages":
+		return runChangedPackages(args, stdout, stderr), true
+	case "changed-targets":
+		return runChangedTargets(args, stdout, stderr, getenv), true
+	case "release-branch":
+		return runReleaseBranch(args, stdout, stderr), true
+	case "backport-audit":
+		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
+	case "open-backport-pr":
+		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
+	default:
+		return 0, false
 	}
 }
 

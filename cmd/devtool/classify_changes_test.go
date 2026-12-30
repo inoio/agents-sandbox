@@ -90,7 +90,11 @@ func TestRunClassifyChangesOutput(t *testing.T) {
 		{name: "code only", content: "internal/thing.go\n", want: "code=true\nexec=true\nharness=false\n"},
 		{name: "inert only", content: "README.md\n.gitignore\n", want: "code=false\nexec=false\nharness=false\n"},
 		{name: "harness code", content: "internal/agent/opencode2.go\n", want: "code=true\nexec=true\nharness=true\n"},
-		{name: "interior blank line is code", content: "README.md\n\nREADME.md\n", want: "code=true\nexec=true\nharness=false\n"},
+		{
+			name:    "interior blank line is code",
+			content: "README.md\n\nREADME.md\n",
+			want:    "code=true\nexec=true\nharness=false\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
