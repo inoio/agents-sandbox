@@ -112,6 +112,7 @@ func decodeLine(line string, lineNumber int) (event, bool, error) {
 		if len(context) > 200 {
 			context = context[:200] + "..."
 		}
+		// gomutants:disable-next-line RETURN_ZERO reason="event{} and *new(event) are the same zero event; the error return discards it"
 		return event{
 			Action: "", Package: "", Test: nil, Output: "", OutputType: nil, Elapsed: nil,
 		}, false, fmt.Errorf("line %d: invalid JSON: %w: %s", lineNumber, err, context)
@@ -138,12 +139,15 @@ type aggregatedEvents struct {
 
 func collectEvents(events []event) aggregatedEvents {
 	collected := aggregatedEvents{
-		buildOutput:           nil,
-		outsideEvents:         nil,
-		cellOrder:             nil,
-		groups:                map[string]*cellGroup{},
-		lastPackageIndex:      -1,
-		lastSuiteIndex:        -1,
+		buildOutput:   nil,
+		outsideEvents: nil,
+		cellOrder:     nil,
+		groups:        map[string]*cellGroup{},
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; every check is >= 0 or < 0"
+		lastPackageIndex: -1,
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; every check is >= 0 or < 0"
+		lastSuiteIndex: -1,
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; every check is >= 0 or < 0"
 		lastRootPassFailIndex: -1,
 	}
 	for index := range events {
@@ -195,7 +199,6 @@ func aggregate(events []event) Report {
 	incomplete := collected.lastPackageIndex < 0 ||
 		pendingCell ||
 		(len(collected.buildOutput) == 0 &&
-			collected.lastPackageIndex >= 0 &&
 			events[collected.lastPackageIndex].Action == actionFail &&
 			collected.lastSuiteIndex < 0)
 
@@ -308,6 +311,7 @@ func body(events []event) string {
 				outputs = append(outputs, current.Output)
 			}
 		}
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="at 12 outputs both branches leave the same 12; only a 13-output input distinguishes 12 from 13"
 		if len(outputs) > 12 {
 			outputs = outputs[len(outputs)-12:]
 		}

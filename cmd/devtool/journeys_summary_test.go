@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,19 +47,60 @@ func TestJourneysSummaryArgs(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{
-		{"--html"},
-		{"--note"},
-		{"--unknown"},
-		{"one", "two"},
-	} {
+	errorCases := []struct {
+		args    []string
+		want    journeysSummaryOptions
+		message string
+	}{
+		{
+			[]string{"--markdown", "--html"},
+			journeysSummaryOptions{Markdown: true},
+			"journeys-summary: --html needs a path",
+		},
+		{
+			[]string{"--markdown", "--note"},
+			journeysSummaryOptions{Markdown: true},
+			"journeys-summary: --note needs a note",
+		},
+		{
+			[]string{"--markdown", "--unknown"},
+			journeysSummaryOptions{Markdown: true},
+			"journeys-summary: unknown flag: --unknown",
+		},
+		{
+			[]string{"--markdown", "one", "two"},
+			journeysSummaryOptions{Markdown: true, StreamPath: "one"},
+			"journeys-summary: unexpected argument: two",
+		},
+	}
+	for _, testCase := range errorCases {
 		var stderr bytes.Buffer
-		_, status := parseJourneysSummaryArgs(args, &stderr)
+		got, status := parseJourneysSummaryArgs(testCase.args, &stderr)
 		if status != 2 {
-			t.Errorf("%v status = %d, want 2", args, status)
+			t.Errorf("%v status = %d, want 2", testCase.args, status)
 		}
-		if !strings.Contains(stderr.String(), "usage:") {
-			t.Errorf("%v stderr = %q, want usage:", args, stderr.String())
+		if got != testCase.want {
+			t.Errorf("%v options = %+v, want %+v", testCase.args, got, testCase.want)
+		}
+		wantStderr := testCase.message + "\n" +
+			"usage: journeys-summary [--markdown] [--html <path>] [--note <text>] [<stream>]\n"
+		if stderr.String() != wantStderr {
+			t.Errorf("%v stderr = %q, want %q", testCase.args, stderr.String(), wantStderr)
+		}
+	}
+}
+
+func TestJourneysSummaryHelpDetectsOnlyFlags(t *testing.T) {
+	t.Parallel()
+	if !journeysSummaryHelpRequested([]string{"-h"}) || !journeysSummaryHelpRequested([]string{"--help"}) {
+		t.Fatal("help flags must request help")
+	}
+	for _, args := range [][]string{
+		{"--note", "--help"},
+		{"--html", "-h"},
+	} {
+		if journeysSummaryHelpRequested(args) {
+			t.Errorf("%v treated an option value as a help flag", args)
 		}
 	}
 }
@@ -123,6 +165,13 @@ func TestJourneysSummaryOutput(t *testing.T) {
 		}
 		if !strings.HasPrefix(stdout.String(), "journeys:") {
 			t.Fatalf("stdout = %q, want summary", stdout.String())
+		}
+		info, err := os.Stat(htmlPath)
+		if err != nil {
+			t.Fatalf("stat html: %v", err)
+		}
+		if info.Mode().Perm()&^0o600 != 0 {
+			t.Errorf("html mode = %o, want no wider than 600", info.Mode().Perm())
 		}
 		report, err := os.ReadFile(htmlPath)
 		if err != nil {
@@ -239,6 +288,24 @@ func TestJourneysSummaryErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("stdout write failure", func(t *testing.T) {
+		t.Parallel()
+		var stderr bytes.Buffer
+		status := runJourneysSummary(
+			nil,
+			strings.NewReader(journeysSummarySampleStream),
+			failingWriter{err: errors.New("write failed")},
+			&stderr,
+			false,
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stderr.String() != "journeys-summary: cannot write output: write failed\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
 	t.Run("html write failure", func(t *testing.T) {
 		t.Parallel()
 		var stdout, stderr bytes.Buffer
@@ -247,11 +314,11 @@ func TestJourneysSummaryErrors(t *testing.T) {
 			strings.NewReader(journeysSummarySampleStream),
 			&stdout, &stderr, false,
 		)
-		if status == 0 {
-			t.Fatalf("status = 0, want non-zero")
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
 		}
-		if stderr.Len() == 0 {
-			t.Fatal("stderr empty, want diagnostic")
+		if !strings.Contains(stderr.String(), "journeys-summary: cannot write the HTML report:") {
+			t.Fatalf("stderr = %q, want diagnostic", stderr.String())
 		}
 	})
 

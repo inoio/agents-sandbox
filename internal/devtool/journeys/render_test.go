@@ -77,6 +77,9 @@ func TestRenderMarkdownEscaping(t *testing.T) {
 	}
 
 	markdown := RenderMarkdown(report, "note & raw")
+	if !strings.HasPrefix(markdown, "## Harness journeys\n\n") {
+		t.Errorf("markdown header = %q", markdown)
+	}
 	for _, want := range []string{
 		"**4 cells: 1 passed, 1 failed, 1 skipped, 1 with no result** in 1m 5s\n",
 		"\n> ⚠️ note & raw\n",
@@ -91,6 +94,30 @@ func TestRenderMarkdownEscaping(t *testing.T) {
 		if !strings.Contains(markdown, want) {
 			t.Errorf("markdown missing %q:\n%s", want, markdown)
 		}
+	}
+	if got := strings.Count(markdown, "### alpha"); got != 1 {
+		t.Errorf("### alpha headings = %d, want 1:\n%s", got, markdown)
+	}
+	if got := strings.Count(markdown, "### beta"); got != 1 {
+		t.Errorf("### beta headings = %d, want 1:\n%s", got, markdown)
+	}
+	if got := strings.Count(markdown, "| Harness | Result | Duration | Detail |"); got != 2 {
+		t.Errorf("journey table headers = %d, want 2:\n%s", got, markdown)
+	}
+	alphaStart := strings.Index(markdown, "### alpha")
+	betaStart := strings.Index(markdown, "### beta")
+	failuresStart := strings.Index(markdown, "### Failures")
+	if alphaStart < 0 || betaStart < 0 || failuresStart < 0 ||
+		alphaStart >= betaStart || betaStart >= failuresStart {
+		t.Fatalf("markdown section order wrong:\n%s", markdown)
+	}
+	alphaSection := markdown[alphaStart:betaStart]
+	betaSection := markdown[betaStart:failuresStart]
+	if !strings.Contains(alphaSection, "| codex |") ||
+		strings.Contains(alphaSection, "| skip |") ||
+		!strings.Contains(betaSection, "| skip |") ||
+		strings.Contains(betaSection, "| codex |") {
+		t.Errorf("journey tables mixed cells:\n%s", markdown)
 	}
 
 	singular := Report{Cells: []Cell{{Journey: "only", Harness: "h", Action: "pass", Duration: "1s"}}}
@@ -124,13 +151,24 @@ func TestRenderHTMLStandaloneAndEscaping(t *testing.T) {
 	}
 
 	html := RenderHTML(report, `note & < > " '`)
+	for _, styleLine := range htmlStyleLines {
+		if !strings.Contains(html, styleLine) {
+			t.Errorf("html missing style line %q", styleLine)
+		}
+	}
+	if !strings.Contains(html, "</style>\n</head>\n<body>\n<h1>Harness journeys</h1>\n") {
+		t.Errorf("html missing header markup")
+	}
 	for _, want := range []string{
 		"<!DOCTYPE html>",
 		`<p class="note">⚠️ note &amp; &lt; &gt; &quot; &apos;</p>`,
+		`<p class="note">⚠️ The suite did not report a complete result (an interrupted or timed-out run), so the report may be missing what came after.</p>`,
 		"<h2>alpha&apos;one</h2>",
 		"<td>harness&quot;two</td>",
 		"step &lt;b&gt; &amp; &apos;x&apos;",
 		"body &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quotes&quot; &apos;single&apos;",
+		"<summary>alpha&apos;one / harness&quot;two - step &lt;b&gt; &amp; &apos;x&apos;</summary>",
+		"<summary>alpha&apos;one / pending - ⚠️ no result</summary>",
 		"build &lt;failure&gt; &amp; more",
 		"2 cells: 0 passed, 1 failed, 0 skipped, 1 with no result - 18m 13s",
 		"Rendered from the suite's test2json stream by devtool journeys-summary.",
@@ -209,5 +247,199 @@ func TestRenderSummary(t *testing.T) {
 		"",
 	); got != "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 5s\n" {
 		t.Errorf("single summary = %q", got)
+	}
+}
+
+func TestRenderMarkdownOptionalSections(t *testing.T) {
+	t.Parallel()
+	if got, want := RenderMarkdown(Report{}, ""),
+		"## Harness journeys\n\n**No journey cell ran**\n\n"; got != want {
+		t.Errorf("empty markdown = %q, want %q", got, want)
+	}
+	if got, want := RenderMarkdown(Report{Incomplete: true}, ""),
+		"## Harness journeys\n\n**No journey cell ran**\n\n"+
+			"\n> ⚠️ The suite did not report a complete result (an interrupted or timed-out run), so the report may be missing what came after.\n\n"; got != want {
+		t.Errorf("incomplete markdown = %q, want %q", got, want)
+	}
+	if got, want := RenderMarkdown(Report{BuildOutput: []string{"compile error\n"}}, ""),
+		"## Harness journeys\n\n**No journey cell ran**\n\n"+
+			"\nThe suite did not build:\n\n~~~~\ncompile error\n~~~~\n\n"; got != want {
+		t.Errorf("build markdown = %q, want %q", got, want)
+	}
+
+	single := Report{Cells: []Cell{
+		{Journey: "j", Harness: "h", Action: "fail", Duration: "1s", Step: "boom", Body: "trace\n"},
+	}}
+	singleMarkdown := RenderMarkdown(single, "")
+	if !strings.Contains(singleMarkdown, "\n### Failures\n") ||
+		!strings.Contains(singleMarkdown, "<summary><b>j / h</b> - boom</summary>\n\n~~~~\ntrace\n~~~~") {
+		t.Errorf("single-failure markdown:\n%s", singleMarkdown)
+	}
+
+	const marker = "### The run failed outside the cells"
+	suiteCases := []struct {
+		name    string
+		report  Report
+		present bool
+	}{
+		{
+			"suite failure with body",
+			Report{Suite: Suite{Action: "fail", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			true,
+		},
+		{
+			"suite failure empty body",
+			Report{Suite: Suite{Action: "fail"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+		{
+			"body without suite failure",
+			Report{Suite: Suite{Action: "pass", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+		{
+			"failed cell explains body",
+			Report{Suite: Suite{Action: "fail", Body: "x"}, Cells: []Cell{{Action: "fail"}}},
+			false,
+		},
+	}
+	for _, testCase := range suiteCases {
+		got := RenderMarkdown(testCase.report, "")
+		if strings.Contains(got, marker) != testCase.present {
+			t.Errorf("%s: contains %q = %v, want %v:\n%s",
+				testCase.name, marker, strings.Contains(got, marker), testCase.present, got)
+		}
+		if testCase.present && !strings.Contains(got, "~~~~\nx~~~~") {
+			t.Errorf("%s: missing suite body:\n%s", testCase.name, got)
+		}
+	}
+}
+
+func TestRenderHTMLSections(t *testing.T) {
+	t.Parallel()
+	empty := RenderHTML(Report{}, "")
+	if !strings.Contains(empty, "<p>No journey cell ran</p>") {
+		t.Errorf("empty html count line missing:\n%s", empty)
+	}
+	for _, unwanted := range []string{"<section>", "</section>", "The suite did not build", "did not report a complete result"} {
+		if strings.Contains(empty, unwanted) {
+			t.Errorf("empty html contains %q:\n%s", unwanted, empty)
+		}
+	}
+
+	single := RenderHTML(Report{Cells: []Cell{
+		{Journey: "alpha", Harness: "alpha-harness", Action: "pass", Duration: "1s"},
+		{Journey: "beta", Harness: "beta-harness", Action: "skip", Duration: "1s"},
+	}}, "")
+	if !strings.Contains(single, "<p>2 cells: 1 passed, 0 failed, 1 skipped</p>") {
+		t.Errorf("single html count line wrong:\n%s", single)
+	}
+	if strings.Contains(single, ", 0 with no result") {
+		t.Errorf("zero pending rendered a pending clause:\n%s", single)
+	}
+	if strings.Contains(single, "No journey cell ran") {
+		t.Errorf("non-empty html says no journey cell ran:\n%s", single)
+	}
+	alphaSection := strings.Index(single, "<h2>alpha</h2>")
+	betaSection := strings.Index(single, "<h2>beta</h2>")
+	if alphaSection < 0 || betaSection < 0 || alphaSection >= betaSection {
+		t.Fatalf("journey section order wrong:\n%s", single)
+	}
+	if !strings.Contains(single[alphaSection:betaSection], "<td>alpha-harness</td>") ||
+		strings.Contains(single[alphaSection:betaSection], "<td>beta-harness</td>") ||
+		!strings.Contains(single[betaSection:], "<td>beta-harness</td>") ||
+		strings.Contains(single[betaSection:], "<td>alpha-harness</td>") {
+		t.Errorf("journey sections mixed cells:\n%s", single)
+	}
+	if strings.Count(single, "</table>\n</section>") != 2 {
+		t.Errorf("journey table closing count wrong:\n%s", single)
+	}
+
+	oneFailure := RenderHTML(Report{Cells: []Cell{
+		{Journey: "j", Harness: "h", Action: "fail", Duration: "1s", Body: "trace\n"},
+	}}, "")
+	if !strings.Contains(oneFailure, "<section>\n<h2>Failures</h2>") {
+		t.Errorf("one-failure html missing Failures heading:\n%s", oneFailure)
+	}
+	if strings.Count(oneFailure, "</section>") != 2 {
+		t.Errorf("one-failure html section closing count wrong:\n%s", oneFailure)
+	}
+	if !strings.Contains(oneFailure, "<summary>j / h</summary>") {
+		t.Errorf("empty-step failure label wrong:\n%s", oneFailure)
+	}
+
+	singleCell := RenderHTML(Report{Cells: []Cell{
+		{Journey: "j", Harness: "h", Action: "pass", Duration: "1s"},
+	}}, "")
+	if !strings.Contains(singleCell, "<p>1 cell: 1 passed, 0 failed, 0 skipped</p>") {
+		t.Errorf("one-cell html count line wrong:\n%s", singleCell)
+	}
+
+	const marker = "The run failed outside the cells"
+	suiteCases := []struct {
+		name    string
+		report  Report
+		present bool
+	}{
+		{
+			"suite failure with body",
+			Report{Suite: Suite{Action: "fail", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			true,
+		},
+		{
+			"suite failure empty body",
+			Report{Suite: Suite{Action: "fail"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+		{
+			"body without suite failure",
+			Report{Suite: Suite{Action: "pass", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+		{
+			"failed cell explains body",
+			Report{Suite: Suite{Action: "fail", Body: "x"}, Cells: []Cell{{Action: "fail"}}},
+			false,
+		},
+	}
+	for _, testCase := range suiteCases {
+		got := RenderHTML(testCase.report, "")
+		if strings.Contains(got, marker) != testCase.present {
+			t.Errorf("%s: contains %q = %v, want %v",
+				testCase.name, marker, strings.Contains(got, marker), testCase.present)
+		}
+		if testCase.present && !strings.Contains(got, "<pre>x</pre>") {
+			t.Errorf("%s: missing suite body", testCase.name)
+		}
+	}
+
+	summaryCases := []struct {
+		name    string
+		report  Report
+		present bool
+	}{
+		{
+			"suite failure with one-char body",
+			Report{Suite: Suite{Action: "fail", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			true,
+		},
+		{
+			"suite failure empty body",
+			Report{Suite: Suite{Action: "fail"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+		{
+			"body without suite failure",
+			Report{Suite: Suite{Action: "pass", Body: "x"}, Cells: []Cell{{Action: "pass"}}},
+			false,
+		},
+	}
+	for _, testCase := range summaryCases {
+		got := RenderSummary(testCase.report, "")
+		found := strings.Contains(got, "journeys: the run failed outside the cells")
+		if found != testCase.present {
+			t.Errorf("%s: outside-cells line = %v, want %v: %q",
+				testCase.name, found, testCase.present, got)
+		}
 	}
 }

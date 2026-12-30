@@ -1,10 +1,25 @@
 package journeys
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"strings"
 	"testing"
 )
+
+type failingReader struct {
+	failed bool
+}
+
+func (reader *failingReader) Read([]byte) (int, error) {
+	if !reader.failed {
+		reader.failed = true
+		return 0, errors.New("read failed")
+	}
+	return 0, io.EOF
+}
 
 func parseStream(t *testing.T, lines ...string) Report {
 	t.Helper()
@@ -78,6 +93,31 @@ func TestParseCells(t *testing.T) {
 	}
 }
 
+func TestParseReadError(t *testing.T) {
+	t.Parallel()
+	_, err := Parse(&failingReader{})
+	if err == nil {
+		t.Fatal("expected read error")
+	}
+	if !strings.Contains(err.Error(), "read stream: read failed") {
+		t.Errorf("error = %q", err.Error())
+	}
+}
+
+func TestParseSkipsBlankLinesAndRejectsNonCellRoots(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		"",
+		"   ",
+		`{"Action":"pass","Test":"OtherRoot/a/b","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`,
+		`{"Action":"pass","Elapsed":2}`,
+	}...)
+	if len(report.Cells) != 1 || report.Cells[0].Journey != "a" || report.Cells[0].Harness != "b" {
+		t.Fatalf("cells = %+v, want only the TestHarnessJourneys cell", report.Cells)
+	}
+}
+
 func TestParseBodySelection(t *testing.T) {
 	t.Parallel()
 	// Error outputs win over log outputs and strip the Go file/line prefix.
@@ -106,6 +146,101 @@ func TestParseBodySelection(t *testing.T) {
 	lastLog := parseStream(t, lines...)
 	if want := "line c\nline d\nline e\nline f\nline g\nline h\nline i\nline j\nline k\nline l\nline m\nline n\n"; lastLog.Cells[0].Body != want {
 		t.Errorf("last-12 body = %q, want %q", lastLog.Cells[0].Body, want)
+	}
+
+	// Exactly one over the cap: only the last 12 of 13 log lines remain.
+	boundaryLines := []string{}
+	for index := range 13 {
+		boundaryLines = append(
+			boundaryLines,
+			`{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    runner.go:1: line `+
+				string(rune('a'+index))+`\n"}`,
+		)
+	}
+	boundaryLines = append(boundaryLines, `{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`)
+	boundaryLog := parseStream(t, boundaryLines...)
+	if want := "line b\nline c\nline d\nline e\nline f\nline g\nline h\nline i\nline j\nline k\nline l\nline m\n"; boundaryLog.Cells[0].Body != want {
+		t.Errorf("13-line body = %q, want %q", boundaryLog.Cells[0].Body, want)
+	}
+}
+
+func TestParseBodyOnlyLogOutputs(t *testing.T) {
+	t.Parallel()
+	outputType := "other"
+	if got := body([]event{{Action: "output", Output: "ignored\n", OutputType: &outputType}}); got != "" {
+		t.Errorf("non-log output body = %q, want empty", got)
+	}
+}
+
+func TestParseDetailIgnoresNonOutputEvents(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    runner.go:1: journey \"a\": real\n"}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/b","Output":"journey \"a\": bogus\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`,
+	}...)
+	if report.Cells[0].Detail != "real" {
+		t.Errorf("detail = %q, want real", report.Cells[0].Detail)
+	}
+}
+
+func TestParsePackageVerdictAtFirstEvent(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, `{"Action":"pass","Elapsed":1}`)
+	if report.Incomplete {
+		t.Error("a package verdict at index 0 is still a package verdict")
+	}
+	if report.Suite.Action != "pass" {
+		t.Errorf("suite action = %q, want pass", report.Suite.Action)
+	}
+}
+
+func TestParseSuiteVerdictAtFirstEvent(t *testing.T) {
+	t.Parallel()
+	suiteOnly := parseStream(t, `{"Action":"pass","Test":"TestHarnessJourneys","Elapsed":5}`)
+	if suiteOnly.Suite.Action != "pass" {
+		t.Errorf("suite action = %q, want pass", suiteOnly.Suite.Action)
+	}
+	if suiteOnly.Wall == nil || *suiteOnly.Wall != 5 {
+		t.Errorf("wall = %v, want 5 from the suite pass", suiteOnly.Wall)
+	}
+
+	suiteFirst := parseStream(t, []string{
+		`{"Action":"fail","Test":"TestHarnessJourneys","Elapsed":2}`,
+		`{"Action":"fail","Elapsed":3}`,
+	}...)
+	if suiteFirst.Incomplete {
+		t.Error("a suite verdict at index 0 explains the package failure")
+	}
+}
+
+func TestParseWallFromPackageAfterRootWithoutElapsed(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"pass","Test":"TestHarnessJourneys"}`,
+		`{"Action":"pass","Elapsed":3}`,
+	}...)
+	if report.Wall == nil || *report.Wall != 3 {
+		t.Errorf("wall = %v, want 3 from the package verdict", report.Wall)
+	}
+}
+
+func TestParseNoWallWhenPackageHasNoElapsed(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, `{"Action":"pass"}`)
+	if report.Wall != nil || report.WallText != "-" {
+		t.Errorf("wall = %v (%q), want nil/-", report.Wall, report.WallText)
+	}
+}
+
+func TestParseIgnoresInitialSentinelInWall(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"output","Output":"first","Elapsed":99}`,
+		`{"Action":"fail","Elapsed":5}`,
+	}...)
+	if report.Wall == nil || *report.Wall != 5 {
+		t.Errorf("wall = %v, want 5 from the package verdict", report.Wall)
 	}
 }
 
@@ -208,8 +343,41 @@ func TestParseMalformedLine(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for malformed JSON line")
 	}
-	if !strings.Contains(err.Error(), "2") || !strings.Contains(err.Error(), "not json") {
+	if !strings.Contains(err.Error(), "line 2:") || !strings.Contains(err.Error(), "not json") {
 		t.Errorf("error = %q, want line number and content", err.Error())
+	}
+
+	decoded, ok, decodeErr := decodeLine("not json", 1)
+	if decodeErr == nil {
+		t.Fatal("expected decode error")
+	}
+	if ok || decoded != (event{}) {
+		t.Errorf("decodeLine = (%+v, %v), want zero event and false", decoded, ok)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](decodeErr); !ok {
+		t.Errorf("decode error = %v, want wrapped *json.SyntaxError", decodeErr)
+	}
+}
+
+func TestParseMalformedLineTruncatesContext(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		length  int
+		context string
+	}{
+		{"at limit", 200, strings.Repeat("x", 200)},
+		{"over limit", 201, strings.Repeat("x", 200) + "..."},
+	}
+	for _, testCase := range cases {
+		_, err := Parse(strings.NewReader(strings.Repeat("x", testCase.length)))
+		if err == nil {
+			t.Fatalf("%s: expected parse error", testCase.name)
+		}
+		wantSuffix := ": " + testCase.context
+		if !strings.HasSuffix(err.Error(), wantSuffix) {
+			t.Errorf("%s: error = %q, want suffix %q", testCase.name, err.Error(), wantSuffix)
+		}
 	}
 }
 
@@ -268,6 +436,8 @@ func TestFormatDuration(t *testing.T) {
 		{pointer(3599.4), "59m 59s"},
 		{pointer(3600), "1h 0m"},
 		{pointer(3600.2), "1h 0m"},
+		{pointer(3659), "1h 0m"},
+		{pointer(7199), "1h 59m"},
 		{pointer(7260), "2h 1m"},
 	}
 	for _, testCase := range cases {
