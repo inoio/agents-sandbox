@@ -416,7 +416,11 @@ exit 0
 		}, "coverage-patch-changed", "BASE=main")
 
 		if result.Status == 0 {
-			t.Fatalf("coverage-patch-changed succeeded despite base resolution failure:\n%s%s", result.Stdout, result.Stderr)
+			t.Fatalf(
+				"coverage-patch-changed succeeded despite base resolution failure:\n%s%s",
+				result.Stdout,
+				result.Stderr,
+			)
 		}
 		assertContains(t, "stderr", result.Stderr, "coverage-patch: cannot resolve base ref")
 		assertContains(t, "stderr", result.Stderr, "base resolution failed")
@@ -482,7 +486,11 @@ exit 0
 			"coverage-patch-changed", "BASE="+base)
 
 		if result.Status == 0 {
-			t.Fatalf("coverage-patch-changed succeeded despite base resolution failure:\n%s%s", result.Stdout, result.Stderr)
+			t.Fatalf(
+				"coverage-patch-changed succeeded despite base resolution failure:\n%s%s",
+				result.Stdout,
+				result.Stderr,
+			)
 		}
 		if !strings.Contains(record, "coverage-patch --resolve-base --base "+base) {
 			t.Errorf("record did not pass the base literally:\n%s", record)
