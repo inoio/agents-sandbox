@@ -8,11 +8,14 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
@@ -131,9 +134,10 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at   time.Time
-	url  string
-	head string
+	at    time.Time
+	url   string
+	head  string
+	label bool
 }
 
 type timelineEvent struct {
@@ -173,7 +177,7 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot parse the comments and events: %w", err)
 	}
-	return evaluatePullRequestTriggers(ctx, deps.GH, login, triggersByPullRequest, cutoff)
+	return evaluatePullRequestTriggers(ctx, deps, login, triggersByPullRequest, cutoff)
 }
 
 // readRecent pages a newest-first listing from page 1 through the first page
@@ -240,7 +244,7 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: comment.HTMLURL, head: ""},
+				trigger{at: at, url: comment.HTMLURL, head: "", label: false},
 			)
 		}
 	}
@@ -262,7 +266,7 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: event.Issue.HTMLURL, head: ""},
+				trigger{at: at, url: event.Issue.HTMLURL, head: "", label: true},
 			)
 		}
 	}
@@ -283,23 +287,36 @@ func pullRequestNumber(url string) (int, bool) {
 
 func evaluatePullRequestTriggers(
 	ctx context.Context,
-	runner gh.Runner,
+	deps Deps,
 	login string,
 	triggersByPullRequest map[int][]trigger,
 	cutoff int64,
 ) (AllowanceResult, error) {
+	runner := deps.GH
 	pullRequests := make([]int, 0, len(triggersByPullRequest))
 	for pullRequest := range triggersByPullRequest {
 		pullRequests = append(pullRequests, pullRequest)
 	}
 	slices.Sort(pullRequests)
 	charged := make([]trigger, 0)
+	var labelFilters labelPathFilterState
 	for _, pullRequest := range pullRequests {
-		author, err := pullRequestAuthor(ctx, runner, pullRequest)
+		metadata, err := readPullRequest(ctx, runner, pullRequest)
 		if err != nil {
 			return AllowanceResult{}, fmt.Errorf("cannot read the pull request #%d: %w", pullRequest, err)
 		}
-		if strings.TrimRight(author, "\r\n") != login {
+		if strings.TrimRight(metadata.author, "\r\n") != login {
+			continue
+		}
+		triggers, err := labelFilters.apply(
+			triggersByPullRequest[pullRequest],
+			metadata,
+			deps.RepoRoot,
+		)
+		if err != nil {
+			return AllowanceResult{}, err
+		}
+		if len(triggers) == 0 {
 			continue
 		}
 		reviews, err := gh.Reviews(ctx, runner, pullRequest)
@@ -331,7 +348,7 @@ func evaluatePullRequestTriggers(
 			)
 		}
 		pullRequestCharged, pullRequestPending, err := pairChargedTriggers(
-			triggersByPullRequest[pullRequest],
+			triggers,
 			reviews,
 			comments,
 			timeline,
@@ -350,18 +367,168 @@ func evaluatePullRequestTriggers(
 	return allowanceFromTriggers(charged), nil
 }
 
-func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
+type pullRequestMetadata struct {
+	author  string
+	draft   bool
+	baseRef string
+}
+
+func readPullRequest(
+	ctx context.Context,
+	runner gh.Runner,
+	pullRequest int,
+) (pullRequestMetadata, error) {
 	var payload struct {
-		User gh.User `json:"user"`
+		User  gh.User `json:"user"`
+		Draft bool    `json:"draft"`
+		Base  struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	path := fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pullRequest)
 	if err := gh.RunJSON(ctx, runner, &payload, "api", path); err != nil {
-		return "", err
+		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, err
 	}
 	if payload.User.Login == "" {
-		return "", errors.New("pull request has no author login")
+		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, errors.New(
+			"pull request has no author login",
+		)
 	}
-	return payload.User.Login, nil
+	return pullRequestMetadata{
+		author:  payload.User.Login,
+		draft:   payload.Draft,
+		baseRef: payload.Base.Ref,
+	}, nil
+}
+
+func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
+	metadata, err := readPullRequest(ctx, runner, pullRequest)
+	if err != nil {
+		return "", err
+	}
+	return metadata.author, nil
+}
+
+const codeRabbitConfigFileName = ".coderabbit.yaml"
+
+type codeRabbitConfiguration struct {
+	Reviews struct {
+		AutoReview struct {
+			Drafts          bool     `yaml:"drafts"`
+			BaseBranches    []string `yaml:"base_branches"`
+			IgnoreUsernames []string `yaml:"ignore_usernames"`
+		} `yaml:"auto_review"`
+	} `yaml:"reviews"`
+}
+
+type labelReviewFilters struct {
+	includeDrafts  bool
+	baseBranches   []*regexp.Regexp
+	ignoredAuthors []string
+}
+
+func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
+	path := filepath.Join(repoRoot, codeRabbitConfigFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
+			"cannot read %s: %w",
+			codeRabbitConfigFileName,
+			err,
+		)
+	}
+	var configuration codeRabbitConfiguration
+	if err := yaml.Unmarshal(data, &configuration); err != nil {
+		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
+			"cannot parse %s: %w",
+			codeRabbitConfigFileName,
+			err,
+		)
+	}
+	autoReview := configuration.Reviews.AutoReview
+	filters := labelReviewFilters{
+		includeDrafts:  autoReview.Drafts,
+		baseBranches:   make([]*regexp.Regexp, 0, len(autoReview.BaseBranches)),
+		ignoredAuthors: autoReview.IgnoreUsernames,
+	}
+	for _, source := range autoReview.BaseBranches {
+		compiled, compileErr := regexp.Compile(source)
+		if compileErr != nil {
+			return labelReviewFilters{
+				includeDrafts:  false,
+				baseBranches:   nil,
+				ignoredAuthors: nil,
+			}, fmt.Errorf("cannot parse base_branches pattern %q: %w", source, compileErr)
+		}
+		filters.baseBranches = append(filters.baseBranches, compiled)
+	}
+	return filters, nil
+}
+
+func (filters labelReviewFilters) allows(metadata pullRequestMetadata) bool {
+	if !filters.includeDrafts && metadata.draft {
+		return false
+	}
+	for _, ignored := range filters.ignoredAuthors {
+		if strings.EqualFold(ignored, metadata.author) {
+			return false
+		}
+	}
+	if len(filters.baseBranches) == 0 {
+		return true
+	}
+	for _, pattern := range filters.baseBranches {
+		if pattern.MatchString(metadata.baseRef) {
+			return true
+		}
+	}
+	return false
+}
+
+type labelPathFilterState struct {
+	loaded  bool
+	filters labelReviewFilters
+}
+
+func (state *labelPathFilterState) apply(
+	triggers []trigger,
+	metadata pullRequestMetadata,
+	repoRoot string,
+) ([]trigger, error) {
+	if !hasLabelTrigger(triggers) {
+		return triggers, nil
+	}
+	if !state.loaded {
+		filters, err := loadLabelReviewFilters(repoRoot)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read the CodeRabbit configuration: %w", err)
+		}
+		state.filters = filters
+		state.loaded = true
+	}
+	if state.filters.allows(metadata) {
+		return triggers, nil
+	}
+	return commentTriggers(triggers), nil
+}
+
+func hasLabelTrigger(triggers []trigger) bool {
+	for _, item := range triggers {
+		if item.label {
+			return true
+		}
+	}
+	return false
+}
+
+func commentTriggers(triggers []trigger) []trigger {
+	filtered := make([]trigger, 0, len(triggers))
+	for _, item := range triggers {
+		if !item.label {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
 }
 
 type pullRequestEventKind int
@@ -449,7 +616,7 @@ func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error)
 		events = append(events, pullRequestEvent{
 			at:          at,
 			kind:        pullRequestEventMove,
-			trigger:     trigger{at: time.Time{}, url: "", head: ""},
+			trigger:     trigger{at: time.Time{}, url: "", head: "", label: false},
 			commit:      "",
 			head:        head,
 			changesHead: changesHead,
@@ -482,7 +649,7 @@ func pullRequestReviewEvents(
 			events = append(events, pullRequestEvent{
 				at:          at,
 				kind:        pullRequestEventReview,
-				trigger:     trigger{at: time.Time{}, url: "", head: ""},
+				trigger:     trigger{at: time.Time{}, url: "", head: "", label: false},
 				commit:      review.CommitID,
 				head:        "",
 				changesHead: false,
@@ -542,7 +709,7 @@ func pullRequestCommentEvent(
 	event := pullRequestEvent{
 		at:          at,
 		kind:        kind,
-		trigger:     trigger{at: time.Time{}, url: "", head: ""},
+		trigger:     trigger{at: time.Time{}, url: "", head: "", label: false},
 		commit:      "",
 		head:        "",
 		changesHead: false,

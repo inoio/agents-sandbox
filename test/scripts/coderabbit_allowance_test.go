@@ -92,6 +92,23 @@ func TestCoderabbitAllowance(t *testing.T) {
 			"spent until "+earlier.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/7#c)")
 	})
 
+	t.Run("ignores a review-ready label filtered out by the repository configuration", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitAllowanceHarness(t)
+		h.writeComments()
+		h.writeEvents(
+			coderabbitLabelEvent("me", "review-ready", stamp(recent.Add(-20*time.Minute)),
+				"https://example.test/pull/8"),
+			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/8"),
+		)
+		h.writePull(8, "me", true, "main")
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "coderabbit-allowance: free - request CodeRabbit")
+	})
+
 	t.Run("stays spent until the second-newest trigger leaves the hour", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
@@ -299,6 +316,7 @@ func (h *coderabbitAllowanceHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	return RunDevtool(h.t, h.workDir, map[string]string{
 		"CODERABBIT_ALLOWANCE_FAKE_GH": h.dataDir,
+		"DEVTOOL_REPO_ROOT":            repositoryRoot(h.t),
 		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}, append([]string{"coderabbit-allowance"}, args...)...)
 }
@@ -315,8 +333,22 @@ func (h *coderabbitAllowanceHarness) writeEvents(events ...map[string]any) {
 
 func (h *coderabbitAllowanceHarness) writePullAuthor(pullRequest int, login string) {
 	h.t.Helper()
+	h.writePull(pullRequest, login, false, "main")
+}
+
+func (h *coderabbitAllowanceHarness) writePull(
+	pullRequest int,
+	login string,
+	draft bool,
+	base string,
+) {
+	h.t.Helper()
 	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pull-%d-author.json", pullRequest)),
-		map[string]any{"user": map[string]any{"login": login}})
+		map[string]any{
+			"user":  map[string]any{"login": login},
+			"draft": draft,
+			"base":  map[string]any{"ref": base},
+		})
 }
 
 func (h *coderabbitAllowanceHarness) writePage(listing string, page int, records ...map[string]any) {
@@ -367,7 +399,7 @@ func coderabbitAllowanceServe(args []string, dataDir string) (bool, string, stri
 		number := coderabbitAllowancePullNumber(coderabbitAllowancePullAuthorPattern, args[1])
 		data, err := os.ReadFile(filepath.Join(dataDir, fmt.Sprintf("pull-%s-author.json", number)))
 		if errors.Is(err, os.ErrNotExist) {
-			return true, "{\"user\":{\"login\":\"me\"}}\n", "", 0
+			return true, "{\"user\":{\"login\":\"me\"},\"draft\":false,\"base\":{\"ref\":\"main\"}}\n", "", 0
 		}
 		if err != nil {
 			return true, "", "fake gh: " + err.Error() + "\n", 1

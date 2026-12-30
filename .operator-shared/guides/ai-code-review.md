@@ -63,9 +63,10 @@ role; use `reviewer-senior`.
   Before requesting, run `scripts/devtool.sh request-coderabbit <PR>`: it reads the PR's changed-file count and
   author, refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
   `scripts/devtool.sh coderabbit-allowance <PR>` (or without a PR for the gh account's own pool; it counts
-  triggers of the last hour on the author's PRs - anyone's comments or label adds - counts pending triggers
-  and those a CodeRabbit review ran for, and reports `free` when fewer than two stand, or `spent until <time>` naming
-  the trigger whose expiry opens the next slot, exit 3), and only when both pass posts the request.
+  triggers of the last hour on the author's PRs - anyone's review comments, or `review-ready` label adds the
+  `.coderabbit.yaml` label path accepts - counts pending triggers and those a CodeRabbit review ran for, and
+  reports `free` when fewer than two stand, or `spent until <time>` naming the trigger whose expiry opens the
+  next slot, exit 3), and only when both pass posts the request.
   On a non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback it
   adds the `review-ready` label so CodeRabbit picks up the hosted review automatically; a trivial PR
   needs no review and gets no label. It comments `@coderabbitai review` instead when the label is already
@@ -313,7 +314,10 @@ the contract in [Review churn](../specs/ci/review-gate.md#review-churn); the `ha
 
 `coderabbit-allowance` evaluates a PR author's pool (the gh account's own without a PR argument) from
 the last hour's triggers on that author's PRs: any non-CodeRabbit actor's `@coderabbitai review`/`@coderabbitai full review`
-comment outside code or `review-ready` label add. Per PR timeline: a trigger adds a pending request carrying
+comment outside code, or `review-ready` label add on a PR the repository's `.coderabbit.yaml` label path would
+answer (read from `DEVTOOL_REPO_ROOT` or the current directory; draft PRs when `auto_review.drafts` is false,
+bases not matching any `auto_review.base_branches` regex, and authors in `auto_review.ignore_usernames` are
+excluded, while explicit review comments bypass those filters). Per PR timeline: a trigger adds a pending request carrying
 the current head; a head move (`committed` takes `sha`, `head_ref_force_pushed` takes `commit_id`) at
 `created_at` or else the commit's `committer.date` (never `author.date`) moves pending requests with a known
 head into a cleared-by-move pool keyed by head; a base move or a head move without a sha drops them; a

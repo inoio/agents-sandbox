@@ -235,6 +235,7 @@ func (h *requestCoderabbitHarness) run(args ...string) ScriptResult {
 	return RunDevtool(h.t, h.workDir, map[string]string{
 		"REQUEST_CODERABBIT_FAKE_GH": "1",
 		"REQUEST_CODERABBIT_DIR":     h.dataDir,
+		"DEVTOOL_REPO_ROOT":          repositoryRoot(h.t),
 		"GH_ARGV":                    h.argvPath,
 		"PATH":                       h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}, append([]string{"request-coderabbit"}, args...)...)

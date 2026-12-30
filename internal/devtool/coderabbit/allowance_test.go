@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,6 +27,8 @@ type fakeCoderabbitGH struct {
 	commentsErr     error
 	eventsErr       error
 	pullAuthors     map[int]string
+	pullDrafts      map[int]bool
+	pullBases       map[int]string
 	pullAuthorErr   error
 	prComments      map[int][]gh.IssueComment
 	prReviews       map[int][]gh.Review
@@ -43,6 +47,8 @@ func newFakeCoderabbitGH() *fakeCoderabbitGH {
 	return &fakeCoderabbitGH{
 		login:       "me",
 		pullAuthors: map[int]string{},
+		pullDrafts:  map[int]bool{},
+		pullBases:   map[int]string{},
 		prComments:  map[int][]gh.IssueComment{},
 		prReviews:   map[int][]gh.Review{},
 		prTimeline:  map[int][]timelineEvent{},
@@ -87,7 +93,15 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 			if author, ok := f.pullAuthors[number]; ok {
 				login = author
 			}
-			data, err := json.Marshal(map[string]any{"user": map[string]string{"login": login}})
+			base := "main"
+			if configured, ok := f.pullBases[number]; ok {
+				base = configured
+			}
+			data, err := json.Marshal(map[string]any{
+				"user":  map[string]string{"login": login},
+				"draft": f.pullDrafts[number],
+				"base":  map[string]string{"ref": base},
+			})
 			if err != nil {
 				return "", err
 			}
@@ -296,7 +310,21 @@ func coderabbitRateLimitedSummaryComment(
 }
 
 func allowanceDeps(fake *fakeCoderabbitGH, now time.Time) Deps {
-	return Deps{GH: fake.runner(), Clock: fixedCoderabbitClock(now)}
+	return Deps{GH: fake.runner(), Clock: fixedCoderabbitClock(now), RepoRoot: "testdata"}
+}
+
+func allowanceDepsWithConfig(
+	t *testing.T,
+	fake *fakeCoderabbitGH,
+	now time.Time,
+	config string,
+) Deps {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".coderabbit.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatalf("write .coderabbit.yaml: %v", err)
+	}
+	return Deps{GH: fake.runner(), Clock: fixedCoderabbitClock(now), RepoRoot: root}
 }
 
 func newAllowanceFake() *fakeCoderabbitGH {
@@ -317,11 +345,11 @@ func runAllowanceForPullRequest(
 	t *testing.T,
 	pullRequest int,
 	deps Deps,
-) (AllowanceResult, int, string, string) {
+) (AllowanceResult, int, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	result, status := AllowanceForPullRequest(context.Background(), pullRequest, deps, &stdout, &stderr)
-	return result, status, stdout.String(), stderr.String()
+	return result, status, stdout.String()
 }
 
 func assertFreeAllowance(t *testing.T, status int, stdout string) {
@@ -825,6 +853,172 @@ func TestAllowancePoolAndPairing(t *testing.T) {
 
 		if status != 3 || result.URL != "https://example.test/pull/6#a" {
 			t.Fatalf("status = %d result = %+v, want pending triggers charged", status, result)
+		}
+	})
+}
+
+func TestAllowanceLabelPathFilters(t *testing.T) {
+	now := allowanceTestNow
+	older := now.Add(-20 * time.Minute)
+	recent := now.Add(-10 * time.Minute)
+	config := `reviews:
+  auto_review:
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^release/.*$"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "github-actions[bot]"
+`
+
+	labelFake := func() *fakeCoderabbitGH {
+		fake := newAllowanceFake()
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent("someone", "review-ready", older, "https://example.test/pull/8#a", true),
+			coderabbitLabelEvent("someone", "review-ready", recent, "https://example.test/pull/8#b", true),
+		}
+		return fake
+	}
+
+	t.Run("a draft pull request ignores label triggers", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullDrafts[8] = true
+
+		_, status, stdout, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, config))
+
+		assertFreeAllowance(t, status, stdout)
+		if callsContain(fake.calls, "pulls/8/reviews") {
+			t.Errorf("calls = %v, should not read reviews for an excluded pull request", fake.calls)
+		}
+	})
+
+	t.Run("a non-matching base branch ignores label triggers", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullBases[8] = "feature/topic"
+
+		_, status, stdout, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, config))
+
+		assertFreeAllowance(t, status, stdout)
+		if callsContain(fake.calls, "pulls/8/reviews") {
+			t.Errorf("calls = %v, should not read reviews for an excluded pull request", fake.calls)
+		}
+	})
+
+	t.Run("an ignored author's label triggers do not count", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullAuthors[8] = "dependabot[bot]"
+
+		_, status, stdout := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, config),
+		)
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a github-actions author's label triggers do not count", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullAuthors[8] = "github-actions[bot]"
+
+		_, status, stdout := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, config),
+		)
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("explicit review comments bypass the label filters", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.pullDrafts[8] = true
+		fake.pullBases[8] = "feature/topic"
+		fake.pullAuthors[8] = "dependabot[bot]"
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", older, "https://example.test/pull/8#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/8#b"),
+		}
+
+		result, status, _ := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, config),
+		)
+
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the comments", status, result)
+		}
+	})
+
+	t.Run("a matching base branch still counts label triggers", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullBases[8] = "release/0.8"
+
+		result, status, _, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, config))
+
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the label trigger", status, result)
+		}
+	})
+
+	t.Run("a configuration allowing drafts counts label triggers on them", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullDrafts[8] = true
+		draftConfig := `reviews:
+  auto_review:
+    drafts: true
+`
+
+		result, status, _, _ := runAllowance(t, allowanceDepsWithConfig(t, fake, now, draftConfig))
+
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the label trigger", status, result)
+		}
+	})
+
+	t.Run("a missing configuration fails when a label trigger needs it", func(t *testing.T) {
+		fake := labelFake()
+		deps := allowanceDepsWithConfig(t, fake, now, config)
+		deps.RepoRoot = t.TempDir()
+		var stdout, stderr bytes.Buffer
+
+		_, status := Allowance(context.Background(), deps, &stdout, &stderr)
+
+		if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "CodeRabbit configuration") {
+			t.Fatalf(
+				"status = %d stdout = %q stderr = %q, want configuration failure",
+				status,
+				stdout.String(),
+				stderr.String(),
+			)
+		}
+	})
+
+	t.Run("an invalid base branch pattern fails", func(t *testing.T) {
+		fake := labelFake()
+		invalidConfig := `reviews:
+  auto_review:
+    base_branches:
+      - "("
+`
+		var stdout, stderr bytes.Buffer
+
+		_, status := Allowance(
+			context.Background(),
+			allowanceDepsWithConfig(t, fake, now, invalidConfig),
+			&stdout,
+			&stderr,
+		)
+
+		if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "base_branches") {
+			t.Fatalf(
+				"status = %d stdout = %q stderr = %q, want base branch pattern failure",
+				status,
+				stdout.String(),
+				stderr.String(),
+			)
 		}
 	})
 }
@@ -1377,7 +1571,7 @@ func TestAllowanceForPullRequest(t *testing.T) {
 		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
 		assertFreeAllowance(t, status, stdout)
 
-		result, status, _, _ := runAllowanceForPullRequest(t, 10, allowanceDeps(fake, now))
+		result, status, _ := runAllowanceForPullRequest(t, 10, allowanceDeps(fake, now))
 		if status != 3 || result.URL != "https://example.test/pull/10#a" {
 			t.Fatalf("status = %d result = %+v, want spent on the PR author's pool", status, result)
 		}
