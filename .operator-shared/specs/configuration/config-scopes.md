@@ -136,3 +136,9 @@ Non-impact: env/secret fingerprints derive from loaded values, so absent per-slu
 `config harden` consumes `ConfigScopes` (through `analyser.ConfigFacts.Scopes`) for its per-scope findings. The tiered
 `config wizard` never landed (it was described by `specs/onboarding/onboarding.md`, now retired with the declaration
 model), so no scope inspection is added for it.
+
+## Credentials in agent config
+
+A literal credential in an agent config file of any scope is not a supported setup. The launcher authors none
+there — import and the learned save replace or refuse what they recognize — and the docs never suggest one.
+`config provision --target` copies the user's own files as they are to the destination the user names.
