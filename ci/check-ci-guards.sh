@@ -151,8 +151,7 @@ refuse_early_exit_reader_pipes() {
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
 # below must classify exactly these paths; the changelog rule adds one more (a
-# *_test.go change needs no fragment), asserted separately. `internal/testutil/`
-# is test-only support code (it imports `testing`), so it is inert here too.
+# *_test.go change needs no fragment), asserted separately.
 canonical="$(
   printf '%s\n' \
     'docs/**' \
@@ -160,8 +159,9 @@ canonical="$(
     'Formula/**' \
     '.github/ISSUE_TEMPLATE/**' \
     '.agents-sandbox/**' \
+    '.agents/**' \
     '.idea/**' \
-    'internal/testutil/**' \
+    'opencode.jsonc' \
     '.coderabbit.yaml' \
     '**.md' \
     '.gitignore' | LC_ALL=C sort
@@ -254,6 +254,8 @@ globs_from_changes_regex() {
       printf '%s\n' '.gitignore'
     elif [[ "$alt" == '^\.coderabbit\.yaml$' ]]; then
       printf '%s\n' '.coderabbit.yaml'
+    elif [[ "$alt" == '^opencode\.jsonc$' ]]; then
+      printf '%s\n' 'opencode.jsonc'
     else
       report "ci/classify-changes.sh: changes gate regex has an unrecognized alternative '$alt'"
     fi
@@ -303,6 +305,8 @@ globs_from_changelog_check() {
       printf '%s\n' '.gitignore'
     elif [[ "$expr" =~ \!=\ *\"\.coderabbit\.yaml\" ]]; then
       printf '%s\n' '.coderabbit.yaml'
+    elif [[ "$expr" =~ \!=\ *\"opencode\.jsonc\" ]]; then
+      printf '%s\n' 'opencode.jsonc'
     elif [[ "$expr" =~ ^\!.*=\~\ *\^\((.+)\)$ ]]; then
       dir_prefix_globs "${BASH_REMATCH[1]}"
     elif [[ "$expr" =~ ^\!.*=\~\ *\\\.md\$ ]]; then

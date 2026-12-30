@@ -18,8 +18,9 @@ on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   pull_request:
@@ -30,8 +31,9 @@ on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   schedule:

@@ -20,8 +20,9 @@ on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:

@@ -111,6 +111,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "un-negated exempt test")
 	})
 
+	t.Run("check-changelog.sh dropping the opencode.jsonc clause", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/check-changelog.sh", " && [[ \"$line\" != \"opencode.jsonc\" ]]", "")
+		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
+	})
+
 	t.Run("check-changelog.sh reversing the *_test.go exemption", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1385,8 +1392,9 @@ const ciGuardsCodeQLPullRequestBlock = `  pull_request:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1730,7 +1738,7 @@ const ciGuardsClassifyContent = `#!/usr/bin/env bash
 set -euo pipefail
 changed_files="$1"
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
 fi
 harness=false
@@ -1748,8 +1756,9 @@ const ciGuardsMutationContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
@@ -1766,8 +1775,9 @@ const ciGuardsCodeQLContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   pull_request:
@@ -1778,8 +1788,9 @@ const ciGuardsCodeQLContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1794,10 +1805,11 @@ set -euo pipefail
 IGNORE='README.md README.rst README .gitignore .gitkeep .keep'
 check_presence() {
   while IFS= read -r line; do
-    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/) ]] \
+    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]] \
+      && [[ "$line" != "opencode.jsonc" ]] \
       && [[ "$line" != ".coderabbit.yaml" ]]; then
       code=1
     fi

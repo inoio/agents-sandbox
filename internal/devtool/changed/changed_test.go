@@ -628,6 +628,45 @@ func TestIsIgnoredPath(t *testing.T) {
 	}
 }
 
+func TestEveryRepositoryShellScriptHasExactMapping(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	var scripts []string
+	for _, dir := range []string{"ci", "scripts"} {
+		entries, err := os.ReadDir(filepath.Join(repoRoot, dir))
+		if err != nil {
+			t.Fatalf("read %s: %v", dir, err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sh") {
+				continue
+			}
+			scripts = append(scripts, dir+"/"+entry.Name())
+		}
+	}
+	slices.Sort(scripts)
+	for _, script := range scripts {
+		if _, ok := exactTargetGroups[script]; !ok {
+			t.Errorf("%s has no exactTargetGroups mapping; add its harness target", script)
+		}
+	}
+}
+
+func TestMappedTargetsExistInMakefile(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	makefile, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	content := "\n" + string(makefile)
+	for path, targets := range exactTargetGroups {
+		for _, target := range targets {
+			if !strings.Contains(content, "\n"+target+":\n") {
+				t.Errorf("%s maps to target %q, which has no Makefile rule", path, target)
+			}
+		}
+	}
+}
+
 func stubPackagesGit(t *testing.T, paths ...string) {
 	t.Helper()
 	output := ""

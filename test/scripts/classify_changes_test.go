@@ -165,6 +165,27 @@ func TestClassifyChanges(t *testing.T) {
 		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
 	})
 
+	t.Run("agents tooling only", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "agents.txt", ".agents/skills/maintain/agents/openai.yaml\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
+	})
+
+	t.Run("opencode config only", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "opencode.txt", "opencode.jsonc\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), false, false)
+	})
+
+	t.Run("testutil is code", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "testutil.txt", "internal/testutil/testgit.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, false)
+	})
+
 	t.Run("empty list", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "empty.txt", "")
