@@ -35,6 +35,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -1258,6 +1259,129 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 		captured.analysis.Observation.Destinations[0].Host != "api.example.com" {
 		t.Errorf("analysis.Observation = %+v, want the loaded artefact", captured.analysis.Observation)
 	}
+}
+
+func TestConfigLearnSelectionWritesOnlyTheSelectedManagedConfigLine(t *testing.T) {
+	cmd, ui, key, home, managedPath, capture := setupStrictConfigLearnReplay(t, true)
+	var prompts []string
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		if len(prompts) == 1 {
+			return "c", nil
+		}
+		return "a", nil
+	}
+	ui.InputFn = func(prompt, _ string) (string, error) {
+		require.Contains(t, prompt, "Numbers to switch")
+		return "1", nil
+	}
+
+	require.NoError(t, cmd.Execute())
+
+	require.Len(t, prompts, 2, "warnings: %v; info: %v", ui.WarnCalls, ui.InfoCalls)
+	require.Contains(t, prompts[0], "1  compaction.auto")
+	require.Contains(t, prompts[0], "2  compaction.buffer")
+	require.Contains(t, prompts[1], "Leave out:")
+	require.Contains(t, prompts[1], "compaction.auto")
+	require.Contains(t, prompts[1], "Save:")
+	require.Contains(t, prompts[1], "compaction.buffer")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(content))
+	assertMissingPath(
+		t,
+		filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+	)
+	_, pending, err := learn.ReadSession(key)
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoFileExists(t, capture)
+	// The replay writes into the per-slug scope, never back into the sandbox home.
+	homeContent, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(strictConfigLearnReplayPath)))
+	require.NoError(t, err)
+	require.JSONEq(t, strictConfigLearnReplayCandidate, string(homeContent))
+}
+
+func TestConfigLearnSelectionWithoutATerminalOrWithAnErrorWritesNothing(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		interactive    bool
+		selectionError error
+	}{
+		{name: "no terminal"},
+		{name: "selection error", interactive: true, selectionError: errors.New("selection closed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd, ui, key, _, managedPath, capture := setupStrictConfigLearnReplay(t, test.interactive)
+			selectorCalls := 0
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				selectorCalls++
+				return "a", test.selectionError
+			}
+
+			require.NoError(t, cmd.Execute())
+
+			require.Equal(t, test.interactive, selectorCalls > 0, "warnings: %v; info: %v", ui.WarnCalls, ui.InfoCalls)
+			assertMissingPath(t, managedPath)
+			assertMissingPath(
+				t,
+				filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+			)
+			_, pending, err := learn.ReadSession(key)
+			require.NoError(t, err)
+			require.True(t, pending)
+			require.FileExists(t, capture)
+		})
+	}
+}
+
+const (
+	strictConfigLearnReplayPath      = ".config/opencode/opencode.jsonc"
+	strictConfigLearnReplayCandidate = `{"compaction":{"auto":true,"buffer":"2%"}}`
+)
+
+func setupStrictConfigLearnReplay(
+	t *testing.T, interactive bool,
+) (*cobra.Command, *termiotest.Mock, state.Key, string, string, string) {
+	t.Helper()
+	initTestProjectDir(t)
+	enableStrictConfigTransfer(t)
+	t.Setenv("AGENTS_SANDBOX_AGENT", defaultAgentName)
+	cmd, ui := setupConfigLearnFixtures(t)
+	ui.IsInteractiveResult = interactive
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	home := t.TempDir()
+	configPath := filepath.Join(home, filepath.FromSlash(strictConfigLearnReplayPath))
+	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
+	require.NoError(t, os.WriteFile(configPath, []byte(strictConfigLearnReplayCandidate), 0o600))
+
+	policy, supported := transfer.WriteBackPolicyFor(defaultAgentName)
+	require.True(t, supported)
+	launcherFiles := map[string][]byte{}
+	generation, err := learn.GuardProvisioning(key, policy, func() (map[string][]byte, bool) {
+		return launcherFiles, true
+	})
+	require.ErrorIs(t, err, learn.ErrManagedBaselineMissing)
+	require.NotZero(t, generation)
+	require.NoError(t, (&learn.Run{}).RecordManagedBaseline(
+		key, launcherFiles, true, generation, policy, nil,
+	))
+
+	capture, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+	require.NoError(t, err)
+	seedLearnState(t, key, state.LearnSession{
+		HomeVolume: "vol-1", ArtefactPath: capture,
+	})
+	stubLearnHomeVolume(t, home)
+	managedPath := filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), "opencode2", "opencode.jsonc")
+	return cmd, ui, key, home, managedPath, capture
+}
+
+func assertMissingPath(t *testing.T, path string) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestConfigLearnRechecksTheReviewAfterOpeningItsNamedHome(t *testing.T) {

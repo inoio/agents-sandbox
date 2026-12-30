@@ -1240,6 +1240,250 @@ func TestApplyAcceptAllSkipsThePrompt(t *testing.T) {
 	}
 }
 
+func TestApplyUsesTheSelectedManagedConfigInsteadOfAFindingsYesNoPrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, prompts := interactiveUI()
+	setting := transfer.ImportSetting{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+	} //exhaustruct:ignore // selection reads only path and safe display fields
+	finding := selectedManagedConfigFinding(`{"model":"opus","theme":"dark"}`, []transfer.ImportSetting{setting}, false)
+	selected := findingWithManagedContent(finding, `{"model":"opus"}`)
+	selected.EvidenceHash = "selected-parts"
+	selectedByUser := false
+
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+		SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+			selectedByUser = true
+			if proposal.EvidenceHash != finding.EvidenceHash {
+				t.Errorf(
+					"selection proposal hash = %q, want full proposal %q",
+					proposal.EvidenceHash,
+					finding.EvidenceHash,
+				)
+			}
+			return selected, true, nil
+		},
+	})
+
+	require.True(t, selectedByUser)
+	require.Equal(t, 0, *prompts, "the numbered selection replaces the yes/no question")
+	require.Equal(t, OutcomeApplied, results[0].Outcome)
+	require.Equal(t, "selected-parts", results[0].Finding.EvidenceHash)
+	path := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
+	require.JSONEq(t, `{"model":"opus"}`, readFile(t, path))
+}
+
+func TestSelectManagedConfigForApplyReturnsTheAcceptedStateAndFinding(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	setting := transfer.ImportSetting{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+	} //exhaustruct:ignore // selection reads only path and safe display fields
+	finding := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, false)
+	selected := findingWithManagedContent(finding, `{"model":"selected"}`)
+	selected.EvidenceHash = "selected-parts"
+	options := ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, Agent: testManagedConfigAgent,
+		SelectManagedConfig: func(analyser.Finding) (analyser.Finding, bool, error) {
+			return selected, false, nil
+		},
+	}
+
+	result := newApplyResult(finding, "", "")
+	got, accepted := selectManagedConfigForApply(finding, options, &result)
+	require.False(t, accepted)
+	require.Equal(t, finding, got)
+	require.Equal(t, OutcomeDeclined, result.Outcome)
+
+	options.SelectManagedConfig = func(analyser.Finding) (analyser.Finding, bool, error) {
+		return selected, true, nil
+	}
+	result = newApplyResult(finding, "", "")
+	got, accepted = selectManagedConfigForApply(finding, options, &result)
+	require.True(t, accepted)
+	require.Equal(t, selected, got)
+	require.Empty(t, result.Outcome)
+
+	options.SelectManagedConfig = func(analyser.Finding) (analyser.Finding, bool, error) {
+		return selected, true, errors.New("selection failed")
+	}
+	result = newApplyResult(finding, "", "")
+	got, accepted = selectManagedConfigForApply(finding, options, &result)
+	require.False(t, accepted)
+	require.Equal(t, finding, got)
+	require.Equal(t, OutcomeFailed, result.Outcome)
+	require.Contains(t, result.Err, "selection failed")
+}
+
+func TestHasManagedConfigSelectionRequiresACallbackWritableSettingAndNonEmptyLines(t *testing.T) {
+	setting := transfer.ImportSetting{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+	} //exhaustruct:ignore // selection reads only path and safe display fields
+	withLines := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, false)
+	withoutLines := selectedManagedConfigFinding(`{"model":"opus"}`, nil, false)
+	withoutManaged := managedConfigFinding("opencode.jsonc", `{"model":"opus"}`)
+	withoutManaged.Writes = []analyser.Write{{Scope: analyser.ScopePerSlugUser, Text: "a note"}}
+	options := ApplyOptions{SelectManagedConfig: func(analyser.Finding) (analyser.Finding, bool, error) {
+		return analyser.Finding{}, true, nil
+	}}
+
+	require.True(t, hasManagedConfigSelection(withLines, options))
+	require.False(t, hasManagedConfigSelection(withoutLines, options))
+	require.False(t, hasManagedConfigSelection(withoutManaged, options))
+	require.False(t, hasManagedConfigSelection(withLines, ApplyOptions{
+		SelectManagedConfig: nil,
+	}))
+}
+
+func TestApplySaveAllSelectsAskedManagedConfigButSkipsSelectionWithoutAskedParts(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		asked      bool
+		wantPrompt bool
+	}{
+		{name: "preselected only"},
+		{name: "asked part", asked: true, wantPrompt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, prompts := interactiveUI()
+			setting := transfer.ImportSetting{
+				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true, Asked: test.asked,
+			} //exhaustruct:ignore // selection reads only path and safe display fields
+			finding := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, test.asked)
+			finding.AlwaysAsk = test.asked
+			selectorCalls := 0
+
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+				AcceptAll: true,
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selectorCalls++
+					return proposal, true, nil
+				},
+			})
+
+			require.Equal(t, OutcomeApplied, results[0].Outcome)
+			require.Equal(t, test.wantPrompt, selectorCalls > 0)
+			require.Zero(t, *prompts, "Save all must not ask a yes/no question for a selection-backed finding")
+		})
+	}
+}
+
+func TestApplyDoesNotWriteWhenManagedConfigSelectionDeclinesOrErrors(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		selectError error
+		wantOutcome Outcome
+	}{
+		{name: "declined", wantOutcome: OutcomeDeclined},
+		{name: "selection error", selectError: errors.New("selection failed"), wantOutcome: OutcomeFailed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, prompts := interactiveUI()
+			setting := transfer.ImportSetting{
+				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+			} //exhaustruct:ignore // selection reads only path and safe display fields
+			finding := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, false)
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selected := findingWithManagedContent(proposal, `{"model":"selected"}`)
+					selected.EvidenceHash = "selected-parts"
+					return selected, false, test.selectError
+				},
+			})
+
+			require.Equal(t, test.wantOutcome, results[0].Outcome)
+			require.Zero(t, *prompts)
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+			if test.wantOutcome == OutcomeDeclined {
+				declined, err := learnDeclined(testSlug, "full-proposal")
+				require.NoError(t, err)
+				require.True(t, declined, "decline must use the full proposal's evidence hash")
+				declined, err = learnDeclined(testSlug, "selected-parts")
+				require.NoError(t, err)
+				require.False(t, declined, "a decline must not be keyed on a selected subset")
+			}
+		})
+	}
+}
+
+func selectedManagedConfigFinding(
+	content string, settings []transfer.ImportSetting, asked bool,
+) analyser.Finding {
+	finding := managedConfigFinding("opencode.jsonc", content)
+	finding.EvidenceHash = "full-proposal"
+	finding.AlwaysAsk = asked
+	finding.Writes[0].ManagedConfig().SelectionSettings = settings
+	return finding
+}
+
+func findingWithManagedContent(finding analyser.Finding, content string) analyser.Finding {
+	selected := finding
+	selected.Writes = append([]analyser.Write(nil), finding.Writes...)
+	managed := *finding.Writes[0].ManagedConfig()
+	managed.Content = []byte(content)
+	selected.Writes[0].Action = &managed
+	return selected
+}
+
+func TestApplyDoesNotSelectOrWriteStrictConfigOutsideInteractiveRunMode(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		mode options.Mode
+		yes  bool
+	}{
+		{name: "preview", mode: options.ModePreview},
+		{name: "assume yes", mode: options.ModeRun, yes: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, _ := interactiveUI()
+			if test.yes {
+				ui.SetAssumeYes(true)
+				ui.IsInteractiveResult = false
+			}
+			setting := transfer.ImportSetting{
+				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+			} //exhaustruct:ignore // selection reads only path and safe display fields
+			finding := managedConfigFinding("opencode.jsonc", `{"model":"opus"}`)
+			finding.EvidenceHash = "full-proposal"
+			finding.AlwaysAsk = true
+			finding.Writes[0].ManagedConfig().SelectionSettings = []transfer.ImportSetting{setting}
+			finding.Writes = append([]analyser.Write{
+				{
+					Scope: analyser.ScopePerSlugUser,
+					Action: &analyser.SecretWrite{
+						Value:  "sk-ant-unique-never-write-123456",
+						EnvVar: "TOKEN",
+						Hosts:  []string{"api.example.com"},
+					},
+				},
+			}, finding.Writes...)
+			selectorCalled := false
+
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: test.mode,
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selectorCalled = true
+					return proposal, true, nil
+				},
+			})
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome)
+			require.False(t, selectorCalled)
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+		})
+	}
+}
+
 // TestApplyAcceptAllStillAsksAFindingThatAlwaysAsks pins that Save all does not
 // accept a learned scope: the finding is put to the user, and a declined or
 // unanswered prompt writes nothing.

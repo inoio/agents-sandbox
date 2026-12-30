@@ -78,12 +78,19 @@ never moved into user scope. Never remove omitted fields from that proposal mere
 and the reviewed MCP and plugin additions below still ask. The remaining compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
-Write-back asks once for the candidate it will save, naming all consented changes with policy-authorized
-non-secret literals. The existing whole-candidate question lists each changed setting with import's redacted line:
-it shows a value only when it can show it whole and safely, and notes stored credentials. A credential's host appears only
-when it passes the same printable and secret checks; the credential value is never shown. The decision covers the per-slug
-effect on other clones. Under `Save all`, the question still appears when consent is needed and defaults to skip.
-Unchanged settings do not prompt.
+Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
+the setting name, the escaped whole redacted value when that value and name can be shown safely, consent details, and
+stored credentials; a credential's host appears only when it passes the same printable and secret checks, and its value
+is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
+is not offered, and is named, without its value, in a warning. A recognized credential can still be selected inside a
+fully displayable redacted value. A selected part that needs another part left out is left out with a note naming the
+needed part, and the selection is shown again.
+The list uses import's 200-line and 16 KiB bounds; a selection over either limit fails without saving. `Accept` writes only the lines under `Save`; `Change` switches their numbers, and
+`Save nothing` leaves the config unchanged. Lines requiring explicit consent start under `Leave out`, including when
+`Save all` opens the selection. `Save all` opens it only when a changed line needs consent; otherwise it accepts the
+eligible changes without another question. The selection is the acceptance, with no follow-up yes/no prompt, and covers
+the per-slug effect on other clones. End of input or a prompt error writes nothing. No terminal, preview, and `--yes`
+write nothing. Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -126,8 +133,9 @@ structural and secrecy checks.
   baseline that provisioning is about to drop. The interactive review runs after the lock is released; an
   accepted write-back retakes the lock and is written only while the baseline is still the one it was derived
   from, holding the lock until it is written, and its destination recheck neither blocks on nor replaces a
-  special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
-  decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
+  special file or a dangling symlink. The finding's evidence carries a digest of the full proposed content and each
+  proposed secret's name, hosts, and header fields, never its value, so a decline holds only for the same proposal. A
+  missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
   heuristic fallback. When baseline capture refuses because two unit members set the same setting, the refusal names only
   the leading schema-known, reviewed path component, if one exists, and the member files it knows; it never prints a
@@ -199,8 +207,9 @@ structural and secrecy checks.
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
   names its known, checked host. The
-  finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
-  will add, as specified below.
+  finding marks each part that needs one as asked in the numbered selection, naming what it authorizes; `Save all`
+  opens the selection for an asked part too, and asked parts start under `Leave out`. It also names each reviewed
+  integration the write will add, as specified below.
 - **Write.** Only the leaves the session added or changed in a selected part of the managed file are written, into the
   per-slug managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. With no
   selection, every eligible changed part is selected. An array is one leaf. A change is written only while the snippets,

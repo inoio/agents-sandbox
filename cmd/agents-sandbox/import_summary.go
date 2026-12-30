@@ -23,10 +23,6 @@ const (
 )
 
 const (
-	// maxSummaryLines and maxSummaryBytes bound what one summary asks a user to
-	// read before a single answer covers it.
-	maxSummaryLines = 200
-	maxSummaryBytes = 16 << 10
 	// maxAskedOneByOne is the most undecided settings asked about without first
 	// offering to leave all of them out.
 	maxAskedOneByOne = 5
@@ -43,29 +39,24 @@ const (
 		"are not copied. Define the ones they need in the launcher's env or secret files."
 )
 
-// settingState is where one setting of the summary currently stands.
-type settingState int
+// settingState names the import-specific states in the shared selection list.
+type settingState = transfer.SelectionState
 
 const (
-	stateTake settingState = iota
-	stateLeave
-	stateUndecided
+	stateTake      = transfer.SelectionTake
+	stateLeave     = transfer.SelectionLeave
+	stateUndecided = transfer.SelectionUndecided
 )
 
 // importSummary is the state of one import summary dialog.
 type importSummary struct {
-	// advised is each setting's last recommendation, and chosen marks those
-	// the user decided, which no longer follow it.
+	// advised is each setting's last recommendation.
 	advised map[int]transfer.ImportAdvice
-	chosen  map[int]bool
 	offer   firstrun.SummaryOffer
 	review  transfer.ImportReview
-	// states holds where each numbered setting stands, by its index in the
-	// review.
-	states map[int]settingState
-	// numbered are the indexes of the settings that can be switched, in the
-	// order of their numbers.
-	numbered []int
+	// selection owns the numbered settings, their order, and their changing
+	// state.
+	selection *transfer.SelectionList
 	// fixed are the indexes of the settings left out in any case.
 	fixed []int
 	// notes are shown once above the next summary.
@@ -112,6 +103,7 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 				return firstrun.SummaryAnswer{LeftOut: summary.leftOut()}
 			}
 		case summaryChange:
+			ui.DiscardTypeAhead()
 			numbers, err := ui.Input("Numbers to switch, such as `1 5-7`", "")
 			if err != nil {
 				return nothing
@@ -126,16 +118,17 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 }
 
 func tooLongToRead(listed string) bool {
-	return strings.Count(listed, "\n") >= maxSummaryLines || len(listed) > maxSummaryBytes
+	return transfer.SelectionTextTooLong(listed)
 }
 
 func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 	summary := &importSummary{
-		offer: offer, review: offer.Review(nil), states: map[int]settingState{},
-		advised: map[int]transfer.ImportAdvice{}, chosen: map[int]bool{}, numbered: nil, fixed: nil, notes: nil,
+		offer: offer, review: offer.Review(nil), advised: map[int]transfer.ImportAdvice{},
+		selection: nil, fixed: nil, notes: nil,
 	}
 	// The numbers follow the order in which the first summary lists the settings.
 	var taken, byName, left, undecided []int
+	states := make([]settingState, len(summary.review.Settings))
 	for index, setting := range summary.review.Settings {
 		switch {
 		case offer.Hidden[index]:
@@ -143,7 +136,7 @@ func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 			summary.fixed = append(summary.fixed, index)
 		default:
 			state := initialState(setting.Advice)
-			summary.states[index] = state
+			states[index] = state
 			summary.advised[index] = setting.Advice
 			switch {
 			case state == stateLeave:
@@ -157,7 +150,7 @@ func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 			}
 		}
 	}
-	summary.numbered = slices.Concat(taken, byName, left, undecided)
+	summary.selection = transfer.NewSelectionList(states, slices.Concat(taken, byName, left, undecided))
 	return summary
 }
 
@@ -183,8 +176,8 @@ func collapses(setting transfer.ImportSetting) bool {
 // still counts as taken over.
 func (s *importSummary) leftOut() []int {
 	leftOut := slices.Clone(s.fixed)
-	for _, index := range s.numbered {
-		if s.states[index] == stateLeave {
+	for _, index := range s.selection.Numbered() {
+		if s.selection.State(index) == stateLeave {
 			leftOut = append(leftOut, index)
 		}
 	}
@@ -202,19 +195,18 @@ func (s *importSummary) settle() bool {
 	for again := true; again; {
 		again = false
 		s.review = s.offer.Review(s.leftOut())
-		for _, index := range s.numbered {
+		for _, index := range s.selection.Numbered() {
 			setting := s.review.Settings[index]
 			if setting.Advice != s.advised[index] {
 				s.advised[index] = setting.Advice
-				if !s.chosen[index] {
-					s.states[index] = initialState(setting.Advice)
+				if s.selection.Settle(index, initialState(setting.Advice)) {
 					changed, again = true, true
 				}
 			}
-			if s.states[index] == stateLeave || setting.Invalid == nil {
+			if s.selection.State(index) == stateLeave || setting.Invalid == nil {
 				continue
 			}
-			s.states[index] = stateLeave
+			s.selection.LeaveOut(index)
 			s.notes = append(s.notes, s.dependsNote(setting))
 			changed, again = true, true
 		}
@@ -259,16 +251,16 @@ func (s *importSummary) render(notes []string) string {
 	var take, leave, decide []summaryRow
 	var harmless []string
 	unreviewed := false
-	for position, index := range s.numbered {
+	for position, index := range s.selection.Numbered() {
 		setting := s.review.Settings[index]
 		row := summaryRow{
 			number: strconv.Itoa(position + 1),
 			name:   setting.Name,
 			value:  s.value(setting),
-			reason: s.reason(index, s.states[index]),
+			reason: s.reason(index, s.selection.State(index)),
 		}
 		unreviewed = unreviewed || len(setting.Consent) > 0
-		switch s.states[index] {
+		switch s.selection.State(index) {
 		case stateTake:
 			if collapses(setting) {
 				harmless = append(harmless, row.number+" "+row.name)
@@ -318,12 +310,12 @@ func (s *importSummary) render(notes []string) string {
 func (s *importSummary) programNotes() []string {
 	var notes []string
 	hasProgram, takesOverProgram := false, false
-	for _, index := range s.numbered {
+	for _, index := range s.selection.Numbered() {
 		if s.review.Settings[index].Effect != transfer.EffectRunsProgram {
 			continue
 		}
 		hasProgram = true
-		if s.states[index] == stateTake {
+		if s.selection.State(index) == stateTake {
 			takesOverProgram = true
 		}
 	}
@@ -423,8 +415,8 @@ func fixedReason(setting transfer.ImportSetting) string {
 func (s *importSummary) choices() []termio.Choice {
 	accept := "as listed"
 	var undecided []string
-	for position, index := range s.numbered {
-		if s.states[index] == stateUndecided {
+	for position, index := range s.selection.Numbered() {
+		if s.selection.State(index) == stateUndecided {
 			undecided = append(undecided, strconv.Itoa(position+1))
 		}
 	}
@@ -442,51 +434,16 @@ func (s *importSummary) choices() []termio.Choice {
 // switchSettings flips the settings the numbers name, such as "1 5-7". An
 // undecided setting is switched to being taken over.
 func (s *importSummary) switchSettings(numbers string) {
-	positions, ok := parseNumbers(numbers, len(s.numbered))
-	if !ok {
+	if !s.selection.Switch(numbers) {
 		s.notes = append(s.notes, fmt.Sprintf("Nothing was switched: enter numbers from 1 to %d, such as `1 5-7`.",
-			len(s.numbered)))
-		return
+			len(s.selection.Numbered())))
 	}
-	for _, position := range positions {
-		index := s.numbered[position-1]
-		s.chosen[index] = true
-		if s.states[index] == stateTake {
-			s.states[index] = stateLeave
-		} else {
-			s.states[index] = stateTake
-		}
-	}
-}
-
-// parseNumbers returns the distinct numbers and ranges of text, each from 1 to
-// highest; false when any of them is not.
-func parseNumbers(text string, highest int) ([]int, bool) {
-	var numbers []int
-	for _, field := range strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r == ',' }) {
-		from, to, isRange := strings.Cut(field, "-")
-		if !isRange {
-			to = from
-		}
-		// A failed Atoi returns 0 or an integer limit, which the bounds refuse.
-		first, _ := strconv.Atoi(from)
-		last, _ := strconv.Atoi(to)
-		if first < 1 || last > highest || first > last {
-			return nil, false
-		}
-		for number := first; number <= last; number++ {
-			if !slices.Contains(numbers, number) {
-				numbers = append(numbers, number)
-			}
-		}
-	}
-	return numbers, true
 }
 
 // values are the whole values of the numbered settings.
 func (s *importSummary) values() []string {
 	lines := []string{"", "Values:"}
-	for position, index := range s.numbered {
+	for position, index := range s.selection.Numbered() {
 		setting := s.review.Settings[index]
 		lines = append(lines, fmt.Sprintf("  %3d  %s = %s", position+1, setting.Name,
 			strings.ReplaceAll(setting.Value, "\n", "; ")))
@@ -497,8 +454,8 @@ func (s *importSummary) values() []string {
 // askUndecided asks about every setting nobody has decided.
 func (s *importSummary) askUndecided(ui termio.Prompter) error {
 	var undecided []int
-	for _, index := range s.numbered {
-		if s.states[index] == stateUndecided {
+	for _, index := range s.selection.Numbered() {
+		if s.selection.State(index) == stateUndecided {
 			undecided = append(undecided, index)
 		}
 	}
@@ -528,7 +485,7 @@ func (s *importSummary) offerToLeaveOut(ui termio.Confirmer, undecided []int) (b
 		return false, err
 	}
 	for _, index := range undecided {
-		s.states[index], s.chosen[index] = stateLeave, true
+		s.selection.Choose(index, stateLeave)
 	}
 	return true, nil
 }
@@ -536,7 +493,6 @@ func (s *importSummary) offerToLeaveOut(ui termio.Confirmer, undecided []int) (b
 func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 	setting := s.review.Settings[index]
 	// Either answer is the user's choice, and a failed question imports nothing.
-	s.chosen[index] = true
 	where := termio.EscapeControl(setting.File)
 	if setting.Line > 0 {
 		where += ", line " + strconv.Itoa(setting.Line)
@@ -561,12 +517,12 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 		}
 		switch answer {
 		case settingTake:
-			s.states[index] = stateTake
+			s.selection.Choose(index, stateTake)
 			return nil
 		case summaryShowValues:
 			shown = "\n" + setting.Value
 		default:
-			s.states[index] = stateLeave
+			s.selection.Choose(index, stateLeave)
 			return nil
 		}
 	}
@@ -575,9 +531,9 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 // repeatChoices names once more each choice that loosens, runs something, takes
 // an unreviewed setting, or drops a restriction, before anything is written.
 func (s *importSummary) repeatChoices(ui importSummaryUI) {
-	for _, index := range s.numbered {
+	for _, index := range s.selection.Numbered() {
 		setting := s.review.Settings[index]
-		if s.states[index] == stateLeave {
+		if s.selection.State(index) == stateLeave {
 			if setting.LeftOutWarning != "" {
 				ui.Warnf("first-run setup: leaving out %s: %s", setting.Name, setting.LeftOutWarning)
 			}
@@ -585,7 +541,7 @@ func (s *importSummary) repeatChoices(ui importSummaryUI) {
 		}
 		if setting.Effect == transfer.EffectLoosens || setting.Effect == transfer.EffectRunsProgram ||
 			len(setting.Consent) > 0 || setting.Warning != "" {
-			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(index, s.states[index]))
+			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(index, s.selection.State(index)))
 		}
 	}
 }

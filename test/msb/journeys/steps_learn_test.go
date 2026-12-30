@@ -673,12 +673,40 @@ func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
 	}
 }
 
+func TestStepChooseExitWithSaveSelectionSwitchesBeforeAccepting(t *testing.T) {
+	script := "printf 'exit prompt\\n'; read exit; [ \"$exit\" = s ] || exit 4; " +
+		"printf '%s\\n' \"Save the session's changes to config\" 'Leave out:' plugin; " +
+		"read change; [ \"$change\" = c ] || exit 5; " +
+		"printf 'Numbers to switch\\n'; read numbers; [ \"$numbers\" = 2 ] || exit 6; " +
+		"printf '%s\\n' \"Save the session's changes to config\" 'Leave out:' plugin; " +
+		"read accept; [ \"$accept\" = a ] || exit 7; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	ctx := &Context{TB: t, Session: ses}
+	step := StepChooseExitWithSaveSelection(exitSaveAllKey, "2", "Leave out:", "plugin")
+
+	if err := step.Run(ctx); err != nil {
+		t.Fatalf("StepChooseExitWithSaveSelection: %v", err)
+	}
+}
+
+func TestStepAcceptAllProposalsWithSaveSelectionWaitsForExitAndRequiresTheSelection(t *testing.T) {
+	script := "printf 'Apply this change?\\n'; read proposal; " +
+		"printf \"Save the session's changes to config\\nmodel\\n\"; read selection; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	ctx := &Context{TB: t, Session: ses}
+	step := StepAcceptAllProposalsWithSaveSelection("model")
+
+	if err := step.Run(ctx); err != nil {
+		t.Fatalf("StepAcceptAllProposalsWithSaveSelection: %v", err)
+	}
+}
+
 func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf 'done\\n'; exit 0")
 
 	err := answerApplyPrompts(ses, 10*time.Second)
 
-	if err == nil || !strings.Contains(err.Error(), "without showing an apply prompt") {
+	if err == nil || !strings.Contains(err.Error(), `without showing "Apply this change?"`) {
 		t.Fatalf("answerApplyPrompts = %v, want the missing-apply-prompt error", err)
 	}
 }
@@ -703,4 +731,173 @@ func TestAnswerApplyPromptsReportsANonZeroExit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exited 3") {
 		t.Fatalf("answerApplyPrompts = %v, want the non-zero exit", err)
 	}
+}
+
+func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.T) {
+	t.Run("exits before prompt", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
+		err := waitForSaveSelection(ses, 1, nil, 3*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "exited before the managed-config selection") {
+			t.Fatalf("err = %v, want the exited-before-selection failure", err)
+		}
+	})
+
+	t.Run("no prompt times out", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
+		err := waitForSaveSelection(ses, 1, nil, 100*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "did not show") {
+			t.Fatalf("err = %v, want the missing-prompt timeout", err)
+		}
+	})
+
+	t.Run("waits for the second occurrence", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+			"printf "+shellQuote(saveSelectionPromptMarker+" config\n")+"; sleep 5")
+		err := waitForSaveSelection(ses, 2, nil, 100*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "did not show") {
+			t.Fatalf("err = %v, want the second-occurrence timeout", err)
+		}
+	})
+
+	t.Run("missing expected text", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+			"printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" model; sleep 5")
+		err := waitForSaveSelection(ses, 1, []string{"model", "missing"}, 100*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "did not show") {
+			t.Fatalf("err = %v, want the missing-expected failure", err)
+		}
+	})
+
+	t.Run("expected text shown", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+			"printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" model; sleep 5")
+		if err := waitForSaveSelection(ses, 1, []string{"model"}, 3*time.Second); err != nil {
+			t.Fatalf("waitForSaveSelection: %v", err)
+		}
+	})
+}
+
+func TestWaitForLauncherExitReportsTimeoutAndNonZeroExit(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
+		err := waitForLauncherExit(ses, 50*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "did not exit after managed-config selection") {
+			t.Fatalf("err = %v, want the exit timeout failure", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Error("the exit timeout error does not preserve its cause")
+		}
+	})
+	t.Run("non-zero exit", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 3")
+		err := waitForLauncherExit(ses, 3*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "exited 3 after managed-config selection, want 0") {
+			t.Fatalf("err = %v, want the non-zero exit failure", err)
+		}
+	})
+	t.Run("zero exit", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
+		if err := waitForLauncherExit(ses, 3*time.Second); err != nil {
+			t.Fatalf("waitForLauncherExit: %v", err)
+		}
+	})
+}
+
+func TestStepChooseExitWithSaveSelectionFailsWithoutSessionOrSelection(t *testing.T) {
+	t.Run("no session", func(t *testing.T) {
+		err := StepChooseExitWithSaveSelection(exitSaveAllKey, "").Run(&Context{TB: t})
+		if err == nil || !strings.Contains(err.Error(), "no session") {
+			t.Fatalf("err = %v, want the missing-session failure", err)
+		}
+	})
+	t.Run("exits before selection", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read choice; exit 0")
+		err := StepChooseExitWithSaveSelection(exitSaveAllKey, "").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "exited before the managed-config selection") {
+			t.Fatalf("err = %v, want the exited-before-selection failure", err)
+		}
+	})
+	t.Run("switch failure", func(t *testing.T) {
+		script := "printf " + shellQuote(saveSelectionPromptMarker+" config\n") +
+			"; read choice; read change; exit 0"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepChooseExitWithSaveSelection(exitSaveAllKey, "2").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "did not ask for numbers to switch") {
+			t.Fatalf("err = %v, want the missing-numbers-prompt failure", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Error("the missing-numbers-prompt error does not preserve its cause")
+		}
+	})
+	t.Run("switch waits for the second selection", func(t *testing.T) {
+		script := "printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config model") +
+			"; read change; [ \"$change\" = c ] || exit 4; printf '" + saveSelectionNumbersMarker +
+			"\\n'; read numbers; sleep 5"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := switchManagedConfigSelection(
+			&Context{TB: t, Session: ses}, ses, "2", []string{"model"}, 100*time.Millisecond,
+		)
+		if err == nil || !strings.Contains(err.Error(), "did not show") {
+			t.Fatalf("err = %v, want the second-selection timeout", err)
+		}
+	})
+	t.Run("non-zero exit", func(t *testing.T) {
+		script := "printf " + shellQuote(saveSelectionPromptMarker+" config\n") +
+			"; read choice; [ \"$choice\" = " + exitSaveAllKey + " ] || exit 4" +
+			"; read accept; [ \"$accept\" = " + saveSelectionAcceptKey + " ] || exit 5; exit 3"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepChooseExitWithSaveSelection(exitSaveAllKey, "").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "exited 3 after managed-config selection, want 0") {
+			t.Fatalf("err = %v, want the non-zero exit failure", err)
+		}
+	})
+}
+
+func TestStepAcceptAllProposalsWithSaveSelectionFailsWithoutSessionOrSelection(t *testing.T) {
+	t.Run("no session", func(t *testing.T) {
+		err := StepAcceptAllProposalsWithSaveSelection("model").Run(&Context{TB: t})
+		if err == nil || !strings.Contains(err.Error(), "no session") {
+			t.Fatalf("err = %v, want the missing-session failure", err)
+		}
+	})
+	t.Run("missing selection marker", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read answer; exit 0")
+		err := StepAcceptAllProposalsWithSaveSelection("model").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "without showing") {
+			t.Fatalf("err = %v, want the missing-selection-marker failure", err)
+		}
+	})
+	t.Run("missing expected text", func(t *testing.T) {
+		script := "printf 'Apply this change?\\n'; read proposal; " +
+			"printf " + shellQuote(saveSelectionPromptMarker+" config\nmodel\n") + "; read selection; exit 0"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepAcceptAllProposalsWithSaveSelection("missing").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), `did not show "missing"`) {
+			t.Fatalf("err = %v, want the missing-expected-text failure", err)
+		}
+	})
+	t.Run("expected text only after the accept answer", func(t *testing.T) {
+		script := "printf 'Apply this change?\\n'; read proposal; " +
+			"printf " + shellQuote(saveSelectionPromptMarker+" config\n"+
+			"  a) Accept (default) - save the selected settings\n"+
+			"  n) Save nothing - leave the managed config unchanged\n") +
+			"; read selection; " +
+			"printf 'model\\n'; exit 0"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepAcceptAllProposalsWithSaveSelection("model").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), `did not show "model"`) {
+			t.Fatalf("err = %v, want the post-accept-text failure", err)
+		}
+	})
+	t.Run("expected text only before the heading", func(t *testing.T) {
+		script := "printf 'Apply this change?\\n'; read proposal; " +
+			"printf " + shellQuote(saveSelectionPromptMarker+" config provider.acme\n") +
+			"; read selection; " +
+			"printf " + shellQuote(saveSelectionPromptMarker+" config model\n") + "; read accept; exit 0"
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepAcceptAllProposalsWithSaveSelection("provider.acme").Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), `did not show "provider.acme"`) {
+			t.Fatalf("err = %v, want the text-before-the-heading failure", err)
+		}
+	})
 }

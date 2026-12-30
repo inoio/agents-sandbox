@@ -91,7 +91,8 @@ func writeBackSettingLines(
 		narrowedSetting.part = narrowed
 		line := ImportSetting{
 			File: setting.file, Paths: narrowed.paths,
-			Name: "", Line: 0, Shown: "", Value: "", Commands: nil, CopiesScript: false, CommandHidden: false,
+			Name: "", Line: 0, Shown: "", Value: "", Selectable: false, Asked: false, ConsentDescription: "",
+			Commands: nil, CopiesScript: false, CommandHidden: false,
 			Secrets: nil, Consent: nil, Advice: AdviseNothing, Effect: EffectUndecided,
 			Default: "", Reason: "", Warning: "", LeftOutWarning: "", MentionedBy: nil,
 			Refusal: nil, Missing: nil, Invalid: nil, Needs: nil,
@@ -126,15 +127,22 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 }
 
 func (t *lineTexts) describeWriteBack(line *ImportSetting, setting unitSetting) {
-	t.describeSetting(line, setting, false)
+	names := t.describeSetting(line, setting, false)
+	if line.Refusal != nil {
+		return
+	}
 	for index := range line.Secrets {
 		if !t.showable(line.Secrets[index].Host) {
 			line.Secrets[index].Host = ""
 		}
 	}
+	line.Value = t.value(setting, names)
+	line.Selectable = line.Value != valueTooLong && t.selectable(setting)
 }
 
-func (t *lineTexts) describeSetting(line *ImportSetting, setting unitSetting, includeSourceDetails bool) {
+func (t *lineTexts) describeSetting(
+	line *ImportSetting, setting unitSetting, includeSourceDetails bool,
+) []string {
 	names := make([]string, 0, len(setting.part.paths))
 	for _, path := range setting.part.paths {
 		names = append(names, t.name(path))
@@ -144,7 +152,7 @@ func (t *lineTexts) describeSetting(line *ImportSetting, setting unitSetting, in
 		line.Line = t.line(setting)
 	}
 	if line.Refusal != nil {
-		return
+		return nil
 	}
 	for _, secret := range t.stored[setting.file] {
 		if overlaps(secret.Path, setting.part.paths) {
@@ -156,6 +164,60 @@ func (t *lineTexts) describeSetting(line *ImportSetting, setting unitSetting, in
 	line.CopiesScript = setting.part.effect.copiesScript
 	if includeSourceDetails {
 		line.Value = t.value(setting, names)
+	}
+	return names
+}
+
+func (t *lineTexts) selectable(setting unitSetting) bool {
+	for index, path := range setting.part.paths {
+		if !t.showableName(path) || !t.selectableValue(setting.file, path, setting.part.nodes[index]) {
+			return false
+		}
+	}
+	return len(setting.part.paths) > 0
+}
+
+// showableName reports whether name prints path's whole name: every segment a
+// plain name or $schema, and the joined name unhidden. A segment hidden by the
+// secret list passes PrintableName yet hides the joined name with it.
+func (t *lineTexts) showableName(path []string) bool {
+	for _, segment := range path {
+		if segment != keySchema && !PrintableName(segment) {
+			return false
+		}
+	}
+	return !t.hides(strings.Join(path, "."))
+}
+
+func (t *lineTexts) selectableValue(file string, path []string, node *configdecode.TransferValue) bool {
+	if node == nil {
+		return false
+	}
+	if t.isStored(file, path) && node.Kind != configdecode.TransferObject && node.Kind != configdecode.TransferArray {
+		return true
+	}
+	switch node.Kind {
+	case configdecode.TransferObject:
+		for _, member := range node.Members {
+			memberPath := append(slices.Clone(path), member.Key)
+			if t.hides(member.Key) ||
+				!t.selectableValue(file, memberPath, member.Value) {
+				return false
+			}
+		}
+		return true
+	case configdecode.TransferArray:
+		for _, element := range node.Elements {
+			if !t.selectableValue(file, path, element) {
+				return false
+			}
+		}
+		return true
+	case configdecode.TransferString, configdecode.TransferNumber, configdecode.TransferBool,
+		configdecode.TransferNull:
+		return !t.hides(node.Scalar)
+	default:
+		return false
 	}
 }
 

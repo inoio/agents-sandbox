@@ -196,6 +196,10 @@ type ManagedConfigWrite struct {
 	// Content is the file's bytes, holding a placeholder where a static secret
 	// value stood.
 	Content []byte
+	// SelectionSettings are the fully redacted strict write-back lines, with
+	// the parts that need consent marked. Nil for heuristic writes.
+	//exhaustruct:optional
+	SelectionSettings []transfer.ImportSetting
 	// RequiresEnvVars names the env-var declarations Content references as
 	// placeholders. The applier installs the file only when a user-scope secret
 	// declares each name, so a placeholder never lands without the secret it
