@@ -13,7 +13,9 @@ const requestCoderabbitReviewHelp = `devtool request-coderabbit-review - use a f
 
 Runs one pass over the open pull requests. It asks coderabbit-allowance whether
 the gh account's own PR pool has a free slot in its hourly CodeRabbit allowance;
-when both slots are spent, the default mode idles until the reported reset time (re-checking the
+each charged trigger is anchored at its CodeRabbit check run's started_at, falling
+back to the trigger time, and trigger discovery looks back 24 hours so a delayed
+start counts. When both slots are spent, the default mode idles until the reported reset time (re-checking the
 allowance after sleeping) and then runs its pass. --once returns immediately
 with a nothing line when both slots are spent, which is the mode for cron or a
 systemd timer. It then selects at most one open pull request that lacks a

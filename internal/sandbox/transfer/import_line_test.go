@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -148,6 +150,258 @@ func TestWriteBackSettingHidesAStoredHostThatIsACredential(t *testing.T) {
 	require.Len(t, line.Secrets, 1)
 	require.Equal(t, secret.Path, line.Secrets[0].Path)
 	require.Empty(t, line.Secrets[0].Host)
+}
+
+func TestWriteBackSettingShowsEscapedTextAndKeepsStoredSecretsHidden(t *testing.T) {
+	t.Parallel()
+	const credential = "sk-ant-REDACTED"
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"provider":{"p":{"model":"line\nbreak","apiKey":"`+credential+`"}}}`), 1<<20)
+	require.NoError(t, err)
+	partPath := []string{"provider", "p"}
+	secret := HeaderSecret{Path: []string{"provider", "p", "apiKey"}, Host: "api.example.com"}
+	texts := &lineTexts{
+		files:   map[string][]byte{},
+		secrets: []string{credential},
+		stored:  map[string][]HeaderSecret{unitJSONC: {secret}},
+		unnamed: 0,
+	}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{partPath}, nodes: []*configdecode.TransferValue{lookupMember(document, partPath...)},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	//nolint:testifylint // the redacted value is intentionally not valid JSON
+	require.Equal(t, `{"model": "line\nbreak", "apiKey": (hidden)}`, line.Value)
+	require.True(t, line.Selectable)
+	require.NotContains(t, line.Value, credential)
+	require.Equal(t, "api.example.com", line.Secrets[0].Host)
+}
+
+func TestWriteBackSettingOffersALargeListByItsSizeAndShowsEveryEntryOnRequest(t *testing.T) {
+	t.Parallel()
+	rules := make([]string, 0, 150)
+	for index := range 150 {
+		rules = append(rules, "Read(/very/long/path/number-"+strconv.Itoa(index)+"/file.txt)")
+	}
+	rules[0] = "line\nbreak"
+	encoded, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": rules}})
+	require.NoError(t, err)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"permissions", "deny"}},
+		nodes: []*configdecode.TransferValue{lookupMember(document, "permissions", "deny")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.True(t, line.Large)
+	require.False(t, line.TooLarge)
+	require.True(t, line.Selectable)
+	require.Equal(t, "150 entries", line.Shown)
+	require.True(t, strings.HasPrefix(line.Value, "[\n"))
+	require.Contains(t, line.Value, "\n  \"line\\nbreak\",\n")
+	require.Contains(t, line.Value, "\n  \""+rules[149]+"\"\n]")
+	require.Equal(t, 151, strings.Count(line.Value, "\n"))
+}
+
+func TestWriteBackSettingKeepsTheInlineValueAtItsExactLimit(t *testing.T) {
+	t.Parallel()
+	inline := strings.Repeat("x", maxValueBytes-2)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":"`+inline+`"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.False(t, line.Large)
+	require.False(t, line.TooLarge)
+	require.True(t, line.Selectable)
+	require.Equal(t, `"`+inline+`"`, line.Value)
+}
+
+func TestWriteBackSettingShowsALargeObjectWithStoredSecretsHidden(t *testing.T) {
+	t.Parallel()
+	const credential = "sk-ant-unique-never-display-large"
+	models := map[string]any{}
+	for index := range 100 {
+		models["model-"+strconv.Itoa(index)] = map[string]any{
+			"name": strings.Repeat("Model ", 20) + strconv.Itoa(index),
+		}
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"provider": map[string]any{
+			"p": map[string]any{"apiKey": credential, "models": models},
+		},
+	})
+	require.NoError(t, err)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, encoded, 1<<20)
+	require.NoError(t, err)
+	secret := HeaderSecret{Path: []string{"provider", "p", "apiKey"}, Host: "api.example.com"}
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{unitJSONC: {secret}},
+		secrets: []string{credential}, unnamed: 0,
+	}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"provider", "p"}},
+		nodes: []*configdecode.TransferValue{lookupMember(document, "provider", "p")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.True(t, line.Large)
+	require.True(t, line.Selectable)
+	require.Equal(t, "2 entries", line.Shown)
+	require.NotContains(t, line.Value, credential)
+	require.Contains(t, line.Value, `"apiKey": (hidden)`)
+	require.Contains(t, line.Value, "\"models\": {\n")
+}
+
+func TestWriteBackSettingRejectsAValueOverTheHighBound(t *testing.T) {
+	t.Parallel()
+	over := strings.Repeat("x", maxWriteBackValueBytes-1)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":"`+over+`"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.False(t, line.Large)
+	require.True(t, line.TooLarge)
+	require.False(t, line.Selectable)
+	require.Equal(t, valueTooLong, line.Value)
+}
+
+func TestWriteBackSettingAllowsTheHighBoundExactly(t *testing.T) {
+	t.Parallel()
+	atBound := strings.Repeat("x", maxWriteBackValueBytes-2)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":"`+atBound+`"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.True(t, line.Large)
+	require.False(t, line.TooLarge)
+	require.True(t, line.Selectable)
+}
+
+func TestWriteBackSettingRejectsAValueThatPrintsFarOverTheHighBound(t *testing.T) {
+	t.Parallel()
+	nested := strings.Repeat("[", 60) + `"x"` + strings.Repeat("]", 60)
+	chains := strings.TrimSuffix(strings.Repeat(nested+",", 400), ",")
+	require.Less(t, len(chains), maxWriteBackValueBytes)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":[`+chains+`]}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.True(t, line.TooLarge)
+	require.False(t, line.Selectable)
+	require.Equal(t, valueTooLong, line.Value)
+}
+
+func TestValueSizeDescribesContainersAndBytes(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]string{
+		`["a", "b"]`: "2 entries",
+		`{"a": 1}`:   "1 entry",
+		`"five"`:     "4 bytes",
+		`3`:          "a number",
+		`true`:       "true or false",
+		`null`:       "empty",
+		`[{}]`:       "1 entry",
+	} {
+		require.Equal(t, want, valueSize(parsedValue(t, content)), content)
+	}
+}
+
+func TestMaxWriteBackValueBytesIsSixtyFourKiB(t *testing.T) {
+	require.Equal(t, 64<<10, maxWriteBackValueBytes)
+}
+
+func TestExpandedValueWritesEachEntryOnItsOwnLine(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"v":{"one":{"name":"line\nbreak"},"emptyObj":{},"secretKey":"top-secret",`+
+			`"list":["a",{"x":42},[]],"emptyList":[],"flags":[true,null]}}`), 1<<20)
+	require.NoError(t, err)
+	node := lookupMember(document, "v")
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{},
+		secrets: []string{"secret", "42"}, unnamed: 0,
+	}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"v"}}, nodes: []*configdecode.TransferValue{node},
+	}}
+
+	value := texts.expandedValue(setting, []string{"v"})
+
+	//nolint:testifylint // the redacted value is intentionally not valid JSON
+	require.Equal(t, `{
+  "one": {
+    "name": "line\nbreak"
+  },
+  "emptyObj": {},
+  (hidden): (hidden),
+  "list": [
+    "a",
+    {
+      "x": (hidden)
+    },
+    []
+  ],
+  "emptyList": [],
+  "flags": [
+    true,
+    null
+  ]
+}`, value)
+}
+
+func TestExpandedValueAndSizeNameEveryPartOfAMultiPathSetting(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"a":"`+strings.Repeat("x", 10)+`","b":"short"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"a"}, {"b"}},
+		nodes: []*configdecode.TransferValue{lookupMember(document, "a"), lookupMember(document, "b")},
+	}}
+	names := []string{"a", "b"}
+
+	require.Equal(t,
+		`a = "`+strings.Repeat("x", 10)+`"`+"\n"+`b = "short"`,
+		texts.expandedValue(setting, names))
+	require.Equal(t, "a = 10 bytes, b = 5 bytes", texts.size(setting, names))
 }
 
 func TestReviewImportNamesWhatTakingASettingOverAuthorizes(t *testing.T) {
@@ -434,4 +688,216 @@ func TestLineTextKeepsAnArgumentAShellWouldExpandLiteral(t *testing.T) {
 		require.True(t, whole, content)
 		require.Equal(t, want, text, content)
 	}
+}
+
+func TestWriteBackSettingRefusalLeavesTheLineUnselectable(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"model":"opus"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	line := ImportSetting{
+		Refusal: &TransferRefusal{Reason: ReasonExcludedPath},
+	} //exhaustruct:ignore // only the refusal matters
+
+	texts.describeWriteBack(&line, setting)
+
+	require.Empty(t, line.Value)
+	require.False(t, line.Selectable)
+}
+
+func TestWriteBackSettingJoinsTheNamesOfEveryPartPath(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":"x","b":"y"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"a"}, {"b"}},
+		nodes: []*configdecode.TransferValue{lookupMember(document, "a"), lookupMember(document, "b")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.Equal(t, `a = "x"`+"\n"+`b = "y"`, line.Value)
+	require.True(t, line.Selectable)
+}
+
+func TestWriteBackSettingSelectableChecksEveryPartPathAndValue(t *testing.T) {
+	t.Parallel()
+	const credential = "sk-ant-unique-secret-value"
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":"opus","provider":{"apiKey":"`+credential+`"},"models":["secretmodel"],`+
+			`"items":[{"name":"secretmodel"}],"secretKey":"ok"}`), 1<<20)
+	require.NoError(t, err)
+	model := lookupMember(document, "model")
+	provider := lookupMember(document, "provider")
+	models := lookupMember(document, "models")
+	items := lookupMember(document, "items")
+	wrapperDocument, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"wrapper":{"token-value":"ok"}}`), 1<<20)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		paths   [][]string
+		nodes   []*configdecode.TransferValue
+		stored  map[string][]HeaderSecret
+		secrets []string
+		want    bool
+	}{
+		{name: "safe scalar", paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{model}, want: true},
+		{name: "empty part", want: false},
+		{name: "nil node", paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{nil}, want: false},
+		{
+			name: "secret scalar", paths: [][]string{{"model"}},
+			nodes:   []*configdecode.TransferValue{lookupChild(provider, "apiKey")},
+			secrets: []string{credential}, want: false,
+		},
+		{
+			name: "secret-shaped scalar", paths: [][]string{{"model"}},
+			nodes: []*configdecode.TransferValue{{ //exhaustruct:ignore // only the scalar shape matters
+				Kind: configdecode.TransferString, Scalar: "sk-ant-shape-12345",
+			}},
+			want: false,
+		},
+		{
+			name: "path hides a secret", paths: [][]string{{"provider", credential}},
+			nodes: []*configdecode.TransferValue{model}, secrets: []string{credential}, want: false,
+		},
+		{
+			name: "stored secret scalar", paths: [][]string{{"provider", "apiKey"}},
+			nodes:   []*configdecode.TransferValue{lookupChild(provider, "apiKey")},
+			stored:  map[string][]HeaderSecret{unitJSONC: {{Path: []string{"provider", "apiKey"}, Host: "a.example"}}},
+			secrets: []string{credential}, want: true,
+		},
+		{
+			name: "stored object still checks its members", paths: [][]string{{"provider"}},
+			nodes:   []*configdecode.TransferValue{provider},
+			stored:  map[string][]HeaderSecret{unitJSONC: {{Path: []string{"provider"}, Host: "a.example"}}},
+			secrets: []string{credential}, want: false,
+		},
+		{
+			name: "stored array still checks its elements", paths: [][]string{{"items"}},
+			nodes:   []*configdecode.TransferValue{items},
+			stored:  map[string][]HeaderSecret{unitJSONC: {{Path: []string{"items"}, Host: "a.example"}}},
+			secrets: []string{"secretmodel"}, want: false,
+		},
+		{
+			name: "object member key hides a secret", paths: [][]string{{"wrapper"}},
+			nodes:   []*configdecode.TransferValue{lookupMember(wrapperDocument, "wrapper")},
+			secrets: []string{"token-value"}, want: false,
+		},
+		{
+			name: "object member value hides a secret", paths: [][]string{{"provider"}},
+			nodes: []*configdecode.TransferValue{provider}, secrets: []string{credential}, want: false,
+		},
+		{
+			name: "array with a safe element", paths: [][]string{{"models"}},
+			nodes: []*configdecode.TransferValue{models}, want: true,
+		},
+		{
+			name: "array with a secret element", paths: [][]string{{"models"}},
+			nodes: []*configdecode.TransferValue{models}, secrets: []string{"secretmodel"}, want: false,
+		},
+		{
+			name: "unknown kind", paths: [][]string{{"model"}},
+			nodes: []*configdecode.TransferValue{{ //exhaustruct:ignore // only the unknown kind matters
+				Kind: configdecode.TransferKind(99),
+			}}, want: false,
+		},
+		{
+			name: "two paths where the second fails", paths: [][]string{{"model"}, {"provider"}},
+			nodes: []*configdecode.TransferValue{model, provider}, secrets: []string{credential}, want: false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stored := test.stored
+			if stored == nil {
+				stored = map[string][]HeaderSecret{}
+			}
+			texts := &lineTexts{
+				files: map[string][]byte{}, stored: stored, secrets: test.secrets, unnamed: 0,
+			}
+			setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+				paths: test.paths, nodes: test.nodes,
+			}}
+
+			require.Equal(t, test.want, texts.selectable(setting))
+		})
+	}
+}
+
+func TestLineTextsShowableNameRefusesASecretSegment(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{
+		secrets: []string{"token-value"},
+		stored:  map[string][]HeaderSecret{},
+		files:   map[string][]byte{},
+		unnamed: 0,
+	}
+
+	require.True(t, texts.showableName([]string{"safe", "path"}))
+	require.False(t, texts.showableName([]string{"safe", "token-value"}))
+}
+
+func TestLineTextsShowableNameMatchesTheNameRenderer(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{
+		secrets: []string{"joined.key"},
+		stored:  map[string][]HeaderSecret{},
+		files:   map[string][]byte{},
+		unnamed: 0,
+	}
+
+	require.True(t, texts.showableName([]string{"safe", "path"}))
+	// A segment that is no plain name shows as "entry N", so the full name
+	// cannot print and the setting must not be selectable.
+	require.False(t, texts.showableName([]string{"provider", "a.b"}))
+	// The joined name is checked as a whole, as the renderer checks it.
+	require.False(t, texts.showableName([]string{"joined", "key"}))
+	// $schema is the renderer's plain-name exception.
+	require.True(t, texts.showableName([]string{"$schema"}))
+}
+
+func TestWriteBackSettingIsUnselectableWhenTheRendererMasksItsName(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"provider":{"a.b":"x"}}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, unnamed: 0}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"provider", "a.b"}},
+		nodes: []*configdecode.TransferValue{lookupChild(lookupMember(document, "provider"), "a.b")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.Equal(t, "provider.entry 1", line.Name)
+	require.False(t, line.Selectable)
+}
+
+func TestWriteBackSettingIsUnselectableWhenItsValueIsNotShowable(t *testing.T) {
+	t.Parallel()
+	const credential = "sk-ant-unique-never-display"
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"model":"`+credential+`"}`), 1<<20)
+	require.NoError(t, err)
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: []string{credential}, unnamed: 0,
+	}
+	setting := unitSetting{file: unitJSONC, document: document, part: settingPart{
+		paths: [][]string{{"model"}}, nodes: []*configdecode.TransferValue{lookupMember(document, "model")},
+	}}
+	var line ImportSetting
+
+	texts.describeWriteBack(&line, setting)
+
+	require.NotEqual(t, valueTooLong, line.Value)
+	require.False(t, line.Selectable)
 }

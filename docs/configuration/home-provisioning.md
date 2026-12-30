@@ -39,10 +39,11 @@ state, or restarted for a mount change. Attaching another `run` or `shell` to a 
 what the agent or you changed in such a file inside the VM stays. The next start writes the host content over it; the two
 are not merged.
 
-A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach; run
-`agents-sandbox stop` and start again to apply them. If writing the files fails, the next attach tries again. A launch
-that retries the boot hooks of an interrupted mount restart writes the files again, since the hook scripts are among
-them.
+A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
+including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
+file the launcher manages itself is not named: the attach deletes or replaces it. If writing the files fails, the
+next attach tries again. A launch that retries the boot hooks of an interrupted mount restart writes the files again,
+since the hook scripts are among them.
 
 A VM started by an older launcher has no record of the files written at its start, so the first attach to it writes the
 home files once more, over what was changed in them inside the VM. Copy out edits you want to keep before you upgrade.

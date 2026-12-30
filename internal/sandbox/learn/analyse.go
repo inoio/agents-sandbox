@@ -3,7 +3,10 @@ package learn
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -86,6 +89,8 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})
+	gate := a.secretHostGate()
+	gate.Admit(findings)
 	managed, err := analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
 		Paths:         a.Paths,
 		Slug:          a.Slug,
@@ -104,7 +109,13 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(findings, managed...), nil
+	return append(findings, gate.Admit(managed)...), nil
+}
+
+func (a Analysis) secretHostGate() analyser.SecretHostGate {
+	return analyser.SecretHostGate{
+		StrictTransfer: a.StrictTransfer, Agent: a.Agent, Home: a.Home, Baseline: a.ManagedBaseline,
+	}
 }
 
 // derivedFindings reads the home back and derives the findings; for the strict
@@ -267,12 +278,297 @@ func analyse(
 		AcceptAll:    scope.acceptAll,
 
 		RememberDeclinesOnlyIfAccepted: scope.repeatable,
+		SelectManagedConfig: func(finding analyser.Finding) (analyser.Finding, bool, error) {
+			return selectManagedConfigParts(a, ui, scope.acceptAll, finding)
+		},
 	}
 	if a.ManagedBaseline != nil {
 		opts.HoldComparison = func() (func(), error) { return a.holdComparison(ctx) }
 	}
 	results := applyFindings(findings, opts)
 	return summarize(a, results), nil
+}
+
+func selectManagedConfigParts(
+	analysis Analysis, ui PromptUI, acceptAll bool, proposal analyser.Finding,
+) (analyser.Finding, bool, error) {
+	var selected analyser.Finding
+	check := func(selection *transfer.WriteBackSelection) (*managedConfigDependency, error) {
+		finding, dependency, err := resolveManagedConfigSelection(analysis, proposal, selection)
+		if err != nil {
+			return nil, err
+		}
+		if dependency == nil {
+			selected = finding
+		}
+		return dependency, nil
+	}
+	selection, accepted, err := chooseManagedConfigPartsChecked(ui, proposal, acceptAll, check)
+	if err != nil {
+		return proposal, false, err
+	}
+	if selection == nil {
+		return proposal, accepted, nil
+	}
+	return selected, true, nil
+}
+
+// selectionValidation is how re-deriving one set of selected parts compares
+// with the proposal it came from.
+type selectionValidation struct {
+	finding analyser.Finding
+	found   bool
+	valid   bool
+}
+
+// resolveManagedConfigSelection re-derives the selected parts of proposal. A
+// selection that fails only because one selected part needs an unselected part
+// is reported as a dependency; a config changed meanwhile is an error.
+func resolveManagedConfigSelection(
+	analysis Analysis, proposal analyser.Finding, selection *transfer.WriteBackSelection,
+) (analyser.Finding, *managedConfigDependency, error) {
+	managed := managedConfigSelection(proposal)
+	if managed == nil {
+		return analyser.Finding{}, nil, selectionProposalGoneError()
+	}
+	settings := managed.SelectionSettings
+	validate := func(indexes []int) (selectionValidation, error) {
+		return validateSelectedParts(analysis, proposal, settings, indexes)
+	}
+	return resolveSelectedParts(settings, selection, validate)
+}
+
+func validateSelectedParts(
+	analysis Analysis, proposal analyser.Finding, settings []transfer.ImportSetting, indexes []int,
+) (selectionValidation, error) {
+	parts := writeBackSelection(settings, indexes)
+	selectedAnalysis := analysis
+	selectedAnalysis.SelectedParts = parts
+	findings, err := selectedAnalysis.Findings(termio.DiscardLogger())
+	if err != nil {
+		return selectionValidation{}, err
+	}
+	selected, found := managedConfigFindingFor(proposal, findings)
+	if !found {
+		return selectionValidation{}, nil
+	}
+	return selectionValidation{
+		finding: selected, found: true, valid: selectedSettingsMatch(proposal, selected, parts),
+	}, nil
+}
+
+func resolveSelectedParts(
+	settings []transfer.ImportSetting,
+	selection *transfer.WriteBackSelection,
+	validate func([]int) (selectionValidation, error),
+) (analyser.Finding, *managedConfigDependency, error) {
+	selectedIndexes := selectedSettingIndexes(settings, selection)
+	selected, err := validate(selectedIndexes)
+	if err != nil {
+		return analyser.Finding{}, nil, err
+	}
+	if selected.valid {
+		return selected.finding, nil, nil
+	}
+	allIndexes := selectableSettingIndexes(settings)
+	full, err := validate(allIndexes)
+	if err != nil {
+		return analyser.Finding{}, nil, err
+	}
+	if !full.valid {
+		return analyser.Finding{}, nil, selectionChangedError(selected.found)
+	}
+	dependency, hasDependency, err := diagnoseManagedConfigDependency(settings, selectedIndexes, allIndexes, validate)
+	if err != nil {
+		return analyser.Finding{}, nil, err
+	}
+	if !hasDependency {
+		return analyser.Finding{}, nil, selectionChangedError(selected.found)
+	}
+	return analyser.Finding{}, &dependency, nil
+}
+
+func selectionChangedError(found bool) error {
+	if !found {
+		return selectionProposalGoneError()
+	}
+	return errors.New("the agent-written config changed while you were deciding; nothing was saved")
+}
+
+func selectionProposalGoneError() error {
+	return errors.New(
+		"the agent-written config changed while you were deciding: the proposal is no longer offered; nothing was saved",
+	)
+}
+
+func selectableSettingIndexes(settings []transfer.ImportSetting) []int {
+	var indexes []int
+	for index, setting := range settings {
+		if setting.Selectable {
+			indexes = append(indexes, index)
+		}
+	}
+	return indexes
+}
+
+func selectedSettingIndexes(settings []transfer.ImportSetting, selection *transfer.WriteBackSelection) []int {
+	var indexes []int
+	for index, setting := range settings {
+		if !setting.Selectable || !slices.ContainsFunc(selection.Parts, func(part transfer.PartSelection) bool {
+			return slices.EqualFunc(setting.Paths, part.Paths, slices.Equal[[]string])
+		}) {
+			continue
+		}
+		indexes = append(indexes, index)
+	}
+	return indexes
+}
+
+func diagnoseManagedConfigDependency(
+	settings []transfer.ImportSetting,
+	selectedIndexes, allIndexes []int,
+	validate func([]int) (selectionValidation, error),
+) (managedConfigDependency, bool, error) {
+	valid := func(indexes []int) (bool, error) {
+		result, err := validate(indexes)
+		return result.valid, err
+	}
+	rescue, err := minimalRescueSettings(selectedIndexes, allIndexes, valid)
+	if err != nil {
+		return managedConfigDependency{}, false, err
+	}
+	culprits, err := dependentSettingIndexes(selectedIndexes, rescue, valid)
+	if err != nil {
+		return managedConfigDependency{}, false, err
+	}
+	if len(culprits) == 0 {
+		return managedConfigDependency{}, false, nil
+	}
+	names := make([]string, 0, len(rescue))
+	for _, index := range rescue {
+		names = append(names, "`"+settingDisplayName(settings[index])+"`")
+	}
+	needed := strings.Join(names, " and ")
+	var notes []string
+	for _, culprit := range culprits {
+		notes = append(notes, fmt.Sprintf("`%s` cannot stay without %s, so it is left out too.",
+			settingDisplayName(settings[culprit]), needed))
+	}
+	return managedConfigDependency{note: strings.Join(notes, "\n"), leaveOut: culprits}, true, nil
+}
+
+// minimalRescueSettings returns the unselected settings that make the selected
+// settings valid together.
+func minimalRescueSettings(
+	selectedIndexes, allIndexes []int,
+	valid func([]int) (bool, error),
+) ([]int, error) {
+	rescue := slices.Clone(allIndexes)
+	for _, candidate := range slices.Clone(allIndexes) {
+		trial := slices.Concat(slices.Clone(selectedIndexes), withoutSettingIndex(rescue, candidate))
+		ok, err := valid(trial)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			rescue = withoutSettingIndex(rescue, candidate)
+		}
+	}
+	return rescue, nil
+}
+
+// dependentSettingIndexes returns the selected settings that cannot stay when
+// one of the rescue settings is missing.
+func dependentSettingIndexes(
+	selectedIndexes, rescue []int,
+	valid func([]int) (bool, error),
+) ([]int, error) {
+	var culprits []int
+	for _, selected := range selectedIndexes {
+		alone, err := valid([]int{selected})
+		if err != nil {
+			return nil, err
+		}
+		if alone {
+			continue
+		}
+		withRescue, err := valid(slices.Concat([]int{selected}, rescue))
+		if err != nil {
+			return nil, err
+		}
+		if withRescue {
+			culprits = append(culprits, selected)
+		}
+	}
+	return culprits, nil
+}
+
+func settingDisplayName(setting transfer.ImportSetting) string {
+	if name := termio.EscapeControl(setting.Name); name != "" {
+		return name
+	}
+	return "setting"
+}
+
+func withoutSettingIndex(indexes []int, removed int) []int {
+	return slices.DeleteFunc(slices.Clone(indexes), func(index int) bool { return index == removed })
+}
+
+func managedConfigFindingFor(proposal analyser.Finding, findings []analyser.Finding) (analyser.Finding, bool) {
+	proposalConfig := managedConfigSelection(proposal)
+	if proposalConfig == nil {
+		return analyser.Finding{}, false
+	}
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if managed := write.ManagedConfig(); managed != nil && managed.Name == proposalConfig.Name {
+				return finding, true
+			}
+		}
+	}
+	return analyser.Finding{}, false
+}
+
+func selectedSettingsMatch(
+	proposal, selected analyser.Finding, selection *transfer.WriteBackSelection,
+) bool {
+	proposalConfig, selectedConfig := managedConfigSelection(proposal), managedConfigSelection(selected)
+	if proposalConfig == nil || selectedConfig == nil {
+		return false
+	}
+	for _, part := range selection.Parts {
+		before, beforeFound := selectionSetting(proposalConfig.SelectionSettings, part.Paths)
+		after, afterFound := selectionSetting(selectedConfig.SelectionSettings, part.Paths)
+		if !beforeFound || !afterFound || !sameSelectionSetting(before, after) {
+			return false
+		}
+	}
+	return true
+}
+
+func selectionSetting(settings []transfer.ImportSetting, paths [][]string) (transfer.ImportSetting, bool) {
+	for _, setting := range settings {
+		if slices.EqualFunc(setting.Paths, paths, slices.Equal[[]string]) {
+			return setting, true
+		}
+	}
+	return transfer.ImportSetting{}, false
+}
+
+func sameSelectionSetting(first, second transfer.ImportSetting) bool {
+	if first.Name != second.Name || first.Shown != second.Shown || first.Value != second.Value ||
+		first.Selectable != second.Selectable || first.Large != second.Large ||
+		first.TooLarge != second.TooLarge || first.Asked != second.Asked ||
+		first.ConsentDescription != second.ConsentDescription || len(first.Secrets) != len(second.Secrets) {
+		return false
+	}
+	for index := range first.Secrets {
+		if first.Secrets[index].Host != second.Secrets[index].Host ||
+			!slices.Equal(first.Secrets[index].Path, second.Secrets[index].Path) {
+			return false
+		}
+	}
+	return slices.EqualFunc(first.Paths, second.Paths, slices.Equal[[]string])
 }
 
 // summarize counts the services the session reached and the static keys the

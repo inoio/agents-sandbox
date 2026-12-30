@@ -24,9 +24,9 @@ Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings named in its
-[config contract](#codex-configtoml), leaves changed size limits and reviewed features other than `shell_tool` out, and
-keeps every other reviewed setting fixed. The heuristic retires,
+seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings and the
+reviewed security settings named in its [config contract](#codex-configtoml), leaves changed size limits and reviewed
+features other than `shell_tool` out, and keeps every other reviewed setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -78,12 +78,25 @@ never moved into user scope. Never remove omitted fields from that proposal mere
 and the reviewed MCP and plugin additions below still ask. The remaining compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
-Write-back asks once for the candidate it will save, naming all consented changes with policy-authorized
-non-secret literals. The existing whole-candidate question lists each changed setting with import's redacted line:
-it shows a value only when it can show it whole and safely, and notes stored credentials. A credential's host appears only
-when it passes the same printable and secret checks; the credential value is never shown. The decision covers the per-slug
-effect on other clones. Under `Save all`, the question still appears when consent is needed and defaults to skip.
-Unchanged settings do not prompt.
+Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
+the setting name, the escaped whole redacted value when that value and name can be shown safely, consent details, and
+stored credentials; a credential's host appears only when it passes the same printable and secret checks, and its value
+is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
+is not offered, and is named, without its value, in a warning. A recognized credential can still be selected inside a
+fully displayable redacted value. A selected part that needs another part left out is left out with a note naming the
+needed part, and the selection is shown again.
+A value over 4096 bytes and at most 64 KiB is a large line: its line shows only the setting name and size, such as
+`permissions.deny: 150 entries`, and starts under `Leave out`. Switching it on prints the whole escaped and redacted
+value with each container entry on its own line, then asks a separate question, default No. `Accept` and `Save all` do not
+answer it; without a terminal, at end of input, or with `--yes` the value is not saved. A large value counts towards the
+selection only by its listed size, not its whole value. A value over 64 KiB is not offered; the warning names it, says
+its value is too large, and tells the user to add it to the per-slug config by hand.
+The list uses import's 200-line and 16 KiB bounds; a selection over either limit fails without saving. `Accept` writes only the lines under `Save`; `Change` switches their numbers, and
+`Save nothing` leaves the config unchanged. Lines requiring explicit consent start under `Leave out`, including when
+`Save all` opens the selection, and so do large lines. `Save all` opens it when a changed line needs consent or is large;
+otherwise it accepts the eligible changes without another question. The selection is the acceptance, except that each
+large line also needs its separate confirmation, and covers the per-slug effect on other clones. End of input at that
+confirmation leaves the large value out; end of input at the selection, or a prompt error, writes nothing. No terminal, preview, and `--yes` write nothing. Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -96,7 +109,7 @@ structural and secrecy checks.
   attaches, the effect of the unit the launcher provisioned, once provisioning wrote all of it (a failed or
   partial provisioning, or a main config left unread, records none): its content for the managed file (the merged host
   snippets, or the host drop-in without them) and any other member it wrote (a mirror file, or a `home:` file the
-  running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started records no
+  running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started, or that the host removed and provisioning did not already remove or replace in the VM, records no
   baseline, drops one a continued session retained, and asks for `agents-sandbox stop` before learning), never the agent-editable VM files, so an edit an earlier session left in the home volume is
   still compared. The sidecar also names the members the launcher provisioned, as an empty list
   when it provisioned none; a sidecar without the list records nothing. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
@@ -126,8 +139,9 @@ structural and secrecy checks.
   baseline that provisioning is about to drop. The interactive review runs after the lock is released; an
   accepted write-back retakes the lock and is written only while the baseline is still the one it was derived
   from, holding the lock until it is written, and its destination recheck neither blocks on nor replaces a
-  special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
-  decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
+  special file or a dangling symlink. The finding's evidence carries a digest of the full proposed content and each
+  proposed secret's name, hosts, and header fields, never its value, so a decline holds only for the same proposal. A
+  missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
   heuristic fallback. When baseline capture refuses because two unit members set the same setting, the refusal names only
   the leading schema-known, reviewed path component, if one exists, and the member files it knows; it never prints a
@@ -199,8 +213,9 @@ structural and secrecy checks.
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
   names its known, checked host. The
-  finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
-  will add, as specified below.
+  finding marks each part that needs one as asked in the numbered selection, naming what it authorizes; `Save all`
+  opens the selection for an asked part too, and asked parts start under `Leave out`. It also names each reviewed
+  integration the write will add, as specified below.
 - **Write.** Only the leaves the session added or changed in a selected part of the managed file are written, into the
   per-slug managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. With no
   selection, every eligible changed part is selected. An array is one leaf. A change is written only while the snippets,
@@ -233,6 +248,15 @@ structural and secrecy checks.
   `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
   write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
   path), and every credential without a usable baseline, remain the observation scan's.
+  Under the strict switch, every learned secret of every harness passes one gate (`analyser.SecretHostGate`): each
+  of its hosts is the catalogue host of its provider ID as spelled, the host of an endpoint the home holds exactly as
+  the baseline does (only agents with a write-back have such a baseline), or, for opencode2, the host of a reviewed
+  MCP server. A host none of these rules
+  trusts is asked about in the save dialog, in both the live exit and `config learn`, once per secret, naming the
+  variable and hosts quoted for the terminal and never the value, default No, after discarding type-ahead; Save all
+  does not answer it. Yes stores the secret bound to that host together with the finding's config write. No, end of
+  input, no terminal, or a non-interactive or preview run stores nothing: the finding, with its config write, is
+  skipped without recording a decline, so a live review that accepted nothing stays open, and the warning says to declare the secret by hand in `env.secret.yaml`.
   A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
@@ -376,6 +400,16 @@ These rows serve the seed. The write-back leaves the whole `providers` table out
 Its `settings.baseURL` still has a fixed endpoint comparison: adding or changing it refuses the whole save, and removing a
 provisioned native path the policy compares refuses. A model of a provider the table names is withheld.
 
+### OpenCode 2 identities
+
+The current v2 schema at `v2.opencode.ai/config.json` (mutable, no release id) declares `identities.<name>` as an
+`oidc` or `command` identity. A `command` identity runs a program that prints a token; an `oidc` identity holds a
+`client_secret`. Neither is in the reviewed v2.2.5 schema source (`packages/schema/src/config.ts` at tag v2.2.5). Both
+refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the seed never offers them and the write-back
+never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
+`runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
+because v2.2.5 does not declare it.
+
 ### Provider key headers
 
 A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-key`, `x-goog-api-key`
@@ -471,10 +505,11 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
-  telemetry helper.
+  telemetry helper, and opencode2's `identities` entries are credential helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
-- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
-  claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
+- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
+  source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
+  settings reference and SchemaStore schema (mutable, current on 2026-12-30, without a pinned 2.1.358 schema copy).
 - The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
 
 ### Parts of a config
@@ -487,6 +522,9 @@ anything else is one part at its reviewed path or its topmost unreviewed one. Ro
   part, since a key left without its base URL would be scoped to Anthropic's host.
 - An MCP server's entry is one import part, also where the walk refuses the whole table above it (claude-code's
   `mcpServers`). opencode2's complete `mcp` group is one save part.
+- codex's `sandbox_mode`, `approval_policy` and `web_search` are one save part, since they change each other's meaning;
+  import reviews them separately. Its changed members are written all or none: when any filter leaves one out, the
+  others are left out too and named with it.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
   `agent` belongs to the part `agent`, which is unreviewed as a whole.
 
@@ -528,7 +566,7 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   reviewed scalar or list, otherwise the type alone. A
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
-  bytes.
+  bytes. Save selection's large lines keep the whole value up to 64 KiB and show it when switched on.
 - The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
   setting, so consent for one server does not cover another. The walk then reads that table member by member.
 
@@ -602,11 +640,19 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
   in `auto` or `bypassPermissions` (`importOnlySettings`).
 - **What claude-code saves itself.** `editorMode` (`normal`, `vim`), `tui` (`default`, `fullscreen`), `effortLevel`
-  (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`), and the
-  switches `alwaysThinkingEnabled`, `autoCompactEnabled`, `autoScrollEnabled`, `prefersReducedMotion`,
-  `showTurnDuration`, `spinnerTipsEnabled`, `terminalProgressBarEnabled`. A value or type outside these is unreviewed
-  rather than refused, so it never blocks a save. `fileCheckpointingEnabled` is unreviewed: a session could otherwise
-  remove the `/rewind` safety net unasked. The `strict-claude-save` journey runs `/model` and `/effort` and saves both.
+  (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`),
+  `preferredNotifChannel` (`auto`, `terminal_bell`, `iterm2`, `iterm2_with_bell`, `kitty`, `ghostty`,
+  `notifications_disabled`), and the switches `alwaysThinkingEnabled`, `autoCompactEnabled`, `autoScrollEnabled`,
+  `awaySummaryEnabled`, `fastMode`, `idleCompaction`, `precomputeCompactionEnabled`, `prefersReducedMotion`,
+  `promptSuggestionEnabled`, `respectGitignore`, `showTurnDuration`, `spinnerTipsEnabled`,
+  `terminalProgressBarEnabled`. A value or type outside these is unreviewed rather than refused, so it never blocks a
+  save. `fileCheckpointingEnabled` is unreviewed: a session could otherwise remove the `/rewind` safety net unasked;
+  other `/config` rows whose behaviour is not a plain reviewed boolean or enum stay unreviewed. The
+  `strict-claude-save` journey runs `/model` and `/effort` and saves both. The SchemaStore schema and settings
+  reference are mutable and carry no release id: checked 2026-12-30, their descriptions place `processWrapper` at
+  v2.1.210 and the reviewed `/config` rows in the 2.1.358 release, but no immutable 2.1.358 schema snapshot could be
+  verified; the enum value sets such as `preferredNotifChannel` are pinned in the policy from that schema and
+  reference.
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
@@ -619,7 +665,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 - **Refused.** The credential helpers (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,
   `otelHeadersHelper`, `customHeadersHelper`, `proxyAuthHelper`, `mcpServers.<id>.headersHelper`, and under
   `extraKnownMarketplaces` or its alias `additionalMarketplaces` a `source.headersHelper` or a `settings` plugin
-  entry's `headersHelper`) and
+  entry's `headersHelper`), `processWrapper` (which runs a program and has the `runs a program` effect with the same
+  never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
@@ -714,8 +761,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   whole `[hooks]` table before its walk; write-back comparison drops the same paths from the baseline and
   candidate, while the managed file keeps its own state. The source also confirms that enabling
   `GuardianApproval` writes `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"` to
-  `config.toml`. Those are settings, not Codex state; they remain fixed, so a change refuses the whole
-  write-back. Source review did not verify a Codex self-writer for `review_model`,
+  `config.toml`. Those are settings, not Codex state; the write-back offers them as the security part
+  ([Write-back](#codex-configtoml)). Source review did not verify a Codex self-writer for `review_model`,
   `model_verbosity`, `hide_agent_reasoning`, `show_raw_agent_reasoning`, or `file_opener`. This review used
   source, not the built release artifact, and does not enumerate every dynamic config write; every path
   outside the explicit saved and left-out rows remains fixed.
@@ -762,12 +809,18 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>` are taken over or
   left out in the [import summary](#import-summary).
 - **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
-  `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings, and
-  `features.shell_tool`. Size limits and other reviewed `features` are named and left out. A setting's removal is not
-  written. Every other reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry,
-  `approval_policy`, `sandbox_mode`, `web_search`, or another fixed row refuses the whole save. Unreviewed settings stay
-  out and are named; Codex-owned `[projects]`, `[notice]`, `tui.model_availability_nux`, and the whole `[hooks]` table
-  are removed from both baseline and candidate, while the managed file keeps its own state. A saved model or review
+  `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings,
+  `features.shell_tool`, and the reviewed security values: `sandbox_mode` with its three values,
+  `approval_policy = "on-request"`, and `web_search` with its reviewed values. Those three settings are one save part
+  and every changed value is an asked line, off by default, since they change each other's meaning.
+  `approval_policy = "never"` stays unreviewed: an added value is named and left out, with it the other changes of
+  that part, and replacing a reviewed value with it refuses the whole save. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
+  `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
+  limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
+  reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
+  refuses the whole save. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
+  `tui.model_availability_nux`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
+  managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
   recorded them when the save is applied. A provider change in the session refuses the whole save; a provider changed
   in the launcher config since the session leaves that model out. Provider entries and credentials are not saved by

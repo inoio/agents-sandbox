@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
-	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -33,10 +32,27 @@ func (minimalAskUI) Input(string, string) (string, error) { return "", nil }
 var _ AskUI = minimalAskUI{}
 
 func TestNarrowRoleSurfaces(t *testing.T) {
-	assertAssignable[func(
-		context.Context, state.Key, msb.SandboxObserver, *state.ResourcePressureState, MemoryLimits,
-		bool, bool, options.RunOptions, configpaths.ConfigPaths, UI,
-	) (string, bool, bool, string, bool)](DetectAndOfferMemoryRaise)
+	assertAssignable[func(MemoryRaiseRequest) MemoryRaiseOutcome](DetectAndOfferMemoryRaise)
+	var paths configpaths.ConfigPaths
+	_ = MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   state.Key{},
+		Observer:              nil,
+		Marker:                nil,
+		Limits:                MemoryLimits{},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 paths,
+		UI:                    nil,
+	}
+	_ = MemoryRaiseOutcome{
+		PersistedMemorySetting:  "",
+		RaisePersisted:          false,
+		EnableAccepted:          false,
+		PersistedCeilingSetting: "",
+		CeilingAnswered:         false,
+	}
 	assertAssignable[func(
 		state.Key, map[pressure.Kind]pressure.DiskUsage, map[string]state.DiskPressureState,
 		DiskLimits, options.RunOptions, configpaths.ConfigPaths, UI,

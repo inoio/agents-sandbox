@@ -21,6 +21,7 @@ import (
 
 const (
 	allowanceWindowSeconds = int64(3600)
+	triggerLookbackSeconds = int64(24 * 60 * 60)
 	recentPageSize         = 100
 	triggerLimit           = 2
 	unknownHead            = "unknown"
@@ -131,9 +132,29 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at   time.Time
-	url  string
-	head string
+	at          time.Time
+	url         string
+	head        string
+	commit      string
+	pullRequest int
+	pending     bool
+	anchor      time.Time
+	reviewedAt  time.Time
+}
+
+func emptyTrigger() trigger {
+	// gomutants:disable-next-line RETURN_ZERO reason="the explicit empty trigger is the zero value; exhaustruct requires spelling it out"
+	return trigger{
+		at:     time.Time{},
+		url:    "",
+		head:   "",
+		commit: "",
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="non-trigger events ignore the trigger field, so its zero pullRequest is unobservable"
+		pullRequest: 0,
+		pending:     false,
+		anchor:      time.Time{},
+		reviewedAt:  time.Time{},
+	}
 }
 
 type timelineEvent struct {
@@ -148,7 +169,8 @@ type timelineEvent struct {
 
 func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceResult, error) {
 	login = strings.TrimRight(login, "\r\n")
-	cutoff := deps.Clock.Now().Unix() - allowanceWindowSeconds
+	now := deps.Clock.Now()
+	cutoff := now.Unix() - triggerLookbackSeconds
 	comments, err := readRecent(
 		ctx,
 		deps.GH,
@@ -173,7 +195,7 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot parse the comments and events: %w", err)
 	}
-	return evaluatePullRequestTriggers(ctx, deps.GH, login, triggersByPullRequest, cutoff)
+	return evaluatePullRequestTriggers(ctx, deps.GH, login, triggersByPullRequest, cutoff, now)
 }
 
 // readRecent pages a newest-first listing from page 1 through the first page
@@ -240,7 +262,16 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: comment.HTMLURL, head: ""},
+				trigger{
+					at:          at,
+					url:         comment.HTMLURL,
+					head:        "",
+					commit:      "",
+					pullRequest: pullRequest,
+					pending:     false,
+					anchor:      time.Time{},
+					reviewedAt:  time.Time{},
+				},
 			)
 		}
 	}
@@ -262,7 +293,16 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: event.Issue.HTMLURL, head: ""},
+				trigger{
+					at:          at,
+					url:         event.Issue.HTMLURL,
+					head:        "",
+					commit:      "",
+					pullRequest: pullRequest,
+					pending:     false,
+					anchor:      time.Time{},
+					reviewedAt:  time.Time{},
+				},
 			)
 		}
 	}
@@ -287,6 +327,7 @@ func evaluatePullRequestTriggers(
 	login string,
 	triggersByPullRequest map[int][]trigger,
 	cutoff int64,
+	now time.Time,
 ) (AllowanceResult, error) {
 	pullRequests := make([]int, 0, len(triggersByPullRequest))
 	for pullRequest := range triggersByPullRequest {
@@ -344,10 +385,28 @@ func evaluatePullRequestTriggers(
 				err,
 			)
 		}
+		for index := range pullRequestPending {
+			pullRequestPending[index].pending = true
+		}
 		charged = append(charged, pullRequestCharged...)
 		charged = append(charged, pullRequestPending...)
 	}
-	return allowanceFromTriggers(charged), nil
+	resolved, err := resolveSlotAnchors(ctx, runner, charged, now)
+	if err != nil {
+		return AllowanceResult{}, fmt.Errorf("cannot resolve check runs: %w", err)
+	}
+	return allowanceFromTriggers(windowSlots(resolved, now)), nil
+}
+
+func windowSlots(slots []trigger, now time.Time) []trigger {
+	cutoff := now.Unix() - allowanceWindowSeconds
+	kept := make([]trigger, 0, len(slots))
+	for _, item := range slots {
+		if item.anchor.Unix() > cutoff && !item.anchor.After(now) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
@@ -449,7 +508,7 @@ func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error)
 		events = append(events, pullRequestEvent{
 			at:          at,
 			kind:        pullRequestEventMove,
-			trigger:     trigger{at: time.Time{}, url: "", head: ""},
+			trigger:     emptyTrigger(),
 			commit:      "",
 			head:        head,
 			changesHead: changesHead,
@@ -482,7 +541,7 @@ func pullRequestReviewEvents(
 			events = append(events, pullRequestEvent{
 				at:          at,
 				kind:        pullRequestEventReview,
-				trigger:     trigger{at: time.Time{}, url: "", head: ""},
+				trigger:     emptyTrigger(),
 				commit:      review.CommitID,
 				head:        "",
 				changesHead: false,
@@ -542,7 +601,7 @@ func pullRequestCommentEvent(
 	event := pullRequestEvent{
 		at:          at,
 		kind:        kind,
-		trigger:     trigger{at: time.Time{}, url: "", head: ""},
+		trigger:     emptyTrigger(),
 		commit:      "",
 		head:        "",
 		changesHead: false,
@@ -575,14 +634,20 @@ func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 				if index < 0 {
 					continue
 				}
-				charged = append(charged, cleared[index])
+				item := cleared[index]
+				item.commit = event.commit
+				item.reviewedAt = event.at
+				charged = append(charged, item)
 				cleared = slices.Delete(cleared, index, index+1)
 				continue
 			}
-			charged = append(charged, pending[index])
+			item := pending[index]
+			item.commit = event.commit
+			item.reviewedAt = event.at
+			charged = append(charged, item)
 			pending = pending[:0]
 		case pullRequestEventReviewedNotice:
-			chargeReviewedNotice(event.commit, &pending, &cleared, &charged)
+			chargeReviewedNotice(event.commit, event.at, &pending, &cleared, &charged)
 		}
 	}
 	return charged, pending
@@ -656,6 +721,7 @@ func matchingReviewCandidates(
 
 func chargeReviewedNotice(
 	commit string,
+	reviewedAt time.Time,
 	pending, cleared, charged *[]trigger,
 ) {
 	candidates := matchingReviewCandidates(*pending, *cleared, commit)
@@ -669,6 +735,8 @@ func chargeReviewedNotice(
 		best := slices.MaxFunc(candidates, func(left, right pairingCandidate) int {
 			return left.item.at.Compare(right.item.at)
 		})
+		best.item.commit = commit
+		best.item.reviewedAt = reviewedAt
 		*charged = append(*charged, best.item)
 		if best.clearedIndex >= 0 {
 			*cleared = slices.Delete(*cleared, best.clearedIndex, best.clearedIndex+1)
@@ -717,13 +785,13 @@ func codeRabbitNoReviewNotice(body string) bool {
 
 func allowanceFromTriggers(triggers []trigger) AllowanceResult {
 	slices.SortStableFunc(triggers, func(left, right trigger) int {
-		return left.at.Compare(right.at)
+		return left.anchor.Compare(right.anchor)
 	})
 	if len(triggers) < triggerLimit {
 		return AllowanceResult{Free: true, Until: time.Time{}, URL: "", Line: freeLine}
 	}
 	blocking := triggers[len(triggers)-triggerLimit]
-	until := blocking.at.Add(time.Hour).UTC()
+	until := blocking.anchor.Add(time.Hour).UTC()
 	return AllowanceResult{
 		Free:  false,
 		Until: until,

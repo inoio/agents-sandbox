@@ -524,6 +524,9 @@ jobs:
       # to api.github.com, so the shared runner IP is not subject to the
       # anonymous 60-requests/hour limit (see internal/agent/latest.go).
       GH_TOKEN: ${{ github.token }}
+      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # dump that names it instead of being killed without output.
+      INTEGRATION_TIMEOUT: 20m
       # The runner-image BuildKit cache lives in GHCR, which has no Actions
       # cache-budget cap. This job is the single writer: a main push imports the
       # previous chain, then re-exports only the layers the build changed. A cold
@@ -565,6 +568,9 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
+      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # dump that names it instead of being killed without output.
+      INTEGRATION_TIMEOUT: 20m
       AGENTS_SANDBOX_IMAGE_CACHE_FROM: ''
       AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
       AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt

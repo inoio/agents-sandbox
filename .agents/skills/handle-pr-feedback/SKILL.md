@@ -230,6 +230,7 @@ For each PR, all of these hold at the head you report:
 - The snapshot has zero unresolved threads and no unread later reply (see above).
 - `scripts/devtool.sh pr-review-gate <PR>` passes at that head; a high-risk PR has the hosted review its clause requires.
 - The snapshot's `review_body` has no unaddressed finding or failed pre-merge check (for example the PR title must pass the Conventional Commits check); fix or explicitly explain each before reporting done. Check `review_body.at_head`: a body from an older head is stale after a push until the next CodeRabbit review, so verify its findings against the current head instead of assuming the latest body describes it.
+- A PR whose only remaining comments are trivial is ready-for-merge: even 1-2 benign minor comments can be acceptable, depending on assessment. Judge by impact: wording/style nits or optional suggestions with no correctness, security, contract, or spec impact need not be fixed; reply with the reason and resolve the thread so the zero-unresolved-threads clause still holds. Major findings, required behavior changes, and anything required by the PR's goal still need a fix or a deferral.
 
 ## Batch report
 

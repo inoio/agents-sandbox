@@ -50,16 +50,39 @@ func readWrittenHomeFiles(read func(string) ([]byte, bool)) (map[string]string, 
 }
 
 // homeFilesChangedSince returns the home files whose host content, mode or
-// keep-login flag is not what written records, sorted.
-func homeFilesChangedSince(cf *ConfigFiles, written map[string]string) []string {
+// keep-login flag is not what written records, plus the home files the host
+// removed since whose removal provisioning did not apply, sorted. A removal
+// provisioning applied — it deleted the path or another source now writes it —
+// leaves the VM holding what the host wants (provisioningApplied).
+func homeFilesChangedSince(cf *ConfigFiles, removed []string, written map[string]string) []string {
+	digests := homeFileDigests(cf)
 	var changed []string
-	for path, digest := range homeFileDigests(cf) {
+	for path, digest := range digests {
 		if written[path] != digest {
+			changed = append(changed, path)
+		}
+	}
+	for path := range written {
+		if _, held := digests[path]; !held && !provisioningApplied(cf, removed, path) {
 			changed = append(changed, path)
 		}
 	}
 	slices.Sort(changed)
 	return changed
+}
+
+// provisioningApplied reports whether this run's provisioning applied the
+// host's removal of a home file: it deleted the path from the VM (removed), or
+// another source now writes it (drop-in copy, mirror), so the VM no longer
+// holds the content written recorded for it. A path merely marked for removal
+// but left in the VM — a bind-mount skip or a failed removal — is not applied.
+func provisioningApplied(cf *ConfigFiles, removed []string, path string) bool {
+	if slices.Contains(removed, path) {
+		return true
+	}
+	_, fromDropIn := cf.Provisioned[path]
+	_, fromMirror := cf.Mirror[path]
+	return fromDropIn || fromMirror
 }
 
 // unappliedHomeFilesNotice names, relative to the VM home, the changed home
@@ -73,28 +96,21 @@ func unappliedHomeFilesNotice(changed []string) string {
 		"(run 'agents-sandbox stop' first): " + strings.Join(targets, ", ")
 }
 
-// UnappliedHomeFiles returns the home files Provision found changed on the host
-// since the VM started, which the VM does not get before its next start.
-func (cf *ConfigFiles) UnappliedHomeFiles() []string {
-	if cf == nil {
-		return nil
-	}
-	return cf.unappliedHomeFiles
-}
-
-// homeFilesForThisRun returns the home files to write and the record to store
-// once they are written. While there is a record of this VM start it returns
-// neither, and marks and names the files changed on the host since.
+// homeFilesForThisRun returns the home files to write, the record to store once
+// they are written, and the home files changed or removed on the host. While
+// there is a record of this VM start it returns no files to write and no record,
+// and names and reports the files changed or removed on the host since that
+// provisioning did not apply.
 func homeFilesForThisRun(
-	read func(string) ([]byte, bool), cf *ConfigFiles, ui termio.Logger,
-) (map[string][]byte, []byte) {
+	read func(string) ([]byte, bool), cf *ConfigFiles, removed []string, ui termio.Logger,
+) (map[string][]byte, []byte, []string) {
 	if written, recorded := readWrittenHomeFiles(read); recorded {
-		cf.unappliedHomeFiles = homeFilesChangedSince(cf, written)
-		if len(cf.unappliedHomeFiles) > 0 {
-			ui.Infof("%s", unappliedHomeFilesNotice(cf.unappliedHomeFiles))
+		unapplied := homeFilesChangedSince(cf, removed, written)
+		if len(unapplied) > 0 {
+			ui.Infof("%s", unappliedHomeFilesNotice(unapplied))
 		}
-		return nil, nil
+		return nil, nil, unapplied
 	}
 	record, _ := json.Marshal(homeFileDigests(cf)) // a map of strings always encodes
-	return homeFilesToWrite(read, cf.HomeFiles, cf.KeepLogin), record
+	return homeFilesToWrite(read, cf.HomeFiles, cf.KeepLogin), record, nil
 }

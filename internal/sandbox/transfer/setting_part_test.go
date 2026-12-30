@@ -127,6 +127,56 @@ func TestWriteBackPartsGroupOpenCode2MCPAsOnePart(t *testing.T) {
 	require.Equal(t, []string{"model", "mcp", "snapshot"}, partNames(writeBackParts(opencodePolicy, document)))
 }
 
+func TestWriteBackPartsGroupCodexSecuritySettingsAsOnePart(t *testing.T) {
+	t.Parallel()
+	content := `{"model":"gpt-5","sandbox_mode":"read-only","approval_policy":"on-request",` +
+		`"web_search":"cached","file_opener":"cursor"}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
+	require.NoError(t, err)
+	codexPolicy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+
+	require.Equal(t, []string{"model", "sandbox_mode+approval_policy+web_search", "file_opener"},
+		partNames(writeBackParts(codexPolicy, document)))
+	require.Equal(t, []string{"model", "sandbox_mode", "approval_policy", "web_search", "file_opener"},
+		partNames(settingParts(t, codexPolicyName, content)), "import still reviews them separately")
+}
+
+func TestGroupCodexSecurityPartsSkipsAPartThatIsNotOneTopLevelSetting(t *testing.T) {
+	t.Parallel()
+	grouped := groupCodexSecurityParts([]settingPart{
+		{paths: [][]string{{"sandbox_mode"}, {"other"}}},
+		{paths: [][]string{{"web_search", "nested"}}},
+		{paths: nil},
+		{paths: [][]string{{"approval_policy"}}},
+	})
+
+	require.Equal(t, []string{"sandbox_mode+other", "web_search.nested", "", "approval_policy"}, partNames(grouped))
+}
+
+func TestOfferedPartPathsAndSelectionMatchAJointPartByChangedOrFullPaths(t *testing.T) {
+	t.Parallel()
+	part := settingPart{paths: [][]string{{"a"}, {"b"}}}
+	changes := [][]string{{"a"}}
+
+	require.Equal(t, [][]string{{"a"}}, offeredPartPaths(part, changes))
+	require.True(t, WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"a"}}}}}.selects(part, changes))
+	require.True(
+		t,
+		WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"b"}, {"a"}}}}}.selects(part, changes),
+	)
+	require.False(t, WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"b"}}}}}.selects(part, changes))
+	require.False(t, WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"a"}, {"b"}}}}}.selects(part, nil))
+}
+
+func TestSamePathSetIgnoresOrderAndComparesEveryPath(t *testing.T) {
+	t.Parallel()
+	require.True(t, samePathSet([][]string{{"b"}, {"a"}}, [][]string{{"a"}, {"b"}}))
+	require.True(t, samePathSet([][]string{{"a"}, {"b"}}, [][]string{{"b"}, {"a"}}))
+	require.False(t, samePathSet([][]string{{"a"}}, [][]string{{"a"}, {"b"}}))
+	require.False(t, samePathSet([][]string{{"a"}, {"a"}}, [][]string{{"a"}, {"b"}}))
+}
+
 func TestWriteBackPartsKeepClaudeMCPServersSeparate(t *testing.T) {
 	t.Parallel()
 	document, err := configdecode.ParseTransfer(

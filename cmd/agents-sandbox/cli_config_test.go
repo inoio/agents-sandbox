@@ -35,6 +35,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -1260,6 +1261,129 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	}
 }
 
+func TestConfigLearnSelectionWritesOnlyTheSelectedManagedConfigLine(t *testing.T) {
+	cmd, ui, key, home, managedPath, capture := setupStrictConfigLearnReplay(t, true)
+	var prompts []string
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		if len(prompts) == 1 {
+			return "c", nil
+		}
+		return "a", nil
+	}
+	ui.InputFn = func(prompt, _ string) (string, error) {
+		require.Contains(t, prompt, "Numbers to switch")
+		return "1", nil
+	}
+
+	require.NoError(t, cmd.Execute())
+
+	require.Len(t, prompts, 2, "warnings: %v; info: %v", ui.WarnCalls, ui.InfoCalls)
+	require.Contains(t, prompts[0], "1  compaction.auto")
+	require.Contains(t, prompts[0], "2  compaction.buffer")
+	require.Contains(t, prompts[1], "Leave out:")
+	require.Contains(t, prompts[1], "compaction.auto")
+	require.Contains(t, prompts[1], "Save:")
+	require.Contains(t, prompts[1], "compaction.buffer")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(content))
+	assertMissingPath(
+		t,
+		filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+	)
+	_, pending, err := learn.ReadSession(key)
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoFileExists(t, capture)
+	// The replay writes into the per-slug scope, never back into the sandbox home.
+	homeContent, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(strictConfigLearnReplayPath)))
+	require.NoError(t, err)
+	require.JSONEq(t, strictConfigLearnReplayCandidate, string(homeContent))
+}
+
+func TestConfigLearnSelectionWithoutATerminalOrWithAnErrorWritesNothing(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		interactive    bool
+		selectionError error
+	}{
+		{name: "no terminal"},
+		{name: "selection error", interactive: true, selectionError: errors.New("selection closed")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd, ui, key, _, managedPath, capture := setupStrictConfigLearnReplay(t, test.interactive)
+			selectorCalls := 0
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				selectorCalls++
+				return "a", test.selectionError
+			}
+
+			require.NoError(t, cmd.Execute())
+
+			require.Equal(t, test.interactive, selectorCalls > 0, "warnings: %v; info: %v", ui.WarnCalls, ui.InfoCalls)
+			assertMissingPath(t, managedPath)
+			assertMissingPath(
+				t,
+				filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+			)
+			_, pending, err := learn.ReadSession(key)
+			require.NoError(t, err)
+			require.True(t, pending)
+			require.FileExists(t, capture)
+		})
+	}
+}
+
+const (
+	strictConfigLearnReplayPath      = ".config/opencode/opencode.jsonc"
+	strictConfigLearnReplayCandidate = `{"compaction":{"auto":true,"buffer":"2%"}}`
+)
+
+func setupStrictConfigLearnReplay(
+	t *testing.T, interactive bool,
+) (*cobra.Command, *termiotest.Mock, state.Key, string, string, string) {
+	t.Helper()
+	initTestProjectDir(t)
+	enableStrictConfigTransfer(t)
+	t.Setenv("AGENTS_SANDBOX_AGENT", defaultAgentName)
+	cmd, ui := setupConfigLearnFixtures(t)
+	ui.IsInteractiveResult = interactive
+	stubPrepareMSBRuntime(t)
+	key := learnTestKey(t)
+	home := t.TempDir()
+	configPath := filepath.Join(home, filepath.FromSlash(strictConfigLearnReplayPath))
+	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
+	require.NoError(t, os.WriteFile(configPath, []byte(strictConfigLearnReplayCandidate), 0o600))
+
+	policy, supported := transfer.WriteBackPolicyFor(defaultAgentName)
+	require.True(t, supported)
+	launcherFiles := map[string][]byte{}
+	generation, err := learn.GuardProvisioning(key, policy, func() (map[string][]byte, bool) {
+		return launcherFiles, true
+	})
+	require.ErrorIs(t, err, learn.ErrManagedBaselineMissing)
+	require.NotZero(t, generation)
+	require.NoError(t, (&learn.Run{}).RecordManagedBaseline(
+		key, launcherFiles, true, generation, policy, nil,
+	))
+
+	capture, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+	require.NoError(t, err)
+	seedLearnState(t, key, state.LearnSession{
+		HomeVolume: "vol-1", ArtefactPath: capture,
+	})
+	stubLearnHomeVolume(t, home)
+	managedPath := filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), "opencode2", "opencode.jsonc")
+	return cmd, ui, key, home, managedPath, capture
+}
+
+func assertMissingPath(t *testing.T, path string) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestConfigLearnRechecksTheReviewAfterOpeningItsNamedHome(t *testing.T) {
 	for _, change := range []string{"home changed", "record removed"} {
 		t.Run(change, func(t *testing.T) {
@@ -2184,12 +2308,12 @@ func TestConfigHardenMovesAnInlineConfigSecret(t *testing.T) {
 	}
 }
 
-// TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy pins
-// the C1/C7 interaction: the project entry moves with its custom placeholder, and
-// the inline copy of the same credential is moved too, its guidance naming that
-// placeholder rather than the default, so neither is refused as a binding
-// conflict.
-func TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy(t *testing.T) {
+// TestConfigHardenMovesAProjectSecretAndReportsItsInlineCopy pins the C1/C7
+// interaction under the project-declaration report: the project entry's move
+// applies with its custom placeholder, and the inline copy of the same
+// credential is reported, not moved, with the project file named and the key
+// left in the config in plain text.
+func TestConfigHardenMovesAProjectSecretAndReportsItsInlineCopy(t *testing.T) {
 	initTestProjectDir(t)
 	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
 	stubPrepareMSBRuntime(t)
@@ -2218,8 +2342,16 @@ func TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy(t 
 		strings.Contains(joined, "already references") {
 		t.Errorf("harden reported a binding conflict:\n%s", joined)
 	}
-	if !strings.Contains(joined, "replace the literal value with the reference msb-custom") {
-		t.Errorf("guidance does not name the preserved placeholder:\n%s", joined)
+	if !strings.Contains(joined, projectSecret) ||
+		!strings.Contains(joined, "the key stays in the config in plain text") {
+		t.Errorf("the inline copy is not reported with the project file named:\n%s", joined)
+	}
+	if strings.Contains(joined, "replace the literal value with the reference msb-custom") {
+		t.Errorf("the inline copy was offered a reference step, want a report that keeps it:\n%s", joined)
+	}
+	// Only the project move is prompted; the inline copy's report is not.
+	if len(prompts) != 1 {
+		t.Errorf("harden asked %d prompts: %v; want the project move only", len(prompts), prompts)
 	}
 	written, err := os.ReadFile(hardenScopeSecretFile(t, slug))
 	if err != nil {
@@ -2233,12 +2365,11 @@ func TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy(t 
 	}
 }
 
-// TestConfigHardenInlineMoveWaitsForTheProjectMove pins the ordering rule: when
-// the project entry's move is declined, the inline copy of the same credential is
-// skipped against the entry still in place (its name would stay referenced
-// without a new declaration), and a later run that accepts the move also moves
-// the inline copy.
-func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
+// TestConfigHardenReportsItsInlineCopyWhenTheProjectMoveIsDeclined pins that the
+// inline copy of a project-defined credential stays untouched while the project
+// move is declined: its report is not prompted, declined, or declined-for, and
+// the per-slug secret file keeps recording nothing until the move is accepted.
+func TestConfigHardenReportsItsInlineCopyWhenTheProjectMoveIsDeclined(t *testing.T) {
 	initTestProjectDir(t)
 	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
 	stubPrepareMSBRuntime(t)
@@ -2263,81 +2394,45 @@ func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config harden: %v", err)
 	}
-	// The inline copy borrows the retained entry's custom token. The activation
-	// guard stays silent for a finding that must remove a project entry (the
-	// test above covers it), so the binding rule refuses the copy instead: its
-	// own file references the env var the project declaration still provides.
 	joined := strings.Join(ui.InfoCalls, "\n")
-	if !strings.Contains(joined, "skipped static secret CUSTOM_KEY is inline") ||
-		!strings.Contains(joined, "already references CUSTOM_KEY without a declaration") {
-		t.Errorf("InfoCalls = %v, want the inline copy refused against the retained entry", ui.InfoCalls)
+	if !strings.Contains(joined, "reported static secret CUSTOM_KEY is inline") ||
+		!strings.Contains(joined, "the key stays in the config in plain text") {
+		t.Errorf("InfoCalls = %v, want the inline copy reported with the project file named", ui.InfoCalls)
 	}
 	if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
 		t.Errorf("config harden wrote a per-slug secret for a limited acceptance (stat err = %v)", err)
 	}
 }
 
-// TestConfigHardenRefusesABorrowedTokenReferencedElsewhere pins the guard without
-// a project move: an inline credential borrows the project declaration of its
-// env var's custom token, and a per-slug agent config already references that token, so the
-// inline write alone (the project move declined) would activate it and is
-// refused. With no such reference the write applies with the borrowed token.
-func TestConfigHardenRefusesABorrowedTokenReferencedElsewhere(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		extra   string
-		refused bool
-	}{
-		{name: "a per-slug config references the token", extra: "[[msb-custom]]\n", refused: true},
-		{name: "nothing references the token", extra: "unrelated = true\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			initTestProjectDir(t)
-			cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
-			stubPrepareMSBRuntime(t)
-			slug := hardenSlug(t, cmd)
-			testutil.WritePath(
-				t,
-				filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"),
-				"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n",
-			)
-			agentDir := configpathstest.CreateDir(
-				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
-			)
-			testutil.WritePath(
-				t,
-				filepath.Join(agentDir, "opencode.jsonc"),
-				`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
-			)
-			testutil.WritePath(t, filepath.Join(agentDir, "extra.jsonc"), tc.extra)
-			approveProjectConfig(t)
-			acceptEveryFinding(ui)
-			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
-				// Decline the project move, so the inline copy is planned on
-				// its own against the declaration still in place.
-				if strings.Contains(prompt, "committed in the project scope") {
-					return "s", nil
-				}
-				return "a", nil
-			}
+// TestConfigHardenReportsAnInlineSecretInTheSharedAgentConfig pins the
+// user-wide config report: an inline credential in the plain user agent config
+// is reported, never moved to the per-slug scope, and the report names the hand
+// move into the user-wide env.secret.yaml. No other finding is prompted.
+func TestConfigHardenReportsAnInlineSecretInTheSharedAgentConfig(t *testing.T) {
+	initTestProjectDir(t)
+	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
+	stubPrepareMSBRuntime(t)
+	acceptEveryFinding(ui)
+	agentDir := configpathstest.CreateDir(
+		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName()),
+	)
+	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
 
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("config harden: %v", err)
-			}
-			joined := strings.Join(ui.InfoCalls, "\n")
-			if tc.refused {
-				if !strings.Contains(joined, "already references it") {
-					t.Fatalf("InfoCalls = %v, want the borrowed token's activation refused", ui.InfoCalls)
-				}
-			}
-			// Both runs leave the per-slug secret unwritten: the reference is
-			// either the token's or, without it, the inline file's own env var,
-			// which the binding rule refuses once the declaration it relied on
-			// stays in the project scope.
-			if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
-				t.Errorf("config harden wrote the per-slug secret file (stat err = %v)", err)
-			}
-		})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config harden: %v", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(joined, "reported static secret OPENAI_API_KEY is inline") ||
+		!strings.Contains(joined, "leaves other repositories without the key") ||
+		!strings.Contains(
+			joined,
+			filepath.Join(configpaths.Get().UserConfigDir(), configpaths.EnvSecretFileName+".yaml"),
+		) {
+		t.Errorf("InfoCalls = %v, want the shared-config report with the hand move named", ui.InfoCalls)
+	}
+	if _, err := os.Stat(hardenScopeSecretFile(t, hardenSlug(t, cmd))); !os.IsNotExist(err) {
+		t.Errorf("config harden wrote a per-slug secret file (stat err = %v)", err)
 	}
 }
 

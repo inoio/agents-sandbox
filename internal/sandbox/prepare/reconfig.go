@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
@@ -165,6 +166,7 @@ func readAgentConfigFiles(
 // decision plans from one computation.
 func buildReconfigPlan(
 	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
 	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
@@ -177,11 +179,11 @@ func buildReconfigPlan(
 		changedAgentConfig = reprovision.ChangedAgentConfigPaths(cfs, live.agentConfigFiles)
 	}
 
-	desired := desiredFingerprints(opts, env)
+	desired := desiredFingerprints(opts, env, configuredMounts)
 	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
 	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
 	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
-	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
+	mountsChanged := state.MountsChanged(hs.MountState, configuredMounts)
 	pendingEnv := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyEnv
 	pendingMount := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyMount
 	plan := reconfig.PlanReconfig(
@@ -227,6 +229,7 @@ func resolveReconfigDecision(
 	volumes *volume.Manager,
 	k state.Key,
 	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
 	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
@@ -237,7 +240,7 @@ func resolveReconfigDecision(
 	// Detect whether the project's image digest changed since the last run. The
 	// home-volume prompt is deferred until the rebuild decision below confirms
 	// we are actually switching to the new image.
-	plan, imageChanged := buildReconfigPlan(opts, imageInfo, homeVol, hs, cfs, env, live)
+	plan, imageChanged := buildReconfigPlan(opts, configuredMounts, imageInfo, homeVol, hs, cfs, env, live)
 	if imageChanged {
 		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}
@@ -305,11 +308,9 @@ func settingDiff(changed bool, applied, desired state.FingerprintState) reconfig
 // delegates the detection, dedup, prompt, and persistence to the shared
 // resourceproposal core, so the next-launch and post-attach paths share one
 // anti-nag state machine (specs/resources/resource-limit-proposal.md). It
-// returns the memory setting the user accepted and persisted, or "", whether the
-// user accepted the enable-auto-grow offer, and the memory-autogrow.max setting
-// a ceiling raise persisted, or "". The ceiling is returned so the run that
-// accepted the raise supervises against the new ceiling, not the CLI-resolved
-// value it superseded.
+// returns the shared outcome: the persisted memory setting, whether the
+// enable-auto-grow offer was accepted, and the persisted memory-autogrow.max
+// ceiling the run that accepted the raise supervises against.
 func detectAndOfferMemoryRaise(
 	ctx context.Context,
 	live liveProjectVM,
@@ -318,18 +319,21 @@ func detectAndOfferMemoryRaise(
 	hs state.HomeState,
 	paths configpaths.ConfigPaths,
 	ui promptUI,
-) (string, bool, string) {
+) resourceproposal.MemoryRaiseOutcome {
 	if live.handle == nil {
-		return "", false, ""
+		return resourceproposal.MemoryRaiseOutcome{}
 	}
 	currentMiB := uint32(0)
 	if live.config != nil {
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	raised, _, enabled, ceiling, _ := resourceproposal.DetectAndOfferMemoryRaise(
-		ctx, k, live.handle, hs.ResourcePressure,
-		resourceproposal.MemoryLimits{
+	return resourceproposal.DetectAndOfferMemoryRaise(resourceproposal.MemoryRaiseRequest{
+		Context:  ctx,
+		Key:      k,
+		Observer: live.handle,
+		Marker:   hs.ResourcePressure,
+		Limits: resourceproposal.MemoryLimits{
 			CurrentMiB: currentMiB,
 			// The enable offer derives its ceiling from the memory this run
 			// will apply, never from the VM's recorded limit: an unpinned growth
@@ -343,9 +347,12 @@ func detectAndOfferMemoryRaise(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
-		false, false, opts, paths, ui,
-	)
-	return raised, enabled, ceiling
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               opts,
+		Paths:                 paths,
+		UI:                    ui,
+	})
 }
 
 // bootMaxMemoryGrew reports whether a freshly created VM would boot with a

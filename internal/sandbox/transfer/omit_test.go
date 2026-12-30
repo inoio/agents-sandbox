@@ -219,6 +219,8 @@ func TestOpencode2OmittableEntriesAreTheWholeMCPServers(t *testing.T) {
 		OmittableEntries(policy, parse(`{"mcp":{"":{},"servers":{"":{},"s":1}}}`)),
 		"empty ids and non-objects",
 	)
+	require.Equal(t, [][]string{{"identities"}},
+		OmittableEntries(policy, parse(`{"identities":{"acme":{"type":"command","name":"A","command":["x"]}}}`)))
 	require.Empty(t, OmittableEntries(nil, parse(`{"mcp":{"a":{}}}`)), "a nil policy omits nothing")
 	require.Empty(t, OmittableEntries(policy, nil))
 }

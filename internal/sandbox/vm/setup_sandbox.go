@@ -337,8 +337,9 @@ func exitReason(exitCode int, tail string) string {
 const interruptedExitCode = 130
 
 // ProvisionGuard runs provision, the home provisioning, inside whatever must
-// stay ordered with it; nil provisions unguarded.
-type ProvisionGuard func(provision func())
+// stay ordered with it; nil provisions unguarded. The guarded provision returns
+// the outcome of the provisioning it ran.
+type ProvisionGuard func(provision func() reprovision.ProvisionOutcome)
 
 // LiveModifyPending is the pending live-modify record a launch owns and the
 // completion callback that commits its verified fingerprint and clears the
@@ -401,30 +402,36 @@ func setupProjectVMLock(seams SetupSeams) func(state.Key) (func(), error) {
 // recording, hooks, and daemon work, so no slow boot step holds it.
 func provisionWrittenHomeFiles(
 	ctx context.Context, setup *SandboxSetup, ui termio.Logger,
-) (bool, error) {
+) (bool, reprovision.ProvisionOutcome, error) {
+	var outcome reprovision.ProvisionOutcome
 	release, lockErr := setupProjectVMLock(setup.Seams)(setup.Key)
 	if lockErr != nil {
-		return false, fmt.Errorf("acquire project flock: %w", lockErr)
+		// gomutants:disable-next-line RETURN_ZERO reason="provisioning never ran, so the outcome is the zero value"
+		return false, outcome, fmt.Errorf("acquire project flock: %w", lockErr)
 	}
 	defer release()
 	if owesBootHooks(*setup) {
 		if err := reprovision.ForgetWrittenHomeFiles(ctx, setup.Sandbox); err != nil {
-			return false, err
+			// gomutants:disable-next-line RETURN_ZERO reason="provisioning never ran, so the outcome is the zero value"
+			return false, outcome, err
 		}
 	}
 	return provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
 }
 
-// SetUpSandbox provisions a running project VM and returns the attach target.
-// It writes the agent config files, records image provenance on a fresh boot,
-// and then either restarts the agent daemon (restart, for a config change a VM
-// that was already running must pick up) or runs the boot pipeline: startup
-// hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
-// only on a booted VM or a connected VM carrying a pending live mount record,
-// never on connect or the config-restart path. It consumes the run's
-// already-resolved agent capabilities rather than re-looking-up the agent. The
-// target is resolved from the setup's GuestCWD and Worktree.
-func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
+// SetUpSandbox provisions a running project VM and returns the attach target
+// and the provisioning outcome. It writes the agent config files, records image
+// provenance on a fresh boot, and then either restarts the agent daemon
+// (restart, for a config change a VM that was already running must pick up) or
+// runs the boot pipeline: startup hooks, dockerd, docker hooks, the agent
+// daemon, and ready hooks. Hooks run only on a booted VM or a connected VM
+// carrying a pending live mount record, never on connect or the config-restart
+// path. It consumes the run's already-resolved agent capabilities rather than
+// re-looking-up the agent. The target is resolved from the setup's GuestCWD and
+// Worktree.
+func SetUpSandbox(
+	ctx context.Context, setup SandboxSetup,
+) (string, reprovision.ProvisionOutcome, error) {
 	ui := setup.UI
 	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
 
@@ -437,9 +444,10 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned, err := provisionWrittenHomeFiles(ctx, &setup, ui)
+	provisioned, outcome, err := provisionWrittenHomeFiles(ctx, &setup, ui)
 	if err != nil {
-		return "", err
+		// gomutants:disable-next-line RETURN_ZERO reason="every provisionWrittenHomeFiles error leaves the outcome zero"
+		return "", outcome, err
 	}
 
 	if setup.Boot == VMBootCreated && setup.ConfigFiles.SuggestedSnippetDir != "" {
@@ -465,10 +473,14 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	// reads the config just provisioned.
 	if setup.Restart && !setup.Boot.Booted() && setup.Pending.Kind != LiveModifyMounts {
 		finishInPlaceRestart(ctx, setup, provisioned)
-		return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
+		target, resolveErr := ResolveTarget(
+			ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui,
+		)
+		return target, outcome, resolveErr
 	}
 
-	return runBootPipeline(ctx, setup, provisioned)
+	target, pipelineErr := runBootPipeline(ctx, setup, provisioned)
+	return target, outcome, pipelineErr
 }
 
 // dropSupersededPending clears a pending live record this launch no longer
@@ -506,28 +518,33 @@ func provisionSandbox(
 	cfs *reprovision.ConfigFiles,
 	ui termio.Logger,
 	guardProvisioning ProvisionGuard,
-) (bool, error) {
+) (bool, reprovision.ProvisionOutcome, error) {
 	provisioned := true
+	var outcome reprovision.ProvisionOutcome
 	var fatalErr error
-	provisionHome := func() {
-		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+	provisionHome := func() reprovision.ProvisionOutcome {
+		provOutcome, provErr := reprovision.Provision(ctx, sb, cfs, ui)
+		outcome = provOutcome
+		if provErr != nil {
 			if errors.Is(provErr, guesthelper.ErrHelperMissing) {
 				fatalErr = fmt.Errorf(
 					"project VM lacks the guest helper; recreate the VM to adopt the current runner image: %w",
 					provErr,
 				)
-				return
+				// gomutants:disable-next-line RETURN_ZERO reason="the helper preflight fails before provisioning writes anything, so the outcome is the zero value"
+				return provOutcome
 			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)
 			provisioned = false
 		}
+		return provOutcome
 	}
 	if guardProvisioning == nil {
 		provisionHome()
 	} else {
 		guardProvisioning(provisionHome)
 	}
-	return provisioned, fatalErr
+	return provisioned, outcome, fatalErr
 }
 
 // pendingLiveModifyOwned reports whether a present pending record is still

@@ -28,6 +28,35 @@ func testLogger(t *testing.T) *termiotest.Mock {
 	return &ui
 }
 
+func TestProvisionReturnsTheExplicitHomeOutcome(t *testing.T) {
+	cf := &ConfigFiles{
+		HasSnippets: true,
+		Merged:      []byte("{\n  \"model\": \"x\"\n}\n"),
+		MergedPath:  opencodeMergedPath,
+		HomeFiles:   map[string][]byte{gitconfigFile: []byte("a")},
+		Modes:       map[string]os.FileMode{gitconfigFile: 0o600},
+	}
+	fs := newProvisionTestFS(nil)
+
+	outcome, err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, cf, testLogger(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !outcome.HomeProvisioned {
+		t.Error("HomeProvisioned = false after a successful provisioning")
+	}
+	want := map[string][]byte{
+		gitconfigFile:      []byte("a"),
+		opencodeMergedPath: []byte("{\n  \"model\": \"x\"\n}\n"),
+	}
+	if diff := cmp.Diff(want, outcome.LauncherHomeFiles); diff != "" {
+		t.Errorf("LauncherHomeFiles (-want +got):\n%s", diff)
+	}
+	if len(outcome.UnappliedHomeFiles) != 0 {
+		t.Errorf("UnappliedHomeFiles = %q, want none", outcome.UnappliedHomeFiles)
+	}
+}
+
 func TestProvisionWritesOpenCodeAndHomeFiles(t *testing.T) {
 	cf := &ConfigFiles{
 		HasSnippets: true,
@@ -39,7 +68,7 @@ func TestProvisionWritesOpenCodeAndHomeFiles(t *testing.T) {
 	}
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if fs.Writes[opencodeMergedPath] == nil {
@@ -60,7 +89,7 @@ func TestProvisionRequiresGuestHelperBeforeMutatingState(t *testing.T) {
 	fs := msbtest.NewTestFS(map[string][]byte{stale: []byte("{}")})
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, guesthelper.ErrHelperMissing) {
 		t.Fatalf("Provision error = %v, want helper-missing failure", err)
 	}
@@ -68,8 +97,11 @@ func TestProvisionRequiresGuestHelperBeforeMutatingState(t *testing.T) {
 		t.Errorf("Provision mutated state without the helper: writes %v, mkdirs %v, removed %v",
 			fs.Writes, fs.Mkdirs, fs.Removed)
 	}
-	if cf.homeProvisioned {
-		t.Error("homeProvisioned = true after the helper preflight failed")
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf(
+			"outcome = %+v, want the zero outcome after the helper preflight failed",
+			outcome,
+		)
 	}
 }
 
@@ -77,7 +109,7 @@ func TestProvisionNoSnippetsSkipsOpenCode(t *testing.T) {
 	cf := &ConfigFiles{Merged: nil, HomeFiles: map[string][]byte{}}
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if _, ok := fs.Writes[opencodeMergedPath]; ok {
@@ -104,7 +136,7 @@ func TestProvisionChownsHomeFiles(t *testing.T) {
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &calls, ExecCalls: &execCalls}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -167,7 +199,7 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: newProvisionTestFS(nil), ExecCalls: &execCalls}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -283,7 +315,7 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 		},
 	}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if err == nil || !strings.Contains(err.Error(), "chmod home file") {
 		t.Fatalf("Provision error = %v, want home-file chmod error", err)
 	}
@@ -298,7 +330,7 @@ func TestProvisionNoFilesSkipsChown(t *testing.T) {
 		ShellCalls: &shellCalls,
 		ExecCalls:  &execCalls,
 	}
-	if err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if len(shellCalls) != 0 || len(execCalls) != 0 {
@@ -320,7 +352,7 @@ func TestProvisionJoinsErrors(t *testing.T) {
 		err:         chownErr,
 	}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, writeErr) {
 		t.Errorf("Provision error does not wrap write error: %v", err)
 	}
@@ -354,7 +386,7 @@ func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{Retired: []string{serviceFile}}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if diff := cmp.Diff([]string{serviceFile}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
@@ -376,7 +408,7 @@ func TestProvisionRemovesStalePaths(t *testing.T) {
 	}
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if len(fs.Removed) != len(cf.Remove) {
@@ -410,7 +442,7 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 		Retired:          []string{retired},
 	}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -459,7 +491,7 @@ func TestProvisionWritesProvisioned(t *testing.T) {
 	}
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	for p := range cf.Provisioned {
@@ -482,7 +514,7 @@ func TestProvisionAppliesProvisionedFileMode(t *testing.T) {
 		ExecCalls: &execCalls,
 	}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0755 "+path) {
@@ -504,7 +536,7 @@ func TestProvisionReturnsChmodError(t *testing.T) {
 		},
 	}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if err == nil || !strings.Contains(err.Error(), "chmod") {
 		t.Fatalf("Provision error = %v, want chmod error", err)
 	}
@@ -520,7 +552,7 @@ func TestProvisionReturnsChmodExecError(t *testing.T) {
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ExecErr: wantErr}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("Provision error = %v, want %v", err, wantErr)
 	}
@@ -540,7 +572,7 @@ func TestProvisionReturnsMirrorChmodError(t *testing.T) {
 		},
 	}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if err == nil || !strings.Contains(err.Error(), "chmod mirror file") {
 		t.Fatalf("Provision error = %v, want mirror-file chmod error", err)
 	}
@@ -562,7 +594,7 @@ func TestProvisionWritesMirror(t *testing.T) {
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &execCalls}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	for p := range cf.Mirror {
@@ -588,7 +620,7 @@ func TestProvisionPropagatesMkdirError(t *testing.T) {
 	fs.MkdirErr = mkdirErr
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, mkdirErr) {
 		t.Errorf("expected mkdir error to be surfaced, got %v", err)
 	}
@@ -602,7 +634,7 @@ func TestProvisionWriteOpenCodeError(t *testing.T) {
 	fs := newProvisionTestFS(nil)
 	fs.WriteErr = writeErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellErr: nil}
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, writeErr) {
 		t.Errorf("expected write error to be surfaced, got %v", err)
 	}
@@ -619,7 +651,7 @@ func TestProvisionReturnsMkdirError(t *testing.T) {
 	fs.MkdirErr = mkdirErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, mkdirErr) {
 		t.Fatalf("Provision error = %v, want %v", err, mkdirErr)
 	}
@@ -634,7 +666,7 @@ func TestProvisionReturnsErrorWhenProvisionedWriteFails(t *testing.T) {
 	fs.WriteErr = writeErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, writeErr) {
 		t.Errorf("Provision error = %v, want to wrap %v", err, writeErr)
 	}
@@ -764,7 +796,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 				ExecCalls: &calls,
 				ExecOut:   tc.execOut,
 			}
-			if err := Provision(context.Background(), sb, tc.cf, testLogger(t)); err == nil {
+			if _, err := Provision(context.Background(), sb, tc.cf, testLogger(t)); err == nil {
 				t.Fatal("Provision error = nil, want the failure")
 			}
 			var chownCalls []string
@@ -812,7 +844,7 @@ func TestProvisionReportsEachStaleRemoval(t *testing.T) {
 	} {
 		ui := testLogger(t)
 		sb := &msbtest.MockSandbox{FSValue_: tc.fs, ShellCalls: &[]string{}}
-		if err := Provision(context.Background(), sb, &ConfigFiles{Remove: []string{stale}}, ui); err != nil {
+		if _, err := Provision(context.Background(), sb, &ConfigFiles{Remove: []string{stale}}, ui); err != nil {
 			t.Fatalf("%s: Provision: %v", name, err)
 		}
 		if !slices.Contains(ui.VerboseCalls, tc.want) {
@@ -829,7 +861,7 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	fs := removeFailingFS{TestFS: newProvisionTestFS(nil), failPath: first}
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	if err := Provision(
+	if _, err := Provision(
 		context.Background(),
 		sb,
 		&ConfigFiles{Remove: []string{first, second}},

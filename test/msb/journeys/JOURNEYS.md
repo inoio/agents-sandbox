@@ -27,9 +27,11 @@ Scenario: uc1-learn-by-using
   Then the harness TUI comes up
   When the user sends the prompt "hello"
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on codex
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And no project scaffolding appears
   # check
@@ -61,9 +63,13 @@ Scenario: uc4-learn-from-host
   Then the harness TUI comes up
   When the user sends the prompt "hello"
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on pi
+  # check
+  And the secret host question named the stub host, only on oh-my-pi
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the per-slug scope excludes the host login store
 ```
@@ -143,7 +149,9 @@ Scenario: config-learn-replay
   When the user runs `agents-sandbox config learn`
   And the user applies every proposal
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the per-slug scope holds no managed agent config
   # check
@@ -237,9 +245,11 @@ Scenario: attribution-observed-pair
   # check
   Then the learn proxy attributed the real credential to the stub's host
   When the host removes the secret declaration the session started with
-  When the user answers the exit prompt with Save all
+  When the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the per-slug scope holds the learned credential
+  Then the secret host question named the stub host, only on opencode2
+  # check
+  And the per-slug scope holds the learned credential
   # check
   And the learned network policy is no wider than the run's
   # check
@@ -265,9 +275,9 @@ Scenario: strict-config-write-back
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
-  When the user turns compaction off in the agent's config
+  When the user turns compaction off and adds an asked provider
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt and accepts the managed config selection
   # check
   Then the per-slug managed config holds only the changed setting
   And the old home holds a reset sentinel
@@ -517,7 +527,7 @@ Scenario: strict-claude-save
   When the user runs /model claude-opus-5-5
   And the user runs /effort high
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt and accepts the managed config selection
   # check
   Then the per-slug managed settings hold the model and its effort level
   And the old home holds a reset sentinel
@@ -676,7 +686,8 @@ Scenario: strict-codex-save
   Then the harness shows the stub's reply
   And the stub provider served the turn
   When the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt with Review and save
+  And the user accepts the managed config selection
   # check
   Then the per-slug config holds Codex's saved plain setting
   And the old home holds a reset sentinel

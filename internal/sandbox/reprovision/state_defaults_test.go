@@ -88,7 +88,7 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 	var shell, exec []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &shell, ExecCalls: &exec}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	temporary := claudeState + stateTempSuffix
@@ -112,7 +112,7 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 
 	settled := newProvisionTestFS(map[string][]byte{claudeState: fs.Writes[temporary]})
 	sb = &msbtest.MockSandbox{FSValue_: settled, ShellCalls: &[]string{}}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	if _, written := settled.Writes[claudeState]; written {
@@ -123,7 +123,7 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 func TestProvisionLeavesAnUndecodableStateFile(t *testing.T) {
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
 	fs := newProvisionTestFS(map[string][]byte{claudeState: []byte(`{not json`)})
-	if err := Provision(
+	if _, err := Provision(
 		context.Background(),
 		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
 		cf,
@@ -180,7 +180,7 @@ func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 		map[string][]byte{claudeState: []byte(`{"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}`)},
 	)
 	var exec []string
-	if err := Provision(
+	if _, err := Provision(
 		context.Background(),
 		&msbtest.MockSandbox{FSValue_: fs, ExecCalls: &exec},
 		cf,
@@ -234,7 +234,7 @@ func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 			mock.FSValue_ = newProvisionTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 			sb = &failingExecSandbox{MockSandbox: mock, verb: tc.failVerb, err: tc.execErr}
 		}
-		err := Provision(context.Background(), sb, cf, testLogger(t))
+		_, err := Provision(context.Background(), sb, cf, testLogger(t))
 		if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
 			t.Errorf("%s: Provision = %v, want the wrapped failure", name, err)
 		}
@@ -314,7 +314,7 @@ func TestProvisionNeverReplacesAStateFileItCannotRead(t *testing.T) {
 		"read":   {TestFS: newProvisionTestFS(map[string][]byte{claudeState: []byte(`{"oauthAccount":{}}`)}), readErr: errors.New("stream boom")},
 		"exists": {TestFS: newProvisionTestFS(nil), existsErr: errors.New("exists boom")},
 	} {
-		if err := Provision(
+		if _, err := Provision(
 			context.Background(),
 			&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
 			cf,
@@ -336,7 +336,7 @@ func TestProvisionRemovesTheTemporaryStateFileOnAFailedRename(t *testing.T) {
 	fs := newProvisionTestFS(nil)
 	fs.RenameErr = errors.New("mv failed")
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	_, err := Provision(context.Background(), sb, cf, testLogger(t))
 	if err == nil || !strings.Contains(err.Error(), "mv failed") {
 		t.Errorf("Provision = %v, want the rename failure", err)
 	}
@@ -395,7 +395,7 @@ func TestProvisionReportsRenameFailures(t *testing.T) {
 	renameFailingFS.RenameErr = errors.New("rename boom")
 	renameFailing := &msbtest.MockSandbox{FSValue_: renameFailingFS, ShellCalls: &[]string{}}
 	for name, sb := range map[string]msb.SandboxExecutor{"chmod": chmodFailing, "rename": renameFailing} {
-		if err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
+		if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
 			t.Errorf("%s: a failed rename was not reported", name)
 		}
 	}

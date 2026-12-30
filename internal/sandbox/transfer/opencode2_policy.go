@@ -78,6 +78,7 @@ const (
 	jsonTrue             = "true"
 	keyProvider          = "provider"
 	keyOptions           = "options"
+	keyIdentities        = "identities"
 	keyProviders         = "providers"
 	keySettings          = "settings"
 	keyPackage           = "package"
@@ -1054,6 +1055,23 @@ type reviewedServer struct {
 var reviewedServers = []reviewedServer{
 	{name: context7, endpoints: []string{context7Endpoint}, tokenHeader: false},
 	{name: githubServerName, endpoints: []string{githubEndpoint, githubReadonlyURL}, tokenHeader: true},
+}
+
+// ReviewedServerHosts returns the hosts of the reviewed remote MCP servers of
+// the policy, which only opencode2's has.
+func ReviewedServerHosts(policyName string) []string {
+	if policyName != opencode2PolicyName {
+		return nil
+	}
+	var hosts []string
+	for _, server := range reviewedServers {
+		for _, endpoint := range server.endpoints {
+			// The endpoints are constants of this package, so they parse.
+			address, _ := url.Parse(endpoint)
+			hosts = append(hosts, address.Hostname())
+		}
+	}
+	return hosts
 }
 
 // decision admits exactly the reviewed entry.

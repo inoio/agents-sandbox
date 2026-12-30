@@ -925,6 +925,62 @@ func TestFinishKeepsTheSessionWhenAFindingFailed(t *testing.T) {
 	}
 }
 
+// TestFinishKeepsTheSessionWhenAnUntrustedSecretHostIsNotConfirmed pins that a
+// review storing nothing because the untrusted host question was answered No,
+// ended, could not be asked, or ran in preview keeps the session record and its
+// capture, so config learn can review it later.
+func TestFinishKeepsTheSessionWhenAnUntrustedSecretHostIsNotConfirmed(t *testing.T) {
+	for name, test := range map[string]struct {
+		mode        options.Mode
+		interactive bool
+		confirmErr  error
+	}{
+		"No":              {mode: options.ModeRun, interactive: true},
+		"end of input":    {mode: options.ModeRun, interactive: true, confirmErr: io.EOF},
+		"non-interactive": {mode: options.ModeRun, interactive: false},
+		"preview":         {mode: options.ModePreview, interactive: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			run := runWithRecordedBaseline(t, key, channel.Observation{})
+			t.Cleanup(run.Close)
+			stubReadBack(t)
+			originalApply := applyFindings
+			t.Cleanup(func() { applyFindings = originalApply })
+			applyFindings = func(_ []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
+				finding := analyser.Finding{
+					Evidence: analyser.Evidence{Summary: "the session used OPENAI_API_KEY"},
+					Writes: []analyser.Write{{
+						Scope: analyser.ScopePerSlugUser,
+						Action: &analyser.SecretWrite{
+							Value: "sk-learned", EnvVar: "OPENAI_API_KEY",
+							Hosts: []string{"gateway.example"}, UntrustedHosts: []string{"gateway.example"},
+						},
+					}},
+				}
+				return learnapply.Apply([]analyser.Finding{finding}, opts)
+			}
+			ui := choosingUI(exitReview)
+			ui.IsInteractiveResult = test.interactive
+			ui.ConfirmErr = test.confirmErr
+			if test.confirmErr == nil {
+				ui.ConfirmFn = func(string) bool { return false }
+			}
+
+			require.NoError(t, run.Finish(context.Background(), FinishInput{
+				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), Home: "/home/vol",
+				UI: ui, Mode: test.mode,
+			}))
+
+			requireKeptSession(t, key, ui)
+			warnings := strings.Join(ui.WarnCalls, "\n")
+			require.Contains(t, warnings, "OPENAI_API_KEY")
+			require.Contains(t, warnings, "gateway.example")
+			require.Contains(t, warnings, "env.secret.yaml")
+		})
+	}
+}
+
 // TestFinishKeepsNoCaptureNoRecordPointsTo pins that a failed finding keeps
 // the capture only for a session record config learn can replay it from.
 func TestFinishKeepsNoCaptureNoRecordPointsTo(t *testing.T) {

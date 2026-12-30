@@ -140,7 +140,9 @@ func TestWriteBackSettingsUseImportRedaction(t *testing.T) {
 		HeaderSecret{Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com"},
 	)
 	require.NotContains(t, settings[0].Shown+settings[0].Value, secret)
-	require.Empty(t, settings[0].Value, "write-back lines do not retain show-on-request values")
+	//nolint:testifylint // the redacted value is intentionally not valid JSON
+	require.Equal(t, `{"options": {"apiKey": (hidden)}}`, settings[0].Value)
+	require.True(t, settings[0].Selectable, "a recognized secret is safe to select while it stays hidden")
 	require.Zero(t, settings[0].Line, "the save line has no source line number")
 }
 
@@ -1082,4 +1084,21 @@ func TestWriteBackRefusalNamesAStaticSegmentThatEqualsACredential(t *testing.T) 
 	}
 
 	require.Equal(t, []string{"share"}, comparison.refusal([]string{"share"}).Refusal.Location)
+}
+
+func TestWholePartsHoldsBackAPartThatLostAChange(t *testing.T) {
+	result := codexWriteBack(t,
+		"model = \"gpt-5\"\nsandbox_mode = \"danger-full-access\"\nweb_search = \"cached\"\n",
+		"model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n",
+	)
+	require.Empty(t, result.Refusals)
+	model, sandbox, search := []string{"model"}, []string{"sandbox_mode"}, []string{"web_search"}
+
+	require.Equal(t, PartSplit{Kept: [][]string{model, sandbox, search}, Held: nil, Missing: nil},
+		result.WholeParts([][]string{model, sandbox, search}))
+	require.Equal(t, PartSplit{Kept: [][]string{model}, Held: nil, Missing: nil},
+		result.WholeParts([][]string{model}))
+	require.Equal(t,
+		PartSplit{Kept: [][]string{model}, Held: [][]string{search}, Missing: [][]string{sandbox}},
+		result.WholeParts([][]string{model, search}))
 }

@@ -94,8 +94,8 @@ read. Unreadable state refuses. The lock is taken whenever the finding writes a 
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
 inline-config move (C7) adds a binding and is decided like a learned one, except that the project removal of the same
 run exempts it: the entry it copies is removed by that acceptance, so the C1 move is where the binding is decided.
-The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
-the accept-all semantics in Applying below hold.
+The heuristic write-back has no per-candidate confirmation under `Save all`; its accept-all semantics in Applying below
+hold. The strict write-back uses the per-setting selection in [config transfer](config-transfer.md#write-back-comparison).
 
 Host import refuses a project-declared name before reusing a user binding. It checks both project secret files on strict
 and heuristic paths, including when the project layer is withheld, and refuses when either file cannot be checked. For an
@@ -370,7 +370,8 @@ plain text in the home volume is the weaker outcome.
 - A learning session presents its whole proposal behind one prompt: **Review and save** (the default), **Save all**,
   **Later**, or **Discard**. Review and save asks about each finding. Save all is an explicit top-level accept-all, separate from `--yes`;
   it still asks about a [home key's learned scope](#a-home-key-learns-its-host) and
-  [strict config changes that require consent](config-transfer.md#write-back-comparison). Later and Discard write
+  opens the [strict config selection](config-transfer.md#write-back-comparison) only when a changed line needs consent.
+  Asked lines stay out unless selected. Later and Discard write
   nothing; which of them, and which reviews, keep the session is in [after-run](after-run.md#kept-sessions). End of
   input counts as Later. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
@@ -406,8 +407,8 @@ plain text in the home volume is the weaker outcome.
 - **A saved secret warns while interception is off** for the session agent in this checkout: with `intercept-tls: off`
   the agent's next ordinary run is refused
   ([interception](../../network-and-secrets/interception-and-proxy.md#networkintercept-tls)), which the learning session
-  hides because its overlay turns interception on. The prompt of a finding that stores a secret carries the warning;
-  Save all logs it once after its writes; the UC4 seed logs it after storing a secret. The applier judges the policy
+  hides because its overlay turns interception on. An apply prompt or the managed-config selection line for a secret
+  carries the warning; Save all logs it once after writes it accepted without a prompt. The UC4 seed logs it after storing a secret. The applier judges the policy
   configured at that moment, so a lock accepted earlier in the review, which writes `intercept-tls: on`, silences it.
   It is a warning only: the save goes ahead, and other clones and agents are left to the refusal at launch.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and

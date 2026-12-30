@@ -573,6 +573,94 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	}
 }
 
+func TestOpencode2RefusesIdentitiesAsCredentialHelpers(t *testing.T) {
+	t.Parallel()
+	const commandIdentity = `{"type":"command","name":"Acme","command":["print-token"]}`
+	const oidcIdentity = `{"type":"oidc","name":"Acme","issuer":"https://id.example.com","client_id":"id",` +
+		`"client_secret":"secret"}`
+	for name, document := range map[string]string{
+		"command": `{"identities":{"acme":` + commandIdentity + `}}`,
+		"oidc":    `{"identities":{"acme":` + oidcIdentity + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			seed := opencode2Seed(t, document)
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(seed.Refusals))
+			require.Empty(t, seed.Content)
+			require.Empty(t, seed.Declarable, "the user may not authorize an identity")
+
+			authorized := opencode2Seed(t, document, "identities.**")
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(authorized.Refusals))
+
+			parsed := parsedEffect(t, document)
+			decision := opencode2TransferPolicy().Decides(
+				[]string{"identities", "acme"}, lookupMember(parsed, "identities", "acme"),
+				&PolicyContext{Direction: TransferSeed, Document: parsed},
+			)
+			require.True(t, decision.CredentialHelper)
+		})
+	}
+}
+
+func TestOpencode2IdentityEffectFollowsOnlyTheMatchingEntry(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"identities":{`+
+		`"acme":{"type":"command","name":"Acme","command":["print-token"]},`+
+		`"sso":{"type":"oidc","name":"SSO","issuer":"https://id.example.com","client_id":"x"},`+
+		`"untyped":{"name":"No type"}}}`)
+
+	for _, test := range []struct {
+		keyPath []string
+		effect  EffectKind
+	}{
+		{[]string{"identities"}, EffectRunsProgram},
+		{[]string{"identities", "acme"}, EffectRunsProgram},
+		{[]string{"identities", "sso"}, EffectUndecided},
+		{[]string{"identities", "untyped"}, EffectUndecided},
+		{[]string{"identities", "missing"}, EffectUndecided},
+	} {
+		node := lookupMember(document, test.keyPath...)
+		if node == nil {
+			node = &configdecode.TransferValue{Kind: configdecode.TransferObject}
+		}
+		require.Equal(t, test.effect, identityEffect(test.keyPath, node, document).kind, test.keyPath)
+	}
+	require.Equal(t, EffectUndecided, identityEffect(
+		[]string{"identities"}, nil, parsedEffect(t, `{}`)).kind)
+	require.Equal(t, EffectUndecided, identityEffect(nil, nil, nil).kind)
+	require.Equal(t, EffectUndecided, identityEntryEffect(nil).kind)
+}
+
+func TestOpencode2WriteBackNeverSavesAnIdentity(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"model":"openai/gpt-5","identities":{"acme":{"type":"command","name":"Acme",` +
+		`"command":["print-token"]}}}`
+	const changed = `{"model":"openai/gpt-5","identities":{"acme":{"type":"command","name":"Acme",` +
+		`"command":["print-other"]}}}`
+
+	unchanged := writeBackOf(t, baseline, strings.Replace(baseline, `"openai/gpt-5"`, `"openai/gpt-5-mini"`, 1))
+	require.Empty(t, unchanged.Refusals)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.NotContains(t, savedEffect(t, unchanged), "print-token")
+
+	changedResult := writeBackOf(t, baseline, changed)
+	require.Empty(t, changedResult.Refusals)
+	require.Empty(t, changedResult.Changes)
+	require.NotEmpty(t, changedResult.LeftOut)
+	require.NotContains(t, savedEffect(t, changedResult), "print-other")
+
+	added := writeBackOf(t, `{"model":"openai/gpt-5"}`, `{"model":"openai/gpt-5-mini","identities":{"acme":`+
+		`{"type":"command","name":"Acme","command":["print-token"]}}}`)
+	require.Empty(t, added.Refusals)
+	require.Equal(t, [][]string{{"model"}}, added.Changes)
+	require.NotEmpty(t, added.LeftOut)
+
+	covered := writeBackOf(t, baseline, changed, "identities.**")
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(covered))
+	require.Nil(t, covered.Effect)
+}
+
 func TestOpencode2WriteBackLeavesOutShareAndLSPChanges(t *testing.T) {
 	t.Parallel()
 	policy := opencode2WriteBackPolicy(t)
@@ -2748,4 +2836,11 @@ func TestOpencode2DeclaredReferenceStatesNoHeaderLimit(t *testing.T) {
 
 	require.Equal(t, AuthorizedReference, decision.Disposition)
 	require.Empty(t, decision.Meaning)
+}
+
+func TestReviewedServerHostsBelongToOpencode2Alone(t *testing.T) {
+	require.Equal(t,
+		[]string{"mcp.context7.com", "api.githubcopilot.com", "api.githubcopilot.com"},
+		ReviewedServerHosts("opencode2"))
+	require.Empty(t, ReviewedServerHosts("codex"))
 }

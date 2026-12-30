@@ -17,12 +17,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -42,7 +44,7 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)}
 	ui := termiotest.NewTestMock(t)
 
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -91,7 +93,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	cfs := &reprovision.ConfigFiles{
 		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
 	}
-	if _, err := SetUpSandbox(
+	_, outcome, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -107,12 +109,16 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 			DaemonReadyTimeout: testReadinessTimeout,
 			Seams:              seams,
 		},
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
 		t.Errorf("expected a provision-failure warning, got %v", ui.WarnCalls)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after a failed provisioning", outcome)
 	}
 }
 
@@ -144,7 +150,7 @@ func TestSetUpSandboxStopsBeforeProvisioningWhenGuestHelperIsMissing(t *testing.
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
 	}
 
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -197,7 +203,7 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 
 	configpathstest.WithMockConfigPaths(t)
 	cfs := &reprovision.ConfigFiles{}
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -276,12 +282,13 @@ func TestSetUpSandboxProvisionsThroughTheGuard(t *testing.T) {
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 	ui := termiotest.NewTestMock(t)
 	writtenInsideTheGuard := false
-	guard := func(provision func()) {
-		provision()
+	var guardedOutcome reprovision.ProvisionOutcome
+	guard := func(provision func() reprovision.ProvisionOutcome) {
+		guardedOutcome = provision()
 		writtenInsideTheGuard = fs.Writes[path] != nil
 	}
 
-	_, err := SetUpSandbox(
+	_, outcome, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -304,6 +311,13 @@ func TestSetUpSandboxProvisionsThroughTheGuard(t *testing.T) {
 	}
 	if !writtenInsideTheGuard {
 		t.Error("the home was not provisioned inside the guard")
+	}
+	if !outcome.HomeProvisioned || string(outcome.LauncherHomeFiles[path]) != "x" ||
+		len(outcome.UnappliedHomeFiles) != 0 {
+		t.Errorf("outcome = %+v, want the provisioned home with %s", outcome, path)
+	}
+	if diff := cmp.Diff(guardedOutcome, outcome); diff != "" {
+		t.Errorf("guard outcome differs from SetUpSandbox's outcome (-guard +returned):\n%s", diff)
 	}
 }
 
@@ -389,7 +403,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 	if err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -476,7 +490,7 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 		Hooks: []homeconfig.HookSpec{{Target: "/home/dev/.hello.sh", Source: "x", HasShebang: true}},
 	}
 
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -551,7 +565,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFiles: %v", err)
 	}
-	target, err := SetUpSandbox(
+	target, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -586,6 +600,48 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	}
 }
 
+// TestSetUpSandboxReportsARestartPathResolveFailure pins that the restart path
+// returns ResolveTarget's error together with the provisioning outcome.
+func TestSetUpSandboxReportsARestartPathResolveFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	fs := newSetupTestFS(nil)
+	worktreeAgent := &recordingWorktreeAgent{badProject: true}
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ExecOut: map[string]msb.ShellResult{
+			guesthelpertest.ExecKey(recordingResolveRequest): guesthelpertest.IncludedResponse(200, `{}`),
+		},
+	}
+
+	target, outcome, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:         testVMKey(),
+			Sandbox:     sb,
+			Agent:       agent.Resolve(worktreeAgent),
+			ConfigFiles: &reprovision.ConfigFiles{},
+			UI:          &ui,
+			Restart:     true,
+			Boot:        VMBootConnected,
+			GuestCWD:    mounts.WorkspaceMountPath,
+			Worktree:    options.WorktreeSpec{Name: "feat-x"},
+			Seams:       SetupSeams{ProjectVMLock: noProjectVMLock},
+		},
+	)
+
+	if err == nil || !strings.Contains(err.Error(), `worktree "feat-x"`) {
+		t.Errorf("SetUpSandbox error = %v, want the resolve failure", err)
+	}
+	if target != "" {
+		t.Errorf("SetUpSandbox target = %q, want empty on a resolve failure", target)
+	}
+	if !outcome.HomeProvisioned {
+		t.Error("SetUpSandbox lost the provisioning outcome on a resolve failure")
+	}
+}
+
 // TestSetUpSandboxSkipsRestartOnProvisionError verifies that when a daemon
 // restart is warranted (restart=true) but provisioning the updated config
 // fails, the running daemon is preserved: restartDaemons is not called and no
@@ -612,7 +668,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	cfs := &reprovision.ConfigFiles{
 		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
 	}
-	target, err := SetUpSandbox(
+	target, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -681,7 +737,7 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 		Hooks:       []homeconfig.HookSpec{{Target: "/home/dev/.hello.sh", Source: "x", HasShebang: true}},
 		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
 	}
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -754,7 +810,7 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFiles: %v", err)
 	}
-	_, err = SetUpSandbox(
+	_, _, err = SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -810,7 +866,7 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sb.ExecStreamCmd = ""
 			sb.ExecStreamUser = ""
-			_, err := SetUpSandbox(
+			_, _, err := SetUpSandbox(
 				context.Background(),
 				SandboxSetup{
 					Key:                testVMKey(),
@@ -882,7 +938,7 @@ func TestSetUpSandboxWritesHookScriptsWheneverItRunsBootHooks(t *testing.T) {
 			fs := newSetupTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")})
 			ui := &termiotest.Mock{}
 
-			if _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 				Key:     testVMKey(),
 				Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
 				Agent:   opencodeResolved(t),
@@ -920,7 +976,7 @@ func TestSetUpSandboxFailsWhenItCannotForgetTheWrittenHomeFiles(t *testing.T) {
 	fs := newSetupTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")})
 	ui := &termiotest.Mock{}
 
-	_, err := SetUpSandbox(context.Background(), SandboxSetup{
+	_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 		Key:         testVMKey(),
 		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: removeFailingFS{fs}},
 		Agent:       opencodeResolved(t),
@@ -956,7 +1012,7 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 		},
 	}
 
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1021,7 +1077,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 		},
 	}
 
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1168,7 +1224,7 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFiles: %v", err)
 	}
-	target, err := SetUpSandbox(
+	target, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1216,7 +1272,7 @@ func setUpOpencodeSandbox(
 	seams SetupSeams,
 ) error {
 	t.Helper()
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1269,7 +1325,7 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFiles: %v", err)
 	}
-	target, err := SetUpSandbox(
+	target, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1310,7 +1366,7 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil), ShellCalls: &[]string{}}
 		cfs := &reprovision.ConfigFiles{SuggestedSnippetDir: "~/.config/agents-sandbox/opencode2"}
 
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1342,7 +1398,7 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil), ShellCalls: &[]string{}}
 
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1385,7 +1441,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 			completions++
 			return nil
 		})
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                k,
@@ -1430,7 +1486,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 			completions++
 			return nil
 		})
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1469,7 +1525,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 		cfs := &reprovision.ConfigFiles{
 			HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1523,7 +1579,7 @@ func TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes(t 
 		completions++
 		return nil
 	})
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1615,7 +1671,7 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			return true, nil
 		})
 	})
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                k,
@@ -1676,7 +1732,7 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingRecord(t *testing.T) {
 		completions++
 		return nil
 	})
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1716,7 +1772,7 @@ func TestSetUpSandboxPendingCompletionFailureWarns(t *testing.T) {
 	pending := ownedPendingLiveModify(LiveModifyEnv, "env-token", func() error {
 		return errors.New("state write failed")
 	})
-	if _, err := SetUpSandbox(
+	if _, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1772,7 +1828,7 @@ func TestSetUpSandboxCanceledReadyHookRetainsPendingRecord(t *testing.T) {
 		completions++
 		return nil
 	})
-	_, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		ctx,
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -1829,7 +1885,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			StillOwner: func() (bool, error) { return false, nil },
 			Complete:   func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1890,7 +1946,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			StillOwner: func() (bool, error) { return false, nil },
 			Complete:   func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1942,7 +1998,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			StillOwner: func() (bool, error) { return false, errors.New("state unreadable") },
 			Complete:   func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -1985,7 +2041,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			Token:    "env-token",
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2055,7 +2111,7 @@ func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
 			},
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2124,7 +2180,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			},
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2196,7 +2252,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			},
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2277,7 +2333,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			},
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2358,7 +2414,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			},
 			Complete: func() error { completions++; return nil },
 		}
-		if _, err := SetUpSandbox(
+		if _, _, err := SetUpSandbox(
 			context.Background(),
 			SandboxSetup{
 				Key:                testVMKey(),
@@ -2666,7 +2722,7 @@ func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
 		},
 	}}
 
-	target, err := SetUpSandbox(
+	target, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                testVMKey(),
@@ -2950,7 +3006,7 @@ func TestSetUpSandboxWritesTheBootingRunHomeFilesWhenASecondClientAttaches(t *te
 	}
 
 	setupRuns.Go(func() {
-		_, err := SetUpSandbox(context.Background(), SandboxSetup{
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 			Key:     testVMKey(),
 			Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: bootFS},
 			Agent:   opencodeResolved(t),
@@ -2975,7 +3031,7 @@ func TestSetUpSandboxWritesTheBootingRunHomeFilesWhenASecondClientAttaches(t *te
 	awaitStep(forgetIssued, "the booting run's record removal")
 
 	setupRuns.Go(func() {
-		_, err := SetUpSandbox(context.Background(), SandboxSetup{
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 			Key:     testVMKey(),
 			Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: attachFS},
 			Agent:   opencodeResolved(t),
@@ -3063,7 +3119,7 @@ func TestSetUpSandboxFailsWhenTheProjectLockCannotBeAcquired(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) { return nil, lockErr }
 
-	_, err := SetUpSandbox(context.Background(), SandboxSetup{
+	_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 		Key:         testVMKey(),
 		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
 		Agent:       opencodeResolved(t),
@@ -3110,7 +3166,7 @@ func TestSetUpSandboxProvisionsTheWrittenHomeFilesUnderTheProjectLock(t *testing
 		return func() { lockHeld.Store(false) }, nil
 	}
 
-	if _, err := SetUpSandbox(context.Background(), SandboxSetup{
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
 		Key:     testVMKey(),
 		Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
 		Agent:   opencodeResolved(t),
