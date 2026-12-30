@@ -8,11 +8,14 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
@@ -132,14 +135,17 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at          time.Time
-	url         string
-	head        string
-	commit      string
-	pullRequest int
-	pending     bool
-	anchor      time.Time
-	reviewedAt  time.Time
+	at            time.Time
+	url           string
+	head          string
+	commit        string
+	pullRequest   int
+	pending       bool
+	anchor        time.Time
+	reviewedAt    time.Time
+	label         bool
+	labelFiltered bool
+	runAnchored   bool
 }
 
 func emptyTrigger() trigger {
@@ -150,10 +156,13 @@ func emptyTrigger() trigger {
 		head:   "",
 		commit: "",
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="non-trigger events ignore the trigger field, so its zero pullRequest is unobservable"
-		pullRequest: 0,
-		pending:     false,
-		anchor:      time.Time{},
-		reviewedAt:  time.Time{},
+		pullRequest:   0,
+		pending:       false,
+		anchor:        time.Time{},
+		reviewedAt:    time.Time{},
+		label:         false,
+		labelFiltered: false,
+		runAnchored:   false,
 	}
 }
 
@@ -195,7 +204,7 @@ func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceR
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot parse the comments and events: %w", err)
 	}
-	return evaluatePullRequestTriggers(ctx, deps.GH, login, triggersByPullRequest, cutoff, now)
+	return evaluatePullRequestTriggers(ctx, deps, login, triggersByPullRequest, cutoff, now)
 }
 
 // readRecent pages a newest-first listing from page 1 through the first page
@@ -263,14 +272,17 @@ func collectTriggers(
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
 				trigger{
-					at:          at,
-					url:         comment.HTMLURL,
-					head:        "",
-					commit:      "",
-					pullRequest: pullRequest,
-					pending:     false,
-					anchor:      time.Time{},
-					reviewedAt:  time.Time{},
+					at:            at,
+					url:           comment.HTMLURL,
+					head:          "",
+					commit:        "",
+					pullRequest:   pullRequest,
+					pending:       false,
+					anchor:        time.Time{},
+					reviewedAt:    time.Time{},
+					label:         false,
+					labelFiltered: false,
+					runAnchored:   false,
 				},
 			)
 		}
@@ -294,14 +306,17 @@ func collectTriggers(
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
 				trigger{
-					at:          at,
-					url:         event.Issue.HTMLURL,
-					head:        "",
-					commit:      "",
-					pullRequest: pullRequest,
-					pending:     false,
-					anchor:      time.Time{},
-					reviewedAt:  time.Time{},
+					at:            at,
+					url:           event.Issue.HTMLURL,
+					head:          "",
+					commit:        "",
+					pullRequest:   pullRequest,
+					pending:       false,
+					anchor:        time.Time{},
+					reviewedAt:    time.Time{},
+					label:         true,
+					labelFiltered: false,
+					runAnchored:   false,
 				},
 			)
 		}
@@ -323,70 +338,45 @@ func pullRequestNumber(url string) (int, bool) {
 
 func evaluatePullRequestTriggers(
 	ctx context.Context,
-	runner gh.Runner,
+	deps Deps,
 	login string,
 	triggersByPullRequest map[int][]trigger,
 	cutoff int64,
 	now time.Time,
 ) (AllowanceResult, error) {
+	runner := deps.GH
 	pullRequests := make([]int, 0, len(triggersByPullRequest))
 	for pullRequest := range triggersByPullRequest {
 		pullRequests = append(pullRequests, pullRequest)
 	}
 	slices.Sort(pullRequests)
 	charged := make([]trigger, 0)
+	var labelFilters labelPathFilterState
 	for _, pullRequest := range pullRequests {
-		author, err := pullRequestAuthor(ctx, runner, pullRequest)
+		metadata, err := readPullRequest(ctx, runner, pullRequest)
 		if err != nil {
 			return AllowanceResult{}, fmt.Errorf("cannot read the pull request #%d: %w", pullRequest, err)
 		}
-		if strings.TrimRight(author, "\r\n") != login {
+		if strings.TrimRight(metadata.author, "\r\n") != login {
 			continue
 		}
-		reviews, err := gh.Reviews(ctx, runner, pullRequest)
+		triggers := triggersByPullRequest[pullRequest]
+		allowed, err := labelFilters.allows(ctx, runner, triggers, metadata, deps.RepoRoot)
 		if err != nil {
-			return AllowanceResult{}, fmt.Errorf(
-				"cannot read the pull request #%d reviews: %w",
-				pullRequest,
-				err,
-			)
+			return AllowanceResult{}, err
 		}
-		comments, err := gh.IssueComments(ctx, runner, pullRequest)
-		if err != nil {
-			return AllowanceResult{}, fmt.Errorf(
-				"cannot read the pull request #%d comments: %w",
-				pullRequest,
-				err,
-			)
-		}
-		timeline, err := gh.APIPaginatedSlurp[timelineEvent](
+		pullRequestCharged, pullRequestPending, err := collectPullRequestTriggers(
 			ctx,
 			runner,
-			fmt.Sprintf("repos/{owner}/{repo}/issues/%d/timeline", pullRequest),
-		)
-		if err != nil {
-			return AllowanceResult{}, fmt.Errorf(
-				"cannot read the pull request #%d timeline: %w",
-				pullRequest,
-				err,
-			)
-		}
-		pullRequestCharged, pullRequestPending, err := pairChargedTriggers(
-			triggersByPullRequest[pullRequest],
-			reviews,
-			comments,
-			timeline,
+			pullRequest,
+			triggers,
 			cutoff,
 		)
 		if err != nil {
-			return AllowanceResult{}, fmt.Errorf(
-				"cannot parse the pull request #%d: %w",
-				pullRequest,
-				err,
-			)
+			return AllowanceResult{}, err
 		}
-		for index := range pullRequestPending {
-			pullRequestPending[index].pending = true
+		if !allowed {
+			markFilteredLabelTriggers(pullRequestPending)
 		}
 		charged = append(charged, pullRequestCharged...)
 		charged = append(charged, pullRequestPending...)
@@ -395,7 +385,76 @@ func evaluatePullRequestTriggers(
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot resolve check runs: %w", err)
 	}
-	return allowanceFromTriggers(windowSlots(resolved, now)), nil
+	return allowanceFromTriggers(windowSlots(dropUnexecutedFilteredLabels(resolved), now)), nil
+}
+
+func markFilteredLabelTriggers(triggers []trigger) {
+	for index := range triggers {
+		if triggers[index].label {
+			triggers[index].labelFiltered = true
+		}
+	}
+}
+
+func dropUnexecutedFilteredLabels(triggers []trigger) []trigger {
+	return slices.DeleteFunc(triggers, func(item trigger) bool {
+		return item.labelFiltered && !item.runAnchored
+	})
+}
+
+func collectPullRequestTriggers(
+	ctx context.Context,
+	runner gh.Runner,
+	pullRequest int,
+	triggers []trigger,
+	cutoff int64,
+) ([]trigger, []trigger, error) {
+	reviews, err := gh.Reviews(ctx, runner, pullRequest)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"cannot read the pull request #%d reviews: %w",
+			pullRequest,
+			err,
+		)
+	}
+	comments, err := gh.IssueComments(ctx, runner, pullRequest)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"cannot read the pull request #%d comments: %w",
+			pullRequest,
+			err,
+		)
+	}
+	timeline, err := gh.APIPaginatedSlurp[timelineEvent](
+		ctx,
+		runner,
+		fmt.Sprintf("repos/{owner}/{repo}/issues/%d/timeline", pullRequest),
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"cannot read the pull request #%d timeline: %w",
+			pullRequest,
+			err,
+		)
+	}
+	charged, pending, err := pairChargedTriggers(
+		triggers,
+		reviews,
+		comments,
+		timeline,
+		cutoff,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"cannot parse the pull request #%d: %w",
+			pullRequest,
+			err,
+		)
+	}
+	for index := range pending {
+		pending[index].pending = true
+	}
+	return charged, pending, nil
 }
 
 func windowSlots(slots []trigger, now time.Time) []trigger {
@@ -409,18 +468,178 @@ func windowSlots(slots []trigger, now time.Time) []trigger {
 	return kept
 }
 
-func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
+type pullRequestMetadata struct {
+	author  string
+	draft   bool
+	baseRef string
+}
+
+func readPullRequest(
+	ctx context.Context,
+	runner gh.Runner,
+	pullRequest int,
+) (pullRequestMetadata, error) {
 	var payload struct {
-		User gh.User `json:"user"`
+		User  gh.User `json:"user"`
+		Draft bool    `json:"draft"`
+		Base  struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	path := fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pullRequest)
 	if err := gh.RunJSON(ctx, runner, &payload, "api", path); err != nil {
-		return "", err
+		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, err
 	}
 	if payload.User.Login == "" {
-		return "", errors.New("pull request has no author login")
+		return pullRequestMetadata{author: "", draft: false, baseRef: ""}, errors.New(
+			"pull request has no author login",
+		)
 	}
-	return payload.User.Login, nil
+	return pullRequestMetadata{
+		author:  payload.User.Login,
+		draft:   payload.Draft,
+		baseRef: payload.Base.Ref,
+	}, nil
+}
+
+func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
+	metadata, err := readPullRequest(ctx, runner, pullRequest)
+	if err != nil {
+		return "", err
+	}
+	return metadata.author, nil
+}
+
+const codeRabbitConfigFileName = ".coderabbit.yaml"
+
+type codeRabbitConfiguration struct {
+	Reviews struct {
+		AutoReview struct {
+			Drafts          bool     `yaml:"drafts"`
+			BaseBranches    []string `yaml:"base_branches"`
+			IgnoreUsernames []string `yaml:"ignore_usernames"`
+		} `yaml:"auto_review"`
+	} `yaml:"reviews"`
+}
+
+type labelReviewFilters struct {
+	includeDrafts  bool
+	baseBranches   []*regexp.Regexp
+	ignoredAuthors []string
+}
+
+func loadLabelReviewFilters(repoRoot string) (labelReviewFilters, error) {
+	path := filepath.Join(repoRoot, codeRabbitConfigFileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
+			"cannot read %s: %w",
+			codeRabbitConfigFileName,
+			err,
+		)
+	}
+	var configuration codeRabbitConfiguration
+	if err := yaml.Unmarshal(data, &configuration); err != nil {
+		return labelReviewFilters{includeDrafts: false, baseBranches: nil, ignoredAuthors: nil}, fmt.Errorf(
+			"cannot parse %s: %w",
+			codeRabbitConfigFileName,
+			err,
+		)
+	}
+	autoReview := configuration.Reviews.AutoReview
+	filters := labelReviewFilters{
+		includeDrafts:  autoReview.Drafts,
+		baseBranches:   make([]*regexp.Regexp, 0, len(autoReview.BaseBranches)),
+		ignoredAuthors: autoReview.IgnoreUsernames,
+	}
+	for _, source := range autoReview.BaseBranches {
+		compiled, compileErr := regexp.Compile(source)
+		if compileErr != nil {
+			return labelReviewFilters{
+				includeDrafts:  false,
+				baseBranches:   nil,
+				ignoredAuthors: nil,
+			}, fmt.Errorf("cannot parse base_branches pattern %q: %w", source, compileErr)
+		}
+		filters.baseBranches = append(filters.baseBranches, compiled)
+	}
+	return filters, nil
+}
+
+func (filters labelReviewFilters) allows(metadata pullRequestMetadata, defaultBranch string) bool {
+	if !filters.includeDrafts && metadata.draft {
+		return false
+	}
+	for _, ignored := range filters.ignoredAuthors {
+		if strings.TrimSpace(ignored) == metadata.author {
+			return false
+		}
+	}
+	if metadata.baseRef == defaultBranch {
+		return true
+	}
+	for _, pattern := range filters.baseBranches {
+		if pattern.MatchString(metadata.baseRef) {
+			return true
+		}
+	}
+	return false
+}
+
+func readDefaultBranch(ctx context.Context, runner gh.Runner) (string, error) {
+	var payload struct {
+		DefaultBranchRef struct {
+			Name string `json:"name"`
+		} `json:"defaultBranchRef"`
+	}
+	if err := gh.RunJSON(ctx, runner, &payload, "repo", "view", "--json", "defaultBranchRef"); err != nil {
+		return "", err
+	}
+	if payload.DefaultBranchRef.Name == "" {
+		return "", errors.New("repository has no default branch")
+	}
+	return payload.DefaultBranchRef.Name, nil
+}
+
+type labelPathFilterState struct {
+	loaded        bool
+	filters       labelReviewFilters
+	defaultBranch string
+}
+
+func (state *labelPathFilterState) allows(
+	ctx context.Context,
+	runner gh.Runner,
+	triggers []trigger,
+	metadata pullRequestMetadata,
+	repoRoot string,
+) (bool, error) {
+	if !hasLabelTrigger(triggers) {
+		return true, nil
+	}
+	if !state.loaded {
+		filters, err := loadLabelReviewFilters(repoRoot)
+		if err != nil {
+			return false, fmt.Errorf("cannot read the CodeRabbit configuration: %w", err)
+		}
+		defaultBranch, err := readDefaultBranch(ctx, runner)
+		if err != nil {
+			return false, fmt.Errorf("cannot read the repository default branch: %w", err)
+		}
+		state.filters = filters
+		state.defaultBranch = defaultBranch
+		state.loaded = true
+	}
+	return state.filters.allows(metadata, state.defaultBranch), nil
+}
+
+func hasLabelTrigger(triggers []trigger) bool {
+	for _, item := range triggers {
+		if item.label {
+			return true
+		}
+	}
+	return false
 }
 
 type pullRequestEventKind int
