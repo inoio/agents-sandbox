@@ -282,7 +282,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/check_base_merge_test.go":         {"check-base-merge-test"},
 	"scripts/fetch-base.sh":                         {"fetch-base-test"},
 	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
-	"scripts/brain-check.sh":                        {"brain-check", "brain-check-test"},
 	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
 	"scripts/devtool.sh":                            {"devtool-test"},
 	"test/scripts/devtool_test.go":                  {"devtool-test"},
@@ -301,6 +300,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	}
 	switch {
+	case shellMatch("internal/devtool/braincheck/*", path),
+		path == "cmd/devtool/brain_check.go",
+		path == "cmd/devtool/brain_check_test.go":
+		add("brain-check", "brain-check-test")
+		return true
 	case shellMatch("internal/devtool/journeys/*", path),
 		path == "cmd/devtool/journeys_summary.go",
 		path == "cmd/devtool/journeys_summary_test.go":

@@ -685,7 +685,7 @@ wait-for-greptile-test:
 # relative links, catalog coverage, plan citations, Read If style, partition
 # isolation. See .operator-shared/guides/operator-brain-maintenance.md.
 brain-check:
-	./scripts/brain-check.sh
+	./scripts/devtool.sh brain-check
 
 # Test the brain checker itself (fixtures only: never touches this repo).
 brain-check-test:
