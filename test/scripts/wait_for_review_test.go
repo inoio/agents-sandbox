@@ -437,6 +437,9 @@ type waitForReviewHarness struct {
 
 func newWaitForReviewHarness(t *testing.T) *waitForReviewHarness {
 	t.Helper()
+	// Build devtool before a caller starts timing a wait: the one-time build
+	// otherwise lands inside a deadline subtest's elapsed measurement.
+	_ = devtoolBinary(t)
 	h := &waitForReviewHarness{reviewGateHarness: newReviewGateHarness(t)}
 	h.writeView()
 	h.writeFiles("internal/thing.go")
