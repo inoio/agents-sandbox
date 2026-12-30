@@ -215,19 +215,20 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
-	withRunLockTest       = "with-run-lock-test"
-	ciGuardsCheck         = "ci-guards-check"
-	prReviewGateTest      = "pr-review-gate-test"
-	prReviewStateTest     = "pr-review-state-test"
-	requestCoderabbitTest = "request-coderabbit-test"
-	waitForReviewTest     = "wait-for-review-test"
-	waitForGreptileTest   = "wait-for-greptile-test"
-	waitForChecksTest     = "wait-for-checks-test"
-	enqueuePRTest         = "enqueue-pr-test"
-	coveragePatchTest     = "coverage-patch-test"
-	journeysSummaryTest   = "journeys-summary-test"
-	rebaseStatusTest      = "rebase-status-test"
-	upstreamDriftTest     = "upstream-drift-test"
+	withRunLockTest          = "with-run-lock-test"
+	ciGuardsCheck            = "ci-guards-check"
+	prReviewGateTest         = "pr-review-gate-test"
+	prReviewStateTest        = "pr-review-state-test"
+	requestCoderabbitTest    = "request-coderabbit-test"
+	waitForReviewTest        = "wait-for-review-test"
+	waitForGreptileTest      = "wait-for-greptile-test"
+	waitForChecksTest        = "wait-for-checks-test"
+	enqueuePRTest            = "enqueue-pr-test"
+	coveragePatchTest        = "coverage-patch-test"
+	journeysSummaryTest      = "journeys-summary-test"
+	rebaseStatusTest         = "rebase-status-test"
+	upstreamDriftTest        = "upstream-drift-test"
+	newChangelogFragmentTest = "new-changelog-fragment-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -290,7 +291,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/run_lock_targets_test.go":         {withRunLockTest},
 	"test/scripts/backport_audit_test.go":           {"backport-audit-test"},
 	"test/scripts/open_backport_pr_test.go":         {"open-backport-pr-test"},
-	"scripts/new-changelog-fragment.sh":             {"new-changelog-fragment-test"},
 	"test/scripts/new_changelog_fragment_test.go":   {"new-changelog-fragment-test"},
 }
 
@@ -319,6 +319,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
 		add(upstreamDriftTest)
+		return true
+	case shellMatch("internal/devtool/changelog/*", path),
+		path == "cmd/devtool/new_changelog_fragment.go",
+		path == "cmd/devtool/new_changelog_fragment_test.go":
+		add(newChangelogFragmentTest)
 		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(

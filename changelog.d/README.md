@@ -24,11 +24,11 @@ Create `changelog.d/<slug>.<type>.md`, where:
 Put one bullet's text in the file, **without** the leading `- `, wrapped to 120 columns like the rest
 of the changelog. A change spanning two sections uses two files.
 
-`scripts/new-changelog-fragment.sh <type> <description> [<number>]` creates the file, appends the
+`./scripts/devtool.sh new-changelog-fragment <type> <description> [<number>]` creates the file, appends the
 `(#<number>)` reference unless the description already ends with one, and prints its path:
 
 ```sh
-scripts/new-changelog-fragment.sh fixed 'The entry text.'
+./scripts/devtool.sh new-changelog-fragment fixed 'The entry text.'
 ```
 
 When the change closes an issue, end the description with `(#<issue>)` yourself; the helper keeps it.
@@ -43,12 +43,12 @@ push. The reliable order is to add the fragment once the PR exists and pass its 
 ```sh
 git push -u origin my-branch
 gh pr create --fill            # prints the new number, e.g. .../pull/468
-scripts/new-changelog-fragment.sh added 'The entry text.' 468
+./scripts/devtool.sh new-changelog-fragment added 'The entry text.' 468
 git add changelog.d/468.added.md && git commit -m "docs: add changelog fragment" && git push
 ```
 
 The `changelog` check just re-runs on that push. To get the fragment into the first push, omit the
-number: the script uses one past the latest issue or PR, which share one number space. This is a
+number: the command uses one past the latest issue or PR, which share one number space. This is a
 guess: if someone else creates a PR or issue first, yours gets a higher number — then rename the file
 to the real one before merging, or it can collide with the fragment the PR that took your number adds.
 If the reference used the guessed number, update it too.
