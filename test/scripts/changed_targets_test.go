@@ -273,6 +273,45 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"compile-changed", "journeys-summary-test", "lint-changed", "test-changed", "validate-fmt"},
 		},
+		{
+			"modified rebase-status Go source",
+			"internal/devtool/rebase/rebase.go",
+			"package rebase // x",
+			[]string{
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"rebase-status-test",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified rebase-status command",
+			"cmd/devtool/rebase_status.go",
+			"package main // x",
+			[]string{
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"rebase-status-test",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified rebase-status command test",
+			"cmd/devtool/rebase_status_test.go",
+			"package main // x",
+			[]string{
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"rebase-status-test",
+				"test",
+				"validate-fmt",
+			},
+		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
 		{
 			"modified check Go harness",
@@ -291,12 +330,6 @@ func TestChangedTargets(t *testing.T) {
 			"test/scripts/upstream_drift_test.go",
 			"# x",
 			[]string{"upstream-drift-test", "compile-changed", "lint-changed", "test-changed", "validate-fmt"},
-		},
-		{
-			"modified rebase-status script",
-			"scripts/rebase-status.sh",
-			"# x",
-			[]string{"rebase-status-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified rebase-status Go harness",

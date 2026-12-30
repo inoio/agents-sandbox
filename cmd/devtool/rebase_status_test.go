@@ -21,10 +21,8 @@ func stubRebaseStatus(
 }
 
 func TestRunRebaseStatusHelp(t *testing.T) {
-	t.Parallel()
 	for _, argument := range []string{"-h", "--help"} {
 		t.Run(argument, func(t *testing.T) {
-			t.Parallel()
 			stubRebaseStatus(t, func(context.Context, git.Runner, rebase.Options, io.Writer, io.Writer) int {
 				t.Fatal("rebaseStatus must not be called for help")
 				return 1
@@ -50,7 +48,6 @@ func TestRunRebaseStatusHelp(t *testing.T) {
 }
 
 func TestRunRebaseStatusUsageErrors(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		name string
 		args []string
@@ -62,7 +59,6 @@ func TestRunRebaseStatusUsageErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			stubRebaseStatus(t, func(context.Context, git.Runner, rebase.Options, io.Writer, io.Writer) int {
 				t.Fatal("rebaseStatus must not be called on a usage error")
 				return 1
@@ -83,8 +79,6 @@ func TestRunRebaseStatusUsageErrors(t *testing.T) {
 }
 
 func TestRunRebaseStatusExplicitRepo(t *testing.T) {
-	t.Parallel()
-	var gotContext context.Context
 	var gotOptions rebase.Options
 	var gotRunner git.Runner
 	expectedRunner := git.DefaultRunner()
@@ -94,7 +88,9 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 		options rebase.Options,
 		stdout, stderr io.Writer,
 	) int {
-		gotContext = callCtx
+		if callCtx != context.Background() {
+			t.Errorf("context = %v, want context.Background()", callCtx)
+		}
 		gotOptions = options
 		gotRunner = runner
 		_, _ = io.WriteString(stdout, "seam stdout\n")
@@ -109,9 +105,6 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 	status := runRebaseStatus([]string{"--repo", "/some/repo"}, &stdout, &stderr)
 	if status != 17 {
 		t.Fatalf("status = %d, want 17", status)
-	}
-	if gotContext != context.Background() {
-		t.Fatalf("context = %v, want context.Background()", gotContext)
 	}
 	if gotOptions.Repo != "/some/repo" {
 		t.Fatalf("options = %#v, want repo /some/repo", gotOptions)
@@ -128,7 +121,6 @@ func TestRunRebaseStatusExplicitRepo(t *testing.T) {
 }
 
 func TestRunRebaseStatusDefaultWorkingDirectory(t *testing.T) {
-	t.Parallel()
 	var gotOptions rebase.Options
 	stubRebaseStatus(t, func(
 		_ context.Context,
@@ -152,7 +144,6 @@ func TestRunRebaseStatusDefaultWorkingDirectory(t *testing.T) {
 }
 
 func TestRunRebaseStatusWorkingDirectoryFailure(t *testing.T) {
-	t.Parallel()
 	stubRebaseStatus(t, func(context.Context, git.Runner, rebase.Options, io.Writer, io.Writer) int {
 		t.Fatal("rebaseStatus must not be called when the working directory fails")
 		return 1

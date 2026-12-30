@@ -226,6 +226,7 @@ const (
 	enqueuePRTest         = "enqueue-pr-test"
 	coveragePatchTest     = "coverage-patch-test"
 	journeysSummaryTest   = "journeys-summary-test"
+	rebaseStatusTest      = "rebase-status-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -261,7 +262,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/envelope_test.go":                 {"envelope-test"},
 	"scripts/upstream-drift.sh":                     {"upstream-drift-test"},
 	"test/scripts/upstream_drift_test.go":           {"upstream-drift-test"},
-	"scripts/rebase-status.sh":                      {"rebase-status-test"},
 	"test/scripts/rebase_status_test.go":            {"rebase-status-test"},
 	"test/scripts/enqueue_pr_test.go":               {enqueuePRTest},
 	"test/scripts/pr_review_gate_test.go":           {"pr-review-gate-test"},
@@ -309,6 +309,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/journeys_summary.go",
 		path == "cmd/devtool/journeys_summary_test.go":
 		add(journeysSummaryTest)
+		return true
+	case shellMatch("internal/devtool/rebase/*", path),
+		path == "cmd/devtool/rebase_status.go",
+		path == "cmd/devtool/rebase_status_test.go":
+		add(rebaseStatusTest)
 		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(

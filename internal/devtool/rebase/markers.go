@@ -19,7 +19,7 @@ func scanConflictMarkers(fsys fs.FS) []string {
 	var markers []string
 	_ = fs.WalkDir(fsys, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return nil //nolint:nilerr // unreadable entries are skipped
 		}
 		if entry.IsDir() {
 			if entry.Name() == ".git" {
@@ -32,7 +32,7 @@ func scanConflictMarkers(fsys fs.FS) []string {
 		}
 		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // unreadable entries are skipped
 		}
 		if hasConflictMarkerLine(data) {
 			markers = append(markers, path)

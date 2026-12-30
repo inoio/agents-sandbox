@@ -178,6 +178,7 @@ its other failures propagate; 2 on a usage error or a non-repository --repo.
 const (
 	helpShort = "-h"
 	helpLong  = "--help"
+	repoFlag  = "--repo"
 )
 
 const rootHelp = `devtool - repository maintenance helpers.
@@ -653,7 +654,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 		argument := remaining[0]
 		remaining = remaining[1:]
 		switch argument {
-		case "--repo":
+		case repoFlag:
 			if len(remaining) == 0 {
 				fmt.Fprintln(stderr, "release-branch: --repo needs a directory")
 				return 2
@@ -751,8 +752,8 @@ func parseChangedOption(
 ) changedOptionOutcome {
 	argument := args[*index]
 	switch argument {
-	case "--repo":
-		value, ok := takeChangedOptionValue(program, "--repo", "directory", args, index, stderr)
+	case repoFlag:
+		value, ok := takeChangedOptionValue(program, repoFlag, "directory", args, index, stderr)
 		if !ok {
 			return changedOptionFailure
 		}

@@ -24,15 +24,18 @@ git failures propagate their stderr and non-zero exit status.
 
 func runRebaseStatus(args []string, stdout, stderr io.Writer) int {
 	repo := ""
-	for index := 0; index < len(args); index++ {
-		switch argument := args[index]; argument {
-		case "--repo":
-			if index+1 >= len(args) {
+	remaining := args
+	for len(remaining) > 0 {
+		argument := remaining[0]
+		remaining = remaining[1:]
+		switch argument {
+		case repoFlag:
+			if len(remaining) == 0 {
 				fmt.Fprintln(stderr, "rebase-status: --repo needs a directory")
 				return 2
 			}
-			index++
-			repo = args[index]
+			repo = remaining[0]
+			remaining = remaining[1:]
 		case helpShort, helpLong:
 			fmt.Fprint(stdout, rebaseStatusHelp)
 			return 0

@@ -46,28 +46,7 @@ func Run(
 		return writeGitFailure(stderr, err)
 	}
 
-	if isDirectory(rebaseMerge) || isDirectory(rebaseApply) {
-		stateDir := rebaseMerge
-		if !isDirectory(stateDir) {
-			stateDir = rebaseApply
-		}
-		step := storedOrDefault(stateDir, "msgnum")
-		total := storedOrDefault(stateDir, "end")
-		onto := "?"
-		if storedOnto, ok := readStored(stateDir, "onto"); ok {
-			if short, shortErr := runner.Run(ctx, repo, "rev-parse", "--short", storedOnto); shortErr == nil {
-				onto = short
-			}
-		}
-		headName, _ := readStored(stateDir, "head-name")
-		fmt.Fprintf(stdout, "  state: rebase in progress (step %s/%s), onto %s", step, total, onto)
-		if headName != "" {
-			fmt.Fprintf(stdout, "  (%s)", headName)
-		}
-		fmt.Fprintln(stdout)
-	} else {
-		fmt.Fprintln(stdout, "  state: no rebase in progress")
-	}
+	writeStateLine(ctx, runner, repo, activeStateDirectory(rebaseMerge, rebaseApply), stdout)
 
 	unmergedOutput, err := runner.Run(ctx, repo, "diff", "--name-only", "--diff-filter=U")
 	if err != nil {
@@ -101,6 +80,42 @@ func writeGitFailure(stderr io.Writer, err error) int {
 	return git.ExitStatus(err)
 }
 
+func activeStateDirectory(rebaseMerge, rebaseApply string) string {
+	if isDirectory(rebaseMerge) {
+		return rebaseMerge
+	}
+	if isDirectory(rebaseApply) {
+		return rebaseApply
+	}
+	return ""
+}
+
+func writeStateLine(
+	ctx context.Context,
+	runner git.Runner,
+	repo, stateDir string,
+	stdout io.Writer,
+) {
+	if stateDir == "" {
+		fmt.Fprintln(stdout, "  state: no rebase in progress")
+		return
+	}
+	step := storedOrDefault(stateDir, "msgnum")
+	total := storedOrDefault(stateDir, "end")
+	onto := "?"
+	if storedOnto, ok := readStored(stateDir, "onto"); ok {
+		if short, err := runner.Run(ctx, repo, "rev-parse", "--short", storedOnto); err == nil {
+			onto = short
+		}
+	}
+	headName, _ := readStored(stateDir, "head-name")
+	fmt.Fprintf(stdout, "  state: rebase in progress (step %s/%s), onto %s", step, total, onto)
+	if headName != "" {
+		fmt.Fprintf(stdout, "  (%s)", headName)
+	}
+	fmt.Fprintln(stdout)
+}
+
 func isDirectory(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
@@ -132,7 +147,8 @@ func nonEmptyLines(output string) []string {
 	return lines
 }
 
-func countWorkingTree(statusOutput string) (staged, untracked int) {
+func countWorkingTree(statusOutput string) (int, int) {
+	staged, untracked := 0, 0
 	for line := range strings.SplitSeq(statusOutput, "\n") {
 		if line == "" {
 			continue
