@@ -36,6 +36,35 @@ type Options struct {
 	MaxBackoff   time.Duration
 }
 
+// Deps bundles the external seams the wait command uses.
+type Deps struct {
+	GH      gh.Runner
+	Clock   poll.Clock
+	Sleeper poll.Sleeper
+}
+
+// DefaultDeps returns production seams.
+func DefaultDeps() Deps {
+	return Deps{
+		GH:      gh.Default(),
+		Clock:   poll.Real{},
+		Sleeper: poll.Real{},
+	}
+}
+
+func (deps Deps) withDefaults() Deps {
+	if deps.GH == nil {
+		deps.GH = gh.Default()
+	}
+	if deps.Clock == nil {
+		deps.Clock = poll.Real{}
+	}
+	if deps.Sleeper == nil {
+		deps.Sleeper = poll.Real{}
+	}
+	return deps
+}
+
 type check struct {
 	Name      string
 	Bucket    string
@@ -74,29 +103,22 @@ type waiter struct {
 func Wait(
 	ctx context.Context,
 	options Options,
-	runner gh.Runner,
-	clock poll.Clock,
-	sleeper poll.Sleeper,
+	deps Deps,
 	stdout, stderr io.Writer,
 ) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if runner == nil {
-		runner = gh.Default()
-	}
-	if sleeper == nil {
-		sleeper = poll.Real{}
-	}
+	deps = deps.withDefaults()
 	current := &waiter{
 		ctx:      ctx,
 		options:  options,
-		runner:   runner,
-		sleeper:  sleeper,
+		runner:   deps.GH,
+		sleeper:  deps.Sleeper,
 		stdout:   stdout,
 		stderr:   stderr,
 		headSHA:  strings.ToLower(options.HeadSHA),
-		deadline: poll.NewDeadline(clock, options.Timeout),
+		deadline: poll.NewDeadline(deps.Clock, options.Timeout),
 		backoff:  poll.NewBackoff(options.Interval, options.MaxBackoff),
 	}
 	return current.run()

@@ -61,6 +61,37 @@ const (
 	ModeNativeStack
 )
 
+// Deps bundles the external seams the enqueue command uses.
+type Deps struct {
+	GH       gh.Runner
+	Gate     prreview.GateEvaluator
+	GateDeps prreview.Deps
+	Sleeper  poll.Sleeper
+}
+
+// DefaultDeps returns production seams.
+func DefaultDeps() Deps {
+	return Deps{
+		GH:       gh.Default(),
+		Gate:     prreview.Gate,
+		GateDeps: prreview.DefaultDeps(),
+		Sleeper:  poll.Real{},
+	}
+}
+
+func (deps Deps) withDefaults() Deps {
+	if deps.GH == nil {
+		deps.GH = gh.Default()
+	}
+	if deps.Gate == nil {
+		deps.Gate = prreview.Gate
+	}
+	if deps.Sleeper == nil {
+		deps.Sleeper = poll.Real{}
+	}
+	return deps
+}
+
 // Options are the resolved inputs for enqueue-pr.
 type Options struct {
 	Mode           Mode
@@ -72,7 +103,6 @@ type Options struct {
 	SettleDelay    time.Duration
 	AdmitPolls     int
 	APIVersion     string
-	GateDeps       prreview.Deps
 }
 
 // DefaultOptions returns the production environment defaults.
@@ -87,7 +117,6 @@ func DefaultOptions() Options {
 		SettleDelay:    DefaultSettleDelay,
 		AdmitPolls:     DefaultAdmitPolls,
 		APIVersion:     DefaultAPIVersion,
-		GateDeps:       prreview.DefaultDeps(),
 	}
 }
 
@@ -108,24 +137,13 @@ type runner struct {
 func Run(
 	ctx context.Context,
 	options Options,
-	ghRunner gh.Runner,
-	gate prreview.GateEvaluator,
-	_ poll.Clock,
-	sleeper poll.Sleeper,
+	deps Deps,
 	stdout, stderr io.Writer,
 ) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ghRunner == nil {
-		ghRunner = gh.Default()
-	}
-	if gate == nil {
-		gate = prreview.Gate
-	}
-	if sleeper == nil {
-		sleeper = poll.Real{}
-	}
+	deps = deps.withDefaults()
 	if err := validateOptions(options); err != nil {
 		fmt.Fprintf(stderr, "enqueue-pr: %s\n", err.Error())
 		return 2
@@ -133,10 +151,10 @@ func Run(
 	current := &runner{
 		ctx:      ctx,
 		options:  options,
-		ghRunner: ghRunner,
-		gate:     gate,
-		gateDeps: options.GateDeps,
-		sleeper:  sleeper,
+		ghRunner: deps.GH,
+		gate:     deps.Gate,
+		gateDeps: deps.GateDeps,
+		sleeper:  deps.Sleeper,
 		stdout:   stdout,
 		stderr:   stderr,
 	}

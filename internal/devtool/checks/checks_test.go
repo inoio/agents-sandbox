@@ -176,7 +176,13 @@ func runWait(
 		sleeper = &recordingSleeper{clock: clock}
 	}
 	var stdout, stderr bytes.Buffer
-	status := Wait(context.Background(), options, fake, clock, sleeper, &stdout, &stderr)
+	status := Wait(
+		context.Background(),
+		options,
+		Deps{GH: fake, Clock: clock, Sleeper: sleeper},
+		&stdout,
+		&stderr,
+	)
 	return status, stdout.String(), stderr.String()
 }
 
@@ -893,9 +899,7 @@ func TestWaitDefaults(t *testing.T) {
 	status := Wait(
 		nil, //nolint:staticcheck // nil context exercises the default-seam branch
 		Options{PullRequest: 42, HeadSHA: testHead, Timeout: 0},
-		nil,
-		nil,
-		nil,
+		Deps{},
 		&stdout,
 		&stderr,
 	)
@@ -963,9 +967,7 @@ func TestWaitNilSleeperUsesRealSleeper(t *testing.T) {
 			Interval:    time.Hour,
 			MaxBackoff:  time.Hour,
 		},
-		fake,
-		nil,
-		nil,
+		Deps{GH: fake},
 		&stdout,
 		&stderr,
 	)
@@ -974,6 +976,17 @@ func TestWaitNilSleeperUsesRealSleeper(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "checks pending") {
 		t.Errorf("stderr = %q, want the pending retry line", stderr.String())
+	}
+}
+
+func TestDefaultDeps(t *testing.T) {
+	deps := DefaultDeps()
+	if deps.GH == nil || deps.Clock == nil || deps.Sleeper == nil {
+		t.Fatalf("DefaultDeps() = %+v, want non-nil production seams", deps)
+	}
+	filled := (Deps{}).withDefaults()
+	if filled.GH == nil || filled.Clock == nil || filled.Sleeper == nil {
+		t.Fatalf("withDefaults(Deps{}) = %+v, want non-nil production seams", filled)
 	}
 }
 

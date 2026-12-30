@@ -77,19 +77,29 @@ func runRequestCoderabbitReview(
 	stdout, stderr io.Writer,
 	getenv func(string) string,
 ) int {
+	deps := coderabbit.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
+	return runRequestCoderabbitReviewWithDeps(ctx, args, deps, stdout, stderr, getenv)
+}
+
+func runRequestCoderabbitReviewWithDeps(
+	ctx context.Context,
+	args []string,
+	deps coderabbit.Deps,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	options, outcome, message := parseRequestCoderabbitReviewArgs(args, getenv)
 	switch outcome {
 	case prReviewParseHelp:
 		fmt.Fprint(stdout, requestCoderabbitReviewHelp)
 		return 0
 	case prReviewParseError:
-		fmt.Fprintf(stderr, "%s %s\n", time.Now().Format("15:04:05"), message)
+		fmt.Fprintf(stderr, "%s %s\n", deps.Clock.Now().Format("15:04:05"), message)
 		fmt.Fprint(stderr, requestCoderabbitReviewHelp)
 		return 2
 	case prReviewParseOK:
 	}
-	deps := coderabbit.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return requestCoderabbitReview(ctx, options, deps, stdout, stderr)
 }
 

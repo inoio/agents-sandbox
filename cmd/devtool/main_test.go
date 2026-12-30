@@ -21,9 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
-	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
@@ -2030,9 +2028,7 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 				stub(t, &waitForChecks, func(
 					ctx context.Context,
 					_ checks.Options,
-					_ gh.Runner,
-					_ poll.Clock,
-					_ poll.Sleeper,
+					_ checks.Deps,
 					_, _ io.Writer,
 				) int {
 					record(ctx)
@@ -2063,10 +2059,7 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 				stub(t, &enqueuePR, func(
 					ctx context.Context,
 					_ enqueue.Options,
-					_ gh.Runner,
-					_ prreview.GateEvaluator,
-					_ poll.Clock,
-					_ poll.Sleeper,
+					_ enqueue.Deps,
 					_, _ io.Writer,
 				) int {
 					record(ctx)

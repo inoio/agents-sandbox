@@ -10,18 +10,12 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/poll"
-	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
 type enqueueCapture struct {
 	ctx     context.Context
 	options enqueue.Options
-	runner  gh.Runner
-	gate    prreview.GateEvaluator
-	clock   poll.Clock
-	sleeper poll.Sleeper
+	deps    enqueue.Deps
 	called  bool
 	status  int
 }
@@ -31,19 +25,13 @@ func stubEnqueuePR(t *testing.T, capture *enqueueCapture) {
 	stub(t, &enqueuePR, func(
 		ctx context.Context,
 		options enqueue.Options,
-		runner gh.Runner,
-		gate prreview.GateEvaluator,
-		clock poll.Clock,
-		sleeper poll.Sleeper,
+		deps enqueue.Deps,
 		stdout, stderr io.Writer,
 	) int {
 		capture.called = true
 		capture.ctx = ctx
 		capture.options = options
-		capture.runner = runner
-		capture.gate = gate
-		capture.clock = clock
-		capture.sleeper = sleeper
+		capture.deps = deps
 		_, _ = io.WriteString(stdout, "enqueue-out\n")
 		_, _ = io.WriteString(stderr, "enqueue-err\n")
 		return capture.status
@@ -145,13 +133,13 @@ func TestRunEnqueuePrSingleOptions(t *testing.T) {
 		if options.APIVersion != enqueue.DefaultAPIVersion {
 			t.Errorf("API version = %q, want %q", options.APIVersion, enqueue.DefaultAPIVersion)
 		}
-		if options.GateDeps.GH == nil || options.GateDeps.Git == nil ||
-			options.GateDeps.Clock == nil || options.GateDeps.Sleeper == nil {
-			t.Errorf("gate deps = %+v, want production defaults", options.GateDeps)
+		deps := capture.deps
+		if deps.GH == nil || deps.Gate == nil || deps.Sleeper == nil {
+			t.Errorf("deps = %+v, want production defaults", deps)
 		}
-		if capture.runner == nil || capture.gate == nil || capture.clock == nil || capture.sleeper == nil {
-			t.Errorf("seams missing: runner=%v gate=%v clock=%v sleeper=%v",
-				capture.runner, capture.gate, capture.clock, capture.sleeper)
+		if deps.GateDeps.GH == nil || deps.GateDeps.Git == nil ||
+			deps.GateDeps.Clock == nil || deps.GateDeps.Sleeper == nil {
+			t.Errorf("gate deps = %+v, want production defaults", deps.GateDeps)
 		}
 		if stdout.String() != "enqueue-out\n" || stderr.String() != "enqueue-err\n" {
 			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())

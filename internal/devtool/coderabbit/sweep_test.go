@@ -611,8 +611,8 @@ func TestRequestCoderabbitReviewValidation(t *testing.T) {
 		if status != 2 {
 			t.Fatalf("status = %d, want 2; stderr: %s", status, h.stderr.String())
 		}
-		if !strings.Contains(h.stderr.String(), "settle window must not be negative") {
-			t.Errorf("stderr = %q, want settle-window diagnostic", h.stderr.String())
+		if !strings.HasPrefix(h.stderr.String(), "12:00:00 settle window must not be negative") {
+			t.Errorf("stderr = %q, want settle-window diagnostic with the injected clock timestamp", h.stderr.String())
 		}
 		if len(h.fake.recordedCalls()) != 0 {
 			t.Errorf("calls = %v, want none", h.fake.recordedCalls())
