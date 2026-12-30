@@ -113,6 +113,9 @@ func BuildPlan(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return Plan{}, 1, false
+	}
 	deps = deps.withDefaults()
 	//nolint:exhaustruct_v5 // remaining plan state starts zeroed
 	p := &planner{
@@ -135,14 +138,23 @@ func BuildPlan(
 
 func (p *planner) prepare() (int, bool) {
 	if _, err := p.deps.Git.Run(p.ctx, p.repo, "rev-parse", "--git-dir"); err != nil {
+		if p.ctx.Err() != nil {
+			return 1, false
+		}
 		fmt.Fprintln(p.stderr, notRepositoryError)
 		return 1, false
 	}
 	p.refreshRemote()
+	if p.ctx.Err() != nil {
+		return 1, false
+	}
 	if status, ok := p.resolveTargets(); !ok {
 		return status, false
 	}
 	p.loadPullRequests()
+	if p.ctx.Err() != nil {
+		return 1, false
+	}
 	worktrees, status, ok := p.loadWorktrees()
 	if !ok {
 		return status, false
@@ -155,6 +167,9 @@ func (p *planner) prepare() (int, bool) {
 	p.localDefault = strings.TrimPrefix(p.defaultRef, originRemote)
 	p.collectConfigProtectedPaths()
 	p.collectConfigProtectedBranches()
+	if p.ctx.Err() != nil {
+		return 1, false
+	}
 	return 0, true
 }
 
@@ -166,8 +181,13 @@ func (p *planner) refreshRemote() {
 		if _, err := p.deps.Git.Run(
 			p.ctx, p.repo, "fetch", "--prune", "--quiet", "origin",
 		); err != nil {
-			fmt.Fprintln(p.stderr, fetchFailedWarning)
+			if p.ctx.Err() == nil {
+				fmt.Fprintln(p.stderr, fetchFailedWarning)
+			}
 		}
+	}
+	if p.ctx.Err() != nil {
+		return
 	}
 	_, _ = p.deps.Git.Run(p.ctx, p.repo, "remote", "set-head", "origin", "-a")
 }
@@ -179,6 +199,9 @@ func (p *planner) resolveTargets() (int, bool) {
 			"symbolic-ref", "--quiet", "--short", originHeadRef,
 		),
 	)
+	if p.ctx.Err() != nil {
+		return 1, false
+	}
 	if defaultRef == "" {
 		defaultRef = originMain
 	}
@@ -188,9 +211,15 @@ func (p *planner) resolveTargets() (int, bool) {
 		p.repo,
 		"for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/release/*",
 	)
+	if p.ctx.Err() != nil {
+		return 1, false
+	}
 	candidates := []string{originMain, defaultRef}
 	candidates = append(candidates, nonEmptyLines(releaseRefs)...)
 	for _, candidate := range candidates {
+		if p.ctx.Err() != nil {
+			return 1, false
+		}
 		if candidate == "" || slices.Contains(p.targets, candidate) {
 			continue
 		}
@@ -199,6 +228,9 @@ func (p *planner) resolveTargets() (int, bool) {
 		); err == nil {
 			p.targets = append(p.targets, candidate)
 		}
+	}
+	if p.ctx.Err() != nil {
+		return 1, false
 	}
 	if len(p.targets) == 0 {
 		fmt.Fprintln(p.stderr, noTargetsError)
@@ -214,6 +246,9 @@ func (p *planner) loadPullRequests() {
 	slug, err := p.deps.GH.Run(
 		p.ctx, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner",
 	)
+	if p.ctx.Err() != nil {
+		return
+	}
 	slug = strings.TrimSpace(slug)
 	if err != nil || slug == "" {
 		p.warnGHUnavailable()
@@ -225,6 +260,9 @@ func (p *planner) loadPullRequests() {
 		"--json", "number,state,baseRefName,headRefName,headRefOid",
 		"--jq", `.[] | "\(.number) \(.state) \(.baseRefName) \(.headRefName) \(.headRefOid)"`,
 	)
+	if p.ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		p.warnGHUnavailable()
 		return
@@ -433,14 +471,26 @@ func (p *planner) isProtectedConfigBranch(branch string) bool {
 }
 
 func (p *planner) build() (Plan, int, bool) {
+	if p.ctx.Err() != nil {
+		return Plan{}, 1, false
+	}
 	worktrees, plannedPaths := p.planWorktrees()
+	if p.ctx.Err() != nil {
+		return Plan{}, 1, false
+	}
 	local, status, ok := p.planLocalBranches(plannedPaths)
 	if !ok {
 		return Plan{}, status, false
 	}
+	if p.ctx.Err() != nil {
+		return Plan{}, 1, false
+	}
 	remote, status, ok := p.planRemoteBranches()
 	if !ok {
 		return Plan{}, status, false
+	}
+	if p.ctx.Err() != nil {
+		return Plan{}, 1, false
 	}
 	return Plan{
 		Targets:   slices.Clone(p.targets),
@@ -607,13 +657,18 @@ func (p *planner) planLocalBranch(
 		)
 		return entry, 0, true
 	}
-	if gone {
-		if reason != "" {
-			reason += ", "
-		}
-		reason += "gone upstream"
-	}
+	reason = withGoneUpstream(reason, gone)
 	return p.entry(kindLocal, branch, branch, branch, reason, age), 0, true
+}
+
+func withGoneUpstream(reason string, gone bool) string {
+	if !gone {
+		return reason
+	}
+	if reason == "" {
+		return "gone upstream"
+	}
+	return reason + ", gone upstream"
 }
 
 func (p *planner) localDecision(
@@ -953,6 +1008,9 @@ func (p *planner) removedEntry(
 }
 
 func (p *planner) gitFailure(err error) int {
+	if p.ctx.Err() != nil {
+		return 1
+	}
 	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(p.stderr, text)
 	}

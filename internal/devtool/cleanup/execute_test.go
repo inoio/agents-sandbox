@@ -4,12 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
+
+type failingWriter struct {
+	err error
+}
+
+func (writer failingWriter) Write([]byte) (int, error) {
+	return 0, writer.err
+}
 
 type executeGit struct {
 	t        *testing.T
@@ -193,6 +202,43 @@ func TestExecuteDryRunNeverMutates(t *testing.T) {
 	})
 }
 
+func TestExecuteWriteFailureReturnsError(t *testing.T) {
+	writeErr := errors.New("write failed")
+	cases := []struct {
+		name   string
+		format string
+	}{
+		{name: "json", format: "json"},
+		{name: "text", format: "text"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := executeTestOptions()
+			options.DryRun = true
+			options.Format = tc.format
+			git := &executeGit{t: t, failAll: true}
+			deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+			var stderr bytes.Buffer
+			status := Execute(
+				context.Background(),
+				executeTestPlan(),
+				options,
+				deps,
+				strings.NewReader(""),
+				failingWriter{err: writeErr},
+				&stderr,
+			)
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			const want = "error: could not write output: write failed\n"
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
 func TestExecuteNonTTYAbortsAfterPlan(t *testing.T) {
 	plan := executeTestPlan()
 	options := executeTestOptions()
@@ -290,6 +336,44 @@ func TestExecuteInteractiveConfirmation(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "empty stdin", input: ""},
+		{name: "partial line at EOF", input: "y"},
+	} {
+		t.Run("EOF aborts silently: "+tc.name, func(t *testing.T) {
+			options := executeTestOptions()
+			options.AssumeYes = false
+			git := &executeGit{t: t, failAll: true}
+			deps := Deps{Git: git, IsTerminal: func() bool { return true }}
+			var stdout, stderr bytes.Buffer
+			status := Execute(
+				context.Background(),
+				plan,
+				options,
+				deps,
+				strings.NewReader(tc.input),
+				&stdout,
+				&stderr,
+			)
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			if stdout.String() != executePlanOnly(plan)+prompt {
+				t.Fatalf(
+					"stdout = %q, want plan plus prompt %q",
+					stdout.String(),
+					executePlanOnly(plan)+prompt,
+				)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+
 	t.Run("json keeps prompt off stdout", func(t *testing.T) {
 		options := executeTestOptions()
 		options.AssumeYes = false
@@ -311,15 +395,30 @@ func TestExecuteInteractiveConfirmation(t *testing.T) {
 		}
 	})
 
-	for _, reply := range []string{"y\n", "yes\n", "YES\n"} {
-		t.Run("accepts "+strings.TrimSpace(reply), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+	}{
+		{name: "y", reply: "y\n"},
+		{name: "yes", reply: "yes\n"},
+		{name: "YES", reply: "YES\n"},
+		{name: "space padded y", reply: "  y  \n"},
+		{name: "tab wrapped yes", reply: "\tyes\t\n"},
+	} {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
 			options := executeTestOptions()
 			options.AssumeYes = false
 			git := &executeGit{t: t}
 			deps := Deps{Git: git, IsTerminal: func() bool { return true }}
 			var stdout, stderr bytes.Buffer
 			status := Execute(
-				context.Background(), plan, options, deps, strings.NewReader(reply), &stdout, &stderr,
+				context.Background(),
+				plan,
+				options,
+				deps,
+				strings.NewReader(tc.reply),
+				&stdout,
+				&stderr,
 			)
 			if status != 0 {
 				t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())

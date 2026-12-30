@@ -33,7 +33,9 @@ func Execute(
 	isJSON := options.Format == "json"
 
 	if !isJSON {
-		fmt.Fprint(stdout, renderPlan(plan))
+		if !writeOutput(stdout, stderr, []byte(renderPlan(plan))) {
+			return 1
+		}
 	}
 
 	if status, ok := confirmRemovals(
@@ -59,21 +61,35 @@ func Execute(
 		}
 	}
 
+	var wroteOutput bool
 	if isJSON {
 		output, err := renderJSONReport(plan, options, result)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: could not render json: %v\n", err)
 			return 1
 		}
-		_, _ = stdout.Write(output)
+		wroteOutput = writeOutput(stdout, stderr, output)
 	} else {
-		fmt.Fprint(stdout, renderTextReport(plan, options, result))
+		wroteOutput = writeOutput(
+			stdout, stderr, []byte(renderTextReport(plan, options, result)),
+		)
 	}
 	if result.Failures > 0 {
 		fmt.Fprintf(stderr, "%d action(s) failed\n", result.Failures)
 		return 1
 	}
+	if !wroteOutput {
+		return 1
+	}
 	return 0
+}
+
+func writeOutput(stdout, stderr io.Writer, output []byte) bool {
+	if _, err := stdout.Write(output); err != nil {
+		fmt.Fprintf(stderr, "error: could not write output: %v\n", err)
+		return false
+	}
+	return true
 }
 
 func confirmRemovals(
@@ -106,14 +122,21 @@ func confirmRemovals(
 		len(local),
 		len(remote),
 	)
-	replyChannel := make(chan string, 1)
+	type replyResult struct {
+		text string
+		err  error
+	}
+	replyChannel := make(chan replyResult, 1)
 	go func() {
-		text, _ := bufio.NewReader(stdin).ReadString('\n')
-		replyChannel <- text
+		text, err := bufio.NewReader(stdin).ReadString('\n')
+		replyChannel <- replyResult{text: text, err: err}
 	}()
 	select {
-	case reply := <-replyChannel:
-		reply = strings.TrimSuffix(reply, "\n")
+	case result := <-replyChannel:
+		if result.err != nil {
+			return 1, false
+		}
+		reply := strings.Trim(result.text, " \t\n")
 		if !strings.EqualFold(reply, "y") && !strings.EqualFold(reply, "yes") {
 			fmt.Fprintln(stderr, "error: aborted")
 			return 1, false

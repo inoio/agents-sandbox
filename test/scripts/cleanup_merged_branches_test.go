@@ -1,9 +1,9 @@
 package scripts
 
-// Go port of scripts/test-cleanup-merged-branches.sh. It builds throwaway bare
+// End-to-end cleanup-merged-branches tests. They build throwaway bare
 // checkouts - a config worktree bridged into the bare root with .agents-sandbox
 // symlinks, main advanced past the config branch, and a merged worktree plus
-// merged local branch to remove - and asserts the printed plan. The fixtures
+// merged local branch to remove - and assert the printed plan. The fixtures
 // need real git porcelain the tool itself drives (worktree add, clone --bare,
 // cherry-pick/merge), so they run through the exec-git helpers in
 // gitporcelain_helpers_test.go rather than go-git.
@@ -244,18 +244,51 @@ func TestCleanupMergedBranches(t *testing.T) {
 
 	t.Run("CLI help and usage contract", func(t *testing.T) {
 		t.Parallel()
+		wantHelp := `devtool cleanup-merged-branches - prune merged branches and their worktrees, then report what is left.
+
+Usage:
+  devtool cleanup-merged-branches [options]
+
+Options:
+  -n, --dry-run            Print the plan and change nothing. Skips the remote
+                           refresh too, so remote-tracking refs stay untouched.
+  -f, --force              Remove worktrees that have uncommitted/untracked changes.
+  -y, --yes                Skip the interactive confirmation. Required when stdin
+                           or stdout is not a terminal, or the run aborts.
+  --older-than <dur>       Only act on entries whose tip is at least this old
+                           (default 0 = no age filter). Suffixes: s m h d w.
+  --stale <dur>            Age at/after which a remaining entry is stale (default 14d).
+  --fresh <dur>            Window for keeping a just-created worktree with no commits
+                           of its own (default 30m; 0 disables just this check). A
+                           worktree at the local default branch or newer is always kept.
+  --local-only             Do not delete origin branches.
+  --remote-only            Do not touch worktrees or local branches.
+  --exclude <glob>         Keep matching branches/worktrees (repeatable).
+  --no-gh                  Do not use the GitHub CLI to detect merged PRs.
+  --no-fetch               Do not run ` + "`git fetch --prune origin`" + ` first.
+  --color <when>           auto (default), always, never. Also honours NO_COLOR.
+  --format <kind>          text (default) or json.
+  -q, --quiet              Print only the destructive-action plan and the summary;
+                           omit the remaining inventory.
+  --configure              Set fetch.prune=true in this repo and exit.
+  -h, --help               Show this help.
+
+Exit status: 0 on success (or after --configure); 1 on a runtime error; 2 on a
+usage error; git and gh failures propagate their stderr and exit status.
+`
 		for _, testCase := range []struct {
-			name       string
-			args       []string
-			wantStatus int
-			wantStdout []string
-			wantStderr []string
+			name            string
+			args            []string
+			wantStatus      int
+			wantExactStdout string
+			wantStdout      []string
+			wantStderr      []string
 		}{
 			{
-				name:       "--help",
-				args:       []string{"--help"},
-				wantStatus: 0,
-				wantStdout: []string{"devtool cleanup-merged-branches", "Usage:", "--dry-run", "--configure"},
+				name:            "--help",
+				args:            []string{"--help"},
+				wantStatus:      0,
+				wantExactStdout: wantHelp,
 			},
 			{
 				name:       "unknown flag",
@@ -291,6 +324,14 @@ func TestCleanupMergedBranches(t *testing.T) {
 					append([]string{"cleanup-merged-branches"}, testCase.args...)...,
 				)
 				assertStatus(t, result, testCase.wantStatus)
+				if testCase.wantExactStdout != "" && result.Stdout != testCase.wantExactStdout {
+					t.Errorf(
+						"%s: stdout = %q, want %q",
+						testCase.name,
+						result.Stdout,
+						testCase.wantExactStdout,
+					)
+				}
 				for _, want := range testCase.wantStdout {
 					assertContains(t, testCase.name+": stdout", result.Stdout, want)
 				}

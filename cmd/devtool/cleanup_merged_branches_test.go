@@ -67,6 +67,38 @@ func TestCleanupMergedBranchesHelp(t *testing.T) {
 		t.Error("cleanupExecute must not be called for help")
 		return 1
 	})
+	wantHelp := `devtool cleanup-merged-branches - prune merged branches and their worktrees, then report what is left.
+
+Usage:
+  devtool cleanup-merged-branches [options]
+
+Options:
+  -n, --dry-run            Print the plan and change nothing. Skips the remote
+                           refresh too, so remote-tracking refs stay untouched.
+  -f, --force              Remove worktrees that have uncommitted/untracked changes.
+  -y, --yes                Skip the interactive confirmation. Required when stdin
+                           or stdout is not a terminal, or the run aborts.
+  --older-than <dur>       Only act on entries whose tip is at least this old
+                           (default 0 = no age filter). Suffixes: s m h d w.
+  --stale <dur>            Age at/after which a remaining entry is stale (default 14d).
+  --fresh <dur>            Window for keeping a just-created worktree with no commits
+                           of its own (default 30m; 0 disables just this check). A
+                           worktree at the local default branch or newer is always kept.
+  --local-only             Do not delete origin branches.
+  --remote-only            Do not touch worktrees or local branches.
+  --exclude <glob>         Keep matching branches/worktrees (repeatable).
+  --no-gh                  Do not use the GitHub CLI to detect merged PRs.
+  --no-fetch               Do not run ` + "`git fetch --prune origin`" + ` first.
+  --color <when>           auto (default), always, never. Also honours NO_COLOR.
+  --format <kind>          text (default) or json.
+  -q, --quiet              Print only the destructive-action plan and the summary;
+                           omit the remaining inventory.
+  --configure              Set fetch.prune=true in this repo and exit.
+  -h, --help               Show this help.
+
+Exit status: 0 on success (or after --configure); 1 on a runtime error; 2 on a
+usage error; git and gh failures propagate their stderr and exit status.
+`
 	for _, argument := range []string{"-h", "--help"} {
 		t.Run(argument, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -76,17 +108,8 @@ func TestCleanupMergedBranchesHelp(t *testing.T) {
 			if status != 0 {
 				t.Fatalf("status = %d, want 0; stderr = %q", status, stderr.String())
 			}
-			for _, want := range []string{
-				"devtool cleanup-merged-branches",
-				"Usage:",
-				"--dry-run",
-				"--configure",
-				"--format",
-				"--color",
-			} {
-				if !strings.Contains(stdout.String(), want) {
-					t.Errorf("stdout = %q, want %q", stdout.String(), want)
-				}
+			if stdout.String() != wantHelp {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), wantHelp)
 			}
 			if stderr.Len() != 0 {
 				t.Fatalf("stderr = %q, want empty", stderr.String())

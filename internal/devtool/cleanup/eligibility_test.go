@@ -239,11 +239,18 @@ func (f *fakeRepository) setMerge(target, ref, merge, mergedTree, actualTree str
 	f.trees[merge] = actualTree
 }
 
+func (f *fakeRepository) setUpstream(branch, track string) {
+	f.upstream[branch] = track
+}
+
 func (f *fakeRepository) setFail(command string, err error) {
 	f.fail[command] = err
 }
 
-func (f *fakeRepository) Run(_ context.Context, repo string, args ...string) (string, error) {
+func (f *fakeRepository) Run(ctx context.Context, repo string, args ...string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err, ok := f.fail[strings.Join(args, " ")]; ok {
 		return "", err
 	}
@@ -326,6 +333,33 @@ func (f *fakeRepository) RunInput(
 	return f.Run(ctx, repo, args...)
 }
 
+type cancelingCommandGit struct {
+	*fakeRepository
+
+	cancel  context.CancelFunc
+	command string
+}
+
+func (g *cancelingCommandGit) Run(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	if strings.Join(args, " ") == g.command {
+		g.cancel()
+		return "", &proc.Error{ExitCode: 1, Stderr: "context canceled\n"}
+	}
+	return g.fakeRepository.Run(ctx, repo, args...)
+}
+
+func (g *cancelingCommandGit) RunInput(
+	ctx context.Context,
+	repo, _ string,
+	args ...string,
+) (string, error) {
+	return g.Run(ctx, repo, args...)
+}
+
 func (f *fakeRepository) revParseCommand(repo string, args []string) (string, error) {
 	if len(args) == 2 {
 		switch args[1] {
@@ -343,10 +377,23 @@ func (f *fakeRepository) revParseCommand(repo string, args []string) (string, er
 		}
 		return "", &proc.Error{ExitCode: 1}
 	}
+	if len(args) == 3 && args[1] == "--short" {
+		revision, err := f.resolveRevision(repo, args[2])
+		if err != nil {
+			return "", err
+		}
+		if isHexSHA(revision) {
+			return revision[:7], nil
+		}
+		return revision, nil
+	}
 	if len(args) != 2 {
 		return "", fmt.Errorf("fake git: unhandled rev-parse %v", args)
 	}
-	ref := args[1]
+	return f.resolveRevision(repo, args[1])
+}
+
+func (f *fakeRepository) resolveRevision(repo, ref string) (string, error) {
 	if commit, ok := strings.CutSuffix(ref, "^{tree}"); ok {
 		if value, ok := f.trees[commit]; ok {
 			return value, nil
@@ -602,6 +649,67 @@ func TestBuildPlan(t *testing.T) {
 		remoteStale := findRemoteEntry(t, plan, "stale-branch")
 		if !remoteStale.Remove || remoteStale.Path != "origin/stale-branch" {
 			t.Fatalf("stale-branch remote = %+v, want planned removal", remoteStale)
+		}
+	})
+
+	t.Run("plan fields populate for removed entries", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addReleaseTarget("origin/release/1.0")
+		cleanWorktree := repository.addWorktree("clean-work", "clean-work", shaOld)
+		repository.setWorktreeTime(cleanWorktree, 20*24*60*60)
+		repository.markMerged("clean-work")
+		dirtyWorktree := repository.addWorktree("dirty-work", "dirty-work", shaOld)
+		repository.setWorktreeTime(dirtyWorktree, 20*24*60*60)
+		repository.markMerged("dirty-work")
+		repository.setStatus(dirtyWorktree, "?? untracked.txt\n")
+		repository.addLocalBranch("local-stale")
+		repository.setBranchTime("local-stale", 20*24*60*60)
+		repository.markMerged("local-stale")
+		repository.setRev("local-stale", shaOld)
+		repository.addRemoteBranch("remote-stale")
+		repository.setRemoteTime("remote-stale", 20*24*60*60)
+		repository.markRemoteMerged("remote-stale")
+		repository.setRev("refs/remotes/origin/remote-stale", shaOld)
+
+		options := testOptions()
+		options.Force = true
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		wantTargets := []string{"origin/main", "origin/release/1.0"}
+		if !slices.Equal(plan.Targets, wantTargets) {
+			t.Fatalf("plan.Targets = %q, want %q", plan.Targets, wantTargets)
+		}
+		clean := findWorktreeEntry(t, plan, cleanWorktree)
+		if !clean.Remove || clean.Force {
+			t.Fatalf("clean worktree = %+v, want planned removal without force", clean)
+		}
+		dirty := findWorktreeEntry(t, plan, dirtyWorktree)
+		if !dirty.Remove || !dirty.Force {
+			t.Fatalf("dirty worktree = %+v, want forced planned removal", dirty)
+		}
+		local := findLocalEntry(t, plan, "local-stale")
+		if !local.Remove || local.ShortSHA != "2222222" {
+			t.Fatalf("local branch = %+v, want planned removal with short SHA", local)
+		}
+		remote := findRemoteEntry(t, plan, "remote-stale")
+		if !remote.Remove || remote.SHA != shaOld {
+			t.Fatalf("remote branch = %+v, want planned removal with lease SHA", remote)
+		}
+	})
+
+	t.Run("gone upstream annotates retained local branch", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("gone-local")
+		repository.setBranchTime("gone-local", 20*24*60*60)
+		repository.setUpstream("gone-local", "[gone]\n")
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		entry := findLocalEntry(t, plan, "gone-local")
+		if entry.Remove || entry.Reason != "unmerged, gone upstream" {
+			t.Fatalf("gone local branch = %+v, want retained with gone suffix", entry)
 		}
 	})
 
@@ -1274,6 +1382,44 @@ func TestBuildPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("failing upstream for-each-ref propagates stderr and status", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("broken-upstream")
+		repository.setBranchTime("broken-upstream", 20*24*60*60)
+		repository.setFail(
+			"for-each-ref --format=%(upstream:track) refs/heads/broken-upstream",
+			&proc.Error{ExitCode: 9, Stderr: "fatal: bad upstream\n"},
+		)
+		options := testOptions()
+		options.NoGH = true
+
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if result.ok || result.status != 9 {
+			t.Fatalf("BuildPlan result = %+v, want failure status 9", result)
+		}
+		if result.stderr != "fatal: bad upstream\n" {
+			t.Fatalf("stderr = %q, want propagated git stderr", result.stderr)
+		}
+	})
+
+	t.Run("failing origin for-each-ref propagates stderr and status", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"for-each-ref --format=%(refname) refs/remotes/origin",
+			&proc.Error{ExitCode: 11, Stderr: "fatal: bad origin refs\n"},
+		)
+		options := testOptions()
+		options.NoGH = true
+
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if result.ok || result.status != 11 {
+			t.Fatalf("BuildPlan result = %+v, want failure status 11", result)
+		}
+		if result.stderr != "fatal: bad origin refs\n" {
+			t.Fatalf("stderr = %q, want propagated git stderr", result.stderr)
+		}
+	})
+
 	t.Run("not inside a git repository", func(t *testing.T) {
 		repository := newFakeRepository(t)
 		repository.setFail(
@@ -1341,6 +1487,96 @@ func TestBuildPlan(t *testing.T) {
 			t.Fatalf("release branch = %+v, want retained release branch", release)
 		}
 	})
+}
+
+func TestBuildPlanCancellation(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		options func() Options
+	}{
+		{
+			name:    "during fetch",
+			command: "fetch --prune --quiet origin",
+			options: func() Options {
+				options := testOptions()
+				options.DryRun = false
+				options.NoFetch = false
+				options.NoGH = true
+				return options
+			},
+		},
+		{
+			name:    "during planning",
+			command: "for-each-ref --format=%(refname:short) refs/heads",
+			options: func() Options {
+				options := testOptions()
+				options.NoGH = true
+				return options
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := newFakeRepository(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			git := &cancelingCommandGit{
+				fakeRepository: repository,
+				cancel:         cancel,
+				command:        tc.command,
+			}
+			deps := Deps{
+				Git:        git,
+				GH:         newFakeGH(),
+				Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+				IsTerminal: func() bool { return false },
+			}
+			var stdout, stderr bytes.Buffer
+			plan, status, ok := BuildPlan(
+				ctx, tc.options(), deps, &stdout, &stderr,
+			)
+			if ok || status != 1 {
+				t.Fatalf(
+					"BuildPlan = (plan %+v, status %d, ok %v), want silent failure status 1",
+					plan,
+					status,
+					ok,
+				)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"BuildPlan stdout=%q stderr=%q, want no diagnostics",
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+}
+
+func TestWithGoneUpstream(t *testing.T) {
+	cases := []struct {
+		reason string
+		gone   bool
+		want   string
+	}{
+		{reason: "unmerged", gone: true, want: "unmerged, gone upstream"},
+		{reason: "", gone: true, want: "gone upstream"},
+		{reason: "unmerged", gone: false, want: "unmerged"},
+		{reason: "", gone: false, want: ""},
+	}
+	for _, tc := range cases {
+		if got := withGoneUpstream(tc.reason, tc.gone); got != tc.want {
+			t.Errorf(
+				"withGoneUpstream(%q, %v) = %q, want %q",
+				tc.reason,
+				tc.gone,
+				got,
+				tc.want,
+			)
+		}
+	}
 }
 
 func newConfigFixture(
