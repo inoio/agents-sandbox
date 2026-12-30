@@ -374,13 +374,13 @@ func dispatchSubcommand(
 		fmt.Fprint(stdout, rootHelp)
 		return 0
 	case "pr-review-state":
-		return runPrReviewState(ctx, args, stdout, stderr, getenv)
+		return runPrReviewState(ctx, args, stdout, stderr)
 	case "pr-review-record":
 		return runPrReviewRecord(ctx, args, stdout, stderr)
 	case "pr-review-resolve":
 		return runPrReviewResolve(ctx, args, stdout, stderr)
 	case "pr-review-gate":
-		return runPrReviewGate(ctx, args, stdout, stderr, getenv)
+		return runPrReviewGate(ctx, args, stdout, stderr)
 	case "coderabbit-allowance":
 		return runCoderabbitAllowance(ctx, args, stdout, stderr)
 	case "request-coderabbit":

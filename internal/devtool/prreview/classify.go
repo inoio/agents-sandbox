@@ -2,7 +2,6 @@ package prreview
 
 import (
 	"context"
-	"os"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/classify"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -26,7 +25,6 @@ type Deps struct {
 	Git        git.Runner
 	Clock      poll.Clock
 	Sleeper    poll.Sleeper
-	RepoRoot   string
 	Classifier Classifier
 }
 
@@ -37,7 +35,6 @@ func DefaultDeps() Deps {
 		Git:        git.DefaultRunner(),
 		Clock:      poll.Real{},
 		Sleeper:    poll.Real{},
-		RepoRoot:   os.Getenv("DEVTOOL_REPO_ROOT"),
 		Classifier: nil,
 	}
 }
@@ -54,9 +51,6 @@ func (deps Deps) withDefaults() Deps {
 	}
 	if deps.Sleeper == nil {
 		deps.Sleeper = poll.Real{}
-	}
-	if deps.RepoRoot == "" {
-		deps.RepoRoot = os.Getenv("DEVTOOL_REPO_ROOT")
 	}
 	return deps
 }

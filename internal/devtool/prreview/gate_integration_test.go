@@ -120,7 +120,6 @@ func TestGateIntegrationMergeTreeAndDrivers(t *testing.T) {
 			Git:        git.DefaultRunner(),
 			Clock:      fixedStateClock(),
 			Sleeper:    nil,
-			RepoRoot:   "",
 			Classifier: classify,
 		}, &stdout, &stderr)
 		return code, stdout.String()

@@ -320,7 +320,6 @@ func runStateForTest(
 			Git:        nil,
 			Clock:      fixedStateClock(),
 			Sleeper:    poll.Real{},
-			RepoRoot:   "",
 			Classifier: nil,
 		},
 		&stdout,
@@ -1622,7 +1621,6 @@ func TestStateEdgeCases(t *testing.T) {
 			Git:        nil,
 			Clock:      fixedStateClock(),
 			Sleeper:    poll.Real{},
-			RepoRoot:   "",
 			Classifier: nil,
 		}, &stdout, &stderr)
 		if code != 2 {
@@ -1644,7 +1642,6 @@ func TestStateEdgeCases(t *testing.T) {
 			Git:        nil,
 			Clock:      fixedStateClock(),
 			Sleeper:    poll.Real{},
-			RepoRoot:   "",
 			Classifier: nil,
 		}, &stdout, &stderr)
 		if code != 1 || !strings.Contains(stderr.String(), "could not create a temporary directory") {
@@ -1660,7 +1657,6 @@ func TestStateEdgeCases(t *testing.T) {
 			Git:        nil,
 			Clock:      fixedStateClock(),
 			Sleeper:    poll.Real{},
-			RepoRoot:   "",
 			Classifier: nil,
 		})
 		if result.Exit == 0 {

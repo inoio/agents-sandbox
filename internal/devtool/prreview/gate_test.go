@@ -340,11 +340,10 @@ func newGateFixture() *gateFixture {
 
 func (f *gateFixture) deps() Deps {
 	return Deps{
-		GH:       f.gh,
-		Git:      f.git,
-		Clock:    fixedStateClock(),
-		Sleeper:  nil,
-		RepoRoot: "",
+		GH:      f.gh,
+		Git:     f.git,
+		Clock:   fixedStateClock(),
+		Sleeper: nil,
 		Classifier: func(_ context.Context, paths []string) (bool, error) {
 			f.classifiedPath = append(f.classifiedPath, slices.Clone(paths))
 			if f.classifyError != nil {
@@ -1809,7 +1808,7 @@ func TestGateEdgeCases(t *testing.T) {
 		t.Parallel()
 		run := &gateRun{
 			ctx:  context.Background(),
-			deps: Deps{RepoRoot: "", Classifier: nil},
+			deps: Deps{Classifier: nil},
 		}
 		hasCode, err := run.classify([]string{"internal/thing.go"})
 		if err != nil || !hasCode {

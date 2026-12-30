@@ -66,8 +66,6 @@ Options:
 Environment:
   REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS  Settle window in non-negative whole
                                             seconds (default: 900).
-  DEVTOOL_REPO_ROOT                         Checkout holding the trusted
-                                            ci/classify-changes.sh classifier.
 
 Exit status: 0 when a trigger was written, dry-run printed, or nothing was
 needed; 1 on a read/write/allowance failure; 2 on a usage error.
@@ -91,7 +89,6 @@ func runRequestCoderabbitReview(
 	case prReviewParseOK:
 	}
 	deps := coderabbit.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return requestCoderabbitReview(ctx, options, deps, stdout, stderr)
 }
 

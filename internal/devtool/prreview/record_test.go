@@ -111,7 +111,6 @@ func runRecordForTest(
 		Git:        nil,
 		Clock:      fixedStateClock(),
 		Sleeper:    nil,
-		RepoRoot:   "",
 		Classifier: nil,
 	}, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
