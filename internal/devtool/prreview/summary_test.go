@@ -902,3 +902,51 @@ func TestLatestReviewCandidate(t *testing.T) {
 		t.Errorf("latestReviewCandidate tie = %+v, %v; want second, true", tie, found)
 	}
 }
+
+func TestIsCodeRabbitReviewCheckRun(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		run     string
+		appSlug string
+		title   string
+		want    bool
+	}{
+		{"finished", "CodeRabbit", "coderabbitai", "Finished", true},
+		{"in progress", "CodeRabbit", "coderabbitai", "Review in progress", true},
+		{"failed review", "CodeRabbit", "coderabbitai", "Review failed", true},
+		{"cancelled review", "CodeRabbit", "coderabbitai", "Review cancelled", true},
+		{"future title", "CodeRabbit", "coderabbitai", "Future outcome", true},
+		{"other name", "Other", "coderabbitai", "Finished", false},
+		{"other app", "CodeRabbit", "other-app", "Finished", false},
+		{"empty title", "CodeRabbit", "coderabbitai", "", false},
+		{"skipped", "CodeRabbit", "coderabbitai", "Review skipped", false},
+		{
+			"skipped with reason",
+			"CodeRabbit",
+			"coderabbitai",
+			"Review skipped: excluded by label configuration",
+			false,
+		},
+		{"paused", "CodeRabbit", "coderabbitai", "Review paused", false},
+		{"no files", "CodeRabbit", "coderabbitai", "No files to review", false},
+		{"too many files", "CodeRabbit", "coderabbitai", "Too many files to review", false},
+		{"incremental skipped", "CodeRabbit", "coderabbitai", "Incremental review skipped", false},
+		{"rate limited", "CodeRabbit", "coderabbitai", "Review rate limited", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsCodeRabbitReviewCheckRun(tc.run, tc.appSlug, tc.title); got != tc.want {
+				t.Errorf(
+					"IsCodeRabbitReviewCheckRun(%q, %q, %q) = %v, want %v",
+					tc.run,
+					tc.appSlug,
+					tc.title,
+					got,
+					tc.want,
+				)
+			}
+		})
+	}
+}
