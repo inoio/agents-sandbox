@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"go.yaml.in/yaml/v4"
 	oneyaml "oneyaml.dev/go"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -163,20 +164,33 @@ func ValidateSecretFile(dir string) error {
 	return err
 }
 
-// SecretSpecNames returns the env-var names dir's env.secret.yaml declares. An
-// absent file declares none; a file the loader cannot parse is an error, so a
-// caller that must not install a placeholder without its secret can refuse
-// rather than assume absence.
+// SecretSpecNames returns the env-var names dir's env.secret.yaml declares: the
+// keys the session loader's YAML decode reaches when it reads the file into
+// specs, so a name a merge key declares — through an alias, a list of mappings,
+// or a merge source's own merge key — counts as declared. An absent file
+// declares none; a file the loader cannot parse is an error, so a caller that
+// must not install a placeholder without its secret can refuse rather than
+// assume absence.
 func SecretSpecNames(dir string) (map[string]bool, error) {
 	document, _, err := parseSecretDocument(dir)
 	if err != nil {
 		return nil, err
 	}
-	// An absent file's root is invalid and yields no entries, so it needs no
-	// separate guard.
-	names := map[string]bool{}
-	for key := range document.Root().Entries() {
-		names[key.Value()] = true
+	return decodeSpecNames(document.Bytes(), secretPath(dir))
+}
+
+// decodeSpecNames are a YAML document's top-level mapping keys, read the way the
+// session loader decodes a secret file: merge keys expand, and a spec body the
+// SecretSpec binding would reject still contributes its name. The error names
+// the file and the failure kind alone, never the failed YAML content.
+func decodeSpecNames(data []byte, path string) (map[string]bool, error) {
+	var decoded map[string]any
+	if err := yaml.Unmarshal(data, &decoded); err != nil {
+		return nil, fmt.Errorf("read %s: %s", path, safeYAMLDiagnostic(err))
+	}
+	names := make(map[string]bool, len(decoded))
+	for name := range decoded {
+		names[name] = true
 	}
 	return names, nil
 }

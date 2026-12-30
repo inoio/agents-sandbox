@@ -1264,6 +1264,21 @@ func planLearnedSecret(
 	if !isLearnedAddition(finding, plan) {
 		return []plannedWrite{plan}, nil
 	}
+	if finding.Kind == analyser.KindConfig {
+		// A config finding reaching here is C7's inline move, the only config
+		// secret write decided like a learned addition: the project-name
+		// admission covers it, and a config reached through a symlink is left
+		// for a hand move, so the finding is not written.
+		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
+			return nil, refusal
+		}
+		if analyser.ReachedThroughSymlink(write.Secret().Source, opts.Paths.UserSlugConfigDir(opts.Slug)) {
+			return nil, &refusal{ //exhaustruct:ignore // a symlinked config is not a planning error
+				note: fmt.Sprintf(
+					"secret %s is inline in %s, which is reached through a symlink; it is not moved — move it by hand",
+					write.Secret().EnvVar, write.Secret().Source)}
+		}
+	}
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:            opts.Paths,
 		Slug:             opts.Slug,

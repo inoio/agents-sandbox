@@ -691,14 +691,21 @@ It audits:
 - an `env.secret.yaml` whose file mode is too broad → tighten it to `0600`.
 - `provision-host-config: true` → turn host-config provisioning off. Run `agents-sandbox run --learn` first to derive
   your managed config from a real session (that surface is experimental).
-- a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
-  replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
-  declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already
-  matches still prints the reference step, because the literal in the agent config stays until you replace it by hand
-  (harden edits no config). When the per-slug secret file already declares the credential **when the scan runs**, the
-  inline secret is reported without guidance, because harden never overwrites the value and host scope you set there;
-  a declaration that appears only later in the same run (the project move executing before the inline finding) does
-  not, and the reference step prints. The agent-config edit lands in a later release.
+- a static secret left inline in a managed agent config → move the value to the per-slug `env.secret.yaml` and tell
+  you to replace the literal with a reference to the env var, `${VAR}`. When a declaration in place would shadow the
+  move, the inline secret is reported instead of moved and the key stays in the config in plain text: the per-slug
+  secret file already declares the env var (harden never overwrites the value and host scope you set there); the
+  project `env.secret.yaml` or legacy `env.secret` declares it, naming the project file (the project entry wins the
+  merge for this checkout, or your per-slug entry would silence the project's in every other clone of the remote);
+  the project secret file exists but cannot be checked, naming the file (it may declare the name, so no move is
+  proposed until it can be checked); the config is the user-wide agent config your hubs share, naming the hand move
+  into `~/.config/agents-sandbox/env.secret.yaml` (a per-repository secret plus a reference in the shared config
+  leaves other repositories without the key); or the config is a per-slug agent config reached through a symlink —
+  the file, a directory between the scope dir and the file, or the scope dir itself, whatever the target — whose
+  secret may belong to another scope and is left for a hand move too (a hard link keeps its path and is moved). A
+  move the per-slug secret file already matches still prints the reference step, because the literal in
+  the agent config stays until you replace it by hand (harden edits no config). The agent-config edit lands in a
+  later release.
 
 A change to a setting your project owns is written to the project config, which goes through the
 [project-config trust gate]({% link configuration/launcher.md %}#approving-project-config-changes); everything else is

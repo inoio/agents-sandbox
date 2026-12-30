@@ -3471,6 +3471,124 @@ func TestApplySkipsAManagedConfigWhoseSecretTheProjectDefines(t *testing.T) {
 	}
 }
 
+// inlineMoveFinding builds a config harden inline move (C7) whose value comes
+// from a provider option the source file's content never spells: the env-var
+// name appears nowhere in the agent config, so only the project-name check can
+// refuse the move.
+func inlineMoveFinding(t *testing.T, cp configpaths.ConfigPaths) analyser.Finding {
+	t.Helper()
+	agentDir := configpathstest.CreateDir(filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2"))
+	source := filepath.Join(agentDir, "opencode.jsonc")
+	testutil.WriteFile(t, agentDir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = analyser.KindConfig
+	finding.Writes[0].Secret().Source = source
+	return finding
+}
+
+// TestApplyRefusesAConfigHardenInlineMoveTheProjectDefines pins that a config
+// harden inline move (C7) is refused against a project declaration of its name,
+// in either project file format: the per-slug entry would be shadowed by the
+// project YAML entry here, and would shadow the sibling clones' legacy entry
+// there. The move reaches the binding decision like a learned addition, so the
+// project-name check covers it.
+func TestApplyRefusesAConfigHardenInlineMoveTheProjectDefines(t *testing.T) {
+	for name, projectFile := range projectSecretFiles {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			testutil.WriteFile(t, cp.ProjectConfigDir(), projectFile.name, projectFile.content)
+			ui, _ := interactiveUI()
+
+			results := Apply([]analyser.Finding{inlineMoveFinding(t, cp)}, learnedSecretOptions(cp, ui))
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+			require.Contains(t, results[0].Note, projectFile.name)
+			require.Contains(t, results[0].Note, projectFile.nextStep)
+			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+		})
+	}
+}
+
+// TestApplyRefusesAConfigHardenInlineMoveTheProjectDefinesAfterThePrompt pins
+// the recheck of the recomputed plan: a project entry appearing while the inline
+// move's proposal is open still refuses the finding before its first write, so
+// the applier cannot write a secret the new declaration shadows.
+func TestApplyRefusesAConfigHardenInlineMoveTheProjectDefinesAfterThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml",
+			"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]analyser.Finding{inlineMoveFinding(t, cp)}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, 1, *answered)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyRefusesAConfigHardenInlineMoveFromALinkedAgentConfig pins that the
+// recomputed plan refuses a C7 move from a symlinked source config.
+func TestApplyRefusesAConfigHardenInlineMoveFromALinkedAgentConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	finding := inlineMoveFinding(t, cp)
+	source := finding.Writes[0].Secret().Source
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		targetDir := t.TempDir()
+		testutil.WriteFile(t, targetDir, "opencode.jsonc", readFile(t, source))
+		require.NoError(t, os.Remove(source))
+		require.NoError(t, os.Symlink(filepath.Join(targetDir, "opencode.jsonc"), source))
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, 1, *answered)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "symlink")
+	require.Contains(t, results[0].Note, "move it by hand")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
+// TestApplyMovesAConfigHardenInlineMoveFromAProjectConfigUnderASymlinkedUserConfigParent
+// pins that the symlink refusal judges only paths inside the per-slug scope: a
+// regular project config file outside it is moved even when the user config dir
+// is reached through a symlink.
+func TestApplyMovesAConfigHardenInlineMoveFromAProjectConfigUnderASymlinkedUserConfigParent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	projectDir := filepath.Join(cp.ProjectConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(projectDir, 0o750))
+	testutil.WriteFile(t, projectDir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = analyser.KindConfig
+	finding.Writes[0].Secret().Source = filepath.Join(projectDir, "opencode.jsonc")
+
+	userConfigDir := cp.UserConfigDir()
+	require.NoError(t, os.MkdirAll(userConfigDir, 0o750))
+	realUserConfigDir := filepath.Join(t.TempDir(), "real-userconfig")
+	require.NoError(t, os.Rename(userConfigDir, realUserConfigDir))
+	require.NoError(t, os.Symlink(realUserConfigDir, userConfigDir))
+
+	ui, _ := interactiveUI()
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.FileExists(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+}
+
 // TestApplyChecksThePlanAfterHoldingTheComparison pins the order after the
 // prompt: the comparison is held first and the plan is checked after it, so a
 // change made while the applier waited for the comparison still refuses the
@@ -3625,6 +3743,9 @@ func TestApplyNarrowsADangerousPerSlugSecretTheProjectDefines(t *testing.T) {
 		}},
 		Kind: analyser.KindConfig,
 	}
+	// The narrowing reads the value from the per-slug scope it rewrites, as C2
+	// does: the write re-declares an entry the user already has, not a new one.
+	finding.Writes[0].Secret().Source = cp.UserSlugConfigDir(testSlug)
 	ui, _ := interactiveUI()
 
 	results := Apply([]analyser.Finding{finding}, ApplyOptions{
