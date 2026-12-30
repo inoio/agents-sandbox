@@ -728,6 +728,44 @@ Scenario: strict-codex-save
   When the user quits the harness and the launcher exits 0
 ```
 
+## strict-new-provider
+
+Runs on: claude-code, codex
+
+Network profile: `host`
+
+Not yet:
+
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves a new provider with its key and model for claude-code and codex; the other harnesses have no reviewed write-back policy (#1459)
+
+```gherkin
+Scenario: strict-new-provider
+  Given the journey runs on a project of its own (strictnewprovider)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the session configures a new provider with its key and model
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt and saves the new provider selection
+  # check
+  Then the per-slug config holds the new provider, its key and its model
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved new provider config
+  When the user quits the harness and the launcher exits 0
+```
+
 ## imported-key-upstream
 
 Runs on: opencode2, claude-code, codex

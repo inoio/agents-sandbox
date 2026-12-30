@@ -217,11 +217,12 @@ var claudeCodeRows = []policyRow{
 	row(valueRow(claudeEnvTableDecision), named(keyEnv)).saved().having(harmless),
 	// A key left without its base URL would be scoped to Anthropic's host.
 	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).
-		comparingExactly().having(harmless).asJointPart(),
+		comparingExactly().consenting(claudeNewProviderConsent).having(harmless).asJointPart(),
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
-		comparingExactly().having(harmless).asJointPart(),
+		comparingExactly().consenting(claudeNewProviderConsent).having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingEndpoint().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
+		comparingEndpoint().consenting(claudeNewProviderConsent).
+		havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)).leftOut(),
 
 	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)).leftOut(),
@@ -280,6 +281,72 @@ func claudeCompactWindowDecision(node *configdecode.TransferValue) Decision {
 
 // claudeProvider is the provider claude-code's one endpoint belongs to.
 func claudeProvider([]string) string { return claudeCodeProvider }
+
+// claudeProviderIsNew reports whether the baseline and the current launch
+// config hold neither a key, a token nor a base URL.
+func claudeProviderIsNew(baseline EffectFingerprint, current *configdecode.TransferDocument) bool {
+	for _, name := range []string{keyAnthropicAPIKey, keyAnthropicAuthToken, keyAnthropicBaseURL} {
+		path := []string{keyEnv, name}
+		if baseline.Holds(path) || lookupMember(current, path...) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeProviderCredentialPresent reports whether document sets a non-empty key
+// or token. A base URL alone is no new provider.
+func claudeProviderCredentialPresent(document *configdecode.TransferDocument) bool {
+	return slices.ContainsFunc(
+		[]string{keyAnthropicAPIKey, keyAnthropicAuthToken},
+		func(name string) bool {
+			value := lookupMember(document, keyEnv, name)
+			return value != nil && value.Kind == configdecode.TransferString && value.Scalar != ""
+		},
+	)
+}
+
+func claudeConsentContext(ctx *PolicyContext) bool {
+	return ctx != nil && claudeProviderIsNew(ctx.Baseline, ctx.Current) &&
+		claudeProviderCredentialPresent(ctx.Document)
+}
+
+// claudeNewProviderConsent is the consent a new provider's setting needs: a
+// provider consent for its endpoint, an API-key consent for its key or token.
+func claudeNewProviderConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if !claudeConsentContext(ctx) {
+		return Consent{}, false
+	}
+	host, ok := claudeKeyHost(ctx.Document)
+	if !ok {
+		return Consent{}, false
+	}
+	kind := ConsentAPIKey
+	if keyPath[1] == keyAnthropicBaseURL {
+		kind = ConsentProvider
+	}
+	return Consent{
+		Kind: kind, Provider: claudeCodeProvider, Host: host, EnvVar: "", Integration: "",
+	}, true
+}
+
+// writeBackRefusal refuses a claude-code save holding both an API key and an
+// auth token.
+func (claudeCodePolicy) writeBackRefusal(document *configdecode.TransferDocument) *TransferRefusal {
+	key := lookupMember(document, keyEnv, keyAnthropicAPIKey)
+	token := lookupMember(document, keyEnv, keyAnthropicAuthToken)
+	if key == nil || token == nil || key.Kind != configdecode.TransferString ||
+		token.Kind != configdecode.TransferString ||
+		key.Scalar == "" ||
+		token.Scalar == "" {
+		return nil
+	}
+	refusal := FileRefusal(ReasonCredentialConflict)
+	refusal.Meaning = "claude-code takes one credential, not both an API key and an auth token"
+	return &refusal
+}
 
 // claudeDefaultModeEffects judges a mode against claude-code's own default,
 // which is auto in a terminal (since v2.1.283) and Manual where auto is not

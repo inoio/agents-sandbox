@@ -1578,15 +1578,12 @@ func TestWrittenCredentialsKeepsTheLiteralsUnderAChange(t *testing.T) {
 	second := readback.Credential{Path: []string{"provider", "b", "options", "apiKey"}, EnvVar: "B"}
 	credentials := []readback.Credential{first, second}
 
-	require.Equal(
-		t,
-		[]readback.Credential{second},
-		writtenItems(credentials, credentialPath, [][]string{{"provider", "b"}}),
-	)
+	result := transfer.WriteBackResult{Credentials: credentials}
+	require.Equal(t, []readback.Credential{second}, result.WrittenCredentials([][]string{{"provider", "b"}}))
 	require.Equal(t, []readback.Credential{first},
-		writtenItems(credentials, credentialPath, [][]string{{"provider", "a", "options", "apiKey"}}))
-	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"provider", "a", "options", "apiKey", "x"}}))
-	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"model"}}))
+		result.WrittenCredentials([][]string{{"provider", "a", "options", "apiKey"}}))
+	require.Empty(t, result.WrittenCredentials([][]string{{"provider", "a", "options", "apiKey", "x"}}))
+	require.Empty(t, result.WrittenCredentials([][]string{{"model"}}))
 }
 
 func TestSecretWritesStoresEachNameOnceWithTheValueReadThere(t *testing.T) {
@@ -2734,4 +2731,145 @@ func TestHeuristicWriteBackNeverCopiesClaudeCodeSettings(t *testing.T) {
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Empty(t, ui.WarnCalls, "the file is not a candidate, so there is nothing to report")
+}
+
+func TestStrictWriteBackPlansACodexNewProviderSecretAndSettingTogether(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	const baseline = `model = "gpt-5"`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 2, "the secret is written with the setting")
+	secret := findings[0].Writes[0].Secret()
+	require.NotNil(t, secret)
+	require.Equal(t, "CORP_API_KEY", secret.EnvVar)
+	require.Equal(t, token, secret.Value)
+	require.Equal(t, []string{"llm.corp.example"}, secret.Hosts)
+	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
+	managed := findings[0].Writes[1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, []string{"CORP_API_KEY"}, managed.RequiresEnvVars)
+	require.NotContains(t, string(managed.Content), token)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, "corp", saved["model_provider"])
+	require.Equal(t, "CORP_API_KEY",
+		saved["model_providers"].(map[string]any)["corp"].(map[string]any)["env_key"])
+	require.True(t, findings[0].AlwaysAsk)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.True(t, managed.SelectionSettings[0].Asked)
+	require.Contains(t, managed.SelectionSettings[0].Name, "model_providers.corp")
+	require.Contains(t, managed.SelectionSettings[0].Name, "model_provider")
+	require.Contains(t, managed.SelectionSettings[0].Name, "model")
+	require.NotContains(t, managed.SelectionSettings[0].Value, token)
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription, "the provider corp")
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription, "CORP_API_KEY")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackPlansAClaudeCodeNewProviderSecretAndSettingTogether(t *testing.T) {
+	const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	facts, ui := claudeStrictFacts(t, `{"model":"sonnet"}`,
+		`{"model":"opus","env":{"ANTHROPIC_API_KEY":"`+secret+`",`+
+			`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"model":"sonnet"}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	require.Len(t, findings[0].Writes, 2, "the secret is written with the setting")
+	secretWrite := findings[0].Writes[0].Secret()
+	require.NotNil(t, secretWrite)
+	require.Equal(t, "ANTHROPIC_API_KEY", secretWrite.EnvVar)
+	require.Equal(t, secret, secretWrite.Value)
+	require.Equal(t, []string{"llm.example.com"}, secretWrite.Hosts)
+	require.Equal(t, []string{"x-api-key"}, secretWrite.HeaderFields)
+	managed := findings[0].Writes[1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, managed.RequiresEnvVars)
+	require.NotContains(t, string(managed.Content), secret)
+	require.JSONEq(t, `{"model":"opus","env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}",`+
+		`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`, string(managed.Content))
+	require.True(t, findings[0].AlwaysAsk)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.True(t, managed.SelectionSettings[0].Asked)
+	require.Contains(t, managed.SelectionSettings[0].Name, "env.ANTHROPIC_API_KEY")
+	require.Contains(t, managed.SelectionSettings[0].Name, "env.ANTHROPIC_BASE_URL")
+	require.Contains(t, managed.SelectionSettings[0].Name, "model")
+	require.NotContains(t, managed.SelectionSettings[0].Value, secret)
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription, "ANTHROPIC_API_KEY")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackRefusesANewProviderTheCurrentLaunchConfigAlreadySets(t *testing.T) {
+	t.Run("claude-code", func(t *testing.T) {
+		facts, ui := claudeStrictFacts(t, `{"model":"sonnet"}`,
+			`{"model":"opus","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",`+
+				`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`)
+		writeClaudeSnippet(t, configpaths.ScopeGenericUser, facts.Paths.UserConfigDir(),
+			`{"env":{"ANTHROPIC_API_KEY":"existing"}}`)
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.NotEmpty(t, ui.WarnCalls)
+	})
+	t.Run("codex", func(t *testing.T) {
+		const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "opaque-gateway-value"
+`
+		facts, ui := codexStrictFacts(t, `model = "gpt-5"`, candidate)
+		scope := configpaths.ConfigScope{Kind: configpaths.ScopeGenericUser, Dir: facts.Paths.UserConfigDir()}
+		writeCodexSnippet(t, scope, "config-extra.toml",
+			"[model_providers.corp]\nname = \"Corp\"\nbase_url = \"https://llm.corp.example/v1\"\n")
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.NotEmpty(t, ui.WarnCalls)
+	})
+}
+
+func TestStrictWriteBackRequiresTheSecretsOfNewCodexProviderReferences(t *testing.T) {
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+env_key = "CORP_KEY"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+`
+	facts, ui := codexStrictFacts(t, `model = "gpt-5"`, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, `model = "gpt-5"
+`)
+	for name, host := range map[string]string{"CORP_KEY": "llm.corp.example", "OTHER_KEY": "llm.other.example"} {
+		require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), name, envsecret.SecretSpec{
+			Value: "v", Hosts: []string{host}, HeaderFields: []string{"authorization"},
+		}))
+	}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.ElementsMatch(t, []string{"CORP_KEY", "OTHER_KEY"}, managed.RequiresEnvVars)
+	require.Len(t, managed.References, 2)
 }

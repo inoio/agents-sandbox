@@ -24,9 +24,10 @@ Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings and the
-reviewed security settings named in its [config contract](#codex-configtoml), leaves changed size limits and reviewed
-features other than `shell_tool` out, and keeps every other reviewed setting fixed. The heuristic retires,
+seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings, the
+reviewed security settings named in its [config contract](#codex-configtoml), and a new provider with its key and
+model, leaves changed size limits and reviewed features other than `shell_tool` out, and keeps every other reviewed
+setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -74,8 +75,9 @@ an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge
 the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-`Save all` accepts authorized changes that need no independent consent. New provider entries, keys and targets,
-and the reviewed MCP and plugin additions below still ask. The remaining compared settings stay fixed against
+`Save all` accepts authorized changes that need no independent consent. New providers with their endpoint, key and
+model, provider entries, keys and targets, and the reviewed MCP and plugin additions below still ask. The remaining
+compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
 Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
@@ -173,8 +175,10 @@ structural and secrecy checks.
   fields, `models` entries under a baselined provider, `compaction`, `snapshot`) is a leaf the policy admits by
   type and domain and writes back unconfirmed: none of them redirects data, runs code, or widens access. A
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
-  below. An addition a consent covers is admitted. Choosing a subset of parts does not bypass these whole-unit
-  refusals.
+  below. An addition a consent covers is admitted. A new provider is absent from both the baseline and the
+  current launch config; for claude-code any of its key, auth token or base URL there makes it existing, and a
+  second credential refuses. All three harnesses save a new provider with its key; a changed endpoint or key of
+  an existing provider refuses. Choosing a subset of parts does not bypass these whole-unit refusals.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
   endpoint comparison covers it. It is set
   aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
@@ -519,7 +523,10 @@ can select it as a whole (`setting_part.go`). The rows divide a file: a table wi
 anything else is one part at its reviewed path or its topmost unreviewed one. Rows state the exceptions:
 
 - A provider's entry is one part, unreviewed options included. claude-code's API key, auth token and base URL are one
-  part, since a key left without its base URL would be scoped to Anthropic's host.
+  part, since a key left without its base URL would be scoped to Anthropic's host. A new provider is one asked save
+  part with the model that uses it: claude-code's key, token or base URL with `model`, and codex's
+  `model_providers.<id>` entry with `model_provider` and its `model`/`review_model`. Those changed members are written
+  all or none, also after every later filter, so the selection line equals what is written.
 - An MCP server's entry is one import part, also where the walk refuses the whole table above it (claude-code's
   `mcpServers`). opencode2's complete `mcp` group is one save part.
 - codex's `sandbox_mode`, `approval_policy` and `web_search` are one save part, since they change each other's meaning;
@@ -735,7 +742,10 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
   and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
   mode counts as `default`); the finding names them and asks
-  as a whole, defaulting to Skip. An `env` credential that holds the entry's own `${NAME}` placeholder, declared as a
+  as a whole, defaulting to Skip. A new provider — no key, token or base URL in the baseline or current launch
+  config — is asked as one part with its key, endpoint and model; a second credential refuses, and when any of the
+  three already exists, changing one refuses the whole save. An `env` credential that holds the entry's own
+  `${NAME}` placeholder, declared as a
   literal-placeholder secret whose scope covers the key's host and, when it is limited to header fields, the header
   claude-code sends the key in, is an authorized reference on write-back (the seed wrote it); any other reference
   refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
@@ -818,13 +828,16 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
   reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
-  refuses the whole save. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
+  refuses the whole save. A new provider — its id absent from the baseline and the current launch config — is asked
+  as one part holding its `model_providers.<id>` entry, `model_provider` and model; a literal token becomes the
+  secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
+  patch and checks. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
   `tui.model_availability_nux`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
-  recorded them when the save is applied. A provider change in the session refuses the whole save; a provider changed
-  in the launcher config since the session leaves that model out. Provider entries and credentials are not saved by
-  this policy; a refused literal token still names `env_key` as the manual launcher-config step. The active `profile`
+  recorded them when the save is applied. A provider change in the session refuses the whole save except a new
+  provider saved with its model; a provider changed in the launcher config since the session leaves that model out.
+  A refused literal token still names `env_key` as the manual launcher-config step. The active `profile`
   selector and the complete `profiles` table are exact fixed groups: any session change under them refuses the whole
   save. A saved model or review model also requires the launch-time `profile`, full `profiles` table,
   `model_provider`, and complete `model_providers` table to remain as recorded when the save is applied; any difference
@@ -962,12 +975,16 @@ sandbox's host gateway, for a local model server. A literal key for an `https` e
 is not migrated: the recorded spike shows that route delivers the placeholder unsubstituted, so the key
 could never authenticate there. A user-declared reference stays the user's choice.
 
-The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. In the
-opencode2 policy the seed refuses a provider key or MCP credential header whose `baseURL` or `url` names such a port as
-`credential-endpoint-port`: a literal is not stored, and an undeclared reference gets no secret offer. A declared
-reference stays the user's choice here too, and an MCP server can still be left out as a whole. `:443` and no port are
-the same endpoint. A local host is exempt, since port 443 would not help there. The write-back has no port rule: a
-literal the user keeps in the managed config must not block saving an unrelated change.
+The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. The
+opencode2 and codex policies refuse a provider key, a codex provider token or `env_key`, or an MCP credential header
+whose endpoint names such a port as `credential-endpoint-port`: a literal is not stored, and an undeclared reference
+gets no secret offer. A declared reference stays the user's choice here too, and an MCP server can still be left out
+as a whole. `:443` and no port are the same endpoint. A local host is exempt, since port 443 would not help there. The
+write-back refuses a new or changed literal credential on such a port as the seed does, and exempts only a credential
+unchanged from the baseline, so a literal the user keeps in the managed config must not block saving an unrelated
+change. The Claude Code policy is stricter: `claudeEndpointHostOf` admits no explicit port at all, `:443` included, so
+`claudeCredentialDecision` refuses a key or token whose base URL names any port as `credential-unclassified` in both
+seed and write-back, with no local-host or unchanged-baseline exemption.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a

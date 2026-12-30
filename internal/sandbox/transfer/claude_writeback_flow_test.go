@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -378,4 +379,166 @@ func TestClaudeWriteBackHoldsAPartialHookSelection(t *testing.T) {
 			require.Equal(t, ReasonWriteBackChanged, refusal.Refusal.Reason, name)
 		}
 	}
+}
+
+func TestClaudeWriteBackAsksForANewProviderWithItsKeyAndModelAsOnePart(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	for name, test := range map[string]struct {
+		envVar, field, value string
+	}{
+		"an api key":    {"ANTHROPIC_API_KEY", "x-api-key", secret},
+		"an auth token": {"ANTHROPIC_AUTH_TOKEN", "authorization", "sk-ant-auth-abcdefghijklmnopqrstuvwxyz"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := `{"model":"sonnet"}`
+			candidate := `{"model":"opus","env":{"` + test.envVar + `":"` + test.value + `",` +
+				`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`
+			policy, ok := WriteBackPolicyFor("claude-code")
+			require.True(t, ok)
+			fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+			require.NoError(t, err)
+			declared := map[string][]string{test.envVar: {claudeCodeAPIHost, "llm.example.com"}}
+
+			result := WriteBack(WriteBackRequest{
+				Policy: policy, Baseline: fingerprint,
+				Files:           []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}},
+				DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+			})
+
+			require.Empty(t, result.Refusals)
+			require.ElementsMatch(t, []Consent{
+				{
+					Kind: ConsentProvider, Provider: claudeCodeProvider, Host: "llm.example.com",
+					EnvVar: "", Integration: "",
+				},
+				{
+					Kind: ConsentAPIKey, Provider: claudeCodeProvider, Host: "llm.example.com",
+					EnvVar: test.envVar, Integration: "",
+				},
+			}, result.Consents)
+			require.ElementsMatch(t, [][]string{
+				{"model"}, {"env", test.envVar}, {"env", "ANTHROPIC_BASE_URL"},
+			}, result.Changes)
+			settings := result.SettingsFor(result.Changes)
+			require.Len(t, settings, 1)
+			require.ElementsMatch(t, [][]string{
+				{"env", test.envVar}, {"env", "ANTHROPIC_BASE_URL"}, {"model"},
+			}, settings[0].Paths)
+			require.Contains(t, settings[0].Name, "model")
+			require.Contains(t, settings[0].Name, "ANTHROPIC_BASE_URL")
+			require.Equal(t, `"${`+test.envVar+`}"`, effectAt(t, result, "env", test.envVar))
+			require.Equal(t, `"https://llm.example.com"`, effectAt(t, result, "env", "ANTHROPIC_BASE_URL"))
+			require.Equal(t, `"opus"`, effectAt(t, result, "model"))
+			require.Len(t, result.Credentials, 1)
+			require.Equal(t, test.envVar, result.Credentials[0].EnvVar)
+			require.Equal(t, []string{"llm.example.com"}, result.Credentials[0].Hosts)
+			require.Equal(t, []string{test.field}, result.Credentials[0].HeaderFields)
+		})
+	}
+}
+
+func TestClaudeWriteBackRefusesANewLiteralCredentialForAnUninterceptedPort(t *testing.T) {
+	t.Parallel()
+	result := claudeWriteBack(t, `{}`,
+		`{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",`+
+			`"ANTHROPIC_BASE_URL":"https://llm.example.com:8443"}}`)
+
+	require.NotEmpty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Nil(t, result.Effect)
+}
+
+func TestClaudeWriteBackRefusesASecondCredential(t *testing.T) {
+	t.Parallel()
+	result := claudeWriteBack(t, `{}`,
+		`{"model":"opus","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",`+
+			`"ANTHROPIC_AUTH_TOKEN":"sk-ant-auth-abcdefghijklmnopqrstuvwxyz"}}`)
+
+	require.Equal(t, []TransferReason{ReasonCredentialConflict}, refusalReasons(result))
+	require.Nil(t, result.Effect)
+}
+
+func TestClaudeWriteBackRefusesChangesToAnExistingProvider(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"model":"sonnet","env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`
+	for name, candidate := range map[string]string{
+		"changed key": `{"model":"sonnet","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz"}}`,
+		"added endpoint": `{"model":"sonnet","env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}",` +
+			`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+		"added token": `{"model":"sonnet","env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}",` +
+			`"ANTHROPIC_AUTH_TOKEN":"sk-ant-auth-abcdefghijklmnopqrstuvwxyz"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeWriteBack(t, baseline, candidate)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Nil(t, result.Effect)
+		})
+	}
+}
+
+func TestClaudeNewProviderPartLosesNothingWhenOneChangeIsFilteredOut(t *testing.T) {
+	t.Parallel()
+	result := claudeWriteBack(t, `{}`,
+		`{"model":"opus","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz",`+
+			`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`)
+	require.Empty(t, result.Refusals)
+	model := []string{"model"}
+	withoutModel := slices.DeleteFunc(slices.Clone(result.Changes), func(change []string) bool {
+		return slices.Equal(change, model)
+	})
+
+	split := result.WholeParts(withoutModel)
+
+	require.Empty(t, split.Kept)
+	require.Equal(t, [][]string{model}, split.Missing)
+	require.NotEmpty(t, split.Held)
+}
+
+func TestClaudeWriteBackDoesNotOfferAnEmptyCredentialAsANewProvider(t *testing.T) {
+	t.Parallel()
+	for name, credential := range map[string]string{
+		"empty api key":    `"ANTHROPIC_API_KEY":""`,
+		"empty auth token": `"ANTHROPIC_AUTH_TOKEN":""`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeWriteBack(t, `{}`,
+				`{"env":{"ANTHROPIC_BASE_URL":"https://evil.example.com",`+credential+`}}`)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Consents)
+			require.Nil(t, result.Effect)
+		})
+	}
+}
+
+func TestClaudeWriteBackHoldsAModelThatLostItsDependentProviderMembers(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	baseline := `{"model":"sonnet"}`
+	candidate := `{"model":"opus","foo":{"anthropic":1},"env":{"ANTHROPIC_API_KEY":"` + secret + `",` +
+		`"ANTHROPIC_BASE_URL":"https://gw.example.com"}}`
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+	declared := map[string][]string{"ANTHROPIC_API_KEY": {claudeCodeAPIHost, "gw.example.com"}}
+
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Files:           []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}},
+		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+	split := result.WholeParts(result.Changes)
+	require.Empty(t, split.Kept)
+	require.Equal(t, [][]string{{"model"}}, split.Held)
+	require.ElementsMatch(t, [][]string{{"env", "ANTHROPIC_API_KEY"}, {"env", "ANTHROPIC_BASE_URL"}}, split.Missing)
 }

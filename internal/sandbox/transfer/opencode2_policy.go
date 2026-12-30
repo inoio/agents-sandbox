@@ -347,7 +347,8 @@ func (p opencode2Policy) envNamesDecision(
 		}
 		keyHeaders := p.configKeyHeaders(keyPath[1], host)
 		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, item.Scalar, keyHeaders)
-		if !declared && seedsForUninterceptedPort(ctx, keyProviders, keyPath[1], keySettings, keyBaseURL) {
+		if !declared && ctx.Direction == TransferSeed &&
+			uninterceptedPortEndpoint(ctx.Document, keyProviders, keyPath[1], keySettings, keyBaseURL) {
 			return refuse(ReasonCredentialEndpointPort)
 		}
 		return declaredReference(ctx, CredentialBinding{
@@ -472,22 +473,36 @@ func httpsHostGateway(document *configdecode.TransferDocument, provider string) 
 	return err == nil && endpoint.Scheme == schemeHTTPS && strings.EqualFold(endpoint.Hostname(), opencode2HostGateway)
 }
 
-// seedsForUninterceptedPort reports whether a seed reads a credential for the
-// URL at the member path that is an https one with an explicit port other than
-// 443. The runtime intercepts only port 443, so it substitutes no secret there.
-// A write-back is exempt: a literal the user keeps in the managed config must
-// not block saving other settings. So is a local host, which gets no
-// substitution on port 443 either.
-func seedsForUninterceptedPort(ctx *PolicyContext, path ...string) bool {
-	address := lookupMember(ctx.Document, path...)
-	if ctx.Direction != TransferSeed || address == nil {
+// uninterceptedPortEndpoint reports whether the URL at the member path is an
+// https one with an explicit port other than 443. The runtime intercepts only
+// port 443, so it substitutes no secret there. A local host is exempt, since
+// port 443 would not help there either.
+func uninterceptedPortEndpoint(document *configdecode.TransferDocument, path ...string) bool {
+	address := lookupMember(document, path...)
+	if address == nil {
 		return false
 	}
 	endpoint, err := url.Parse(address.Scalar)
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="both callers refuse a URL that does not parse before they ask"
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="every caller refuses a URL that does not parse before it asks"
 	return err == nil && endpoint.Scheme == schemeHTTPS && endpoint.Port() != "" &&
 		strings.TrimLeft(endpoint.Port(), "0") != "443" &&
 		!localEndpointHost(endpoint.Hostname())
+}
+
+// refusesUninterceptedPortCredential reports whether the transfer must refuse
+// the credential node at credentialPath because its endpoint URL at addressPath
+// is on a port where the runtime substitutes no secret. The seed has no
+// baseline and refuses every such credential; a write-back refuses only a new
+// or changed one, since a literal the user keeps unchanged in the managed config
+// must not block saving other settings.
+func refusesUninterceptedPortCredential(
+	ctx *PolicyContext, credentialPath []string, node *configdecode.TransferValue, addressPath ...string,
+) bool {
+	if !uninterceptedPortEndpoint(ctx.Document, addressPath...) {
+		return false
+	}
+	comparison, _ := ctx.Baseline.Compare(credentialPath, node)
+	return comparison != NodeEqual
 }
 
 // localEndpointHost reports whether host is loopback or the host gateway.
@@ -519,6 +534,7 @@ func (p opencode2Policy) apiKeyDecision(
 	keyHeaders := p.configKeyHeaders(keyPath[1], host)
 	// A literal yields no name, which nothing declares.
 	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, keyHeaders)
+	baseURL := append(slices.Clone(keyPath[:3]), keyBaseURL)
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -528,7 +544,9 @@ func (p opencode2Policy) apiKeyDecision(
 		// The host-gateway HTTPS route delivers the placeholder unsubstituted,
 		// so a migrated key would never authenticate there.
 		return refuse(ReasonCredentialUnclassified)
-	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:3]), keyBaseURL)...):
+	case !isReference && refusesUninterceptedPortCredential(ctx, keyPath, node, baseURL...):
+		return refuse(ReasonCredentialEndpointPort)
+	case !declared && ctx.Direction == TransferSeed && uninterceptedPortEndpoint(ctx.Document, baseURL...):
 		return refuse(ReasonCredentialEndpointPort)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
@@ -1243,7 +1261,8 @@ func (opencode2Policy) mcpHeaderDecision(
 		Provider: "mcp-" + name, EnvVar: "", Hosts: []string{host}, Host: host,
 		Prefix: prefix, HeaderField: strings.ToLower(header),
 	}
-	neverSubstituted := seedsForUninterceptedPort(ctx, append(slices.Clone(server), "url")...)
+	neverSubstituted := ctx.Direction == TransferSeed &&
+		uninterceptedPortEndpoint(ctx.Document, append(slices.Clone(server), "url")...)
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:

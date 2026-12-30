@@ -33,6 +33,10 @@ type WriteBackRequest struct {
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name).
 	LiteralPlaceholders map[string]bool
+	// Current is the launch config as it is at save time, beside the baseline;
+	// a provider present in either is existing.
+	//exhaustruct:optional
+	Current *configdecode.TransferDocument
 }
 
 // WriteBackResult is what the session changed, set only when nothing refused.
@@ -68,6 +72,8 @@ type WriteBackResult struct {
 	savedTogether [][][]string
 	// request is what the result was derived from.
 	request WriteBackRequest
+	// renames pairs each renamed member's candidate path with its effect path.
+	renames [][2][]string
 }
 
 // SettingsFor returns the changed parts that contain any of the paths to write,
@@ -77,8 +83,10 @@ type WriteBackResult struct {
 func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 	settings := slices.DeleteFunc(slices.Clone(r.Settings), func(setting ImportSetting) bool {
 		return !slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
-			return slices.ContainsFunc(changes, func(change []string) bool {
-				return PathWithin(change, partPath)
+			return slices.ContainsFunc(r.pathVariants(partPath), func(path []string) bool {
+				return slices.ContainsFunc(changes, func(change []string) bool {
+					return PathWithin(change, path)
+				})
 			})
 		})
 	})
@@ -86,11 +94,18 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 		settings[index].Secrets = slices.DeleteFunc(
 			slices.Clone(settings[index].Secrets),
 			func(secret HeaderSecret) bool {
-				return !overlaps(secret.Path, changes)
+				return !slices.ContainsFunc(r.pathVariants(secret.Path), func(path []string) bool {
+					return overlaps(path, changes)
+				})
 			},
 		)
 	}
 	return settings
+}
+
+// pathVariants returns the candidate path and its renamed effect path.
+func (r WriteBackResult) pathVariants(path []string) [][]string {
+	return [][]string{path, renamedPath(r.renames, path)}
 }
 
 // PartSplit are the changes left after holding back every part that lost a
@@ -129,8 +144,18 @@ func (r WriteBackResult) WholeParts(changes [][]string) PartSplit {
 func changedMembersSavedTogether(parts []settingPart, changed [][]string) [][][]string {
 	var together [][][]string
 	for _, part := range parts {
-		if part.savedTogether {
-			together = append(together, offeredPartPaths(part, changed))
+		if !part.savedTogether {
+			continue
+		}
+		var members [][]string
+		for _, change := range changed {
+			if part.containsChange(change) &&
+				!slices.ContainsFunc(members, func(member []string) bool { return slices.Equal(member, change) }) {
+				members = append(members, slices.Clone(change))
+			}
+		}
+		if len(members) > 0 {
+			together = append(together, members)
 		}
 	}
 	return together
@@ -141,7 +166,7 @@ func changedMembersSavedTogether(parts []settingPart, changed [][]string) [][][]
 func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
 	var consents []Consent
 	for _, consentPath := range r.consentPaths {
-		if consentPath.appliesTo(changes) {
+		if consentPath.appliesTo(changes, r.renames) {
 			consents = appendUniqueConsent(consents, consentPath.consent)
 		}
 	}
@@ -166,10 +191,15 @@ func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
 	return append(consents, consent)
 }
 
-func (addition consentAt) appliesTo(changes [][]string) bool {
-	return slices.ContainsFunc(changes, func(change []string) bool {
-		return PathWithin(change, addition.path) || PathWithin(addition.path, change)
-	})
+func (addition consentAt) appliesTo(changes [][]string, renames [][2][]string) bool {
+	for _, path := range [][]string{addition.path, renamedPath(renames, addition.path)} {
+		if slices.ContainsFunc(changes, func(change []string) bool {
+			return PathWithin(change, path) || PathWithin(path, change)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // CurrentIntegrationConflicts names the configured paths that conflict with
@@ -180,7 +210,7 @@ func (r WriteBackResult) CurrentIntegrationConflicts(
 ) [][]string {
 	var conflicts [][]string
 	for _, addition := range r.consentPaths {
-		if !addition.appliesTo(changes) {
+		if !addition.appliesTo(changes, r.renames) {
 			continue
 		}
 		for _, document := range current {
@@ -229,6 +259,62 @@ func PathWithin(keyPath, prefix []string) bool {
 	return len(prefix) <= len(keyPath) && slices.Equal(keyPath[:len(prefix)], prefix)
 }
 
+// renameChangePaths replaces each changed path a member rename covers with its
+// effect path.
+func renameChangePaths(renames [][2][]string, changes [][]string) [][]string {
+	// gomutants:disable-next-line EXPRESSION_REMOVE,INTEGER_DECREMENT,INTEGER_INCREMENT reason="an empty rename list or change list returns changes; only allocation or identity could differ"
+	if len(renames) == 0 || len(changes) == 0 {
+		return changes
+	}
+	renamed := make([][]string, 0, len(changes))
+	for _, change := range changes {
+		renamed = append(renamed, renamedPath(renames, change))
+	}
+	return renamed
+}
+
+func renamedPath(renames [][2][]string, keyPath []string) []string {
+	for _, rename := range renames {
+		if PathWithin(keyPath, rename[0]) {
+			return append(slices.Clone(rename[1]), keyPath[len(rename[0]):]...)
+		}
+	}
+	return keyPath
+}
+
+// selectsCredential reports whether changes covers the path of a setting with
+// a credential, under its candidate path or its renamed effect path.
+func (r WriteBackResult) selectsCredential(path []string, changes [][]string) bool {
+	for _, candidate := range [][]string{path, renamedPath(r.renames, path)} {
+		if slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(candidate, change) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// WrittenCredentials returns the credentials whose settings changes includes.
+func (r WriteBackResult) WrittenCredentials(changes [][]string) []readback.Credential {
+	var kept []readback.Credential
+	for _, credential := range r.Credentials {
+		if r.selectsCredential(credential.Path, changes) {
+			kept = append(kept, credential)
+		}
+	}
+	return kept
+}
+
+// WrittenReferences returns the references whose settings changes includes.
+func (r WriteBackResult) WrittenReferences(changes [][]string) []CredentialReference {
+	var kept []CredentialReference
+	for _, reference := range r.References {
+		if r.selectsCredential(reference.Path, changes) {
+			kept = append(kept, reference)
+		}
+	}
+	return kept
+}
+
 // WriteBack walks the session's unit through the strict boundary, merges it,
 // and compares the effect with the baseline. An unreviewed setting is never
 // written: it is left out of the effect, and named when the session changed it.
@@ -252,9 +338,17 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	installed, _ := MergeUnit(req.Policy, walked.installed())
 	removeUnreviewedSaveValues(req.Policy, installed.Root)
 	comparison := writeBackComparison{
-		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
-		file: walked.lastFile(), userPatterns: req.UserPatterns, held: req.Held, unnamed: 0, consents: nil,
-		leftOut: nil,
+		policy:       req.Policy,
+		baseline:     req.Baseline,
+		effect:       original,
+		walked:       walked,
+		file:         walked.lastFile(),
+		current:      req.Current,
+		userPatterns: req.UserPatterns,
+		held:         req.Held,
+		unnamed:      0, // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="unnamed is incremented before its first use"
+		consents:     nil,
+		leftOut:      nil,
 	}
 	comparison.collectConsents(nil, original.Root, installed)
 	if refusals := comparison.integrity(); len(refusals) > 0 {
@@ -262,17 +356,20 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	}
 	compared := comparison.changes(nil, original.Root)
 	changes, dependent := comparison.withoutDependent(compared)
-	parts := writeBackParts(req.Policy, original)
-	savedTogether := changedMembersSavedTogether(parts, slices.Concat(compared, comparison.leftOut))
+	parts := writeBackParts(req.Policy, original, req.Baseline, req.Current)
+	savedTogether := changedMembersSavedTogether(
+		parts, slices.Concat(renameChangePaths(walked.renames, compared), comparison.leftOut),
+	)
 	settings := writeBackSettingLines(req.Policy, original, walked.walk, req.Files, parts, changes)
 	changes = selectedWriteBackChanges(req.SelectedParts, parts, changes)
+	changes = renameChangePaths(walked.renames, changes)
 	result := WriteBackResult{
 		Effect: installed, Changes: changes, Settings: settings,
 		Consents:    nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
-		savedTogether: savedTogether,
+		savedTogether: savedTogether, renames: walked.renames,
 	}
 	for _, consent := range comparison.consents {
 		result.Consents = appendUniqueConsent(result.Consents, consent.consent)
@@ -298,6 +395,8 @@ type walkedUnit struct {
 	// documentValues are every value of the unit that may be a credential,
 	// collected when a name is first printed.
 	documentValues []string
+	// renames pairs each renamed member's candidate path with its effect path.
+	renames [][2][]string
 }
 
 type walkedMember struct {
@@ -315,6 +414,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil,
 			PruneHooks: "", KeptHooks: nil, HookScripts: nil, SetAsideUnreviewed: true,
+			Baseline: req.Baseline,
 		},
 	})
 	unit := walkedUnit{
@@ -325,6 +425,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		approved:       nil,
 		unreviewed:     nil,
 		documentValues: nil,
+		renames:        nil,
 	}
 	var refusals []UnitRefusal
 	for _, member := range walk.Members {
@@ -336,6 +437,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		unit.references = append(unit.references, member.Result.References...)
 		unit.approved = append(unit.approved, member.Result.Approved...)
 		unit.unreviewed = append(unit.unreviewed, member.Result.SetAside...)
+		unit.renames = append(unit.renames, member.Result.renamedPaths...)
 	}
 	if refusal := SplitRefusal(req.Policy, walk.Documents()); refusal != nil {
 		refusals = append(refusals, *refusal)
@@ -367,6 +469,9 @@ type writeBackComparison struct {
 	effect   *configdecode.TransferDocument
 	walked   walkedUnit
 	file     string
+	// current is the launch config at save time, which a provider present in
+	// makes existing.
+	current *configdecode.TransferDocument
 	// userPatterns are the paths the user authorized, which must equal the
 	// baseline like a compared path.
 	userPatterns []keypattern.Pattern
@@ -391,7 +496,7 @@ func (c *writeBackComparison) collectConsents(
 ) {
 	context := &PolicyContext{
 		Direction: TransferWriteBack, Document: installed, DeclaredEnvVars: nil, LiteralPlaceholders: nil,
-		UnitDocuments: nil,
+		UnitDocuments: nil, Baseline: c.baseline, Current: c.current,
 	}
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
@@ -464,7 +569,14 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		return !c.baseline.Holds(keyPath)
 	case ConsentProvider:
 		comparison, _ := c.baseline.Compare(keyPath, node)
-		return comparison != NodeEqual && !c.baseline.Holds(c.policy.ProviderEntry(consent.Provider))
+		if comparison == NodeEqual {
+			return false
+		}
+		entry := c.policy.ProviderEntry(consent.Provider)
+		if entry == nil {
+			return consent.Host != ""
+		}
+		return !c.baseline.Holds(entry)
 	}
 	return false
 }
@@ -519,9 +631,20 @@ func (unit walkedUnit) envVarAt(keyPath []string) string {
 	return ""
 }
 
+// writeBackRefuser is the optional policy role refusing a save of a document
+// as a whole, such as claude-code's two credentials.
+type writeBackRefuser interface {
+	writeBackRefusal(document *configdecode.TransferDocument) *TransferRefusal
+}
+
 // integrity refuses changes to compared or user-authorized paths unless
 // the comparison admitted them with consent.
 func (c *writeBackComparison) integrity() []UnitRefusal {
+	if refuser, ok := c.policy.(writeBackRefuser); ok {
+		if refusal := refuser.writeBackRefusal(c.effect); refusal != nil {
+			return []UnitRefusal{{File: c.file, Refusal: *refusal}}
+		}
+	}
 	refusals := c.comparedPaths(nil, c.effect.Root)
 	for _, approved := range c.walked.approved {
 		comparison, _ := c.baseline.Compare(approved, lookupMember(c.effect, approved...))
@@ -635,8 +758,7 @@ func (c *writeBackComparison) comparedPathRefusals(
 	case CompareExact, CompareEndpoint, CompareOrderedGroup:
 	}
 	comparison, _ := c.baseline.Compare(keyPath, node)
-	if comparison == NodeChanged && !c.consentedIntegration(keyPath) ||
-		comparison == NodeAbsent && !c.consented(keyPath) {
+	if (comparison == NodeChanged || comparison == NodeAbsent) && !c.consented(keyPath) {
 		if holdsPathBelow(c.walked.unreviewed, keyPath) {
 			return c.comparedPaths(keyPath, node)
 		}

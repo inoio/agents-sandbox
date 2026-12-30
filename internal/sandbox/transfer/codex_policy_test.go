@@ -1325,3 +1325,116 @@ func TestCodexPolicyRefusesAHeaderHelperWhateverTheUserAuthorizes(t *testing.T) 
 		})
 	}
 }
+
+func TestCodexProviderIsNewChecksBaselineAndCurrent(t *testing.T) {
+	t.Parallel()
+	provider := "corp"
+	entry := []string{"model_providers", provider}
+	require.True(t, codexProviderIsNew(nil, nil, provider))
+	require.True(t, codexProviderIsNew(nil, parsedEffect(t, `{}`), provider))
+	require.False(
+		t,
+		codexProviderIsNew(EffectFingerprint{}, parsedEffect(t, `{"model_providers":{"corp":{}}}`), provider),
+	)
+	baseline := EffectFingerprint{}
+	baseline[pathDigest(entry)] = FingerprintEntry{Value: "x"}
+	require.False(t, codexProviderIsNew(baseline, nil, provider))
+	ctx := &PolicyContext{Direction: TransferWriteBack}
+	require.False(t, codexProviderInCurrent(nil, provider))
+	require.False(t, codexProviderInCurrent(ctx, provider))
+	require.False(t, codexProviderInCurrent(&PolicyContext{
+		Direction: TransferWriteBack, Current: parsedEffect(t, `{}`),
+	}, provider))
+	require.True(t, codexProviderInCurrent(&PolicyContext{
+		Direction: TransferWriteBack, Current: parsedEffect(t, `{"model_providers":{"corp":{}}}`),
+	}, provider))
+}
+
+func TestCodexNewProviderConsentsGuardTheirInputsAndExistingProviders(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"model_providers":{"corp":{"base_url":"https://llm.corp.example/v1"}}}`)
+	valid := &PolicyContext{Direction: TransferWriteBack, Document: document}
+	existing := EffectFingerprint{}
+	existing[pathDigest([]string{"model_providers", "corp"})] = FingerprintEntry{Value: "x"}
+	for name, test := range map[string]struct {
+		keyPath []string
+		ctx     *PolicyContext
+	}{
+		"nil context provider": {[]string{"model_providers", "corp"}, nil},
+		"nil context key":      {[]string{"model_providers", "corp", "env_key"}, nil},
+		"nil document provider": {
+			[]string{"model_providers", "corp"}, &PolicyContext{Direction: TransferWriteBack},
+		},
+		"nil document key": {
+			[]string{"model_providers", "corp", "env_key"}, &PolicyContext{Direction: TransferWriteBack},
+		},
+		"short provider path":  {[]string{"model_providers"}, valid},
+		"long key path":        {[]string{"model_providers", "corp", "env_key", "x"}, valid},
+		"wrong table provider": {[]string{"providers", "corp"}, valid},
+		"wrong table key":      {[]string{"providers", "corp", "env_key"}, valid},
+		"existing baseline provider": {
+			[]string{"model_providers", "corp"},
+			&PolicyContext{Direction: TransferWriteBack, Document: document, Baseline: existing},
+		},
+		"existing baseline key": {
+			[]string{"model_providers", "corp", "env_key"},
+			&PolicyContext{Direction: TransferWriteBack, Document: document, Baseline: existing},
+		},
+		"existing current provider": {
+			[]string{"model_providers", "corp"},
+			&PolicyContext{
+				Direction: TransferWriteBack, Document: document,
+				Current: parsedEffect(t, `{"model_providers":{"corp":{}}}`),
+			},
+		},
+		"existing current key": {
+			[]string{"model_providers", "corp", "env_key"},
+			&PolicyContext{
+				Direction: TransferWriteBack, Document: document,
+				Current: parsedEffect(t, `{"model_providers":{"corp":{}}}`),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, ok := codexNewProviderConsent(opencode2Policy{}, test.keyPath, nil, test.ctx)
+			require.False(t, ok)
+		})
+	}
+	providerConsent, ok := codexNewProviderConsent(
+		opencode2Policy{}, []string{"model_providers", "corp"}, nil, valid,
+	)
+	require.True(t, ok)
+	require.Equal(t, Consent{
+		Kind: ConsentProvider, Provider: "corp", Host: "llm.corp.example", EnvVar: "", Integration: "",
+	}, providerConsent)
+	keyConsent, ok := codexNewProviderConsent(
+		opencode2Policy{}, []string{"model_providers", "corp", "env_key"}, nil, valid,
+	)
+	require.True(t, ok)
+	require.Equal(t, Consent{
+		Kind: ConsentAPIKey, Provider: "corp", Host: "llm.corp.example", EnvVar: "", Integration: "",
+	}, keyConsent)
+	noHostDocument := parsedEffect(t, `{"model_providers":{"corp":{}}}`)
+	providerConsent, ok = codexNewProviderConsent(
+		opencode2Policy{}, []string{"model_providers", "corp"}, nil,
+		&PolicyContext{Direction: TransferWriteBack, Document: noHostDocument},
+	)
+	require.True(t, ok)
+	require.Empty(t, providerConsent.Host)
+	keyConsent, ok = codexNewProviderConsent(
+		opencode2Policy{}, []string{"model_providers", "corp", "env_key"}, nil,
+		&PolicyContext{Direction: TransferWriteBack, Document: noHostDocument},
+	)
+	require.True(t, ok)
+	require.Empty(t, keyConsent.Host)
+	_, ok = codexModelProviderConsent(
+		opencode2Policy{}, nil, nil,
+		&PolicyContext{
+			Direction: TransferWriteBack,
+			Document:  parsedEffect(t, `{"model_provider":"corp","model_providers":{"corp":{}}}`),
+			Current:   parsedEffect(t, `{"model_providers":{"corp":{}}}`),
+		},
+	)
+	require.False(t, ok)
+}

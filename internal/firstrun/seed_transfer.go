@@ -403,7 +403,7 @@ func (run seedRun) unitRequest(
 			HookScripts:  run.hookScripts.check,
 			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.
-			LeftOut: nil, SetAsideUnreviewed: false,
+			LeftOut: nil, SetAsideUnreviewed: false, Baseline: nil,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			selection := run.hooks[members[readable[position]].hostPath]
