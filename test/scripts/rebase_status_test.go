@@ -1,16 +1,18 @@
 package scripts
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestRebaseStatus ports every case of the bash harness
 // scripts/test-rebase-status.sh, asserting the same exit codes and output
-// substrings. The bash harness's git-isolation head is dropped: the fixture
-// drives the real git binary through the porcelain helpers (which apply
-// GitIsolationEnvironment), and RunScript strips the ambient git settings from
-// the script's environment itself.
+// substrings. The fixture drives the real git binary through the porcelain
+// helpers (which apply GitIsolationEnvironment), and RunDevtool strips the
+// ambient git settings from devtool's environment itself.
 func TestRebaseStatus(t *testing.T) {
 	t.Parallel()
 	t.Run("clean repository reports no rebase", func(t *testing.T) {
@@ -23,6 +25,17 @@ func TestRebaseStatus(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "no rebase in progress")
 		assertContains(t, "stdout", result.Stdout, "unmerged paths: 0")
 		assertContains(t, "stdout", result.Stdout, "files with conflict markers: 0")
+	})
+
+	t.Run("default cwd reports the repository cleanly", func(t *testing.T) {
+		t.Parallel()
+		repo := seedRebaseStatusRepo(t)
+
+		result := RunDevtool(t, repo, nil, "rebase-status")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "rebase status: "+repo+"\n")
+		assertContains(t, "stdout", result.Stdout, "no rebase in progress")
 	})
 
 	t.Run("conflicted rebase reports step, target, and markers", func(t *testing.T) {
@@ -80,13 +93,54 @@ func TestRebaseStatus(t *testing.T) {
 		result := runRebaseStatus(t, t.TempDir(), "--help")
 
 		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "devtool rebase-status")
+	})
+
+	t.Run("repo missing value is a usage error", func(t *testing.T) {
+		t.Parallel()
+		result := runRebaseStatus(t, t.TempDir(), "--repo")
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "rebase-status: --repo needs a directory")
+	})
+
+	t.Run("unknown argument is a usage error", func(t *testing.T) {
+		t.Parallel()
+		result := runRebaseStatus(t, t.TempDir(), "--bogus")
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "rebase-status: unknown argument: --bogus")
+	})
+
+	t.Run("unexpected git failure propagates stderr and status", func(t *testing.T) {
+		t.Parallel()
+		repo := seedRebaseStatusRepo(t)
+		binDir := t.TempDir()
+		testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--git-dir" ]; then
+    exit 0
+  fi
+done
+printf 'fatal: simulated git failure\n' >&2
+exit 42
+`))
+
+		result := RunDevtool(t, repo, map[string]string{
+			"PATH": binDir + string(os.PathListSeparator) + envOption("PATH"),
+		}, "rebase-status", "--repo", repo)
+
+		assertStatus(t, result, 42)
+		if result.Stderr != "fatal: simulated git failure\n" {
+			t.Fatalf("stderr = %q, want the captured git stderr forwarded", result.Stderr)
+		}
 	})
 }
 
-// runRebaseStatus runs scripts/rebase-status.sh from dir with args.
+// runRebaseStatus runs devtool rebase-status from dir with args.
 func runRebaseStatus(t *testing.T, dir string, args ...string) ScriptResult {
 	t.Helper()
-	return RunScript(t, dir, nil, repositoryScript(t, "rebase-status.sh"), args...)
+	return RunDevtool(t, dir, nil, append([]string{"rebase-status"}, args...)...)
 }
 
 // seedRebaseStatusRepo builds the bash harness's fixture: a repository on main
