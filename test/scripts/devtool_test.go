@@ -468,8 +468,11 @@ cp "$FAKE_GO_BINARY_SOURCE" "$out"
 `))
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
 trap 'echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
-echo started > "$CTRLC_STARTED"
-while :; do sleep 1; done
+(
+	echo started > "$CTRLC_STARTED"
+	exec sleep 300
+) &
+wait $!
 `))
 	started := filepath.Join(root, "started")
 	stopped := filepath.Join(root, "stopped")
