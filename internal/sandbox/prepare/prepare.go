@@ -81,8 +81,8 @@ type Session struct {
 	// HomeProvisioned is false when this run did not provision the home
 	// completely, so LauncherHomeFiles is not what it holds.
 	HomeProvisioned bool
-	// UnappliedHomeFiles are the home files, by VM path, changed on the host
-	// since the VM started, which it does not hold as the host has them.
+	// UnappliedHomeFiles are the home files, by VM path, changed or removed on
+	// the host since the VM started, which it does not hold as the host has them.
 	UnappliedHomeFiles []string
 	// ProvisioningGeneration is the key's provisioning generation this run's
 	// provisioning advanced to (learn.GuardProvisioning); 0 without one.

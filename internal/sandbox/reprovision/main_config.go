@@ -53,7 +53,7 @@ func (cf *ConfigFiles) mainConfigContent() []byte {
 // config (launcherMainConfigContent), before any setting the agent writes beside
 // it, and the home, drop-in, and mirror files it overwrites. A keep-login home
 // file is left out, since whether it is written depends on the sandbox, as is
-// one changed on the host since the VM started, which the VM does not get. The
+// one changed or removed on the host since the VM started, which the VM does not get. The
 // bool is false unless Provision wrote all of it into a sandbox and reconciled
 // the main config, so the content is what the home holds.
 func (cf *ConfigFiles) LauncherHomeFiles() (map[string][]byte, bool) {

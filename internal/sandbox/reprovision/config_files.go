@@ -263,8 +263,8 @@ type ConfigFiles struct {
 	// "" otherwise.
 	SuggestedSnippetDir string
 	Keys                []string // merged config path first (when snippets exist), then the remaining VM paths sorted
-	// unappliedHomeFiles is set by Provision: the home files changed on the host
-	// that the running VM keeps until its next start.
+	// unappliedHomeFiles is set by Provision: the home files changed or removed
+	// on the host that the running VM keeps until its next start.
 	unappliedHomeFiles []string
 	// homeProvisioned is set by Provision: it wrote every file into the
 	// sandbox and reconciled the main config.
