@@ -7,12 +7,12 @@ import (
 	"go/build"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // ErrUnresolvableBase means branch mode could not resolve the base ref.
@@ -35,7 +35,7 @@ type Options struct {
 }
 
 // Files returns the paths a diff touched, optionally status-prefixed.
-func Files(opts Options) ([]string, error) {
+func Files(ctx context.Context, runner git.Runner, opts Options) ([]string, error) {
 	diffFlag := "--name-only"
 	if opts.WithStatus {
 		diffFlag = "--name-status"
@@ -44,20 +44,18 @@ func Files(opts Options) ([]string, error) {
 	var diffOutput string
 	switch opts.Mode {
 	case Branch:
-		// Run returns an empty string on any git error, so an empty merge base
-		// covers both a failing git invocation and an empty result.
-		mergeBase, _ := git.MergeBase(opts.Repo, opts.Base)
-		if mergeBase == "" {
+		mergeBase, err := runner.Run(ctx, opts.Repo, "merge-base", opts.Base, "HEAD")
+		if err != nil || mergeBase == "" {
 			return nil, ErrUnresolvableBase
 		}
-		output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
+		output, err := runner.Run(ctx, opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
 		if err != nil {
 			return nil, err
 		}
 		diffOutput = output
 	case Local:
-		if git.HeadExists(opts.Repo) {
-			output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, "HEAD")
+		if git.HeadExistsContext(ctx, runner, opts.Repo) {
+			output, err := runner.Run(ctx, opts.Repo, "diff", "--no-renames", diffFlag, "HEAD")
 			if err != nil {
 				return nil, err
 			}
@@ -67,7 +65,7 @@ func Files(opts Options) ([]string, error) {
 		return nil, fmt.Errorf("unknown mode: %s", opts.Mode)
 	}
 
-	untrackedOutput, err := git.Run(opts.Repo, "ls-files", "--others", "--exclude-standard")
+	untrackedOutput, err := runner.Run(ctx, opts.Repo, "ls-files", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +83,14 @@ func Files(opts Options) ([]string, error) {
 // skips directories whose Go files are all disabled by those build
 // constraints, matching how Go expands ./... instead of failing an explicit
 // package that has no enabled files.
-func Packages(repo, base string, mode Mode, tags ...string) ([]string, error) {
-	files, err := Files(Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
+func Packages(
+	ctx context.Context,
+	runner git.Runner,
+	repo, base string,
+	mode Mode,
+	tags ...string,
+) ([]string, error) {
+	files, err := Files(ctx, runner, Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
 	if errors.Is(err, ErrUnresolvableBase) {
 		return []string{"./..."}, nil
 	}
@@ -151,31 +155,8 @@ func hasGoFile(directory string, tags []string) bool {
 	return false
 }
 
-type processCommand interface {
-	Output() ([]byte, error)
-}
-
-var (
-	runMakeCommand     = defaultRunMake
-	newMakeExecCommand = defaultNewMakeExecCommand
-)
-
-func defaultNewMakeExecCommand(name string, args, env []string) processCommand {
-	command := exec.CommandContext(context.Background(), name, args...)
-	command.Env = env
-	return command
-}
-
-func defaultRunMake(name string, args, env []string) (string, error) {
-	output, err := newMakeExecCommand(name, args, env).Output()
-	if err != nil {
-		return "", err
-	}
-	return string(output), nil
-}
-
 // FullTargets reads the full `make check` target set from the Makefile.
-func FullTargets(repoRoot, makeCommand string) ([]string, error) {
+func FullTargets(ctx context.Context, runner proc.Runner, repoRoot, makeCommand string) ([]string, error) {
 	if makeCommand == "" {
 		makeCommand = "make"
 	}
@@ -184,11 +165,12 @@ func FullTargets(repoRoot, makeCommand string) ([]string, error) {
 	})
 	env = append(env, "MAKEFLAGS=")
 	args := []string{"-s", "--no-print-directory", "-C", repoRoot, "print-check-targets"}
-	output, err := runMakeCommand(makeCommand, args, env)
+	argv := append([]string{makeCommand}, args...)
+	output, err := runner.Run(ctx, argv, proc.Options{Dir: "", Env: env, Stdin: nil, Grace: 0})
 	if err != nil {
 		return nil, err
 	}
-	line := strings.TrimSpace(output)
+	line := strings.TrimSpace(output.Stdout)
 	if line == "" {
 		return nil, errors.New("empty target list")
 	}

@@ -1,11 +1,8 @@
 package git
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"strings"
 )
@@ -24,65 +21,6 @@ func (e *CommandError) Error() string {
 		return message
 	}
 	return fmt.Sprintf("git exited with status %d", e.ExitCode)
-}
-
-type processCommand interface {
-	Run() error
-}
-
-var (
-	runCommand     = defaultRunCommand
-	newExecCommand = defaultNewExecCommand
-)
-
-func defaultNewExecCommand(name string, args []string, stdout, stderr io.Writer) processCommand {
-	command := exec.CommandContext(context.Background(), name, args...)
-	command.Stdout = stdout
-	command.Stderr = stderr
-	return command
-}
-
-func defaultRunCommand(repo string, args ...string) (string, error) {
-	fullArgs := append([]string{"-C", repo}, args...)
-	var stdout, stderr bytes.Buffer
-	if err := newExecCommand("git", fullArgs, &stdout, &stderr).Run(); err != nil {
-		return "", &CommandError{Stderr: stderr.String(), ExitCode: commandExitCode(err)}
-	}
-	return stdout.String(), nil
-}
-
-func commandExitCode(err error) int {
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if !ok {
-		return 1
-	}
-	return max(exitErr.ExitCode(), 1)
-}
-
-// IsRepository reports whether repo is inside a git work tree.
-func IsRepository(repo string) bool {
-	_, err := runCommand(repo, "rev-parse", "--git-dir")
-	return err == nil
-}
-
-// HeadExists reports whether the repository at repo has a resolvable HEAD.
-func HeadExists(repo string) bool {
-	_, err := runCommand(repo, "rev-parse", "--verify", "--quiet", "HEAD")
-	return err == nil
-}
-
-// MergeBase returns the merge base of base and HEAD.
-func MergeBase(repo, base string) (string, error) {
-	return Run(repo, "merge-base", base, "HEAD")
-}
-
-// Run executes git in repo and returns its stdout without trailing newlines.
-func Run(repo string, args ...string) (string, error) {
-	output, err := runCommand(repo, args...)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(output, "\n"), nil
 }
 
 // Stderr returns the stderr a failed git invocation wrote.

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1538,5 +1539,50 @@ func TestRunKillsTermIgnoringDescendantAfterGrace(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("Run took %s, want termination after grace", elapsed)
+	}
+}
+
+func TestRunnerFuncAndDefault(t *testing.T) {
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "marker")
+	wantOutput := Output{Stdout: "out", Stderr: "err"}
+	wantErr := errors.New("boom")
+	argv := []string{"echo", "hi"}
+	opts := Options{
+		Dir:   "/dir",
+		Env:   []string{"A=B"},
+		Stdin: []byte("in"),
+		Grace: time.Second,
+	}
+	var sameContext bool
+	var gotArgv []string
+	var gotOpts Options
+	runner := RunnerFunc(func(passed context.Context, argv []string, opts Options) (Output, error) {
+		sameContext = passed == ctx
+		gotArgv, gotOpts = argv, opts
+		return wantOutput, wantErr
+	})
+
+	output, err := runner.Run(ctx, argv, opts)
+	if output != wantOutput || !errors.Is(err, wantErr) {
+		t.Fatalf("RunnerFunc.Run = (%+v, %v), want (%+v, %v)", output, err, wantOutput, wantErr)
+	}
+	if !sameContext {
+		t.Fatal("RunnerFunc did not forward the context")
+	}
+	if !slices.Equal(gotArgv, argv) {
+		t.Fatalf("argv = %v, want %v", gotArgv, argv)
+	}
+	if gotOpts.Dir != opts.Dir || !slices.Equal(gotOpts.Env, opts.Env) ||
+		string(gotOpts.Stdin) != string(opts.Stdin) || gotOpts.Grace != opts.Grace {
+		t.Fatalf("options = %+v, want %+v", gotOpts, opts)
+	}
+
+	output, err = Default().Run(context.Background(), []string{"printf", "x"}, Options{})
+	if err != nil {
+		t.Fatalf("Default().Run: %v", err)
+	}
+	if output != (Output{Stdout: "x"}) {
+		t.Fatalf("Default().Run output = %+v, want stdout x", output)
 	}
 }

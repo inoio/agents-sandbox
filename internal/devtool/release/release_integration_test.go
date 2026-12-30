@@ -3,6 +3,7 @@
 package release
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -48,7 +50,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 
 	t.Run("no release branch", func(t *testing.T) {
 		repo := newTestRepo(t)
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -64,7 +66,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 		setRef(t, repo, "refs/remotes/origin/release/0.9", hash)
 		setRef(t, repo, "refs/heads/release/unversioned", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -82,7 +84,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 		setRef(t, repo, "refs/heads/release/0.1", hash)
 		setRef(t, repo, "refs/remotes/origin/release/0.1", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -98,7 +100,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 		repo, hash := newTestRepoWithCommit(t)
 		setRef(t, repo, "refs/remotes/origin/release/1.4", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -116,7 +118,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 		setRef(t, repo, "refs/heads/release/0.9", hash)
 		setRef(t, repo, "refs/heads/release/1.0", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -133,7 +135,7 @@ func TestIntegrationLatestBranch(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0o600); err != nil {
 			t.Fatalf("write .git file: %v", err)
 		}
-		if _, _, err := LatestBranch(dir); err == nil {
+		if _, _, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), dir); err == nil {
 			t.Fatal("expected LatestBranch to report the git failure")
 		}
 	})
@@ -153,7 +155,7 @@ func TestIntegrationLatestBranchNumericOrdering(t *testing.T) {
 			t.Fatalf("write packed-refs: %v", err)
 		}
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -170,7 +172,7 @@ func TestIntegrationLatestBranchNumericOrdering(t *testing.T) {
 		setRef(t, repo, "refs/heads/release/0.010", hash)
 		setRef(t, repo, "refs/heads/release/0.2", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -189,7 +191,7 @@ func TestIntegrationLatestBranchNumericOrdering(t *testing.T) {
 		setRef(t, repo, "refs/heads/release/1.2rc", hash)
 		setRef(t, repo, "refs/heads/release/1.2.1", hash)
 
-		branch, ok, err := LatestBranch(repo)
+		branch, ok, err := LatestBranch(context.Background(), devtoolgit.DefaultRunner(), repo)
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}

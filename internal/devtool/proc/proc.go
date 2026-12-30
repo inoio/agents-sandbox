@@ -56,6 +56,22 @@ type Output struct {
 	Stderr string
 }
 
+// Runner executes a command in its own process group.
+type Runner interface {
+	Run(ctx context.Context, argv []string, opts Options) (Output, error)
+}
+
+// RunnerFunc adapts a function to a Runner.
+type RunnerFunc func(context.Context, []string, Options) (Output, error)
+
+// Run executes the adapted function.
+func (f RunnerFunc) Run(ctx context.Context, argv []string, opts Options) (Output, error) {
+	return f(ctx, argv, opts)
+}
+
+// Default returns the production runner.
+func Default() Runner { return RunnerFunc(Run) }
+
 // Error is a failed child invocation carrying stderr, exit status, and
 // whether the child was terminated by a signal.
 type Error struct {

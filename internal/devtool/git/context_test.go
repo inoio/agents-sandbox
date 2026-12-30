@@ -51,6 +51,30 @@ func TestIsRepositoryContext(t *testing.T) {
 	}
 }
 
+func TestHeadExistsContext(t *testing.T) {
+	t.Run("existing HEAD", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			want := []string{"rev-parse", "--verify", "--quiet", "HEAD"}
+			if repo != "repo" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "deadbeef\n", nil
+		}}
+		if !HeadExistsContext(context.Background(), runner, "repo") {
+			t.Fatal("HeadExistsContext = false, want true")
+		}
+	})
+
+	t.Run("unborn HEAD", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{ExitCode: 1}
+		}}
+		if HeadExistsContext(context.Background(), runner, "repo") {
+			t.Fatal("HeadExistsContext = true, want false")
+		}
+	})
+}
+
 func TestLogHashesContext(t *testing.T) {
 	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
 		want := []string{"log", "--no-merges", "--reverse", "--format=%H", "range"}

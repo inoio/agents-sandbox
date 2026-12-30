@@ -3,6 +3,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -45,50 +46,57 @@ func isolateGitEnvironment(t *testing.T) {
 
 func TestIntegrationIsRepository(t *testing.T) {
 	isolateGitEnvironment(t)
-	if IsRepository(t.TempDir()) {
+	ctx := context.Background()
+	runner := DefaultRunner()
+	if IsRepositoryContext(ctx, runner, t.TempDir()) {
 		t.Fatal("plain directory reported as repository")
 	}
-	if !IsRepository(newRepoWithCommit(t)) {
+	if !IsRepositoryContext(ctx, runner, newRepoWithCommit(t)) {
 		t.Fatal("git repository reported as not a repository")
 	}
 }
 
 func TestIntegrationHeadExists(t *testing.T) {
 	isolateGitEnvironment(t)
-	if HeadExists(t.TempDir()) {
+	ctx := context.Background()
+	runner := DefaultRunner()
+	if HeadExistsContext(ctx, runner, t.TempDir()) {
 		t.Fatal("plain directory reported a HEAD")
 	}
-	if !HeadExists(newRepoWithCommit(t)) {
+	if !HeadExistsContext(ctx, runner, newRepoWithCommit(t)) {
 		t.Fatal("committed repository reported no HEAD")
 	}
 	unborn := t.TempDir()
 	if _, err := gogit.PlainInit(unborn, false); err != nil {
 		t.Fatalf("init unborn repo: %v", err)
 	}
-	if HeadExists(unborn) {
+	if HeadExistsContext(ctx, runner, unborn) {
 		t.Fatal("unborn repository reported a HEAD")
 	}
 }
 
 func TestIntegrationMergeBase(t *testing.T) {
 	isolateGitEnvironment(t)
+	ctx := context.Background()
+	runner := DefaultRunner()
 	repo := newRepoWithCommit(t)
-	base, err := MergeBase(repo, "HEAD")
+	base, err := runner.Run(ctx, repo, "merge-base", "HEAD", "HEAD")
 	if err != nil {
-		t.Fatalf("MergeBase: %v", err)
+		t.Fatalf("merge-base: %v", err)
 	}
 	if base == "" {
-		t.Fatal("MergeBase returned an empty hash")
+		t.Fatal("merge-base returned an empty hash")
 	}
-	if _, err := MergeBase(repo, "no-such-ref"); err == nil {
-		t.Fatal("expected MergeBase to fail for an unknown ref")
+	if _, err := runner.Run(ctx, repo, "merge-base", "no-such-ref", "HEAD"); err == nil {
+		t.Fatal("expected merge-base to fail for an unknown ref")
 	}
 }
 
 func TestIntegrationStderr(t *testing.T) {
 	isolateGitEnvironment(t)
+	ctx := context.Background()
 	repo := newRepoWithCommit(t)
-	_, err := Run(repo, "rev-parse", "--verify", "no-such-ref")
+	_, err := DefaultRunner().Run(ctx, repo, "rev-parse", "--verify", "no-such-ref")
 	if err == nil {
 		t.Fatal("expected Run to fail for an unknown ref")
 	}
@@ -102,15 +110,17 @@ func TestIntegrationStderr(t *testing.T) {
 
 func TestIntegrationRun(t *testing.T) {
 	isolateGitEnvironment(t)
+	ctx := context.Background()
+	runner := DefaultRunner()
 	repo := newRepoWithCommit(t)
-	gitDir, err := Run(repo, "rev-parse", "--git-dir")
+	gitDir, err := runner.Run(ctx, repo, "rev-parse", "--git-dir")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if gitDir != ".git" {
 		t.Fatalf("gitDir = %q, want .git", gitDir)
 	}
-	if _, err := Run(repo, "rev-parse", "--verify", "no-such-ref"); err == nil {
+	if _, err := runner.Run(ctx, repo, "rev-parse", "--verify", "no-such-ref"); err == nil {
 		t.Fatal("expected Run to fail for an unknown ref")
 	}
 }
@@ -120,8 +130,9 @@ func TestIntegrationExitStatus(t *testing.T) {
 	if got := ExitStatus(errors.New("plain error")); got != 1 {
 		t.Fatalf("ExitStatus(plain error) = %d, want 1", got)
 	}
+	ctx := context.Background()
 	repo := newRepoWithCommit(t)
-	_, err := Run(repo, "rev-parse", "--verify", "no-such-ref")
+	_, err := DefaultRunner().Run(ctx, repo, "rev-parse", "--verify", "no-such-ref")
 	if err == nil {
 		t.Fatal("expected Run to fail for an unknown ref")
 	}

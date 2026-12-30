@@ -23,14 +23,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
 var (
-	gitIsRepository = git.IsRepository
-	gitHeadExists   = git.HeadExists
+	gitIsRepository = git.IsRepositoryContext
+	gitHeadExists   = git.HeadExistsContext
 	gitStderr       = git.Stderr
 	gitExitStatus   = git.ExitStatus
 
@@ -66,6 +67,13 @@ var (
 	runChangelogFragment = changelog.Run
 
 	workingDirectory = os.Getwd
+)
+
+const (
+	changedFilesCommand    = "changed-files"
+	changedPackagesCommand = "changed-packages"
+	changedTargetsCommand  = "changed-targets"
+	releaseBranchCommand   = "release-branch"
 )
 
 const changedFilesHelp = `devtool changed-files - print the paths a diff touched, one per line.
@@ -283,6 +291,21 @@ func commandHonorsCancellation(args []string) bool {
 	return known
 }
 
+// commandCancelsChildrenOnSignal reports whether a foreground command runs
+// process-group-isolated children that must be torn down when the foreground
+// process group receives a signal.
+func commandCancelsChildrenOnSignal(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case changedFilesCommand, changedPackagesCommand, changedTargetsCommand, releaseBranchCommand:
+		return true
+	default:
+		return false
+	}
+}
+
 func main() {
 	os.Exit(runEntry(
 		os.Args[1:], os.Stdout, os.Stderr, os.Getenv,
@@ -297,7 +320,7 @@ func runEntry(
 	notify func(chan<- os.Signal, ...os.Signal),
 	stop func(chan<- os.Signal),
 ) int {
-	if !commandHonorsCancellation(args) {
+	if !commandHonorsCancellation(args) && !commandCancelsChildrenOnSignal(args) {
 		return run(args, stdout, stderr, getenv)
 	}
 	return runCancellationAware(args, stdout, stderr, getenv, notify, stop)
@@ -420,14 +443,14 @@ func dispatchStandaloneSubcommand(
 	getenv func(string) string,
 ) (int, bool) {
 	switch command {
-	case "changed-files":
-		return runChangedFiles(args, stdout, stderr), true
-	case "changed-packages":
-		return runChangedPackages(args, stdout, stderr), true
-	case "changed-targets":
-		return runChangedTargets(args, stdout, stderr, getenv), true
-	case "release-branch":
-		return runReleaseBranch(args, stdout, stderr), true
+	case changedFilesCommand:
+		return runChangedFiles(ctx, args, stdout, stderr), true
+	case changedPackagesCommand:
+		return runChangedPackages(ctx, args, stdout, stderr), true
+	case changedTargetsCommand:
+		return runChangedTargets(ctx, args, stdout, stderr, getenv), true
+	case releaseBranchCommand:
+		return runReleaseBranch(ctx, args, stdout, stderr), true
 	case "backport-audit":
 		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
 	case "open-backport-pr":
@@ -570,19 +593,22 @@ func parsePullRequestNumber(value string) (int, bool) {
 	return number, true
 }
 
-func runChangedFiles(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-files", args, stdout, stderr, true, false, false)
+func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	options := parseChangedOptions(changedFilesCommand, args, stdout, stderr, true, false, false)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
-		fmt.Fprintf(stderr, "changed-files: not a git repository: %s\n", options.repo)
+	gitRunner := git.DefaultRunner()
+	if !gitIsRepository(ctx, gitRunner, options.repo) {
+		if ctx.Err() == nil {
+			fmt.Fprintf(stderr, "changed-files: not a git repository: %s\n", options.repo)
+		}
 		return 2
 	}
-	files, err := changedFiles(changed.Options{
+	files, err := changedFiles(ctx, gitRunner, changed.Options{
 		Repo:       options.repo,
 		Base:       options.base,
 		Mode:       changed.Mode(options.mode),
@@ -596,39 +622,52 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	return emitLines("changed-files", stdout, stderr, files)
+	return emitLines(changedFilesCommand, stdout, stderr, files)
 }
 
-func runChangedPackages(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-packages", args, stdout, stderr, false, false, true)
+func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	options := parseChangedOptions(changedPackagesCommand, args, stdout, stderr, false, false, true)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
-		fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
+	gitRunner := git.DefaultRunner()
+	if !gitIsRepository(ctx, gitRunner, options.repo) {
+		if ctx.Err() == nil {
+			fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
+		}
 		return 2
 	}
-	packages, err := changedPackages(options.repo, options.base, changed.Mode(options.mode), options.tags...)
+	packages, err := changedPackages(
+		ctx,
+		gitRunner,
+		options.repo,
+		options.base,
+		changed.Mode(options.mode),
+		options.tags...,
+	)
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	return emitLines("changed-packages", stdout, stderr, packages)
+	return emitLines(changedPackagesCommand, stdout, stderr, packages)
 }
 
-func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	options := parseChangedOptions("changed-targets", args, stdout, stderr, false, true, false)
+func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	options := parseChangedOptions(changedTargetsCommand, args, stdout, stderr, false, true, false)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
-		fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
+	gitRunner := git.DefaultRunner()
+	if !gitIsRepository(ctx, gitRunner, options.repo) {
+		if ctx.Err() == nil {
+			fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
+		}
 		return 2
 	}
 	repoRoot, err := resolveTargetsRoot(options.makeRoot, getenv("DEVTOOL_REPO_ROOT"))
@@ -636,18 +675,24 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		fmt.Fprintf(stderr, "changed-targets: %v; pass --make-root DIR or set DEVTOOL_REPO_ROOT\n", err)
 		return 2
 	}
-	allTargets, err := changedFullTargets(repoRoot, getenv("MAKE"))
+	allTargets, err := changedFullTargets(ctx, proc.Default(), repoRoot, getenv("MAKE"))
 	if err != nil {
-		fmt.Fprintf(stderr, "changed-targets: cannot read CHECK_TARGETS from %s\n", filepath.Join(repoRoot, "Makefile"))
+		if ctx.Err() == nil {
+			fmt.Fprintf(
+				stderr,
+				"changed-targets: cannot read CHECK_TARGETS from %s\n",
+				filepath.Join(repoRoot, "Makefile"),
+			)
+		}
 		return 2
 	}
 
 	var targets []string
-	if changed.Mode(options.mode) == changed.Local && !gitHeadExists(options.repo) {
+	if changed.Mode(options.mode) == changed.Local && !gitHeadExists(ctx, gitRunner, options.repo) {
 		targets = changedSelectAll(allTargets)
 	}
 	if len(targets) == 0 {
-		files, filesErr := changedFiles(changed.Options{
+		files, filesErr := changedFiles(ctx, gitRunner, changed.Options{
 			Repo:       options.repo,
 			Base:       options.base,
 			Mode:       changed.Mode(options.mode),
@@ -664,7 +709,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 			targets = changedMapTargets(files, allTargets)
 		}
 	}
-	return emitLines("changed-targets", stdout, stderr, targets)
+	return emitLines(changedTargetsCommand, stdout, stderr, targets)
 }
 
 // resolveTargetsRoot finds the trusted checkout holding the Makefile: an
@@ -696,7 +741,7 @@ func writeGitStderr(stderr io.Writer, err error) {
 	}
 }
 
-func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
+func runReleaseBranch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	repo := ""
 	for remaining := args; len(remaining) > 0; {
 		argument := remaining[0]
@@ -725,7 +770,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 		}
 		repo = workdir
 	}
-	branch, found, err := releaseLatestBranch(repo)
+	branch, found, err := releaseLatestBranch(ctx, git.DefaultRunner(), repo)
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
@@ -733,7 +778,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 	if !found {
 		return 1
 	}
-	return emitLines("release-branch", stdout, stderr, []string{branch.Line()})
+	return emitLines(releaseBranchCommand, stdout, stderr, []string{branch.Line()})
 }
 
 type changedOptions struct {
@@ -853,9 +898,9 @@ func parseChangedOption(
 
 func writeChangedHelp(program string, stdout io.Writer) {
 	switch program {
-	case "changed-files":
+	case changedFilesCommand:
 		fmt.Fprint(stdout, changedFilesHelp)
-	case "changed-packages":
+	case changedPackagesCommand:
 		fmt.Fprint(stdout, changedPackagesHelp)
 	default:
 		fmt.Fprint(stdout, changedTargetsHelp)

@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
@@ -41,16 +42,16 @@ func stub[T any](t *testing.T, target *T, fake T) {
 }
 
 type testSeams struct {
-	isRepository  func(string) bool
-	headExists    func(string) bool
+	isRepository  func(context.Context, devtoolgit.Runner, string) bool
+	headExists    func(context.Context, devtoolgit.Runner, string) bool
 	stderr        func(error) string
 	exitStatus    func(error) int
-	files         func(changed.Options) ([]string, error)
-	packages      func(string, string, changed.Mode, ...string) ([]string, error)
-	fullTargets   func(string, string) ([]string, error)
+	files         func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error)
+	packages      func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error)
+	fullTargets   func(context.Context, proc.Runner, string, string) ([]string, error)
 	mapTargets    func([]string, []string) []string
 	selectAll     func([]string) []string
-	latestBranch  func(string) (release.Branch, bool, error)
+	latestBranch  func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error)
 	getwd         func() (string, error)
 	backportAudit func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int
 	backportOpen  func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int
@@ -60,10 +61,14 @@ type testSeams struct {
 func withSeams(t *testing.T, seams testSeams) {
 	t.Helper()
 	if seams.isRepository == nil {
-		seams.isRepository = func(string) bool { panic("unexpected gitIsRepository call") }
+		seams.isRepository = func(context.Context, devtoolgit.Runner, string) bool {
+			panic("unexpected gitIsRepository call")
+		}
 	}
 	if seams.headExists == nil {
-		seams.headExists = func(string) bool { panic("unexpected gitHeadExists call") }
+		seams.headExists = func(context.Context, devtoolgit.Runner, string) bool {
+			panic("unexpected gitHeadExists call")
+		}
 	}
 	if seams.stderr == nil {
 		seams.stderr = devtoolgit.Stderr
@@ -72,15 +77,19 @@ func withSeams(t *testing.T, seams testSeams) {
 		seams.exitStatus = devtoolgit.ExitStatus
 	}
 	if seams.files == nil {
-		seams.files = func(changed.Options) ([]string, error) { panic("unexpected changedFiles call") }
+		seams.files = func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
+			panic("unexpected changedFiles call")
+		}
 	}
 	if seams.packages == nil {
-		seams.packages = func(string, string, changed.Mode, ...string) ([]string, error) {
+		seams.packages = func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error) {
 			panic("unexpected changedPackages call")
 		}
 	}
 	if seams.fullTargets == nil {
-		seams.fullTargets = func(string, string) ([]string, error) { panic("unexpected changedFullTargets call") }
+		seams.fullTargets = func(context.Context, proc.Runner, string, string) ([]string, error) {
+			panic("unexpected changedFullTargets call")
+		}
 	}
 	if seams.mapTargets == nil {
 		seams.mapTargets = changed.MapTargets
@@ -89,7 +98,7 @@ func withSeams(t *testing.T, seams testSeams) {
 		seams.selectAll = changed.SelectAll
 	}
 	if seams.latestBranch == nil {
-		seams.latestBranch = func(string) (release.Branch, bool, error) {
+		seams.latestBranch = func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
 			panic("unexpected releaseLatestBranch call")
 		}
 	}
@@ -293,7 +302,7 @@ func TestRunChangedHelpAndUsage(t *testing.T) {
 func TestRunChangedFiles(t *testing.T) {
 	t.Run("non-repository", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(repo string) bool {
+			isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool {
 				if repo != "/repo" {
 					t.Fatalf("repo = %q, want /repo", repo)
 				}
@@ -312,8 +321,8 @@ func TestRunChangedFiles(t *testing.T) {
 
 	t.Run("missing base exits 3", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, changed.ErrUnresolvableBase
 			},
 		})
@@ -335,8 +344,8 @@ func TestRunChangedFiles(t *testing.T) {
 	t.Run("prints files and forwards options", func(t *testing.T) {
 		var gotOptions changed.Options
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			files: func(options changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(_ context.Context, _ devtoolgit.Runner, options changed.Options) ([]string, error) {
 				gotOptions = options
 				return []string{"M\tbase.txt", "??\tnew.txt"}, nil
 			},
@@ -364,8 +373,8 @@ func TestRunChangedFiles(t *testing.T) {
 		var gotRepo string
 		withSeams(t, testSeams{
 			getwd:        func() (string, error) { return "/cwd", nil },
-			isRepository: func(repo string) bool { gotRepo = repo; return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool { gotRepo = repo; return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, nil
 			},
 		})
@@ -398,8 +407,8 @@ func TestRunChangedFiles(t *testing.T) {
 
 	t.Run("propagates git failure with stderr and status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
 			},
 		})
@@ -415,8 +424,8 @@ func TestRunChangedFiles(t *testing.T) {
 
 	t.Run("propagates failure without stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, errors.New("plain failure")
 			},
 		})
@@ -434,7 +443,7 @@ func TestRunChangedFiles(t *testing.T) {
 func TestRunChangedPackages(t *testing.T) {
 	t.Run("non-repository", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(repo string) bool {
+			isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool {
 				if repo != "/repo" {
 					t.Fatalf("repo = %q, want /repo", repo)
 				}
@@ -456,8 +465,8 @@ func TestRunChangedPackages(t *testing.T) {
 		var gotMode changed.Mode
 		var gotTags []string
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			packages: func(repo, base string, mode changed.Mode, tags ...string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			packages: func(_ context.Context, _ devtoolgit.Runner, repo, base string, mode changed.Mode, tags ...string) ([]string, error) {
 				gotRepo, gotBase, gotMode, gotTags = repo, base, mode, tags
 				return []string{"./pkg"}, nil
 			},
@@ -491,8 +500,8 @@ func TestRunChangedPackages(t *testing.T) {
 		var gotTags []string
 		withSeams(t, testSeams{
 			getwd:        func() (string, error) { return "/cwd", nil },
-			isRepository: func(string) bool { return true },
-			packages: func(repo, _ string, _ changed.Mode, tags ...string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			packages: func(_ context.Context, _ devtoolgit.Runner, repo, _ string, _ changed.Mode, tags ...string) ([]string, error) {
 				gotRepo, gotTags = repo, tags
 				return nil, nil
 			},
@@ -526,8 +535,8 @@ func TestRunChangedPackages(t *testing.T) {
 
 	t.Run("propagates git failure with stderr and status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			packages: func(string, string, changed.Mode, ...string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			packages: func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error) {
 				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
 			},
 		})
@@ -543,8 +552,8 @@ func TestRunChangedPackages(t *testing.T) {
 
 	t.Run("propagates failure without stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			packages: func(string, string, changed.Mode, ...string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			packages: func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error) {
 				return nil, errors.New("plain failure")
 			},
 		})
@@ -562,7 +571,7 @@ func TestRunChangedPackages(t *testing.T) {
 func TestRunChangedTargetsRootAuthority(t *testing.T) {
 	t.Run("non-repository", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(repo string) bool {
+			isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool {
 				if repo != "/repo" {
 					t.Fatalf("repo = %q, want /repo", repo)
 				}
@@ -586,14 +595,14 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 
 	t.Run("explicit make root wins", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets: func(root, makeCommand string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(_ context.Context, _ proc.Runner, root, makeCommand string) ([]string, error) {
 				if root != "/explicit" || makeCommand != "gmake" {
 					t.Fatalf("fullTargets(%q, %q), want (/explicit, gmake)", root, makeCommand)
 				}
 				return []string{"lint", "test"}, nil
 			},
-			headExists: func(string) bool { return false },
+			headExists: func(context.Context, devtoolgit.Runner, string) bool { return false },
 			selectAll: func(targets []string) []string {
 				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint", "test"}) {
 					t.Fatalf("selectAll(%v)", targets)
@@ -621,14 +630,14 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 
 	t.Run("env make root wins over working directory", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets: func(root, makeCommand string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(_ context.Context, _ proc.Runner, root, makeCommand string) ([]string, error) {
 				if root != "/env" || makeCommand != "gmake" {
 					t.Fatalf("fullTargets(%q, %q), want (/env, gmake)", root, makeCommand)
 				}
 				return []string{"lint"}, nil
 			},
-			headExists: func(string) bool { return false },
+			headExists: func(context.Context, devtoolgit.Runner, string) bool { return false },
 			selectAll: func(targets []string) []string {
 				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint"}) {
 					t.Fatalf("selectAll(%v)", targets)
@@ -656,7 +665,7 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 
 	t.Run("missing make root does not fall back to working directory", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(repo string) bool {
+			isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool {
 				if repo != "/inspected" {
 					t.Fatalf("isRepository(%q), want /inspected", repo)
 				}
@@ -683,7 +692,7 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 func TestRunChangedTargetsRootErrors(t *testing.T) {
 	t.Run("missing make root names make root options", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
 		})
 		var stdout, stderr bytes.Buffer
 		status := run(
@@ -703,8 +712,8 @@ func TestRunChangedTargetsRootErrors(t *testing.T) {
 
 	t.Run("unreadable target list", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets: func(string, string) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
 				return nil, errors.New("make failed")
 			},
 		})
@@ -728,9 +737,11 @@ func TestRunChangedTargetsRootErrors(t *testing.T) {
 func TestRunChangedTargetsSelection(t *testing.T) {
 	t.Run("local unborn head selects all", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
-			headExists:   func(string) bool { return false },
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+				return []string{"lint", "test"}, nil
+			},
+			headExists: func(context.Context, devtoolgit.Runner, string) bool { return false },
 			selectAll: func(targets []string) []string {
 				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint", "test"}) {
 					t.Fatalf("selectAll(%v)", targets)
@@ -755,10 +766,12 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("local head exists maps files", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
-			headExists:   func(string) bool { return true },
-			files: func(options changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+				return []string{"lint", "test"}, nil
+			},
+			headExists: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(_ context.Context, _ devtoolgit.Runner, options changed.Options) ([]string, error) {
 				if options.Repo != "/repo" || options.Mode != changed.Local || options.WithStatus {
 					t.Fatalf("options = %+v", options)
 				}
@@ -789,9 +802,9 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("branch does not consult head existence", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-			files: func(options changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+			files: func(_ context.Context, _ devtoolgit.Runner, options changed.Options) ([]string, error) {
 				if options.Mode != changed.Branch || options.Base != "origin/main" {
 					t.Fatalf("options = %+v", options)
 				}
@@ -816,9 +829,11 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("branch unresolvable base selects all", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+				return []string{"lint", "test"}, nil
+			},
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, changed.ErrUnresolvableBase
 			},
 			selectAll: func(targets []string) []string {
@@ -848,9 +863,9 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("branch git failure propagates", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, &devtoolgit.CommandError{Stderr: "fatal: branch\n", ExitCode: 128}
 			},
 		})
@@ -871,10 +886,10 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("local unresolvable base propagates as error", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-			headExists:   func(string) bool { return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, changed.ErrUnresolvableBase
 			},
 			selectAll: func([]string) []string {
@@ -899,10 +914,10 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("local git failure propagates", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-			headExists:   func(string) bool { return true },
-			files: func(changed.Options) ([]string, error) {
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 				return nil, &devtoolgit.CommandError{Stderr: "fatal: local\n", ExitCode: 9}
 			},
 		})
@@ -923,10 +938,10 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 
 	t.Run("empty mapping prints nothing", func(t *testing.T) {
 		withSeams(t, testSeams{
-			isRepository: func(string) bool { return true },
-			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-			headExists:   func(string) bool { return true },
-			files:        func(changed.Options) ([]string, error) { return nil, nil },
+			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(context.Context, devtoolgit.Runner, string) bool { return true },
+			files:        func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) { return nil, nil },
 			mapTargets:   func([]string, []string) []string { return nil },
 		})
 		var stdout, stderr bytes.Buffer
@@ -963,9 +978,9 @@ func TestRunChangedTargetsDefaultsRepositoryToWorkingDirectory(t *testing.T) {
 	var gotRepo string
 	withSeams(t, testSeams{
 		getwd:        func() (string, error) { return "/cwd", nil },
-		isRepository: func(repo string) bool { gotRepo = repo; return true },
-		fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-		headExists:   func(string) bool { return false },
+		isRepository: func(_ context.Context, _ devtoolgit.Runner, repo string) bool { gotRepo = repo; return true },
+		fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+		headExists:   func(context.Context, devtoolgit.Runner, string) bool { return false },
 		selectAll:    func([]string) []string { return []string{"lint"} },
 	})
 	var stdout, stderr bytes.Buffer
@@ -1096,7 +1111,7 @@ func TestRunReleaseBranch(t *testing.T) {
 	t.Run("prints branch line", func(t *testing.T) {
 		var gotRepo string
 		withSeams(t, testSeams{
-			latestBranch: func(repo string) (release.Branch, bool, error) {
+			latestBranch: func(_ context.Context, _ devtoolgit.Runner, repo string) (release.Branch, bool, error) {
 				gotRepo = repo
 				return release.Branch{
 					Major: "0",
@@ -1121,7 +1136,7 @@ func TestRunReleaseBranch(t *testing.T) {
 
 	t.Run("no release branch exits 1", func(t *testing.T) {
 		withSeams(t, testSeams{
-			latestBranch: func(string) (release.Branch, bool, error) {
+			latestBranch: func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
 				return release.Branch{}, false, nil
 			},
 		})
@@ -1139,7 +1154,7 @@ func TestRunReleaseBranch(t *testing.T) {
 		var gotRepo string
 		withSeams(t, testSeams{
 			getwd: func() (string, error) { return "/cwd", nil },
-			latestBranch: func(repo string) (release.Branch, bool, error) {
+			latestBranch: func(_ context.Context, _ devtoolgit.Runner, repo string) (release.Branch, bool, error) {
 				gotRepo = repo
 				return release.Branch{}, false, nil
 			},
@@ -1170,7 +1185,7 @@ func TestRunReleaseBranch(t *testing.T) {
 
 	t.Run("git failure with stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
-			latestBranch: func(string) (release.Branch, bool, error) {
+			latestBranch: func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
 				return release.Branch{}, false, &devtoolgit.CommandError{
 					Stderr:   "fatal: bad repo\n",
 					ExitCode: 128,
@@ -1189,7 +1204,7 @@ func TestRunReleaseBranch(t *testing.T) {
 
 	t.Run("git failure without stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
-			latestBranch: func(string) (release.Branch, bool, error) {
+			latestBranch: func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
 				return release.Branch{}, false, errors.New("plain failure")
 			},
 		})
@@ -1214,8 +1229,8 @@ func TestRunOutputWriteErrors(t *testing.T) {
 		{
 			name: "changed-files",
 			seam: testSeams{
-				isRepository: func(string) bool { return true },
-				files: func(changed.Options) ([]string, error) {
+				isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+				files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 					return []string{"a.go"}, nil
 				},
 			},
@@ -1224,8 +1239,8 @@ func TestRunOutputWriteErrors(t *testing.T) {
 		{
 			name: "changed-packages",
 			seam: testSeams{
-				isRepository: func(string) bool { return true },
-				packages: func(string, string, changed.Mode, ...string) ([]string, error) {
+				isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+				packages: func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error) {
 					return []string{"./pkg"}, nil
 				},
 			},
@@ -1234,9 +1249,9 @@ func TestRunOutputWriteErrors(t *testing.T) {
 		{
 			name: "changed-targets",
 			seam: testSeams{
-				isRepository: func(string) bool { return true },
-				fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
-				headExists:   func(string) bool { return false },
+				isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+				fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
+				headExists:   func(context.Context, devtoolgit.Runner, string) bool { return false },
 				selectAll:    func([]string) []string { return []string{"lint"} },
 			},
 			args: []string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
@@ -1244,7 +1259,7 @@ func TestRunOutputWriteErrors(t *testing.T) {
 		{
 			name: "release-branch",
 			seam: testSeams{
-				latestBranch: func(string) (release.Branch, bool, error) {
+				latestBranch: func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
 					return release.Branch{
 						Major: "0",
 						Minor: "1",
@@ -1649,6 +1664,24 @@ func TestCommandHonorsCancellation(t *testing.T) {
 	} {
 		if commandHonorsCancellation(args) {
 			t.Errorf("args %v unexpectedly honor cancellation", args)
+		}
+	}
+}
+
+func TestCommandCancelsChildrenOnSignal(t *testing.T) {
+	for _, command := range []string{
+		changedFilesCommand,
+		changedPackagesCommand,
+		changedTargetsCommand,
+		releaseBranchCommand,
+	} {
+		if !commandCancelsChildrenOnSignal([]string{command}) {
+			t.Errorf("%s does not cancel its children on signal", command)
+		}
+	}
+	for _, args := range [][]string{nil, {}, {"--help"}, {"bogus"}} {
+		if commandCancelsChildrenOnSignal(args) {
+			t.Errorf("args %v unexpectedly cancel children on signal", args)
 		}
 	}
 }

@@ -65,6 +65,12 @@ func IsRepositoryContext(ctx context.Context, runner Runner, repo string) bool {
 	return err == nil
 }
 
+// HeadExistsContext reports whether the repository at repo has a resolvable HEAD.
+func HeadExistsContext(ctx context.Context, runner Runner, repo string) bool {
+	_, err := runner.Run(ctx, repo, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil
+}
+
 // LogHashesContext returns the non-merge commit hashes in a git revision
 // range, in reverse chronological order as git emits them.
 func LogHashesContext(ctx context.Context, runner Runner, repo, revision string) ([]string, error) {
