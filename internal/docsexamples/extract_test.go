@@ -498,24 +498,21 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 		}
 	})
 
-	t.Run("unterminated inline code hides comment opener", func(t *testing.T) {
+	t.Run("unmatched backtick does not hide comment opener", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, "docs/page.md",
-			"Start `<!--\n\n"+
-				"<!-- doc-example: yaml -->\n"+
-				"```yaml\n"+
-				"key: value\n"+
-				"```\n")
+			"Use a literal ` then <!--\n"+
+				"text -->\n")
 
-		examples, violations, err := Extract(root)
+		_, violations, err := Extract(root)
 		if err != nil {
 			t.Fatalf("Extract() error = %v", err)
 		}
-		if len(violations) != 0 {
-			t.Fatalf("Extract() violations = %v, want none", violations)
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
 		}
-		if len(examples) != 1 {
-			t.Fatalf("Extract() returned %d examples, want 1", len(examples))
+		if violations[0].Line != 1 || violations[0].Message != "HTML comments must open and close on the same line" {
+			t.Errorf("violation = %+v, want single-line HTML comment requirement at line 1", violations[0])
 		}
 	})
 

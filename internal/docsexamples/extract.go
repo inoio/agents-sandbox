@@ -310,9 +310,6 @@ func hasUnclosedHTMLComment(line string) bool {
 		}
 		if tick := strings.IndexByte(rest[:start], '`'); tick >= 0 {
 			rest = skipInlineCodeSpan(rest[tick:])
-			if rest == "" {
-				return false
-			}
 			continue
 		}
 		rest = rest[start+4:]
@@ -329,7 +326,7 @@ func skipInlineCodeSpan(rest string) string {
 	rest = rest[run:]
 	end := strings.Index(rest, delimiter)
 	if end < 0 {
-		return ""
+		return rest
 	}
 	return rest[end+run:]
 }
