@@ -134,15 +134,18 @@ present for the same flag or argument list.
   untrusted project config and asserts no prompt, warning, or preflight error,
   and clean stdout.
 - A failing backing listing yields no candidates and a successful exit.
-- An absent catalog returns no candidates from dynamic completers and writes no
-  library or catalog files into the private home.
+- An absent catalog returns no candidates from the catalog-backed completers
+  (sandbox, volume, image) and writes no library or catalog files into the
+  private home. Project targets can still come from project state and adoption
+  claims, and agent profiles are independent of the catalog.
 - With no cached FFI library, a seeded private-home catalog completes sandbox,
   volume, project-target, and image names without loading a native library or
   creating SQLite sidecar files, and reads that home's catalog rather than a
   different default microsandbox home.
-- With no catalog, sandbox, volume, project-target, and image completion return
-  successfully without creating the catalog database, WAL, shared-memory, or
-  migration-lock files.
+- With no catalog, sandbox, volume, and image completion return successfully
+  without creating the catalog database, WAL, shared-memory, or migration-lock
+  files; project-target completion may still return candidates from project
+  state and adoption claims.
 - Rendered `completion bash` and `completion zsh` output is covered, and the
   existing `cli_*_test.go` suite still passes.
 - `docs/commands.md`'s `completion` section describes the dynamic value

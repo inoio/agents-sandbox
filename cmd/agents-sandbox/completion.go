@@ -91,7 +91,7 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 			flagNetwork,
 			completeCommaSeparatedFlag(flagNetwork, []string{"public", "private", "host", "none"}),
 		)
-		registerFlagCompletion(cmd, flagNotify, completeFixed("on", "off", "desktop", "audio"))
+		registerFlagCompletion(cmd, flagNotify, completeFixed(notifyModes...))
 		registerFlagCompletion(cmd, flagChannel, completeFixed("stable", "canary"))
 		if cmd.LocalFlags().Lookup(flagAgent) != nil {
 			completer := completeAgentProfiles
@@ -266,7 +266,8 @@ func completePruneTarget(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	if len(args) > 0 || !cmd.Flags().Changed(flagPurge) {
+	target, _ := cmd.Flags().GetString(flagPurge)
+	if len(args) > 0 || !cmd.Flags().Changed(flagPurge) || target != purgeCwdTarget {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return completeProjectTargets(cmd, args, toComplete)

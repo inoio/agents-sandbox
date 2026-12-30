@@ -79,6 +79,15 @@ func runCompletion(t *testing.T, args ...string) ([]string, cobra.ShellCompDirec
 	return candidates, directive
 }
 
+func runCompletionThroughExecute(t *testing.T, args ...string) ([]string, cobra.ShellCompDirective) {
+	t.Helper()
+	ui := completionUI(t)
+	if err := execute(append([]string{cobra.ShellCompRequestCmd}, args...), ui); err != nil {
+		t.Fatalf("execute() error = %v", err)
+	}
+	return parseCompletionOutput(t, ui.StdOutBuffer.String())
+}
+
 func assertCompletions(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	gotSorted := slices.Clone(got)
@@ -234,6 +243,22 @@ func TestCompletionEnumFlags(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("notify space-form partial value completes through execute", func(t *testing.T) {
+		candidates, directive := runCompletionThroughExecute(t, "run", "--notify", "of")
+		assertCompletions(t, candidates, "off")
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("directive = %v, want NoFileComp", directive)
+		}
+	})
+
+	t.Run("notify complete space-form value still parses through execute", func(t *testing.T) {
+		candidates, directive := runCompletionThroughExecute(t, "run", "--notify", "on", "--network", "")
+		assertCompletions(t, candidates, "public", "private", "host", "none")
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("directive = %v, want NoFileComp", directive)
+		}
+	})
 }
 
 func TestCompletionAgentProfiles(t *testing.T) {
@@ -425,6 +450,16 @@ func TestCompletionProjectTargets(t *testing.T) {
 			"storage prune positional target",
 			[]string{"storage", "prune", "--purge", ""},
 			[]string{purgeTestSlug, target},
+		},
+		{
+			"prune explicit purge value stops positional completion",
+			[]string{"prune", "--purge=" + purgeTestSlug, ""},
+			nil,
+		},
+		{
+			"storage prune explicit purge value stops positional completion",
+			[]string{"storage", "prune", "--purge=" + purgeTestSlug, ""},
+			nil,
 		},
 		{"storage prune without purge", []string{"storage", "prune", ""}, nil},
 		{"sandbox remove purge", []string{"sandbox", "remove", "--purge", ""}, []string{purgeTestSlug, target}},
