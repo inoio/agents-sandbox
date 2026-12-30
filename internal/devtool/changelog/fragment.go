@@ -14,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // Options configures changelog fragment creation.
@@ -75,10 +76,10 @@ func Run(
 	text := formatText(options.Description, number)
 	root, err := gitRunner.Run(ctx, options.Repo, "rev-parse", "--show-toplevel")
 	if err != nil {
-		if stderrText := git.Stderr(err); stderrText != "" {
+		if stderrText := proc.Stderr(err); stderrText != "" {
 			fmt.Fprint(stderr, stderrText)
 		}
-		return git.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	destination := filepath.Join(root, "changelog.d", number+"."+options.Type+".md")
 
@@ -135,10 +136,10 @@ func nextNumber(ctx context.Context, runner gh.Runner, stderr io.Writer) (string
 		"if length == 0 then 0 else .[0].number end",
 	)
 	if err != nil {
-		if text := gh.Stderr(err); text != "" {
+		if text := proc.Stderr(err); text != "" {
 			fmt.Fprint(stderr, text)
 		}
-		return "", gh.ExitStatus(err), false
+		return "", proc.ExitStatus(err), false
 	}
 	if !apiNumberPattern.MatchString(output) {
 		fmt.Fprintf(stderr, "new-changelog-fragment: unusable API response: %q\n", output)

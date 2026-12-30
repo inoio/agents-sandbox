@@ -1542,6 +1542,93 @@ func TestRunKillsTermIgnoringDescendantAfterGrace(t *testing.T) {
 	}
 }
 
+func TestHelpers(t *testing.T) {
+	signaled := &Error{Stderr: "boom", ExitCode: 128, Signaled: true}
+	command := exec.Command("/bin/sh", "-c", "printf 'raw stderr' >&2; exit 7")
+	_, exitErr := command.Output()
+	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
+		t.Fatalf("command error = %v (%T), want *exec.ExitError", exitErr, exitErr)
+	}
+
+	tests := []struct {
+		name         string
+		err          error
+		wantStderr   string
+		wantExitCode int
+		wantSignaled bool
+	}{
+		{
+			name:         "signaled proc error",
+			err:          signaled,
+			wantStderr:   "boom",
+			wantExitCode: 128,
+			wantSignaled: true,
+		},
+		{
+			name:         "wrapped signaled proc error",
+			err:          fmt.Errorf("wrap: %w", signaled),
+			wantStderr:   "boom",
+			wantExitCode: 128,
+			wantSignaled: true,
+		},
+		{
+			name:         "proc error not signaled",
+			err:          &Error{Stderr: "failed", ExitCode: 3},
+			wantStderr:   "failed",
+			wantExitCode: 3,
+			wantSignaled: false,
+		},
+		{
+			name:         "wrapped proc error",
+			err:          fmt.Errorf("wrap: %w", &Error{Stderr: "inner", ExitCode: 4}),
+			wantStderr:   "inner",
+			wantExitCode: 4,
+			wantSignaled: false,
+		},
+		{
+			name:         "zero exit code clamps to one",
+			err:          &Error{Stderr: "zero", ExitCode: 0},
+			wantStderr:   "zero",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "negative exit code clamps to one",
+			err:          &Error{Stderr: "negative", ExitCode: -1},
+			wantStderr:   "negative",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "plain error",
+			err:          errors.New("plain"),
+			wantStderr:   "",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "exec exit error",
+			err:          exitErr,
+			wantStderr:   "raw stderr",
+			wantExitCode: 7,
+			wantSignaled: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Stderr(tt.err); got != tt.wantStderr {
+				t.Errorf("Stderr(%v) = %q, want %q", tt.err, got, tt.wantStderr)
+			}
+			if got := ExitStatus(tt.err); got != tt.wantExitCode {
+				t.Errorf("ExitStatus(%v) = %d, want %d", tt.err, got, tt.wantExitCode)
+			}
+			if got := Signaled(tt.err); got != tt.wantSignaled {
+				t.Errorf("Signaled(%v) = %t, want %t", tt.err, got, tt.wantSignaled)
+			}
+		})
+	}
+}
+
 func TestRunnerFuncAndDefault(t *testing.T) {
 	type contextKey struct{}
 	ctx := context.WithValue(context.Background(), contextKey{}, "marker")

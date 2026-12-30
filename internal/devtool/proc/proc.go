@@ -88,6 +88,35 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("command exited with status %d", e.ExitCode)
 }
 
+// Stderr returns the stderr a failed command wrote.
+func Stderr(err error) string {
+	if procErr, ok := errors.AsType[*Error](err); ok {
+		return procErr.Stderr
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return string(exitErr.Stderr)
+	}
+	return ""
+}
+
+// ExitStatus maps a command error to the process exit status it should carry.
+func ExitStatus(err error) int {
+	if procErr, ok := errors.AsType[*Error](err); ok {
+		return max(procErr.ExitCode, 1)
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return max(exitErr.ExitCode(), 1)
+	}
+	return 1
+}
+
+// Signaled reports whether err is a command error caused by termination through
+// a signal.
+func Signaled(err error) bool {
+	procErr, ok := errors.AsType[*Error](err)
+	return ok && procErr.Signaled
+}
+
 // Run executes argv in its own process group, capturing stdout and stderr to
 // temporary files so a descendant that outlives the child cannot hold the
 // caller. When ctx ends, the group receives SIGTERM followed by SIGKILL after

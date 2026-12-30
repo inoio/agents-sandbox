@@ -18,19 +18,6 @@ type Runner interface {
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
 
-type signaledCommandError struct {
-	*CommandError
-}
-
-func (e *signaledCommandError) Unwrap() error { return e.CommandError }
-
-// IsSignaledCommandError reports whether err is a git failure caused by the
-// command being terminated by a signal.
-func IsSignaledCommandError(err error) bool {
-	_, ok := errors.AsType[*signaledCommandError](err)
-	return ok
-}
-
 var procRun = proc.Run
 
 type productionRunner struct{}
@@ -47,13 +34,6 @@ func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) 
 	fullArgs := append([]string{"git", "-C", repo}, args...)
 	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
 	if err != nil {
-		if commandErr, ok := errors.AsType[*proc.Error](err); ok {
-			converted := &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
-			if commandErr.Signaled {
-				return "", &signaledCommandError{CommandError: converted}
-			}
-			return "", converted
-		}
 		return "", err
 	}
 	return strings.TrimRight(output.Stdout, "\n"), nil
@@ -179,7 +159,7 @@ func MergeTree(ctx context.Context, runner Runner, repo, base, commit string) (M
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return MergeTreeResult{}, ctxErr
 		}
-		if commandErr, ok := errors.AsType[*CommandError](err); ok && commandErr.ExitCode == 1 {
+		if procErr, ok := errors.AsType[*proc.Error](err); ok && procErr.ExitCode == 1 {
 			return MergeTreeResult{Tree: "", Conflict: true}, nil
 		}
 		return MergeTreeResult{}, err
@@ -205,10 +185,10 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", false, ctxErr
 		}
-		if commandErr, ok := errors.AsType[*CommandError](err); ok &&
-			!IsSignaledCommandError(err) &&
-			commandErr.ExitCode == 1 &&
-			strings.TrimSpace(commandErr.Stderr) == "" {
+		if procErr, ok := errors.AsType[*proc.Error](err); ok &&
+			!proc.Signaled(err) &&
+			procErr.ExitCode == 1 &&
+			strings.TrimSpace(procErr.Stderr) == "" {
 			return "", false, nil
 		}
 		return "", false, err

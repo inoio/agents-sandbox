@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // Options configures a rebase status report.
@@ -74,10 +75,10 @@ func Run(
 }
 
 func writeGitFailure(stderr io.Writer, err error) int {
-	if text := git.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(stderr, text)
 	}
-	return git.ExitStatus(err)
+	return proc.ExitStatus(err)
 }
 
 func activeStateDirectory(rebaseMerge, rebaseApply string) string {

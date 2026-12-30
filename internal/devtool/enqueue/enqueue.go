@@ -14,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
@@ -210,7 +211,7 @@ func (r *runner) sleep(delay time.Duration) bool {
 }
 
 func writeCommandStderr(stderr io.Writer, err error) {
-	if text := gh.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(stderr, text)
 	}
 }
@@ -520,7 +521,7 @@ func (r *runner) runChecksCommand(pr int, watch bool) (int, error) {
 		args = append(args, "--watch", "--fail-fast")
 	}
 	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
-		return gh.ExitStatus(err), err
+		return proc.ExitStatus(err), err
 	}
 	return 0, nil
 }
@@ -1121,7 +1122,7 @@ func (r *runner) runStack(prs []int) int {
 		"defaultBranchRef",
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
-		return gh.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	defaultBranch := repoView.DefaultBranchRef.Name
 	previousHead := ""

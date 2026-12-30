@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 func fixedStateClock() poll.Clock {
@@ -228,7 +229,7 @@ func (f *fakeStateGH) runner() gh.Runner {
 				}
 				page, ok := f.olderReviews[variables["cursor"]]
 				if !ok {
-					return "", &gh.CommandError{Stderr: "missing older reviews fixture", ExitCode: 1}
+					return "", &proc.Error{Stderr: "missing older reviews fixture", ExitCode: 1}
 				}
 				return page, nil
 			default:
@@ -923,7 +924,7 @@ func TestStateGateColumn(t *testing.T) {
 	t.Run("a failed head re-read keeps the first verdict", func(t *testing.T) {
 		fake := newFakeStateGH()
 		fake.head = func(int) (string, error) {
-			return "", &gh.CommandError{Stderr: "head read failed", ExitCode: 1}
+			return "", &proc.Error{Stderr: "head read failed", ExitCode: 1}
 		}
 		gateCalls := 0
 		stubGateCall(t, func(context.Context, GateOptions, Deps) GateResult {
@@ -1178,7 +1179,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 			"metadata read failure",
 			func(fake *fakeStateGH) {
 				fake.meta = func(int) (string, error) {
-					return "", &gh.CommandError{Stderr: "HTTP 401: Bad credentials", ExitCode: 1}
+					return "", &proc.Error{Stderr: "HTTP 401: Bad credentials", ExitCode: 1}
 				}
 			},
 			1, "could not read its metadata: HTTP 401: Bad credentials",
@@ -1206,7 +1207,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 						}
 					}), nil
 				}
-				fake.olderError = &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
+				fake.olderError = &proc.Error{Stderr: "HTTP 500", ExitCode: 1}
 			},
 			1, "could not read its older reviews: HTTP 500",
 		},
@@ -1214,7 +1215,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 			"comments read failure",
 			func(fake *fakeStateGH) {
 				fake.comments = func(int) (string, error) {
-					return "", &gh.CommandError{
+					return "", &proc.Error{
 						Stderr:   "HTTP 401: Bad credentials (https://api.github.com)",
 						ExitCode: 1,
 					}
@@ -1233,7 +1234,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 			"checks read failure",
 			func(fake *fakeStateGH) {
 				fake.checks = func(int, string) (string, error) {
-					return "", &gh.CommandError{
+					return "", &proc.Error{
 						Stderr:   "HTTP 401: Bad credentials (https://api.github.com/graphql)",
 						ExitCode: 1,
 					}
@@ -1254,7 +1255,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 			"threads read failure",
 			func(fake *fakeStateGH) {
 				fake.threads = func(int, string) (string, error) {
-					return "", &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
+					return "", &proc.Error{Stderr: "HTTP 500", ExitCode: 1}
 				}
 			},
 			1, "could not read its review threads: HTTP 500",
@@ -1465,7 +1466,7 @@ func TestStateDiscovery(t *testing.T) {
 	t.Run("a failed discovery reports the gh failure", func(t *testing.T) {
 		fake := newFakeStateGH()
 		fake.list = func([]string) (string, error) {
-			return "", &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
+			return "", &proc.Error{Stderr: "HTTP 500", ExitCode: 1}
 		}
 		code, _, stderr, _, _, _ := runStateForTest(t, fake, StateOptions{
 			Attention: false, NoGate: false, Mine: true, Search: "", PullRequests: nil,
@@ -1493,7 +1494,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			options: StateOptions{Attention: false, NoGate: true, Mine: true, Search: "", PullRequests: nil},
 			setup: func(fake *fakeStateGH) {
 				fake.list = func([]string) (string, error) {
-					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+					return "", &proc.Error{Stderr: multiStderr, ExitCode: 1}
 				}
 			},
 			wantError: "gh pr list --author @me failed: " + firstLine,
@@ -1505,7 +1506,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			},
 			setup: func(fake *fakeStateGH) {
 				fake.meta = func(int) (string, error) {
-					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+					return "", &proc.Error{Stderr: multiStderr, ExitCode: 1}
 				}
 			},
 			wantError: "could not read its metadata: " + firstLine,
@@ -1523,7 +1524,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 						}
 					}), nil
 				}
-				fake.olderError = &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				fake.olderError = &proc.Error{Stderr: multiStderr, ExitCode: 1}
 			},
 			wantError: "could not read its older reviews: " + firstLine,
 		},
@@ -1534,7 +1535,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			},
 			setup: func(fake *fakeStateGH) {
 				fake.comments = func(int) (string, error) {
-					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+					return "", &proc.Error{Stderr: multiStderr, ExitCode: 1}
 				}
 			},
 			wantError: "could not read its issue comments: " + firstLine,
@@ -1546,7 +1547,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			},
 			setup: func(fake *fakeStateGH) {
 				fake.checks = func(int, string) (string, error) {
-					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+					return "", &proc.Error{Stderr: multiStderr, ExitCode: 1}
 				}
 			},
 			wantError: "could not read its checks: " + firstLine,
@@ -1558,7 +1559,7 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			},
 			setup: func(fake *fakeStateGH) {
 				fake.threads = func(int, string) (string, error) {
-					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+					return "", &proc.Error{Stderr: multiStderr, ExitCode: 1}
 				}
 			},
 			wantError: "could not read its review threads: " + firstLine,
@@ -1825,7 +1826,7 @@ func TestResolveStatePullNumbers(t *testing.T) {
 		t.Parallel()
 		fake := newFakeStateGH()
 		fake.list = func([]string) (string, error) {
-			return "", &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
+			return "", &proc.Error{Stderr: "HTTP 500", ExitCode: 1}
 		}
 		var stderr bytes.Buffer
 		numbers, discovering, code := resolveStatePullNumbers(
@@ -1922,9 +1923,9 @@ func TestWriteGHStderr(t *testing.T) {
 		want string
 	}{
 		{"no stderr", errors.New("plain error"), ""},
-		{"adds missing newline", &gh.CommandError{Stderr: "single line"}, "single line\n"},
-		{"keeps existing newline", &gh.CommandError{Stderr: "line\n"}, "line\n"},
-		{"preserves full text", &gh.CommandError{Stderr: "first\nsecond"}, "first\nsecond\n"},
+		{"adds missing newline", &proc.Error{Stderr: "single line"}, "single line\n"},
+		{"keeps existing newline", &proc.Error{Stderr: "line\n"}, "line\n"},
+		{"preserves full text", &proc.Error{Stderr: "first\nsecond"}, "first\nsecond\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

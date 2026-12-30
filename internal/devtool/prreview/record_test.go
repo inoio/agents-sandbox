@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -334,7 +335,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 		{
 			"head read failure",
 			func(fake *fakeRecordGH) {
-				fake.headErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+				fake.headErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 			},
 			"could not read the head of PR #42",
 			"HTTP 500",
@@ -342,7 +343,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 		{
 			"account read failure",
 			func(fake *fakeRecordGH) {
-				fake.loginErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+				fake.loginErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 			},
 			"could not read the account running this script",
 			"HTTP 500",
@@ -350,7 +351,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 		{
 			"reviews read failure",
 			func(fake *fakeRecordGH) {
-				fake.reviewsErr = &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
+				fake.reviewsErr = &proc.Error{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
 			},
 			"could not read the reviews on PR #42: HTTP 401: Bad credentials",
 			"",
@@ -358,7 +359,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 		{
 			"post failure",
 			func(fake *fakeRecordGH) {
-				fake.postErr = &gh.CommandError{Stderr: "HTTP 422: Unprocessable Entity\n", ExitCode: 1}
+				fake.postErr = &proc.Error{Stderr: "HTTP 422: Unprocessable Entity\n", ExitCode: 1}
 			},
 			"could not post the record to PR #42",
 			"Unprocessable Entity",

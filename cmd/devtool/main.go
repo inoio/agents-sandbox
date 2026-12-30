@@ -32,8 +32,8 @@ import (
 var (
 	gitIsRepository = git.IsRepositoryContext
 	gitHeadExists   = git.HeadExistsContext
-	gitStderr       = git.Stderr
-	gitExitStatus   = git.ExitStatus
+	gitStderr       = proc.Stderr
+	gitExitStatus   = proc.ExitStatus
 
 	changedFiles       = changed.Files
 	changedPackages    = changed.Packages

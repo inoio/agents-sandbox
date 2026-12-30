@@ -13,6 +13,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -100,10 +101,10 @@ func TestIntegrationStderr(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Run to fail for an unknown ref")
 	}
-	if Stderr(err) == "" {
+	if proc.Stderr(err) == "" {
 		t.Fatal("Stderr returned empty for a failed git invocation")
 	}
-	if got := Stderr(errors.New("plain error")); got != "" {
+	if got := proc.Stderr(errors.New("plain error")); got != "" {
 		t.Fatalf("Stderr(plain error) = %q, want empty", got)
 	}
 }
@@ -127,7 +128,7 @@ func TestIntegrationRun(t *testing.T) {
 
 func TestIntegrationExitStatus(t *testing.T) {
 	isolateGitEnvironment(t)
-	if got := ExitStatus(errors.New("plain error")); got != 1 {
+	if got := proc.ExitStatus(errors.New("plain error")); got != 1 {
 		t.Fatalf("ExitStatus(plain error) = %d, want 1", got)
 	}
 	ctx := context.Background()
@@ -136,7 +137,7 @@ func TestIntegrationExitStatus(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected Run to fail for an unknown ref")
 	}
-	if got := ExitStatus(err); got != 128 {
+	if got := proc.ExitStatus(err); got != 128 {
 		t.Fatalf("ExitStatus(git failure) = %d, want 128", got)
 	}
 }

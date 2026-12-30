@@ -71,10 +71,10 @@ func withSeams(t *testing.T, seams testSeams) {
 		}
 	}
 	if seams.stderr == nil {
-		seams.stderr = devtoolgit.Stderr
+		seams.stderr = proc.Stderr
 	}
 	if seams.exitStatus == nil {
-		seams.exitStatus = devtoolgit.ExitStatus
+		seams.exitStatus = proc.ExitStatus
 	}
 	if seams.files == nil {
 		seams.files = func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
@@ -409,7 +409,7 @@ func TestRunChangedFiles(t *testing.T) {
 		withSeams(t, testSeams{
 			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
 			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
-				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
+				return nil, &proc.Error{Stderr: "fatal: bad index\n", ExitCode: 128}
 			},
 		})
 		var stdout, stderr bytes.Buffer
@@ -537,7 +537,7 @@ func TestRunChangedPackages(t *testing.T) {
 		withSeams(t, testSeams{
 			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
 			packages: func(context.Context, devtoolgit.Runner, string, string, changed.Mode, ...string) ([]string, error) {
-				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
+				return nil, &proc.Error{Stderr: "fatal: bad index\n", ExitCode: 128}
 			},
 		})
 		var stdout, stderr bytes.Buffer
@@ -866,7 +866,7 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 			isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
 			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
 			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
-				return nil, &devtoolgit.CommandError{Stderr: "fatal: branch\n", ExitCode: 128}
+				return nil, &proc.Error{Stderr: "fatal: branch\n", ExitCode: 128}
 			},
 		})
 		var stdout, stderr bytes.Buffer
@@ -918,7 +918,7 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 			fullTargets:  func(context.Context, proc.Runner, string, string) ([]string, error) { return []string{"lint"}, nil },
 			headExists:   func(context.Context, devtoolgit.Runner, string) bool { return true },
 			files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
-				return nil, &devtoolgit.CommandError{Stderr: "fatal: local\n", ExitCode: 9}
+				return nil, &proc.Error{Stderr: "fatal: local\n", ExitCode: 9}
 			},
 		})
 		var stdout, stderr bytes.Buffer
@@ -1329,7 +1329,7 @@ func TestRunReleaseBranch(t *testing.T) {
 	t.Run("git failure with stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
 			latestBranch: func(context.Context, devtoolgit.Runner, string) (release.Branch, bool, error) {
-				return release.Branch{}, false, &devtoolgit.CommandError{
+				return release.Branch{}, false, &proc.Error{
 					Stderr:   "fatal: bad repo\n",
 					ExitCode: 128,
 				}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -31,7 +32,7 @@ func okResult(stdout string) fakeResult {
 }
 
 func failResult(code int, stderr string) fakeResult {
-	return fakeResult{stdout: "", err: &gh.CommandError{Stderr: stderr, ExitCode: code}}
+	return fakeResult{stdout: "", err: &proc.Error{Stderr: stderr, ExitCode: code}}
 }
 
 type ghRoute struct {
@@ -70,7 +71,7 @@ func newFakeGH(routes ...*ghRoute) *fakeGH {
 func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
 	f.calls = append(f.calls, slices.Clone(args))
 	if err := ctx.Err(); err != nil {
-		return "", &gh.CommandError{Stderr: err.Error(), ExitCode: 1}
+		return "", &proc.Error{Stderr: err.Error(), ExitCode: 1}
 	}
 	joined := strings.Join(args, " ")
 	if f.onCall != nil {
@@ -91,7 +92,7 @@ func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
 		result := route.results[index]
 		return result.stdout, result.err
 	}
-	return "", &gh.CommandError{Stderr: "unexpected gh call: " + joined + "\n", ExitCode: 1}
+	return "", &proc.Error{Stderr: "unexpected gh call: " + joined + "\n", ExitCode: 1}
 }
 
 func (f *fakeGH) joinedCalls() []string {
