@@ -12,7 +12,7 @@ contract those procedures implement.
 
 ## Terms
 
-- **Trivial:** `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list. That keeps
+- **Trivial:** the in-process classifier (`internal/devtool/classify`, exposed as `devtool classify-changes`) reports `code=false` for the PR's changed-file list. That keeps
   one definition of "not code", already mirrored for the CI gate and the changelog rule; the gate adds
   no fifth copy.
 - **Accepted source:** CodeRabbit, Greptile, a delegated review, or a human review.
