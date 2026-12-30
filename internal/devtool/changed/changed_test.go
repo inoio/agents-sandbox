@@ -513,6 +513,7 @@ func TestMapTargets(t *testing.T) {
 				"validate-fmt",
 			},
 		},
+		{
 			name:  "pr-review-state flow test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_flow_test.go"},
 			want: []string{
