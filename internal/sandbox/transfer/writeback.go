@@ -83,8 +83,10 @@ type WriteBackResult struct {
 func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 	settings := slices.DeleteFunc(slices.Clone(r.Settings), func(setting ImportSetting) bool {
 		return !slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
-			return slices.ContainsFunc(changes, func(change []string) bool {
-				return PathWithin(change, partPath)
+			return slices.ContainsFunc(r.pathVariants(partPath), func(path []string) bool {
+				return slices.ContainsFunc(changes, func(change []string) bool {
+					return PathWithin(change, path)
+				})
 			})
 		})
 	})
@@ -92,11 +94,18 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 		settings[index].Secrets = slices.DeleteFunc(
 			slices.Clone(settings[index].Secrets),
 			func(secret HeaderSecret) bool {
-				return !overlaps(secret.Path, changes)
+				return !slices.ContainsFunc(r.pathVariants(secret.Path), func(path []string) bool {
+					return overlaps(path, changes)
+				})
 			},
 		)
 	}
 	return settings
+}
+
+// pathVariants returns the candidate path and its renamed effect path.
+func (r WriteBackResult) pathVariants(path []string) [][]string {
+	return [][]string{path, renamedPath(r.renames, path)}
 }
 
 // PartSplit are the changes left after holding back every part that lost a
@@ -157,7 +166,7 @@ func changedMembersSavedTogether(parts []settingPart, changed [][]string) [][][]
 func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
 	var consents []Consent
 	for _, consentPath := range r.consentPaths {
-		if consentPath.appliesTo(changes) {
+		if consentPath.appliesTo(changes, r.renames) {
 			consents = appendUniqueConsent(consents, consentPath.consent)
 		}
 	}
@@ -182,10 +191,15 @@ func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
 	return append(consents, consent)
 }
 
-func (addition consentAt) appliesTo(changes [][]string) bool {
-	return slices.ContainsFunc(changes, func(change []string) bool {
-		return PathWithin(change, addition.path) || PathWithin(addition.path, change)
-	})
+func (addition consentAt) appliesTo(changes [][]string, renames [][2][]string) bool {
+	for _, path := range [][]string{addition.path, renamedPath(renames, addition.path)} {
+		if slices.ContainsFunc(changes, func(change []string) bool {
+			return PathWithin(change, path) || PathWithin(path, change)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // CurrentIntegrationConflicts names the configured paths that conflict with
@@ -196,7 +210,7 @@ func (r WriteBackResult) CurrentIntegrationConflicts(
 ) [][]string {
 	var conflicts [][]string
 	for _, addition := range r.consentPaths {
-		if !addition.appliesTo(changes) {
+		if !addition.appliesTo(changes, r.renames) {
 			continue
 		}
 		for _, document := range current {
@@ -400,6 +414,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil,
 			PruneHooks: "", KeptHooks: nil, HookScripts: nil, SetAsideUnreviewed: true,
+			Baseline: req.Baseline,
 		},
 	})
 	unit := walkedUnit{

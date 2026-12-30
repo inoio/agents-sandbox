@@ -1980,8 +1980,28 @@ func TestOpencode2RefusesACredentialForAnEndpointOnAnotherPort(t *testing.T) {
 		})
 	}
 	const otherPort = "https://h.example.com:8443/v1"
-	require.Equal(t, StaticCredential, provider(TransferWriteBack, otherPort, "tok-AAAAAAAAAAAA", nil).Disposition,
+	const literalKey = `{"provider":{"p":{"options":{"baseURL":"` + otherPort + `","apiKey":"tok-AAAAAAAAAAAA"}}}}`
+	const changedKey = `{"provider":{"p":{"options":{"baseURL":"` + otherPort + `","apiKey":"tok-BBBBBBBBBBBB"}}}}`
+	baseline, err := FingerprintEffect(opencode2TransferPolicy(), parsedEffect(t, literalKey))
+	require.NoError(t, err)
+	existing := opencode2DecideWith(t, literalKey, &PolicyContext{
+		Direction: TransferWriteBack, Baseline: baseline,
+	}, "provider", "p", "options", "apiKey")
+	require.Equal(t, StaticCredential, existing.Disposition,
 		"a literal the managed config already holds must not block the write-back")
+	newLiteral := opencode2DecideWith(t, literalKey, &PolicyContext{
+		Direction: TransferWriteBack, Baseline: EffectFingerprint{},
+	}, "provider", "p", "options", "apiKey")
+	requireRefused(t, ReasonCredentialEndpointPort, newLiteral, "a new literal is refused on an unintercepted port")
+	changedLiteral := opencode2DecideWith(t, changedKey, &PolicyContext{
+		Direction: TransferWriteBack, Baseline: baseline,
+	}, "provider", "p", "options", "apiKey")
+	requireRefused(
+		t,
+		ReasonCredentialEndpointPort,
+		changedLiteral,
+		"a changed literal is refused on an unintercepted port",
+	)
 	requireRefused(t, ReasonDependencyMissing, provider(TransferWriteBack, otherPort, "{env:K}", nil))
 	requireRefused(t, ReasonDependencyMissing, header(TransferWriteBack, otherPort, "{env:K}", nil))
 	for _, local := range []string{"https://localhost:8443/v1", "https://127.0.0.1:8443/v1"} {
@@ -2730,6 +2750,22 @@ func TestOpencode2NativeEnvOnAnUninterceptedPort(t *testing.T) {
 	require.Empty(t, result.Missing)
 	declared := opencode2SeedDeclaring(t, config, map[string][]string{"P_API_KEY": {"llm.example.com"}})
 	require.Empty(t, declared.Refusals)
+}
+
+func TestOpencode2NativeEnvOnAnUninterceptedPortIsMissingOnWriteBack(t *testing.T) {
+	t.Parallel()
+	const config = `{"providers":{"p":{"env":["P_API_KEY"],` +
+		`"settings":{"baseURL":"https://llm.example.com:8443/v1"}}}}`
+	document := parsedEffect(t, config)
+	item := lookupMember(document, keyProviders, "p", "env").Elements[0]
+
+	decision := opencode2TransferPolicy().(opencode2Policy).envNamesDecision(
+		[]string{keyProviders, "p", "env"},
+		item,
+		&PolicyContext{Direction: TransferWriteBack, Document: document},
+	)
+
+	requireRefused(t, ReasonDependencyMissing, decision)
 }
 
 // A path left to the user tier must not keep the key's secret from being offered.

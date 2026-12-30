@@ -605,6 +605,16 @@ func TestWriteBackAsksConsentForANewProviderAndItsKey(t *testing.T) {
 	require.NotContains(t, effectAt(t, result, "provider"), "sk-ant-abc123def456")
 }
 
+func TestWriteBackRefusesANewLiteralKeyForAnEndpointOnAnotherPort(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"p":{"options":{"baseURL":"https://llm.example.com:8443/v1",`+
+			`"apiKey":"sk-literal-abc123def456"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, refusalReasons(result))
+	require.Empty(t, result.Changes)
+}
+
 func TestWriteBackAsksConsentForAModelTargetingAProviderOutsideTheBaseline(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t, `{"model":"openai/gpt-4o"}`, `{"model":"anthropic/claude-fable-5"}`)
@@ -1137,6 +1147,34 @@ func TestWriteBackRefusalNumbersAnUnnamedKeyFromOne(t *testing.T) {
 
 	require.NotEmpty(t, result.Refusals)
 	require.Equal(t, []string{"provider", "<key 1>"}, result.Refusals[0].Refusal.Location)
+}
+
+func TestSettingsForMatchesCandidatePathAndRenamedEffectPath(t *testing.T) {
+	t.Parallel()
+	secret := HeaderSecret{Path: []string{"a", "b"}, Host: "h"}
+	result := WriteBackResult{
+		Settings: []ImportSetting{{Paths: [][]string{{"a", "b"}}, Secrets: []HeaderSecret{secret}}},
+		renames:  [][2][]string{{{"a", "b"}, {"a", "e"}}},
+	}
+
+	require.Len(t, result.SettingsFor([][]string{{"a", "e"}}), 1)
+	require.Len(t, result.SettingsFor([][]string{{"a", "b"}}), 1)
+	settings := result.SettingsFor([][]string{{"a", "e"}})
+	require.Equal(t, []HeaderSecret{secret}, settings[0].Secrets)
+	require.Empty(t, result.SettingsFor([][]string{{"a", "other"}}))
+}
+
+func TestConsentsForMatchesCandidatePathAndRenamedEffectPath(t *testing.T) {
+	t.Parallel()
+	consent := Consent{Kind: ConsentAPIKey, Provider: "corp", Host: "h"}
+	result := WriteBackResult{
+		consentPaths: []consentAt{{path: []string{"a", "b"}, consent: consent}},
+		renames:      [][2][]string{{{"a", "b"}, {"a", "e"}}},
+	}
+
+	require.Equal(t, []Consent{consent}, result.ConsentsFor([][]string{{"a", "e"}}))
+	require.Equal(t, []Consent{consent}, result.ConsentsFor([][]string{{"a", "b"}}))
+	require.Empty(t, result.ConsentsFor([][]string{{"x"}}))
 }
 
 func TestWrittenCredentialsAndReferencesFilterByChanges(t *testing.T) {

@@ -336,6 +336,10 @@ type TransferRequest struct {
 	// setting, which leaves what the walk refuses in any case.
 	//exhaustruct:optional
 	authorizeAll bool
+	// Baseline is the recorded start effect, when a write-back asks whether a
+	// credential is unchanged.
+	//exhaustruct:optional
+	Baseline EffectFingerprint
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -615,6 +619,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 			HeaderScopes:        req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
+			Baseline:            req.Baseline,
 		},
 		walk:               &walk,
 		assumeAuthorized:   req.authorizeAll,

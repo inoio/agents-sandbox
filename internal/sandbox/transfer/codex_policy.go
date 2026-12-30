@@ -620,7 +620,9 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 		// The sandbox substitutes no secret for a local host, and a variable
 		// name cannot start with a digit.
 		return refuse(ReasonCredentialUnclassified)
-	case seedsForUninterceptedPort(ctx, append(slices.Clone(provider), keyCodexBaseURL)...):
+	case refusesUninterceptedPortCredential(
+		ctx, keyPath, node, append(slices.Clone(provider), keyCodexBaseURL)...,
+	):
 		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.RenamedTo = keyCodexEnvKey
@@ -648,7 +650,8 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		conflict := refuse(ReasonCredentialConflict)
 		conflict.Meaning = headerLimitMeaning(binding.HeaderFields())
 		return conflict
-	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
+	case !declared && ctx.Direction == TransferSeed &&
+		uninterceptedPortEndpoint(ctx.Document, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
 		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.EnvVar = name

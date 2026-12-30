@@ -18,10 +18,12 @@ const (
 	newProviderSecret  = "sk-ant-journeysNewProviderNeverReal012345"
 	newProviderModel   = "claude-opus-5-5"
 	newProviderBaseURL = "https://api.anthropic.com"
-	claudeEnvVar       = "ANTHROPIC_AUTH_TOKEN"
-	codexEnvVar        = "ANTHROPIC_API_KEY"
-	claudeGuestConfig  = guestHome + "/.claude/settings.json"
-	codexGuestConfig   = guestHome + "/.codex/config.toml"
+	// newProviderBaseURLPattern is newProviderBaseURL escaped for grep -E.
+	newProviderBaseURLPattern = `https://api\.anthropic\.com`
+	claudeEnvVar              = "ANTHROPIC_AUTH_TOKEN"
+	codexEnvVar               = "ANTHROPIC_API_KEY"
+	claudeGuestConfig         = guestHome + "/.claude/settings.json"
+	codexGuestConfig          = guestHome + "/.codex/config.toml"
 )
 
 // strictNewProviderJourney saves a new provider with its key and model as one
@@ -93,15 +95,13 @@ func StepChooseExitAndSaveNewProvider() Step {
 			if err != nil {
 				return err
 			}
+			// gomutants:disable-next-line STATEMENT_REMOVE,BRANCH_IF reason="a write to a live child pty does not fail; a failing write cannot be staged"
 			if err = writeLine(c, exitReviewKey); err != nil {
 				return err
 			}
 			budget := scaled(driver.ExitSaveTimeout)
 			offset := 0
 			if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
-				if ses.HasExited() {
-					return true, errors.New("the launcher exited before the managed-config selection")
-				}
 				visible := driver.MarkerText(string(ses.Output()))
 				if strings.Contains(visible, driver.MarkerText(saveSelectionPromptMarker)) {
 					return true, nil
@@ -112,12 +112,13 @@ func StepChooseExitAndSaveNewProvider() Step {
 			}); err != nil {
 				return err
 			}
-			if err := waitForSaveSelection(ses, 1, nil, budget); err != nil {
-				return err
+			if ses.HasExited() {
+				return errors.New("the launcher exited before the managed-config selection")
 			}
 			if err := switchManagedConfigSelection(c, ses, "1", nil, budget); err != nil {
 				return err
 			}
+			// gomutants:disable-next-line STATEMENT_REMOVE,BRANCH_IF reason="a write to a live child pty does not fail; a failing write cannot be staged"
 			if err := writeLine(c, saveSelectionAcceptKey); err != nil {
 				return err
 			}
@@ -244,13 +245,20 @@ func stepAssertNewProviderInNewHomeWithRunner(runShell worktreeShellRunner) Step
 				command = "test ! -e " + shellQuote(oldHomeSentinelPath) + " && test -f " + path +
 					" && grep -qF " + shellQuote(`"model": "`+newProviderModel+`"`) + " " + path +
 					" && grep -qF " + shellQuote(`"`+claudeEnvVar+`": "${`+claudeEnvVar+`}"`) + " " + path +
+					" && grep -qF " + shellQuote(`"ANTHROPIC_BASE_URL": "`+newProviderBaseURL+`"`) + " " + path +
 					" && ! grep -Fq " + shellQuote(newProviderSecret) + " " + path
 			case codexAgentName:
 				path := shellQuote(codexGuestConfig)
+				section := "sed -n " +
+					shellQuote(`/^[[:space:]]*\[model_providers\.anthropic\][[:space:]]*$/,/^[[:space:]]*\[/p`) +
+					" " + path
 				command = "test ! -e " + shellQuote(oldHomeSentinelPath) + " && test -f " + path +
 					" && grep -Eq " + shellQuote(`^model = ["']`+newProviderModel+`["']`) + " " + path +
 					" && grep -Eq " + shellQuote(`^model_provider = ["']anthropic["']`) + " " + path +
-					" && grep -Eq " + shellQuote(`^env_key = ["']`+codexEnvVar+`["']`) + " " + path +
+					" && " + section + " | grep -Eq " +
+					shellQuote(`^base_url = ["']`+newProviderBaseURLPattern+`/v1["']`) +
+					" && " + section + " | grep -Eq " +
+					shellQuote(`^env_key = ["']`+codexEnvVar+`["']`) +
 					" && ! grep -Fq " + shellQuote(newProviderSecret) + " " + path
 			default:
 				return fmt.Errorf("strict-new-provider has no new-home check for %s", c.Agent)

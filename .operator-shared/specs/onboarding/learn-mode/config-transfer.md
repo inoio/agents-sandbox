@@ -975,12 +975,13 @@ sandbox's host gateway, for a local model server. A literal key for an `https` e
 is not migrated: the recorded spike shows that route delivers the placeholder unsubstituted, so the key
 could never authenticate there. A user-declared reference stays the user's choice.
 
-The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. In the
-opencode2 policy the seed refuses a provider key or MCP credential header whose `baseURL` or `url` names such a port as
-`credential-endpoint-port`: a literal is not stored, and an undeclared reference gets no secret offer. A declared
-reference stays the user's choice here too, and an MCP server can still be left out as a whole. `:443` and no port are
-the same endpoint. A local host is exempt, since port 443 would not help there. The write-back has no port rule: a
-literal the user keeps in the managed config must not block saving an unrelated change.
+The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. The seed
+refuses a provider key, a codex provider token or `env_key`, or an MCP credential header whose endpoint names such a
+port as `credential-endpoint-port`: a literal is not stored, and an undeclared reference gets no secret offer. A
+declared reference stays the user's choice here too, and an MCP server can still be left out as a whole. `:443` and no
+port are the same endpoint. A local host is exempt, since port 443 would not help there. The write-back refuses a new
+or changed literal credential on such a port as the seed does, and exempts only a credential unchanged from the
+baseline, so a literal the user keeps in the managed config must not block saving an unrelated change.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a

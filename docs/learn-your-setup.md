@@ -358,8 +358,9 @@ them on, because they change each other's meaning. For the same reason, if agent
 security settings, it saves none of them and names them. It names and leaves out size limits and other reviewed `features`. A
 removed setting is not removed from your managed config.
 
-A new provider — a `model_providers` entry whose id the start config did not have — is asked as one choice with its
-`model_provider` and model; a literal token becomes the secret its `env_key` names, limited to `authorization`.
+A new provider — a `model_providers` entry whose id is absent from the start config and the current config snippets —
+is asked as one choice with its `model_provider` and model; a literal token becomes the secret its `env_key` names,
+limited to `authorization`, and requires port 443 as on import.
 Every other reviewed setting is fixed. If the session changes or removes an existing `model_provider`, `model_providers`
 entry, or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
 `web_search` refuses the whole save too, and so does replacing a reviewed value with `approval_policy = "never"`.
@@ -508,8 +509,9 @@ host models.dev records, else the reviewed default host of providers such as `an
 provider's own host; a gateway, also under a listed provider id such as `openai`, gets an unlimited secret. A region- or
 account-bound provider such as `azure` needs a `baseURL`. A credential for a remote `https` endpoint on a port other
 than 443, such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox
-inserts secrets only on port 443, so the credential would never authenticate. A reference to a secret you already
-declared is still copied. A literal key for an `https://host.microsandbox.internal`
+inserts secrets only on port 443, so the credential would never authenticate. Write-back also refuses a new or changed
+literal credential on such a port; only one unchanged from the baseline does not block another change. A reference to a
+secret you already declared is still copied. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
 `NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`
@@ -761,8 +763,8 @@ so every clone of it shares the same settings. It proposes:
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
   what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so their selection lines
   start under **Leave out** until you switch them on; a rule added to `ask` or `deny` and the `plan` mode need no choice. A new provider — no API
-  key, auth token or base URL in the start config — is asked as one choice with its endpoint, key and model, and saves
-  the key as a secret limited to its header. Nothing is saved if the session removed a rule from `ask` or `deny`, changed
+  key, auth token or base URL in the start config or the current config snippets — is asked as one choice with its
+  endpoint, key and model, and saves the key as a secret limited to its header. Nothing is saved if the session removed a rule from `ask` or `deny`, changed
   the API key, auth token or base URL when one was already configured (including a base URL whose path import leaves for
   you to choose), or set both an API key and an auth token.
 
