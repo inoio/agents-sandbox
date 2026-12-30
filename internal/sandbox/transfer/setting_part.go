@@ -28,7 +28,8 @@ type partRule struct {
 	warning func(node *configdecode.TransferValue) string
 }
 
-// PartSelection names one setting part by all of its paths.
+// PartSelection names one setting part by all of its paths, or by the changed
+// paths a selection line shows of a joint part.
 type PartSelection struct {
 	Paths [][]string
 }
@@ -83,6 +84,9 @@ type settingPart struct {
 	leftOut string
 	// mcpServer is the name of the MCP server the part configures, or empty.
 	mcpServer string
+	// savedTogether is whether a write-back writes every changed member of the
+	// part or none.
+	savedTogether bool
 }
 
 // parts divides document into its parts, in document order.
@@ -106,10 +110,7 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 				joint = len(parts)
 				parts = append(parts, part)
 			default:
-				parts[joint].effect = strongestEffect([]settingEffect{parts[joint].effect, part.effect})
-				parts[joint].paths = append(parts[joint].paths, part.paths...)
-				parts[joint].nodes = append(parts[joint].nodes, part.nodes...)
-				parts[joint].effects = append(parts[joint].effects, part.effects...)
+				mergeSettingPart(&parts[joint], part)
 			}
 		}
 	}
@@ -118,17 +119,62 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 }
 
 // writeBackParts returns the policy's setting parts for a save. OpenCode 2's
-// MCP configuration is one save part, even though import reviews each server.
+// MCP configuration is one save part, even though import reviews each server;
+// codex's security settings are one save part, since they change each other's
+// meaning.
 func writeBackParts(policy WriteBackPolicy, document *configdecode.TransferDocument) []settingPart {
 	tabled, ok := policy.(tabledPolicy)
 	if !ok {
 		return nil
 	}
 	parts := tabled.table().parts(document)
-	if policy.Name() != opencode2PolicyName {
+	switch policy.Name() {
+	case opencode2PolicyName:
+		return groupOpenCode2MCP(parts, document)
+	case codexPolicyName:
+		return groupCodexSecurityParts(parts)
+	default:
 		return parts
 	}
-	return groupOpenCode2MCP(parts, document)
+}
+
+func mergeSettingPart(target *settingPart, addition settingPart) {
+	target.effect = strongestEffect([]settingEffect{target.effect, addition.effect})
+	target.paths = append(target.paths, addition.paths...)
+	target.nodes = append(target.nodes, addition.nodes...)
+	target.effects = append(target.effects, addition.effects...)
+}
+
+// groupCodexSecurityParts puts codex's sandbox mode, approval policy and web
+// search into one save part, saved together.
+func groupCodexSecurityParts(parts []settingPart) []settingPart {
+	var first int
+	hasFirst := false
+	grouped := make([]settingPart, 0, len(parts))
+	for _, part := range parts {
+		if !isCodexSecurityPart(part) {
+			grouped = append(grouped, part)
+			continue
+		}
+		part.savedTogether = true
+		if !hasFirst {
+			first = len(grouped)
+			hasFirst = true
+			grouped = append(grouped, part)
+			continue
+		}
+		mergeSettingPart(&grouped[first], part)
+	}
+	return grouped
+}
+
+func isCodexSecurityPart(part settingPart) bool {
+	if len(part.paths) != 1 || len(part.paths[0]) != 1 {
+		return false
+	}
+	return slices.Contains(
+		[]string{keyCodexSandboxMode, keyCodexApprovalPolicy, keyCodexWebSearch}, part.paths[0][0],
+	)
 }
 
 func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocument) []settingPart {
@@ -149,7 +195,7 @@ func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocum
 	effect := strongestEffect(effects)
 	mcp := settingPart{
 		paths: [][]string{{keyMCP}}, nodes: []*configdecode.TransferValue{lookupMember(document, keyMCP)},
-		effects: []settingEffect{effect}, effect: effect, leftOut: "", mcpServer: "",
+		effects: []settingEffect{effect}, effect: effect, leftOut: "", mcpServer: "", savedTogether: false,
 	}
 
 	var grouped []settingPart
@@ -177,10 +223,32 @@ func (part settingPart) containsChange(change []string) bool {
 	})
 }
 
-func (selection WriteBackSelection) selects(paths [][]string) bool {
-	return slices.ContainsFunc(selection.Parts, func(part PartSelection) bool {
-		return slices.EqualFunc(part.Paths, paths, slices.Equal[[]string])
+func (selection WriteBackSelection) selects(part settingPart, changes [][]string) bool {
+	offered := offeredPartPaths(part, changes)
+	if len(offered) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(selection.Parts, func(selected PartSelection) bool {
+		return samePathSet(selected.Paths, part.paths) || samePathSet(selected.Paths, offered)
 	})
+}
+
+func samePathSet(first, second [][]string) bool {
+	orderedFirst := slices.Clone(first)
+	slices.SortFunc(orderedFirst, slices.Compare)
+	orderedSecond := slices.Clone(second)
+	slices.SortFunc(orderedSecond, slices.Compare)
+	return slices.EqualFunc(orderedFirst, orderedSecond, slices.Equal[[]string])
+}
+
+func offeredPartPaths(part settingPart, changes [][]string) [][]string {
+	var offered [][]string
+	for _, path := range part.paths {
+		if slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(change, path) }) {
+			offered = append(offered, path)
+		}
+	}
+	return offered
 }
 
 func selectedWriteBackChanges(
@@ -191,7 +259,7 @@ func selectedWriteBackChanges(
 	}
 	return slices.DeleteFunc(slices.Clone(changes), func(change []string) bool {
 		return !slices.ContainsFunc(parts, func(part settingPart) bool {
-			return selection.selects(part.paths) && part.containsChange(change)
+			return part.containsChange(change) && selection.selects(part, changes)
 		})
 	})
 }
@@ -213,12 +281,13 @@ func (t rowTable) partAt(
 	}
 	effect := strongestEffect(effects)
 	part := settingPart{
-		paths:     [][]string{keyPath},
-		nodes:     []*configdecode.TransferValue{node},
-		effects:   []settingEffect{effect},
-		effect:    effect,
-		leftOut:   "",
-		mcpServer: "",
+		paths:         [][]string{keyPath},
+		nodes:         []*configdecode.TransferValue{node},
+		effects:       []settingEffect{effect},
+		effect:        effect,
+		leftOut:       "",
+		mcpServer:     "",
+		savedTogether: false,
 	}
 	if decisive.part.mcpServer {
 		part.mcpServer = keyPath[len(keyPath)-1]

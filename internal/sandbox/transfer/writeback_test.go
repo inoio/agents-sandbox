@@ -1085,3 +1085,20 @@ func TestWriteBackRefusalNamesAStaticSegmentThatEqualsACredential(t *testing.T) 
 
 	require.Equal(t, []string{"share"}, comparison.refusal([]string{"share"}).Refusal.Location)
 }
+
+func TestWholePartsHoldsBackAPartThatLostAChange(t *testing.T) {
+	result := codexWriteBack(t,
+		"model = \"gpt-5\"\nsandbox_mode = \"danger-full-access\"\nweb_search = \"cached\"\n",
+		"model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n",
+	)
+	require.Empty(t, result.Refusals)
+	model, sandbox, search := []string{"model"}, []string{"sandbox_mode"}, []string{"web_search"}
+
+	require.Equal(t, PartSplit{Kept: [][]string{model, sandbox, search}, Held: nil, Missing: nil},
+		result.WholeParts([][]string{model, sandbox, search}))
+	require.Equal(t, PartSplit{Kept: [][]string{model}, Held: nil, Missing: nil},
+		result.WholeParts([][]string{model}))
+	require.Equal(t,
+		PartSplit{Kept: [][]string{model}, Held: [][]string{search}, Missing: [][]string{sandbox}},
+		result.WholeParts([][]string{model, search}))
+}

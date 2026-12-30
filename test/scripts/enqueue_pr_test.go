@@ -48,7 +48,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
 		assertContains(t, "argv", h.argv(), "pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "sha=forced-head")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
 	})
 
 	t.Run("checks not yet registered retry then enqueue", func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "merge conflicts")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
 	})
 
 	t.Run("a conflict that appears while checks register is fatal", func(t *testing.T) {
@@ -130,7 +130,7 @@ func TestEnqueuePr(t *testing.T) {
 		h := newEnqueuePrHarness(t)
 
 		result := h.run(`{"state":"OPEN","id":"PR_15"}`, nil, map[string]string{
-			"GH_HEAD_MOVES_AFTER":    "1",
+			"GH_HEAD_MOVES_AFTER":    "2",
 			"GH_HEAD_READS_FILE":     filepath.Join(h.workDir, "head_reads"),
 			"GH_CHECKS_FAIL_WATCHES": "1",
 			"GH_CHECKS_WATCHES_FILE": filepath.Join(h.workDir, "watches"),
@@ -146,7 +146,7 @@ func TestEnqueuePr(t *testing.T) {
 		h := newEnqueuePrHarness(t)
 
 		result := h.run(`{"state":"OPEN","id":"PR_17"}`, nil, map[string]string{
-			"GH_HEAD_MOVES_AFTER":    "1",
+			"GH_HEAD_MOVES_AFTER":    "2",
 			"GH_HEAD_READS_FILE":     filepath.Join(h.workDir, "head_reads"),
 			"GH_CHECKS_FAIL_WATCHES": "0",
 		}, "42")
@@ -332,8 +332,26 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
 		assertContains(t, "stderr", result.Stderr, "the review gate names what is missing")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a passing review gate's warning is surfaced on stderr", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+		h.writeChecks(gateCheck{Name: "codecov/patch", Bucket: "fail"})
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_26","headRefOid":"`+h.head.String()+`"}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr,
+			"review-gate: PR #42: warning: codecov/patch fail at "+h.head.String())
+		assertNotContains(t, "stdout", result.Stdout, "warning: codecov/patch")
 	})
 
 	t.Run("linked issue needs a backport", func(t *testing.T) {
@@ -648,7 +666,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
 		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
 		assertContains(t, "argv", h.argv(), "sha=a41")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "pr checks 41 --required")
 	})
 
 	t.Run("native stack waits while only the top holds the queue entry", func(t *testing.T) {
@@ -1200,6 +1218,9 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 	if ticks := envOption("ENQUEUE_PR_BLOCK_TICKS"); ticks != "" {
 		waitForReviewBlockUntilKilled(ticks)
 		return true, "", "", 1
+	}
+	if args[0] == "pr" && args[1] == "checks" && containsArg(args, "--json") {
+		return false, "", "", 0
 	}
 	if handled, stdout := enqueuePrGateHead(args); handled {
 		return true, stdout, "", 0

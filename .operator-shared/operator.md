@@ -9,8 +9,10 @@ what `AGENTS.md` does not cover.
   well-specified changes.
 - When dispatching subagents, always use available, fitting agents (`implementer-small/-large`, `reviewer-small/-large`,
   `general`) using their predefined models instead of explicitly choosing a model.
-- Before resuming a subagent, check its context: a large-session agent resumes only under roughly 120k tokens and a
-  small-session one under roughly 200-250k; dispatch a fresh agent when the carried context does not help the task.
+- Resuming a subagent: default fresh; resume only if the follow-up needs its carried context. Resume when age since
+  its last assistant message ≤ ~5 min and context ≤ ~250k, else at context ≤ ~150k scaled by value; old context +
+  new-task estimate must fit ~400k. Measure on opencode via `opencode2 api` (see `opencode2-self-management`);
+  elsewhere assume uncached. When in doubt, fresh.
 
 ## Brain
 

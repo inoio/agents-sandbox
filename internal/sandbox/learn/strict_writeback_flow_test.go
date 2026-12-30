@@ -768,6 +768,74 @@ func TestManagedConfigSelectionSaveAllKeepsAskedClaudeRuleOutByDefault(t *testin
 	require.NotContains(t, string(managed.Content), "permissions")
 }
 
+func newStrictCodexSave(t *testing.T, baseline, candidate string) *strictSave {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	const configPath = ".codex/config.toml"
+	require.NoError(t, os.MkdirAll(filepath.Join(home, filepath.Dir(configPath)), 0o750))
+	testutil.WriteFile(t, home, configPath, candidate)
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	document, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte(baseline), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
+	require.NoError(t, err)
+	readBackState, err := readback.Read(home, "codex", readback.Manifest{})
+	require.NoError(t, err)
+	writeSnippet := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: configpaths.Get().UserSlugConfigDir("proj"),
+	}.AgentConfigDir("codex")
+	require.NoError(t, os.MkdirAll(writeSnippet, 0o700))
+	testutil.WriteFile(t, writeSnippet, "config.toml", baseline)
+	return &strictSave{
+		//exhaustruct:ignore // a strict session without an observation
+		analysis: Analysis{
+			Slug: "proj", Agent: "codex", Paths: configpaths.Get(), Home: home, StrictTransfer: true,
+			ReadBack: readBackState, ManagedBaseline: fingerprint, ManagedBaselineMembers: []string{configPath},
+		},
+		ui:      &termiotest.Mock{IsInteractiveResult: true},
+		prompts: 0,
+		accept:  true,
+	}
+}
+
+func TestManagedConfigSelectionSaveAllKeepsAskedCodexSecuritySettingsOutByDefault(t *testing.T) {
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+`
+	const candidate = `model = "gpt-5.6"
+sandbox_mode = "workspace-write"
+web_search = "live"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		save.prompts++
+		require.Contains(t, prompt, "model")
+		require.Contains(t, prompt, "sandbox_mode, web_search")
+		require.Contains(t, prompt, "Leave out:")
+		require.Equal(t, choices[0].Key, defaultKey)
+		return defaultKey, nil
+	}
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, true, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	require.Equal(t, 1, save.prompts)
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, managed.Content)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, "danger-full-access", saved["sandbox_mode"], "the asked change is left out")
+	require.NotContains(t, saved, "web_search")
+}
+
 // apply derives the findings and applies them, as the after-run does.
 func (save *strictSave) apply(t *testing.T, acceptAll bool) []learnapply.ApplyResult {
 	t.Helper()

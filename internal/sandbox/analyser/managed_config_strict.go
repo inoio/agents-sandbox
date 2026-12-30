@@ -120,7 +120,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	finding.Writes[0].ManagedConfig().IntegrationProvisioning = provisioning
 	consents := result.ConsentsFor(write.changes)
 	if len(consents) > 0 {
-		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
+		finding.Evidence.Summary += "; it includes " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
 	selectionSettings := result.SettingsFor(write.changes)
@@ -337,7 +337,8 @@ func (f ManagedConfigFacts) snippetWrite(
 	if !ok {
 		return nil, nil
 	}
-	surviving := f.survivingChanges(layers, patched, result.Effect, changes)
+	// Every filter has run: only here is it known which parts lost a member.
+	surviving := f.withoutPartialParts(result, f.survivingChanges(layers, patched, result.Effect, changes))
 	write := newStrictWrite(result, surviving)
 	write.replaces = replaces
 	write.content, ok = f.patchPerSlugConfig(layers, existing, result.Effect, surviving, spellingPairs)
@@ -345,6 +346,18 @@ func (f ManagedConfigFacts) snippetWrite(
 		return nil, nil
 	}
 	return write, nil
+}
+
+// withoutPartialParts drops, after reporting it, the changes of a part that is
+// saved as a whole and lost another of its changes: writing the rest would save
+// a combination the session never held.
+func (f ManagedConfigFacts) withoutPartialParts(result transfer.WriteBackResult, changes [][]string) [][]string {
+	split := result.WholeParts(changes)
+	if len(split.Held) > 0 {
+		f.warnf("Did not save %s: saved only together with %s, which is not saved.",
+			joinedPaths(split.Held), joinedPaths(split.Missing))
+	}
+	return split.Kept
 }
 
 // provisionIntegrations returns write with the digest of the launch its
@@ -1132,6 +1145,8 @@ func describeConsents(consents []transfer.Consent) string {
 			what = "the default permission mode " + consent.Integration + " (" + permissionModeMeaning(
 				consent.Integration,
 			) + ")"
+		case transfer.ConsentSecurity:
+			what = "the security setting " + consent.Integration
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {

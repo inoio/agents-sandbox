@@ -579,6 +579,26 @@ func TestRunPreflights(t *testing.T) {
 		}
 	})
 
+	t.Run("a passing gate's warning is surfaced on stderr", func(t *testing.T) {
+		fake := newSingle()
+		gate := &gateStub{
+			calls: nil,
+			results: func(int, prreview.GateOptions) (int, string) {
+				return 0, "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+					"review-gate: PR #42: warning: codecov/patch fail at same-head; inspect the Codecov report\n"
+			},
+		}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.stderr, "warning: codecov/patch fail")
+		assertNotContains(t, "stdout", result.stdout, "warning: codecov/patch")
+		if !fake.hasCall("merge-async") {
+			t.Errorf("merge-async was not called: %v", fake.joinedCalls())
+		}
+	})
+
 	t.Run("decision preflight runs before the gate", func(t *testing.T) {
 		fake := newSingle(decisionRoute(42, "CHANGES_REQUESTED"))
 		gate := &gateStub{
@@ -691,6 +711,65 @@ func TestRunPreflights(t *testing.T) {
 		assertContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called without a head commit")
+		}
+	})
+}
+
+func TestRunSkipReviewGate(t *testing.T) {
+	t.Run("enqueues without calling the gate", func(t *testing.T) {
+		options := testOptions(42)
+		options.SkipReviewGate = true
+		fake := newSingle()
+		gate := &gateStub{
+			calls: nil,
+			results: func(int, prreview.GateOptions) (int, string) {
+				t.Error("gate ran under --skip-review-gate")
+				return 1, "review-gate: PR #42: fail (no-review)\n"
+			},
+		}
+
+		result := runEnqueue(context.Background(), options, fake, gate, nil)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.stderr, "skipping review gate (--skip-review-gate)")
+		if len(gate.calls) != 0 {
+			t.Errorf("gate calls = %v, want none", gate.pullRequests())
+		}
+		if !fake.hasCall("merge-async") {
+			t.Errorf("merge-async was not called: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("still refuses conflicts", func(t *testing.T) {
+		options := testOptions(42)
+		options.SkipReviewGate = true
+		fake := newSingle(conflictRoute(42, "CONFLICTING", "DIRTY"))
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), options, fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "has merge conflicts")
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called for a conflicted PR under --skip-review-gate")
+		}
+	})
+
+	t.Run("still refuses changes requested", func(t *testing.T) {
+		options := testOptions(42)
+		options.SkipReviewGate = true
+		fake := newSingle(decisionRoute(42, "CHANGES_REQUESTED"))
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), options, fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "has a CHANGES_REQUESTED review;")
+		if len(gate.calls) != 0 {
+			t.Errorf("gate calls = %v, want none", gate.pullRequests())
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called for a CHANGES_REQUESTED PR under --skip-review-gate")
 		}
 	})
 }
@@ -1412,6 +1491,16 @@ func TestRunValidation(t *testing.T) {
 		"negative settle delay": func() Options {
 			options := testOptions(42)
 			options.SettleDelay = -time.Second
+			return options
+		}(),
+		"skip review gate with stack": func() Options {
+			options := stackOptions(42)
+			options.SkipReviewGate = true
+			return options
+		}(),
+		"skip review gate with native stack": func() Options {
+			options := nativeOptions(42)
+			options.SkipReviewGate = true
 			return options
 		}(),
 	}
@@ -2779,7 +2868,7 @@ func TestRunNativeStackQueue(t *testing.T) {
 func TestDefaultOptions(t *testing.T) {
 	options := DefaultOptions()
 
-	if options.Mode != ModeSingle || options.PullRequests != nil || options.Force {
+	if options.Mode != ModeSingle || options.PullRequests != nil || options.Force || options.SkipReviewGate {
 		t.Errorf("options = %+v, want default single mode", options)
 	}
 	if options.RetryDelay != 10*time.Second ||

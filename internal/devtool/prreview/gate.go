@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -26,7 +28,13 @@ const (
 	sourceDelegated  = "delegated"
 	sourceHuman      = "human"
 	sourceNone       = "none"
+
+	codecovPatchCheck = "codecov/patch"
 )
+
+// codecovPatchReadTimeout bounds each advisory codecov/patch read so a stalled
+// gh invocation cannot hold the gate verdict or a wait-for-review poll.
+var codecovPatchReadTimeout = 10 * time.Second // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a ceiling on a hung advisory read, not a contract; tests set their own"
 
 var (
 	reviewRecordMarkerPattern = regexp.MustCompile(
@@ -73,15 +81,17 @@ const (
 )
 
 type gateRun struct {
-	ctx          context.Context
-	deps         Deps
-	options      GateOptions
-	head         string
-	base         string
-	baseOID      string
-	baseCommit   string
-	changedFiles int
-	permissions  map[string]string
+	ctx                context.Context
+	deps               Deps
+	options            GateOptions
+	head               string
+	base               string
+	baseOID            string
+	baseCommit         string
+	changedFiles       int
+	permissions        map[string]string
+	includeWarnings    bool
+	coverageWarningDue bool
 }
 
 type sourceAuthorization int
@@ -105,9 +115,17 @@ type sourceAssessment struct {
 }
 
 // Gate evaluates clauses 2-4 of the landing gate, prints the verdict and, on a
-// failure, the next action, and returns the exit status (0 pass, 1 fail).
+// failure, the next action, and returns the exit status (0 pass, 1 fail). It
+// also prints a fail-open advisory warning when codecov/patch is not passing at
+// the head.
 func Gate(ctx context.Context, options GateOptions, deps Deps, stdout, stderr io.Writer) int {
-	outcome := runGate(ctx, options, deps)
+	run := newGateRun(ctx, options, deps, true)
+	outcome := run.evaluate()
+	if run.coverageWarningDue {
+		if warning := run.codecovPatchWarning(); warning != "" {
+			outcome.lines = append(outcome.lines, warning)
+		}
+	}
 	for _, line := range outcome.lines {
 		fmt.Fprintln(stdout, line)
 	}
@@ -117,12 +135,12 @@ func Gate(ctx context.Context, options GateOptions, deps Deps, stdout, stderr io
 // EvaluateGate evaluates clauses 2-4 without writing output, for in-process
 // callers such as the pr-review-state GATE column.
 func EvaluateGate(ctx context.Context, options GateOptions, deps Deps) GateResult {
-	return runGate(ctx, options, deps).result
+	return newGateRun(ctx, options, deps, false).evaluate().result
 }
 
-func runGate(ctx context.Context, options GateOptions, deps Deps) gateOutcome {
+func newGateRun(ctx context.Context, options GateOptions, deps Deps, includeWarnings bool) *gateRun {
 	deps = deps.withDefaults()
-	run := &gateRun{
+	return &gateRun{
 		ctx:        ctx,
 		deps:       deps,
 		options:    options,
@@ -131,10 +149,11 @@ func runGate(ctx context.Context, options GateOptions, deps Deps) gateOutcome {
 		baseOID:    "",
 		baseCommit: "",
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="evaluate overwrites changedFiles from the PR view before reading it, so the initializer is unobservable"
-		changedFiles: 0,
-		permissions:  map[string]string{},
+		changedFiles:       0,
+		permissions:        map[string]string{},
+		includeWarnings:    includeWarnings,
+		coverageWarningDue: false,
 	}
-	return run.evaluate()
 }
 
 func (r *gateRun) evaluate() gateOutcome {
@@ -201,6 +220,9 @@ func (r *gateRun) evaluate() gateOutcome {
 	}
 	if !hasCode {
 		return r.pass("trivial: no code change")
+	}
+	if r.includeWarnings {
+		r.coverageWarningDue = true
 	}
 
 	runner, err := gh.AccountLogin(r.ctx, r.deps.GH)
@@ -411,6 +433,54 @@ func (r *gateRun) pass(detail string) gateOutcome {
 			fmt.Sprintf("review-gate: PR #%d: pass (%s)", r.options.PullRequest, detail),
 		},
 	}
+}
+
+func (r *gateRun) codecovPatchBucket() (string, bool, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, codecovPatchReadTimeout)
+	defer cancel()
+	return checks.LatestBucket(ctx, r.deps.GH, r.options.PullRequest, codecovPatchCheck)
+}
+
+func (r *gateRun) codecovPatchHead() string {
+	ctx, cancel := context.WithTimeout(r.ctx, codecovPatchReadTimeout)
+	defer cancel()
+	current, _ := gh.PullRequestHead(ctx, r.deps.GH, r.options.PullRequest)
+	return current
+}
+
+func (r *gateRun) codecovPatchWarning() string {
+	bucket, found, err := r.codecovPatchBucket()
+	// LatestBucket reads the pull request's current checks. Discard the
+	// advisory unless the head still matches the one the verdict evaluated.
+	// PullRequestHead returns an empty string on error, which cannot equal r.head.
+	current := r.codecovPatchHead()
+	if current != r.head {
+		return ""
+	}
+	if err != nil {
+		return fmt.Sprintf(
+			"review-gate: PR #%d: warning: codecov/patch unreadable at %s: %s",
+			r.options.PullRequest,
+			r.head,
+			firstLineError(err),
+		)
+	}
+	if !found {
+		return fmt.Sprintf(
+			"review-gate: PR #%d: warning: codecov/patch missing at %s; inspect the Codecov report",
+			r.options.PullRequest,
+			r.head,
+		)
+	}
+	if bucket == "pass" || bucket == "skipping" {
+		return ""
+	}
+	return fmt.Sprintf(
+		"review-gate: PR #%d: warning: codecov/patch %s at %s; inspect the Codecov report",
+		r.options.PullRequest,
+		bucket,
+		r.head,
+	)
 }
 
 func (r *gateRun) verifyHeadUnchanged() (gateOutcome, bool) {

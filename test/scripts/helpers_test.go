@@ -350,7 +350,8 @@ func repositoryRoot(tb testing.TB) string {
 
 // runMakeTarget runs the repository Makefile target inside dir with extraEnv
 // overlaid and MAKEFLAGS cleared so a parent make cannot leak a jobserver into
-// the target.
+// the target. MEMORY_GIB is pinned on the command line so host memory cannot
+// leak into the Makefile's host-state assignments.
 func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
 	environ := overlayEnvironment(
@@ -367,6 +368,7 @@ func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ..
 
 	commandArgs := append([]string{
 		"-s", "-C", dir, "-f", filepath.Join(repositoryRoot(t), "Makefile"),
+		"MEMORY_GIB=8",
 	}, args...)
 	command := exec.Command("make", commandArgs...)
 	command.Env = filtered
@@ -383,6 +385,25 @@ func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ..
 		t.Fatalf("run make: %v", err)
 	}
 	return result
+}
+
+func TestRunMakeTargetPinsMemoryOnCommandLine(t *testing.T) {
+	binDir := t.TempDir()
+	record := filepath.Join(t.TempDir(), "args")
+	testutil.WriteExecutable(
+		t,
+		filepath.Join(binDir, "make"),
+		[]byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" > \"$MAKE_ARGS_RECORD\"\n"),
+	)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+envOption("PATH"))
+	result := runMakeTarget(
+		t,
+		t.TempDir(),
+		map[string]string{"MAKE_ARGS_RECORD": record},
+		"some-target",
+	)
+	assertStatus(t, result, 0)
+	assertContains(t, "make args", readText(t, record), "MEMORY_GIB=8")
 }
 
 // assertMakeTargetPassesBaseAsData runs target with a BASE containing shell

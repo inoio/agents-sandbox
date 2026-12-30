@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   # Whether a push to main changed anything that can affect the runner image or
-  # the tests. The costly integration jobs gate on this so a docs- or
+  # the tests. The costly Go and integration jobs gate on this so a docs- or
   # brain-only merge to main does not pay a ~16-minute image build. It runs on
   # every event except a merge group: each consumer declares `needs: [changes]`
   # with `!cancelled()` and forces its step gate open on a merge group, so a
@@ -53,7 +53,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      exec: ${{ steps.filter.outputs.exec }}
       harness: ${{ steps.filter.outputs.harness }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -72,7 +71,6 @@ jobs:
         run: |
           set -euo pipefail
           code=false
-          exec=false
           harness=false
           # `--no-renames` is load-bearing: git's rename detection is on by
           # default, so without it `--name-only` prints only the destination of
@@ -88,24 +86,20 @@ jobs:
             # (ci/check-ci-guards.sh).
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
-            exec="$(sed -n 's/^exec=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
           else
             # Fail closed: an undecidable base or a failed diff runs everything.
             code=true
-            exec=true
             harness=true
           fi
           # A release tag always runs the full set: a force-updated tag can carry
           # a resolvable `before`, and no release may skip a required check's work.
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
-            exec=true
             harness=true
           fi
           {
             echo "code=$code"
-            echo "exec=$exec"
             echo "harness=$harness"
           } >> "$GITHUB_OUTPUT"
 
@@ -165,7 +159,7 @@ jobs:
     # A required check, so it always runs: `!cancelled()` (not a bare
     # `success()`) keeps it running when the `changes` dependency was skipped on
     # a merge group. The Go-toolchain steps below skip when the changeset is
-    # execution-inert (`changes.outputs.exec == 'false'`), but the doc- and
+    # inert (`changes.outputs.code == 'false'`), but the doc- and
     # script-gates still run — a docs-only or shell-only change is exactly what
     # they cover.
     needs: [changes]
@@ -184,7 +178,7 @@ jobs:
       # (Dependabot maintains the SHA beside its `# vN` comment), so a moved tag
       # cannot change what the release build runs.
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
         # Keep in sync with the Makefile's GOFLAGS_TRIMPATH: the lint step must
         # use the same cache variant as `make compile-all` and the test jobs.
         env:
@@ -198,20 +192,20 @@ jobs:
       # Compile every package including build-tagged files (`integration`) so a
       # tagged-only compile regression fails on PRs, not just on main/releases.
       - run: make compile-all
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
       # The release job is the only other place the darwin target is linked, and
       # it runs only on a tag; build it here so a darwin-only compile or link
       # break fails the pull request. Keep the zig pin, the stubs, the cache
       # key, and the cache-variant tags in sync with the `release` job's steps.
       - name: Restore the zig toolchain
         id: zig-cache
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /opt/zig-x86_64-linux-0.17.1
           key: zig-x86_64-linux-0.17.1-3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
       - name: Install zig for the darwin cross-build
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') && steps.zig-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') && steps.zig-cache.outputs.cache-hit != 'true' }}
         run: |
           ZIG_VERSION=0.17.1
           ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
@@ -228,10 +222,10 @@ jobs:
           tar -xf "/tmp/${TARBALL}" -C /opt
           rm "/tmp/${TARBALL}"
       - name: Put zig on PATH
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
         run: echo "/opt/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
       - name: Bake macOS linker stubs into zig libc
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
         run: |
           ZIG_ROOT="$(dirname "$(command -v zig)")"
           DARWIN="$ZIG_ROOT/lib/libc/darwin"
@@ -242,9 +236,9 @@ jobs:
           cp .github/stubs/Security.tbd      "$DARWIN/System/Library/Frameworks/Security.framework/"
           cp .github/stubs/libresolv.tbd     "$DARWIN/usr/lib/"
       - run: make build-darwin-check
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
       - run: make validate-fmt
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
       # The gates below are independent of the Go toolchain lane above, so
       # `!cancelled()` runs each even when an earlier step failed: one push then
       # surfaces every failure, matching how `scripts/check.sh` reports the local
@@ -287,7 +281,7 @@ jobs:
   test:
     name: test
     # Required check; see `lint` for why the job itself is `!cancelled()` and its
-    # Go-toolchain step skips on an execution-inert changeset. The second Codecov
+    # Go-toolchain step skips on an inert changeset. The second Codecov
     # step's `!cancelled()` is composed with the gate, not replaced by it.
     needs: [changes]
     if: ${{ !cancelled() }}
@@ -302,15 +296,15 @@ jobs:
           go-version-file: .go-version
           cache: true
       - run: make coverage-junit
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.out
           fail_ci_if_error: false
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -322,7 +316,7 @@ jobs:
     name: race
     # A required check (see the `protect main` ruleset), so the job always runs —
     # a gated required check reports Success without running it. Only its body
-    # step is gated by the `changes` `exec` output, so an execution-inert
+    # step is gated by the `changes` `code` output, so an inert
     # changeset pays the checkout but not the race suite. It runs in parallel
     # with lint/test, so the always-on job costs the queue no extra wall-clock.
     needs: [changes]
@@ -338,7 +332,7 @@ jobs:
           go-version-file: .go-version
           cache: true
       - run: make test-race
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
 
   vulncheck:
     name: vulncheck
@@ -367,8 +361,8 @@ jobs:
   deadcode:
     name: deadcode
     # A required check (see the `protect main` ruleset), so the job always runs,
-    # like race. Only its body step is gated by the `changes` `exec` output, so
-    # an execution-inert changeset pays the checkout but not the analysis.
+    # like race. Only its body step is gated by the `changes` `code` output, so
+    # an inert changeset pays the checkout but not the analysis.
     needs: [changes]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -382,7 +376,7 @@ jobs:
           go-version-file: .go-version
           cache: true
       - run: make deadcode
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
 
   # The hermetic envelope (specs/testing/hermetic-envelope.md): the default suite in
   # a module copy with a scrubbed environment and the host-figure sentinel pass,
@@ -409,7 +403,7 @@ jobs:
           go-version-file: .go-version
           cache: true
       - name: Enable rootless user namespaces for the envelope's network namespace
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         # A runner whose kernel lacks the key already allows unprivileged user
         # namespaces, so echo a no-op rather than failing the lift. A runner
         # that has the key but refuses the write (read-only /proc/sys, a
@@ -422,10 +416,10 @@ jobs:
             echo "no unprivileged-userns restriction on this runner"
           fi
       - name: Warm the module cache for the offline envelope
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         run: go mod download
       - name: Run the hermetic envelope
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         run: make test-hermetic
 
   integration:

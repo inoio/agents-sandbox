@@ -24,9 +24,9 @@ Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings named in its
-[config contract](#codex-configtoml), leaves changed size limits and reviewed features other than `shell_tool` out, and
-keeps every other reviewed setting fixed. The heuristic retires,
+seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings and the
+reviewed security settings named in its [config contract](#codex-configtoml), leaves changed size limits and reviewed
+features other than `shell_tool` out, and keeps every other reviewed setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -522,6 +522,9 @@ anything else is one part at its reviewed path or its topmost unreviewed one. Ro
   part, since a key left without its base URL would be scoped to Anthropic's host.
 - An MCP server's entry is one import part, also where the walk refuses the whole table above it (claude-code's
   `mcpServers`). opencode2's complete `mcp` group is one save part.
+- codex's `sandbox_mode`, `approval_policy` and `web_search` are one save part, since they change each other's meaning;
+  import reviews them separately. Its changed members are written all or none: when any filter leaves one out, the
+  others are left out too and named with it.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
   `agent` belongs to the part `agent`, which is unreviewed as a whole.
 
@@ -758,8 +761,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   whole `[hooks]` table before its walk; write-back comparison drops the same paths from the baseline and
   candidate, while the managed file keeps its own state. The source also confirms that enabling
   `GuardianApproval` writes `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"` to
-  `config.toml`. Those are settings, not Codex state; they remain fixed, so a change refuses the whole
-  write-back. Source review did not verify a Codex self-writer for `review_model`,
+  `config.toml`. Those are settings, not Codex state; the write-back offers them as the security part
+  ([Write-back](#codex-configtoml)). Source review did not verify a Codex self-writer for `review_model`,
   `model_verbosity`, `hide_agent_reasoning`, `show_raw_agent_reasoning`, or `file_opener`. This review used
   source, not the built release artifact, and does not enumerate every dynamic config write; every path
   outside the explicit saved and left-out rows remains fixed.
@@ -806,12 +809,18 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>` are taken over or
   left out in the [import summary](#import-summary).
 - **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
-  `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings, and
-  `features.shell_tool`. Size limits and other reviewed `features` are named and left out. A setting's removal is not
-  written. Every other reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry,
-  `approval_policy`, `sandbox_mode`, `web_search`, or another fixed row refuses the whole save. Unreviewed settings stay
-  out and are named; Codex-owned `[projects]`, `[notice]`, `tui.model_availability_nux`, and the whole `[hooks]` table
-  are removed from both baseline and candidate, while the managed file keeps its own state. A saved model or review
+  `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings,
+  `features.shell_tool`, and the reviewed security values: `sandbox_mode` with its three values,
+  `approval_policy = "on-request"`, and `web_search` with its reviewed values. Those three settings are one save part
+  and every changed value is an asked line, off by default, since they change each other's meaning.
+  `approval_policy = "never"` stays unreviewed: an added value is named and left out, with it the other changes of
+  that part, and replacing a reviewed value with it refuses the whole save. `approval_policy = "untrusted"` and non-string `approval_policy` values, including a
+  `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
+  limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
+  reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
+  refuses the whole save. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
+  `tui.model_availability_nux`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
+  managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
   recorded them when the save is applied. A provider change in the session refuses the whole save; a provider changed
   in the launcher config since the session leaves that model out. Provider entries and credentials are not saved by

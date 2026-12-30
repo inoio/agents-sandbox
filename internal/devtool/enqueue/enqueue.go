@@ -62,29 +62,31 @@ const (
 
 // Options are the resolved inputs for enqueue-pr.
 type Options struct {
-	Mode         Mode
-	PullRequests []int
-	Force        bool
-	RetryDelay   time.Duration
-	PollDelay    time.Duration
-	SettleDelay  time.Duration
-	AdmitPolls   int
-	APIVersion   string
-	GateDeps     prreview.Deps
+	Mode           Mode
+	PullRequests   []int
+	Force          bool
+	SkipReviewGate bool
+	RetryDelay     time.Duration
+	PollDelay      time.Duration
+	SettleDelay    time.Duration
+	AdmitPolls     int
+	APIVersion     string
+	GateDeps       prreview.Deps
 }
 
 // DefaultOptions returns the production environment defaults.
 func DefaultOptions() Options {
 	return Options{
-		Mode:         ModeSingle,
-		PullRequests: nil,
-		Force:        false,
-		RetryDelay:   DefaultRetryDelay,
-		PollDelay:    DefaultPollDelay,
-		SettleDelay:  DefaultSettleDelay,
-		AdmitPolls:   DefaultAdmitPolls,
-		APIVersion:   DefaultAPIVersion,
-		GateDeps:     prreview.DefaultDeps(),
+		Mode:           ModeSingle,
+		PullRequests:   nil,
+		Force:          false,
+		SkipReviewGate: false,
+		RetryDelay:     DefaultRetryDelay,
+		PollDelay:      DefaultPollDelay,
+		SettleDelay:    DefaultSettleDelay,
+		AdmitPolls:     DefaultAdmitPolls,
+		APIVersion:     DefaultAPIVersion,
+		GateDeps:       prreview.DefaultDeps(),
 	}
 }
 
@@ -174,6 +176,9 @@ func validateOptions(options Options) error {
 		if pullRequest <= 0 {
 			return fmt.Errorf("expected a pull request number: %d", pullRequest)
 		}
+	}
+	if options.SkipReviewGate && options.Mode != ModeSingle {
+		return fmt.Errorf("--skip-review-gate only applies to a single pull request")
 	}
 	if options.AdmitPolls <= 0 {
 		return fmt.Errorf("admit polls must be positive")
@@ -382,6 +387,9 @@ func (r *runner) refuseIfUnreviewed(pr int) bool {
 		&output,
 	)
 	if status == 0 {
+		if strings.Contains(output.String(), ": warning: ") {
+			fmt.Fprintln(r.stderr, strings.TrimRight(output.String(), "\n"))
+		}
 		return r.ctx.Err() == nil
 	}
 	if r.ctx.Err() != nil {
@@ -612,7 +620,9 @@ func (r *runner) resolvePR(pr int) enqueueOutcome {
 	if !r.refuseIfChangesRequested(pr) {
 		return enqueueFailed
 	}
-	if !r.refuseIfUnreviewed(pr) {
+	if r.options.SkipReviewGate {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: skipping review gate (--skip-review-gate)\n", pr)
+	} else if !r.refuseIfUnreviewed(pr) {
 		return enqueueFailed
 	}
 	// gomutants:disable-next-line RETURN_ZERO reason="zero is distinct from enqueueFailed and enqueueAlreadyMerged, so callers take the same ready path"
@@ -625,7 +635,7 @@ func (r *runner) recheckDecisions(pr int, head string) (string, enqueueOutcome) 
 	if !r.refuseIfChangesRequested(pr) {
 		return "", enqueueFailed
 	}
-	if !r.refuseIfUnreviewed(pr) {
+	if !r.options.SkipReviewGate && !r.refuseIfUnreviewed(pr) {
 		return "", enqueueFailed
 	}
 	if head == "" {
