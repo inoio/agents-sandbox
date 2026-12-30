@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
@@ -22,7 +23,8 @@ const (
 	sweepMaxChangedFiles    = 100
 	sweepReviewChurnLabel   = "review-churn"
 	sweepCodeRabbitLogin    = "coderabbitai[bot]"
-	sweepNothingNoCandidate = "request-coderabbit-review: nothing - no pull request needs a CodeRabbit review\n"
+	sweepNothingNoCandidate = "nothing: no PR needs a CodeRabbit review"
+	sweepContinuousInterval = 5 * time.Minute
 )
 
 var (
@@ -32,6 +34,7 @@ var (
 
 // RequestReviewOptions controls one request-coderabbit-review pass.
 type RequestReviewOptions struct {
+	Continuous   bool
 	Once         bool
 	DryRun       bool
 	List         bool
@@ -89,15 +92,16 @@ func RequestReview(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	deps = deps.withDefaults()
 	if options.SettleWindow < 0 {
 		fmt.Fprintf(
 			stderr,
-			"request-coderabbit-review: settle window must not be negative: %s\n",
+			"%s settle window must not be negative: %s\n",
+			timestamp(deps),
 			options.SettleWindow,
 		)
 		return 2
 	}
-	deps = deps.withDefaults()
 	//exhaustruct:ignore // now is populated from the clock after the allowance wait
 	run := &sweepRun{
 		ctx:           ctx,
@@ -114,6 +118,19 @@ func RequestReview(
 }
 
 func (r *sweepRun) run() int {
+	for {
+		code := r.runPass()
+		if !r.options.Continuous || code != 0 {
+			return code
+		}
+		if err := r.deps.Sleeper.Sleep(r.ctx, sweepContinuousInterval); err != nil {
+			return 1
+		}
+	}
+}
+
+func (r *sweepRun) runPass() int {
+	r.eligible = r.eligible[:0]
 	if code := r.readAccount(); code != 0 {
 		return code
 	}
@@ -137,24 +154,16 @@ func (r *sweepRun) run() int {
 		}
 	}
 	if len(r.eligible) == 0 {
-		fmt.Fprint(r.stdout, sweepNothingNoCandidate)
+		r.message(sweepNothingNoCandidate)
 		return 0
 	}
 	r.sortEligible()
 	if r.options.List {
 		for _, candidate := range r.eligible {
 			if candidate.ready {
-				fmt.Fprintf(
-					r.stdout,
-					"request-coderabbit-review: PR #%d - would comment @coderabbitai review\n",
-					candidate.number,
-				)
+				r.messagef("PR #%d: would comment @coderabbitai review", candidate.number)
 			} else {
-				fmt.Fprintf(
-					r.stdout,
-					"request-coderabbit-review: PR #%d - would label review-ready\n",
-					candidate.number,
-				)
+				r.messagef("PR #%d: would label review-ready", candidate.number)
 			}
 		}
 		return 0
@@ -162,14 +171,30 @@ func (r *sweepRun) run() int {
 	return r.triggerSelected(r.eligible[0])
 }
 
+func timestamp(deps Deps) string {
+	clock := deps.Clock
+	if clock == nil {
+		clock = poll.Real{}
+	}
+	return clock.Now().Format("15:04:05")
+}
+
+func (r *sweepRun) message(text string) {
+	fmt.Fprintf(r.stdout, "%s %s\n", timestamp(r.deps), text)
+}
+
+func (r *sweepRun) messagef(format string, args ...any) {
+	r.message(fmt.Sprintf(format, args...))
+}
+
 func (r *sweepRun) readAccount() int {
 	login, err := gh.AccountLogin(r.ctx, r.deps.GH)
 	if err != nil {
-		return r.fail("could not read the gh account: " + firstLine(commandErrorText(err)))
+		return r.fail("could not read gh account: " + firstLine(commandErrorText(err)))
 	}
 	login = strings.TrimRight(login, "\r\n")
 	if login == "" {
-		return r.fail("the gh account login is empty")
+		return r.fail("gh account login is empty")
 	}
 	r.login = login
 	return 0
@@ -215,32 +240,32 @@ func (r *sweepRun) checkAllowance() (sweepAllowanceOutcome, int) {
 	case 3:
 		return r.spentAllowance(allowanceOut.String())
 	default:
-		return sweepAllowanceWait, r.fail(firstLine(allowanceErr.String()))
+		reason := firstLine(allowanceErr.String())
+		if reason == "" {
+			reason = fmt.Sprintf("CodeRabbit allowance check failed (exit %d)", status)
+		}
+		return sweepAllowanceWait, r.fail(reason)
 	}
 }
 
 func (r *sweepRun) spentAllowance(output string) (sweepAllowanceOutcome, int) {
 	spentLine := firstLine(output)
 	if r.options.Once || r.options.DryRun {
-		fmt.Fprintf(r.stdout, "request-coderabbit-review: nothing - %s\n", spentLine)
+		r.messagef("nothing: %s", spentLine)
 		return sweepAllowanceStop, 0
 	}
 	untilText, ok := parseSpentUntilText(spentLine)
 	if !ok {
-		return sweepAllowanceWait, r.fail("could not parse the CodeRabbit allowance reset time: " + spentLine)
+		return sweepAllowanceWait, r.fail("could not parse CodeRabbit allowance reset time: " + spentLine)
 	}
 	until, err := time.Parse(time.RFC3339, untilText)
 	if err != nil {
-		return sweepAllowanceWait, r.fail("could not parse the CodeRabbit allowance reset time: " + err.Error())
+		return sweepAllowanceWait, r.fail("could not parse CodeRabbit allowance reset time: " + err.Error())
 	}
 	untilEpoch := until.Unix()
 	now := r.deps.Clock.Now().Unix()
 	if untilEpoch > now {
-		fmt.Fprintf(
-			r.stdout,
-			"request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n",
-			untilText,
-		)
+		r.messagef("waiting until %s for CodeRabbit allowance", untilText)
 		if sleepErr := r.deps.Sleeper.Sleep(
 			r.ctx,
 			time.Duration(untilEpoch-now)*time.Second,
@@ -266,14 +291,14 @@ func (r *sweepRun) discoverCandidates() int {
 		"--json", "number,isDraft,headRefOid,baseRefName,author,labels,changedFiles",
 	)
 	if err != nil {
-		return r.fail("could not list open pull requests: " + firstLine(commandErrorText(err)))
+		return r.fail("could not list open PRs: " + firstLine(commandErrorText(err)))
 	}
 	var pullRequests []sweepPullRequest
 	if decodeErr := json.Unmarshal([]byte(output), &pullRequests); decodeErr != nil {
-		return r.fail("could not parse the open pull request list: " + decodeErr.Error())
+		return r.fail("could not parse open PR list: " + decodeErr.Error())
 	}
 	if len(pullRequests) >= sweepOpenLimit {
-		return r.fail("open pull requests reach the 1000-row discovery limit")
+		return r.fail("open PRs reach the 1000-row limit")
 	}
 	r.candidates = r.candidates[:0]
 	for _, pullRequest := range pullRequests {
@@ -365,9 +390,9 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	)
 	if err != nil {
 		return 0, r.fail(fmt.Sprintf(
-			"could not read head commit %s of PR #%d: %s",
-			candidate.head,
+			"could not read PR #%d head commit %s: %s",
 			candidate.number,
+			candidate.head,
 			firstLine(commandErrorText(err)),
 		))
 	}
@@ -381,9 +406,9 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
-			"could not parse head commit %s of PR #%d: %s",
-			candidate.head,
+			"could not parse PR #%d head commit %s: %s",
 			candidate.number,
+			candidate.head,
 			decodeErr.Error(),
 		))
 	}
@@ -391,18 +416,18 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	if date == "" {
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
-			"head commit %s of PR #%d has no timestamp",
-			candidate.head,
+			"PR #%d head commit %s has no timestamp",
 			candidate.number,
+			candidate.head,
 		))
 	}
 	parsed, err := time.Parse(time.RFC3339, date)
 	if err != nil {
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
-			"could not parse head commit %s of PR #%d: %s",
-			candidate.head,
+			"could not parse PR #%d head commit %s: %s",
 			candidate.number,
+			candidate.head,
 			err.Error(),
 		))
 	}
@@ -417,7 +442,7 @@ func (r *sweepRun) readReviewedAtHead(candidate sweepCandidate) (bool, int) {
 	)
 	if err != nil {
 		return false, r.fail(fmt.Sprintf(
-			"could not read reviews of PR #%d: %s",
+			"could not read PR #%d reviews: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
@@ -441,7 +466,7 @@ func (r *sweepRun) readComments(candidate sweepCandidate) ([]gh.IssueComment, in
 	)
 	if err != nil {
 		return nil, r.fail(fmt.Sprintf(
-			"could not read comments of PR #%d: %s",
+			"could not read PR #%d comments: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
@@ -470,7 +495,7 @@ func (r *sweepRun) readPendingCheck(candidate sweepCandidate) (bool, int) {
 	)
 	if err != nil {
 		return false, r.fail(fmt.Sprintf(
-			"could not read checks of PR #%d: %s",
+			"could not read PR #%d checks: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
@@ -481,7 +506,7 @@ func (r *sweepRun) readPendingCheck(candidate sweepCandidate) (bool, int) {
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the pending flag"
 		return false, r.fail(fmt.Sprintf(
-			"could not parse checks of PR #%d: %s",
+			"could not parse PR #%d checks: %s",
 			candidate.number,
 			decodeErr.Error(),
 		))
@@ -512,7 +537,7 @@ func (r *sweepRun) readEvents(candidate sweepCandidate) ([]gh.IssueEvent, int) {
 	)
 	if err != nil {
 		return nil, r.fail(fmt.Sprintf(
-			"could not read events of PR #%d: %s",
+			"could not read PR #%d events: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
@@ -535,7 +560,7 @@ func (r *sweepRun) hasRecentTrigger(
 		if err != nil {
 			// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the recent flag"
 			return false, r.fail(fmt.Sprintf(
-				"could not inspect activity of PR #%d: %s",
+				"could not inspect PR #%d activity: %s",
 				candidate.number,
 				err.Error(),
 			))
@@ -554,7 +579,7 @@ func (r *sweepRun) hasRecentTrigger(
 		if err != nil {
 			// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the recent flag"
 			return false, r.fail(fmt.Sprintf(
-				"could not inspect activity of PR #%d: %s",
+				"could not inspect PR #%d activity: %s",
 				candidate.number,
 				err.Error(),
 			))
@@ -570,15 +595,16 @@ func (r *sweepRun) classifyChangedFiles(candidate sweepCandidate) (bool, int) {
 	files, err := gh.ChangedFiles(r.ctx, r.deps.GH, candidate.number)
 	if err != nil {
 		return false, r.fail(fmt.Sprintf(
-			"could not read changed files of PR #%d: %s",
+			"could not read PR #%d changed files: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
 	}
 	if len(files) < candidate.changedFiles {
 		return false, r.fail(fmt.Sprintf(
-			"GitHub listed %d of the changed files of PR #%d",
+			"GitHub listed %d of %d changed files for PR #%d",
 			len(files),
+			candidate.changedFiles,
 			candidate.number,
 		))
 	}
@@ -641,7 +667,7 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 	)
 	if err != nil {
 		return r.fail(fmt.Sprintf(
-			"could not re-read the head of PR #%d: %s",
+			"could not re-read PR #%d head: %s",
 			selected.number,
 			firstLine(commandErrorText(err)),
 		))
@@ -651,17 +677,13 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 	}
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
 		return r.fail(fmt.Sprintf(
-			"could not parse the head of PR #%d: %s",
+			"could not parse PR #%d head: %s",
 			selected.number,
 			decodeErr.Error(),
 		))
 	}
 	if payload.HeadRefOid != selected.head {
-		fmt.Fprintf(
-			r.stdout,
-			"request-coderabbit-review: nothing - PR #%d head moved before trigger\n",
-			selected.number,
-		)
+		r.messagef("nothing: PR #%d head moved before trigger", selected.number)
 		return 0
 	}
 	if selected.ready {
@@ -672,11 +694,7 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 
 func (r *sweepRun) commentOrPreview(selected sweepCandidate) int {
 	if r.options.DryRun {
-		fmt.Fprintf(
-			r.stdout,
-			"request-coderabbit-review: PR #%d - would comment @coderabbitai review\n",
-			selected.number,
-		)
+		r.messagef("PR #%d: would comment @coderabbitai review", selected.number)
 		return 0
 	}
 	if _, err := r.deps.GH.Run(
@@ -693,21 +711,13 @@ func (r *sweepRun) commentOrPreview(selected sweepCandidate) int {
 			firstLine(commandErrorText(err)),
 		))
 	}
-	fmt.Fprintf(
-		r.stdout,
-		"request-coderabbit-review: PR #%d - commented @coderabbitai review\n",
-		selected.number,
-	)
+	r.messagef("PR #%d: commented @coderabbitai review", selected.number)
 	return 0
 }
 
 func (r *sweepRun) labelOrPreview(selected sweepCandidate) int {
 	if r.options.DryRun {
-		fmt.Fprintf(
-			r.stdout,
-			"request-coderabbit-review: PR #%d - would label review-ready\n",
-			selected.number,
-		)
+		r.messagef("PR #%d: would label review-ready", selected.number)
 		return 0
 	}
 	if _, err := r.deps.GH.Run(
@@ -719,21 +729,17 @@ func (r *sweepRun) labelOrPreview(selected sweepCandidate) int {
 		reviewReadyLabel,
 	); err != nil {
 		return r.fail(fmt.Sprintf(
-			"could not add review-ready to PR #%d: %s",
+			"could not label PR #%d review-ready: %s",
 			selected.number,
 			firstLine(commandErrorText(err)),
 		))
 	}
-	fmt.Fprintf(
-		r.stdout,
-		"request-coderabbit-review: PR #%d - labelled review-ready\n",
-		selected.number,
-	)
+	r.messagef("PR #%d: labelled review-ready", selected.number)
 	return 0
 }
 
 func (r *sweepRun) fail(message string) int {
-	fmt.Fprintf(r.stderr, "request-coderabbit-review: %s\n", message)
+	fmt.Fprintf(r.stderr, "%s %s\n", timestamp(r.deps), message)
 	return 1
 }
 

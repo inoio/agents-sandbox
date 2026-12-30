@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ type requestCoderabbitReviewCapture struct {
 	called  bool
 	status  int
 }
+
+var requestCoderabbitTimestampPattern = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2} `)
 
 func stubRequestCoderabbitReview(t *testing.T, capture *requestCoderabbitReviewCapture) {
 	t.Helper()
@@ -55,12 +58,14 @@ func TestRunRequestCoderabbitReviewHelp(t *testing.T) {
 		for _, want := range []string{
 			"devtool request-coderabbit-review",
 			"Usage:",
-			"devtool request-coderabbit-review [--once] [--dry-run] [--list]",
+			"devtool request-coderabbit-review [--continuous] [--once] [--dry-run] [--list]",
+			"--continuous",
 			"--once",
 			"--dry-run",
 			"--list",
 			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS",
 			"DEVTOOL_REPO_ROOT",
+			"HH:MM:SS",
 			"Exit status:",
 		} {
 			if !strings.Contains(stdout.String(), want) {
@@ -92,6 +97,7 @@ func TestRunRequestCoderabbitReviewOptions(t *testing.T) {
 			t.Fatal("coderabbit.RequestReview was not called")
 		}
 		want := coderabbit.RequestReviewOptions{
+			Continuous:   false,
 			Once:         false,
 			DryRun:       false,
 			List:         false,
@@ -125,10 +131,36 @@ func TestRunRequestCoderabbitReviewOptions(t *testing.T) {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
 		want := coderabbit.RequestReviewOptions{
+			Continuous:   false,
 			Once:         true,
 			DryRun:       true,
 			List:         true,
 			SettleWindow: 30 * time.Second,
+		}
+		if capture.options != want {
+			t.Errorf("options = %+v, want %+v", capture.options, want)
+		}
+	})
+
+	t.Run("continuous flag", func(t *testing.T) {
+		var capture requestCoderabbitReviewCapture
+		stubRequestCoderabbitReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"request-coderabbit-review", "--continuous"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		want := coderabbit.RequestReviewOptions{
+			Continuous:   true,
+			Once:         false,
+			DryRun:       false,
+			List:         false,
+			SettleWindow: 900 * time.Second,
 		}
 		if capture.options != want {
 			t.Errorf("options = %+v, want %+v", capture.options, want)
@@ -204,10 +236,14 @@ func TestRunRequestCoderabbitReviewEnvErrors(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			wantFirstLine := "request-coderabbit-review: REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS must be a non-negative integer: " +
-				value + "\n"
-			if !strings.HasPrefix(stderr.String(), wantFirstLine) {
-				t.Errorf("stderr = %q, want prefix %q", stderr.String(), wantFirstLine)
+			firstLine, _, _ := strings.Cut(stderr.String(), "\n")
+			if !requestCoderabbitTimestampPattern.MatchString(firstLine) {
+				t.Errorf("stderr first line = %q, want a HH:MM:SS timestamp", firstLine)
+			}
+			wantFirstLine := "REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS must be a non-negative integer: " +
+				value
+			if !strings.HasSuffix(firstLine, " "+wantFirstLine) {
+				t.Errorf("stderr first line = %q, want message %q", firstLine, wantFirstLine)
 			}
 			if !strings.Contains(stderr.String(), "Usage:") {
 				t.Errorf("stderr = %q, want usage", stderr.String())
@@ -224,6 +260,15 @@ func TestRunRequestCoderabbitReviewUsageErrors(t *testing.T) {
 		"unknown option":  {args: []string{"--bogus"}, message: "unexpected argument: --bogus"},
 		"positional":      {args: []string{"42"}, message: "unexpected argument: 42"},
 		"help after flag": {args: []string{"--once", "-h"}, message: "unexpected argument: -h"},
+		"continuous and once": {
+			args: []string{"--continuous", "--once"}, message: "cannot combine --continuous and --once",
+		},
+		"continuous and dry-run": {
+			args: []string{"--continuous", "--dry-run"}, message: "cannot combine --continuous and --dry-run",
+		},
+		"continuous and list": {
+			args: []string{"--continuous", "--list"}, message: "cannot combine --continuous and --list",
+		},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -245,10 +290,16 @@ func TestRunRequestCoderabbitReviewUsageErrors(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			wantFirstLine := "request-coderabbit-review: " + testCase.message + "\n"
-			if !strings.HasPrefix(stderr.String(), wantFirstLine) ||
+			firstLine, _, _ := strings.Cut(stderr.String(), "\n")
+			if !requestCoderabbitTimestampPattern.MatchString(firstLine) {
+				t.Errorf("stderr first line = %q, want a HH:MM:SS timestamp", firstLine)
+			}
+			if !strings.HasSuffix(firstLine, " "+testCase.message) ||
 				!strings.Contains(stderr.String(), "Usage:") {
-				t.Errorf("stderr = %q, want prefix %q and usage", stderr.String(), wantFirstLine)
+				t.Errorf("stderr = %q, want message %q and usage", stderr.String(), testCase.message)
+			}
+			if strings.Contains(stderr.String(), "request-coderabbit-review:") {
+				t.Errorf("stderr = %q, must not carry the old command prefix", stderr.String())
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,22 @@ import (
 
 var sweepNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
+const sweepNothingTimestamped = "12:00:00 " + sweepNothingNoCandidate + "\n"
+
+var sweepTimestampPattern = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2} `)
+
+func assertSweepTimestampedLines(t *testing.T, label, output string) {
+	t.Helper()
+	if output == "" {
+		t.Fatalf("%s: expected timestamped output, got empty", label)
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+		if line != "" && !sweepTimestampPattern.MatchString(line) {
+			t.Errorf("%s: line %q lacks a HH:MM:SS timestamp", label, line)
+		}
+	}
+}
+
 type sweepFakeClock struct {
 	now time.Time
 }
@@ -25,10 +42,12 @@ func (c *sweepFakeClock) Now() time.Time { return c.now }
 func (c *sweepFakeClock) advance(delay time.Duration) { c.now = c.now.Add(delay) }
 
 type sweepFakeSleeper struct {
-	clock   *sweepFakeClock
-	delays  []time.Duration
-	block   bool
-	entered chan struct{}
+	clock      *sweepFakeClock
+	delays     []time.Duration
+	block      bool
+	entered    chan struct{}
+	stopOnCall int
+	calls      int
 }
 
 func (s *sweepFakeSleeper) Sleep(ctx context.Context, delay time.Duration) error {
@@ -46,6 +65,10 @@ func (s *sweepFakeSleeper) Sleep(ctx context.Context, delay time.Duration) error
 		return ctx.Err()
 	}
 	s.delays = append(s.delays, delay)
+	s.calls++
+	if s.stopOnCall > 0 && s.calls >= s.stopOnCall {
+		return errors.New("stopping continuous sleep")
+	}
 	s.clock.advance(delay)
 	return nil
 }
@@ -314,7 +337,7 @@ func (h *sweepHarness) run(options RequestReviewOptions) int {
 		}
 		return true, nil
 	}
-	return RequestReview(
+	status := RequestReview(
 		context.Background(),
 		options,
 		Deps{
@@ -327,6 +350,18 @@ func (h *sweepHarness) run(options RequestReviewOptions) int {
 		&h.stdout,
 		&h.stderr,
 	)
+	for _, stream := range []struct {
+		label  string
+		output string
+	}{
+		{label: "stdout", output: h.stdout.String()},
+		{label: "stderr", output: h.stderr.String()},
+	} {
+		if stream.output != "" {
+			assertSweepTimestampedLines(h.t, stream.label, stream.output)
+		}
+	}
+	return status
 }
 
 func (h *sweepHarness) directRun() *sweepRun {
@@ -527,6 +562,64 @@ func TestRequestCoderabbitReviewValidation(t *testing.T) {
 	})
 }
 
+func TestRequestCoderabbitReviewContinuous(t *testing.T) {
+	t.Run("continuous repeats after a nothing pass every five minutes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.sleeper.stopOnCall = 2
+		h.addPR(sweepPRFixture{
+			number:   42,
+			head:     "head42",
+			headDate: sweepNow.Add(-895 * time.Second),
+		})
+
+		status := h.run(RequestReviewOptions{Continuous: true, SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stdout.String(), "12:00:00 "+sweepNothingNoCandidate) {
+			t.Errorf("stdout = %q, want the first pass nothing line", h.stdout.String())
+		}
+		if !strings.Contains(h.stdout.String(), "12:05:00 PR #42: labelled review-ready") {
+			t.Errorf("stdout = %q, want the second pass to label after the 5m sleep", h.stdout.String())
+		}
+		if len(h.sleeper.delays) != 2 || h.sleeper.delays[0] != 5*time.Minute ||
+			h.sleeper.delays[1] != 5*time.Minute {
+			t.Errorf("sleeps = %v, want [5m 5m]", h.sleeper.delays)
+		}
+		h.assertWrites("pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("continuous waits out a spent allowance before the next pass", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.sleeper.stopOnCall = 2
+		h.setAllowanceSpent(sweepNow.Add(-59*time.Minute-30*time.Second), sweepNow.Add(-59*time.Minute))
+
+		status := h.run(RequestReviewOptions{Continuous: true, SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(
+			h.stdout.String(),
+			"12:00:00 waiting until 2026-12-20T12:00:30Z for CodeRabbit allowance",
+		) {
+			t.Errorf("stdout = %q, want the allowance wait line", h.stdout.String())
+		}
+		if !strings.Contains(h.stdout.String(), "12:00:30 "+sweepNothingNoCandidate) {
+			t.Errorf("stdout = %q, want the nothing line after the allowance frees", h.stdout.String())
+		}
+		if strings.Contains(h.stdout.String(), "nothing: coderabbit-allowance") {
+			t.Errorf("stdout = %q, must not print a spent-allowance nothing line", h.stdout.String())
+		}
+		if len(h.sleeper.delays) != 2 || h.sleeper.delays[0] != 30*time.Second ||
+			h.sleeper.delays[1] != 5*time.Minute {
+			t.Errorf("sleeps = %v, want [30s 5m]", h.sleeper.delays)
+		}
+		h.assertNoWrites()
+	})
+}
+
 func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 	t.Run("spent allowance is a no-op with --once", func(t *testing.T) {
 		h := newSweepHarness(t)
@@ -540,7 +633,7 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 		}
 		if !strings.Contains(
 			h.stdout.String(),
-			"request-coderabbit-review: nothing - coderabbit-allowance: spent until",
+			"nothing: coderabbit-allowance: spent until",
 		) {
 			t.Errorf("stdout = %q, want the nothing line", h.stdout.String())
 		}
@@ -565,7 +658,7 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 		}
 		if !strings.Contains(
 			h.stdout.String(),
-			"request-coderabbit-review: nothing - coderabbit-allowance: spent until",
+			"nothing: coderabbit-allowance: spent until",
 		) {
 			t.Errorf("stdout = %q, want the nothing line", h.stdout.String())
 		}
@@ -586,10 +679,10 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stdout: %s stderr: %s", status, h.stdout.String(), h.stderr.String())
 		}
-		if !strings.Contains(h.stdout.String(), "request-coderabbit-review: waiting until ") {
+		if !strings.Contains(h.stdout.String(), "12:00:00 waiting until ") {
 			t.Errorf("stdout = %q, want the waiting line", h.stdout.String())
 		}
-		if !strings.Contains(h.stdout.String(), "request-coderabbit-review: PR #42 - labelled review-ready") {
+		if !strings.Contains(h.stdout.String(), "PR #42: labelled review-ready") {
 			t.Errorf("stdout = %q, want the labelled line", h.stdout.String())
 		}
 		if len(h.sleeper.delays) != 1 || h.sleeper.delays[0] != 30*time.Second {
@@ -611,8 +704,9 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "request-coderabbit-review: ") ||
-			!strings.Contains(h.stderr.String(), "cannot read the issue comments") {
+		assertSweepTimestampedLines(t, "stderr", h.stderr.String())
+		if !strings.Contains(h.stderr.String(), "cannot read the issue comments") ||
+			strings.Contains(h.stderr.String(), "request-coderabbit-review:") {
 			t.Errorf("stderr = %q, want the allowance read failure", h.stderr.String())
 		}
 		h.assertNoWrites()
@@ -683,7 +777,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
 		}
 		h.assertNoWrites()
@@ -710,7 +804,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
 		}
 		h.assertNoWrites()
@@ -743,7 +837,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
 		}
 		h.assertNoWrites()
@@ -774,7 +868,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 
 			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-			if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+			if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 				t.Fatalf("status = %d stdout = %q, want the nothing line", status, h.stdout.String())
 			}
 			h.assertNoWrites()
@@ -791,7 +885,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 			t.Fatalf("status = %d stdout = %q, want the nothing line", status, h.stdout.String())
 		}
 		h.assertNoWrites()
@@ -880,12 +974,12 @@ func TestRequestCoderabbitReviewSummaryCoverage(t *testing.T) {
 				t.Fatalf("%s: status = %d; stderr: %s", testCase.name, status, h.stderr.String())
 			}
 			if testCase.expect {
-				if !strings.Contains(h.stdout.String(), "PR #42 - labelled review-ready") {
+				if !strings.Contains(h.stdout.String(), "PR #42: labelled review-ready") {
 					t.Errorf("%s: stdout = %q, want eligible", testCase.name, h.stdout.String())
 				}
 				h.assertWrites("pr edit 42 --add-label review-ready")
 			} else {
-				if h.stdout.String() != sweepNothingNoCandidate {
+				if h.stdout.String() != sweepNothingTimestamped {
 					t.Errorf("%s: stdout = %q, want nothing", testCase.name, h.stdout.String())
 				}
 				h.assertNoWrites()
@@ -960,7 +1054,7 @@ func TestRequestCoderabbitReviewPendingChecks(t *testing.T) {
 			}
 			if testCase.expect {
 				h.assertWrites("pr edit 42 --add-label review-ready")
-			} else if h.stdout.String() != sweepNothingNoCandidate {
+			} else if h.stdout.String() != sweepNothingTimestamped {
 				t.Errorf("%s: stdout = %q, want nothing", testCase.name, h.stdout.String())
 			}
 		}
@@ -1149,10 +1243,10 @@ func TestRequestCoderabbitReviewRecentActivity(t *testing.T) {
 				t.Fatalf("%s: status = %d; stderr: %s", testCase.name, status, h.stderr.String())
 			}
 			if testCase.eligible {
-				if !strings.Contains(h.stdout.String(), "PR #42 - labelled review-ready") {
+				if !strings.Contains(h.stdout.String(), "PR #42: labelled review-ready") {
 					t.Errorf("%s: stdout = %q, want eligible", testCase.name, h.stdout.String())
 				}
-			} else if h.stdout.String() != sweepNothingNoCandidate {
+			} else if h.stdout.String() != sweepNothingTimestamped {
 				t.Errorf("%s: stdout = %q, want nothing", testCase.name, h.stdout.String())
 			}
 		}
@@ -1204,7 +1298,7 @@ func TestRequestCoderabbitReviewFileFilters(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "GitHub listed 1 of the changed files of PR #42") {
+		if !strings.Contains(h.stderr.String(), "GitHub listed 1 of 2 changed files for PR #42") {
 			t.Errorf("stderr = %q, want the incomplete list refusal", h.stderr.String())
 		}
 		h.assertNoWrites()
@@ -1255,7 +1349,7 @@ func TestRequestCoderabbitReviewFileFilters(t *testing.T) {
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
-		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+		if status != 0 || h.stdout.String() != sweepNothingTimestamped {
 			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
 		}
 		h.assertNoWrites()
@@ -1272,7 +1366,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
-		if !strings.Contains(h.stdout.String(), "request-coderabbit-review: PR #42 - labelled review-ready") {
+		if !strings.Contains(h.stdout.String(), "PR #42: labelled review-ready") {
 			t.Errorf("stdout = %q, want the labelled line", h.stdout.String())
 		}
 		h.assertWrites("pr edit 42 --add-label review-ready")
@@ -1287,7 +1381,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
-		if !strings.Contains(h.stdout.String(), "request-coderabbit-review: PR #42 - commented @coderabbitai review") {
+		if !strings.Contains(h.stdout.String(), "PR #42: commented @coderabbitai review") {
 			t.Errorf("stdout = %q, want the commented line", h.stdout.String())
 		}
 		h.assertWrites("pr comment 42 --body @coderabbitai review")
@@ -1310,7 +1404,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 					},
 				},
 				want:  "pr comment 5 --body @coderabbitai review",
-				check: "PR #5 - commented",
+				check: "PR #5: commented",
 			},
 			{
 				name: "oldest head wins among unlabelled",
@@ -1319,7 +1413,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 					{number: 4, head: "head4", headDate: sweepNow.Add(-40 * time.Minute)},
 				},
 				want:  "pr edit 4 --add-label review-ready",
-				check: "PR #4 - labelled",
+				check: "PR #4: labelled",
 			},
 			{
 				name: "lowest number breaks a head tie",
@@ -1328,7 +1422,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 					{number: 4, head: "head4", headDate: sweepNow.Add(-40 * time.Minute)},
 				},
 				want:  "pr edit 4 --add-label review-ready",
-				check: "PR #4 - labelled",
+				check: "PR #4: labelled",
 			},
 			{
 				name: "oldest head wins even with a higher number",
@@ -1337,7 +1431,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 					{number: 8, head: "head8", headDate: sweepNow.Add(-40 * time.Minute)},
 				},
 				want:  "pr edit 8 --add-label review-ready",
-				check: "PR #8 - labelled",
+				check: "PR #8: labelled",
 			},
 			{
 				name: "labelled listed first stays ahead of older unlabelled",
@@ -1349,7 +1443,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 					{number: 3, head: "head3", headDate: sweepNow.Add(-40 * time.Minute)},
 				},
 				want:  "pr comment 5 --body @coderabbitai review",
-				check: "PR #5 - commented",
+				check: "PR #5: commented",
 			},
 		}
 		for _, testCase := range cases {
@@ -1376,10 +1470,10 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 			labels []string
 			want   string
 		}{
-			{name: "label", want: "PR #42 - would label review-ready"},
+			{name: "label", want: "PR #42: would label review-ready"},
 			{
 				name: "comment", labels: []string{"review-ready"},
-				want: "PR #42 - would comment @coderabbitai review",
+				want: "PR #42: would comment @coderabbitai review",
 			},
 		} {
 			h := newSweepHarness(t)
@@ -1415,9 +1509,9 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
-		want := "request-coderabbit-review: PR #5 - would comment @coderabbitai review\n" +
-			"request-coderabbit-review: PR #2 - would label review-ready\n" +
-			"request-coderabbit-review: PR #3 - would label review-ready\n"
+		want := "12:00:00 PR #5: would comment @coderabbitai review\n" +
+			"12:00:00 PR #2: would label review-ready\n" +
+			"12:00:00 PR #3: would label review-ready\n"
 		if h.stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 		}
@@ -1439,7 +1533,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		}
 		if !strings.Contains(
 			h.stdout.String(),
-			"request-coderabbit-review: nothing - PR #42 head moved before trigger",
+			"12:00:00 nothing: PR #42 head moved before trigger",
 		) {
 			t.Errorf("stdout = %q, want the head-moved line", h.stdout.String())
 		}
@@ -1459,49 +1553,49 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 			{
 				name:    "open PR list",
 				pattern: "pr list --state open",
-				want:    "could not list open pull requests: HTTP 502",
+				want:    "could not list open PRs: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "head commit",
 				pattern: "/commits/head42",
-				want:    "could not read head commit head42 of PR #42: HTTP 502",
+				want:    "could not read PR #42 head commit head42: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "reviews",
 				pattern: "/pulls/42/reviews",
-				want:    "could not read reviews of PR #42: HTTP 502",
+				want:    "could not read PR #42 reviews: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "comments",
 				pattern: "/issues/42/comments",
-				want:    "could not read comments of PR #42: HTTP 502",
+				want:    "could not read PR #42 comments: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "checks",
 				pattern: "--json statusCheckRollup",
-				want:    "could not read checks of PR #42: HTTP 502",
+				want:    "could not read PR #42 checks: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "events",
 				pattern: "/issues/42/events",
-				want:    "could not read events of PR #42: HTTP 502",
+				want:    "could not read PR #42 events: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "changed files",
 				pattern: "/pulls/42/files",
-				want:    "could not read changed files of PR #42: HTTP 502",
+				want:    "could not read PR #42 changed files: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 			{
 				name:    "head re-read",
 				pattern: "pr view 42 --json headRefOid",
-				want:    "could not re-read the head of PR #42: HTTP 502",
+				want:    "could not re-read PR #42 head: HTTP 502",
 				fixture: sweepPRFixture{number: 42, head: "head42"},
 			},
 		}
@@ -1556,7 +1650,7 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "could not add review-ready to PR #42: HTTP 422: Validation Failed") {
+		if !strings.Contains(h.stderr.String(), "could not label PR #42 review-ready: HTTP 422: Validation Failed") {
 			t.Errorf("stderr = %q, want the label failure", h.stderr.String())
 		}
 	})
@@ -1600,7 +1694,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "the gh account login is empty") {
+		if !strings.Contains(h.stderr.String(), "gh account login is empty") {
 			t.Errorf("stderr = %q, want the empty login refusal", h.stderr.String())
 		}
 	})
@@ -1617,7 +1711,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "could not read the gh account: HTTP 401: Bad credentials") {
+		if !strings.Contains(h.stderr.String(), "could not read gh account: HTTP 401: Bad credentials") {
 			t.Errorf("stderr = %q, want the account failure", h.stderr.String())
 		}
 	})
@@ -1667,7 +1761,7 @@ func TestRequestCoderabbitReviewNilContext(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 	}
-	if h.stdout.String() != sweepNothingNoCandidate {
+	if h.stdout.String() != sweepNothingTimestamped {
 		t.Errorf("stdout = %q, want the nothing line", h.stdout.String())
 	}
 }
@@ -1787,42 +1881,42 @@ func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
 			setup: func(h *sweepHarness) {
 				h.fake.commitRaw["head42"] = "not-json"
 			},
-			want: "could not parse head commit head42 of PR #42:",
+			want: "could not parse PR #42 head commit head42:",
 		},
 		{
 			name: "head commit without timestamp",
 			setup: func(h *sweepHarness) {
 				h.fake.commitRaw["head42"] = "{}"
 			},
-			want: "head commit head42 of PR #42 has no timestamp",
+			want: "PR #42 head commit head42 has no timestamp",
 		},
 		{
 			name: "head commit invalid timestamp",
 			setup: func(h *sweepHarness) {
 				h.fake.commitRaw["head42"] = `{"commit":{"committer":{"date":"not-a-time"}}}`
 			},
-			want: "could not parse head commit head42 of PR #42:",
+			want: "could not parse PR #42 head commit head42:",
 		},
 		{
 			name: "open pull request list",
 			setup: func(h *sweepHarness) {
 				h.fake.listOverride = "not-json"
 			},
-			want: "could not parse the open pull request list:",
+			want: "could not parse open PR list:",
 		},
 		{
 			name: "checks payload",
 			setup: func(h *sweepHarness) {
 				h.fake.checksRaw[42] = "not-json"
 			},
-			want: "could not parse checks of PR #42:",
+			want: "could not parse PR #42 checks:",
 		},
 		{
 			name: "selected head payload",
 			setup: func(h *sweepHarness) {
 				h.fake.headRaw[42] = "not-json"
 			},
-			want: "could not parse the head of PR #42:",
+			want: "could not parse PR #42 head:",
 		},
 	}
 	for _, testCase := range cases {
@@ -1853,12 +1947,12 @@ func TestSpentAllowanceMalformedResetLine(t *testing.T) {
 		{
 			name: "missing reset time",
 			line: "coderabbit-allowance: no reset time\n",
-			want: "could not parse the CodeRabbit allowance reset time: coderabbit-allowance: no reset time",
+			want: "could not parse CodeRabbit allowance reset time: coderabbit-allowance: no reset time",
 		},
 		{
 			name: "unparseable reset time",
 			line: "coderabbit-allowance: spent until not-a-time (https://example.test) - note\n",
-			want: "could not parse the CodeRabbit allowance reset time:",
+			want: "could not parse CodeRabbit allowance reset time:",
 		},
 	}
 	for _, testCase := range cases {
@@ -1899,7 +1993,7 @@ func TestRequestCoderabbitReviewMalformedActivityTimestamps(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "could not inspect activity of PR #42") {
+		if !strings.Contains(h.stderr.String(), "could not inspect PR #42 activity") {
 			t.Errorf("stderr = %q, want the activity failure", h.stderr.String())
 		}
 		h.assertNoWrites()
@@ -1920,7 +2014,7 @@ func TestRequestCoderabbitReviewMalformedActivityTimestamps(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.Contains(h.stderr.String(), "could not inspect activity of PR #42") {
+		if !strings.Contains(h.stderr.String(), "could not inspect PR #42 activity") {
 			t.Errorf("stderr = %q, want the activity failure", h.stderr.String())
 		}
 		h.assertNoWrites()
@@ -1942,7 +2036,7 @@ func TestRequestCoderabbitReviewPlainCommandError(t *testing.T) {
 	}
 	if !strings.Contains(
 		h.stderr.String(),
-		"could not read head commit head42 of PR #42: plain failure",
+		"could not read PR #42 head commit head42: plain failure",
 	) {
 		t.Errorf("stderr = %q, want the plain error text", h.stderr.String())
 	}
@@ -2011,7 +2105,7 @@ func TestSpentAllowanceWaitBehavior(t *testing.T) {
 		if len(sleeper.delays) != 1 || sleeper.delays[0] != 5*time.Minute {
 			t.Errorf("sleeps = %v, want [5m]", sleeper.delays)
 		}
-		if !strings.Contains(stdout.String(), "request-coderabbit-review: waiting until "+until) {
+		if !strings.Contains(stdout.String(), "12:00:00 waiting until "+until) {
 			t.Errorf("stdout = %q, want the waiting line", stdout.String())
 		}
 		if stderr.Len() != 0 {
@@ -2360,7 +2454,8 @@ func TestRequestCoderabbitReviewDefaultsMissingSeams(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	if stdout.String() != sweepNothingNoCandidate {
+	assertSweepTimestampedLines(t, "stdout", stdout.String())
+	if !strings.HasSuffix(stdout.String(), sweepNothingNoCandidate+"\n") {
 		t.Errorf("stdout = %q, want the nothing line", stdout.String())
 	}
 }

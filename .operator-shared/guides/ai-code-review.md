@@ -98,6 +98,8 @@ role; use `reviewer-senior`.
 has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` (the gh account's own PR pool) first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
+`--continuous` repeats the pass every 5 minutes after each completed pass, including one that found nothing;
+a spent allowance still waits for its reset first. It cannot be combined with `--once`, `--dry-run`, or `--list`.
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
@@ -121,7 +123,7 @@ allowance pool is each PR author's; `github-actions[bot]` is ignored by `.codera
 ```
 
 Without `--once` the same command can run as a single background process that sleeps through a spent
-window and fires when it opens.
+window and fires when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.

@@ -16,8 +16,11 @@ the gh account's own PR pool has a free slot in its hourly CodeRabbit allowance;
 when both slots are spent, the default mode idles until the reported reset time (re-checking the
 allowance after sleeping) and then runs its pass. --once returns immediately
 with a nothing line when both slots are spent, which is the mode for cron or a
-systemd timer. It then selects at most one open pull request that lacks a
-CodeRabbit review at its exact head commit and triggers it:
+systemd timer. --continuous repeats the pass every 5 minutes after each completed
+pass, including one that found no PR; a spent allowance still waits for its reset
+first. It cannot be combined with --once, --dry-run, or --list. Each pass selects
+at most one open pull request that lacks a CodeRabbit review at its exact head
+commit and triggers it:
 
   - an unlabelled pull request gets the review-ready label, so the label path in
     .coderabbit.yaml keeps its base-branch and author filters;
@@ -40,19 +43,21 @@ Selection prefers labelled candidates, then the oldest head commit, then the
 lowest PR number. --list prints every eligible pull request in that order, one
 would-label or would-comment line each, without checking the allowance or
 writing. The head is re-read before writing; a push in between prints a nothing
-line and exits 0. --dry-run prints the chosen action without writing and does
-not wait out a spent allowance. Each pass triggers at most one pull request, so
-when both slots are free a later pass uses the second.
+line and ends the pass. --dry-run prints the chosen action without writing and
+does not wait out a spent allowance. Each pass triggers at most one pull request,
+so when both slots are free a later pass uses the second. Messages carry a local
+HH:MM:SS timestamp.
 
 Usage:
-  devtool request-coderabbit-review [--once] [--dry-run] [--list]
+  devtool request-coderabbit-review [--continuous] [--once] [--dry-run] [--list]
 
 Options:
-  --once     Return immediately with a nothing line when both slots are spent.
-  --dry-run  Preview the chosen action without writing or waiting out an allowance.
-  --list     Print every eligible pull request in selection order without
-             checking the allowance or writing.
-  -h, --help Show this help.
+  --continuous Repeat the pass every 5 minutes after each completed pass.
+  --once       Return immediately with a nothing line when both slots are spent.
+  --dry-run    Preview the chosen action without writing or waiting out an allowance.
+  --list       Print every eligible pull request in selection order without
+               checking the allowance or writing.
+  -h, --help   Show this help.
 
 Environment:
   REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS  Settle window in non-negative whole
@@ -76,7 +81,7 @@ func runRequestCoderabbitReview(
 		fmt.Fprint(stdout, requestCoderabbitReviewHelp)
 		return 0
 	case prReviewParseError:
-		fmt.Fprintf(stderr, "request-coderabbit-review: %s\n", message)
+		fmt.Fprintf(stderr, "%s %s\n", time.Now().Format("15:04:05"), message)
 		fmt.Fprint(stderr, requestCoderabbitReviewHelp)
 		return 2
 	case prReviewParseOK:
@@ -91,6 +96,7 @@ func parseRequestCoderabbitReviewArgs(
 	getenv func(string) string,
 ) (coderabbit.RequestReviewOptions, prReviewParseOutcome, string) {
 	empty := coderabbit.RequestReviewOptions{
+		Continuous:   false,
 		Once:         false,
 		DryRun:       false,
 		List:         false,
@@ -103,6 +109,8 @@ func parseRequestCoderabbitReviewArgs(
 	options := empty
 	for _, argument := range args {
 		switch argument {
+		case "--continuous":
+			options.Continuous = true
 		case "--once":
 			options.Once = true
 		case "--dry-run":
@@ -112,6 +120,20 @@ func parseRequestCoderabbitReviewArgs(
 		default:
 			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero RequestReviewOptions; exhaustruct spells it out"
 			return empty, prReviewParseError, "unexpected argument: " + argument
+		}
+	}
+	for _, combination := range []struct {
+		set      bool
+		argument string
+	}{
+		{set: options.Once, argument: "--once"},
+		{set: options.DryRun, argument: "--dry-run"},
+		{set: options.List, argument: "--list"},
+	} {
+		if options.Continuous && combination.set {
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero RequestReviewOptions; exhaustruct spells it out"
+			return empty, prReviewParseError,
+				"cannot combine --continuous and " + combination.argument
 		}
 	}
 	settleText := "900"
