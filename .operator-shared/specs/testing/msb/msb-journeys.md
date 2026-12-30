@@ -399,8 +399,26 @@ The uploaded artifact is **one unarchived file**, so it is not a zip: `gh run do
 7547 bytes, `file` reports `HTML document`). Fetch the report through the browser URL the summary
 links, or that endpoint.
 
-The renderer is Go (`internal/devtool/journeys`), so the report path no longer depends on the runner's
+The renderer is Go (`internal/devtool/journeys`), so the report path does not depend on the runner's
 jq version.
+
+The command syntax is `devtool journeys-summary [--markdown] [--html <path>] [--note <text>] [<stream>]`.
+`<stream>` is a test2json file, or stdin when omitted; an unreadable stream prints
+`journeys-summary: cannot read the stream: <path>` and exits 2. `-h`/`--help` prints help to stdout
+and exits 0; a missing option value, unknown flag, or extra argument is a usage error on stderr
+containing `usage:` with exit 2; a malformed JSON line or output write failure prints a diagnostic
+and exits 1. `--html` writes the self-contained HTML report (inline CSS, no `<script>`, `<link>`, or
+`src=` attributes, footer naming `devtool journeys-summary`) in addition to stdout, and `--note`
+appears in all three formats. The command is not cancellation-aware. HTML escaping emits jq's exact
+entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`); Markdown table cells escape `|` as `\|` and
+newlines as spaces, with failure bodies in a quadruple-tilde fence.
+
+Durations are `-` when null, rounded milliseconds under one second, rounded seconds under one minute,
+floored minutes plus rounded remainder seconds under an hour, and floored hours plus floored minutes
+otherwise. The cell body concatenates `error`/`error-continue` outputs when present, else the last
+twelve log outputs, with Go file/line prefixes removed; the suite body does the same over all
+non-cell events after the package action, suite action, or `none` is chosen. Wall time is the last
+root suite pass/fail elapsed, else the last package pass/fail elapsed, else null.
 
 `test/scripts/journeys_summary_test.go` drives `devtool journeys-summary` through `RunDevtool` and pins
 the markdown, the compact non-terminal summary, and the HTML against recorded streams

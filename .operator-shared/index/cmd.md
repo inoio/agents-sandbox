@@ -8,7 +8,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 ## Coverage
 
 - `cmd/agents-sandbox/` — the Cobra CLI
-- `cmd/devtool/` — the stdlib Go helper behind the changed-file, backport, PR-review, CodeRabbit, check-wait, and merge-queue commands
+- `cmd/devtool/` — the Go helper behind the changed-file, backport, PR-review, CodeRabbit, check-wait, merge-queue, and journeys-summary commands
 
 ## Architecture
 
