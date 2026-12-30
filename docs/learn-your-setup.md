@@ -583,7 +583,8 @@ host agent config can bring the menu back.
 ## Reopen the setup menu
 
 To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
-interactive terminal. To select a specific agent, add `--agent <name>`.
+interactive terminal. To select a specific agent, add `--agent <name>`. `--yes` cannot be combined with `--setup`:
+setup asks questions that `--yes` does not answer.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
 Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
