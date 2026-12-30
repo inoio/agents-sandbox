@@ -145,13 +145,13 @@ The migration is complete. Thirty-six harnesses live in the Go `test/scripts` pa
 `quiet-run`, `upstream-drift`, `enqueue-pr`, `wait-for-greptile`,
 `new-changelog-fragment`, `event-base`, `check`,
 `changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
-`rebase-status`, `cleanup-merged-branches`, `check-docs`, `coverage-patch`,
+`cleanup-merged-branches`, `check-docs`, `coverage-patch`,
 `check-base-merge`, `fetch-base`, and `with-run-lock` — each
-driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (fifteen through `RunDevtool`:
+driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (sixteen through `RunDevtool`:
 `changed-files`, `changed-packages`, `changed-targets`, `open-backport-pr`, `backport-audit`,
 `pr-review-gate`, `pr-review-state`, `pr-review-record`, `pr-review-resolve`,
 `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-checks`,
-`journeys-summary`, and `brain-check`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
+`journeys-summary`, `brain-check`, and `rebase-status`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
 `check-base-merge`, `fetch-base`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
 exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `RunDevtool`, `gittest`, and `fakecmd` as `*_helpers_test.go` in

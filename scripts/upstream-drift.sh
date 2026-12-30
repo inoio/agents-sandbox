@@ -10,7 +10,7 @@
 #
 # This is a reporting tool: it never rebases, and it always exits 0 so it can be
 # run freely in a loop. For the mechanics of a rebase in progress, use
-# rebase-status.sh.
+# `devtool rebase-status` (`./scripts/devtool.sh rebase-status`).
 #
 # Usage:
 #   upstream-drift.sh [options]

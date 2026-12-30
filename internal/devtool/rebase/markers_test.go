@@ -1,0 +1,193 @@
+package rebase
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestScanConflictMarkers(t *testing.T) {
+	t.Parallel()
+	fsys := fstest.MapFS{
+		"clean.txt":             {Data: []byte("no markers here\n")},
+		"ours.txt":              {Data: []byte("<<<<<<< HEAD\n")},
+		"sep.txt":               {Data: []byte("a\n=======\nb\n")},
+		"theirs.txt":            {Data: []byte(">>>>>>> feature\n")},
+		"not-start.txt":         {Data: []byte("x<<<<<<< HEAD\ny=======\nz>>>>>>>\n")},
+		"multiple.txt":          {Data: []byte("<<<<<<<\n=======\n>>>>>>>\n")},
+		".hidden.txt":           {Data: []byte("=======\n")},
+		".git/config":           {Data: []byte("<<<<<<<\n")},
+		"nested/dir/marker.txt": {Data: []byte(">>>>>>>\n")},
+		"binary.bin":            {Data: []byte{0x00, 0x01, 0x02, '\n', 0x00}},
+		"partial.txt":           {Data: []byte("<<<<<<")},
+		"long-line.txt": {
+			Data: []byte(strings.Repeat("a", 128*1024) + "\n>>>>>>> marker\n"),
+		},
+		"long-marker-line.txt": {
+			Data: []byte("<<<<<<< " + strings.Repeat("a", 128*1024) + "\nclean\n"),
+		},
+		"long-clean-line.txt": {
+			Data: []byte(strings.Repeat("b", 128*1024) + "\nclean\n"),
+		},
+	}
+
+	got := scanConflictMarkers(fsys)
+	want := []string{
+		".hidden.txt",
+		"long-line.txt",
+		"long-marker-line.txt",
+		"multiple.txt",
+		"nested/dir/marker.txt",
+		"ours.txt",
+		"sep.txt",
+		"theirs.txt",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
+		}
+	}
+}
+
+type statErrorFS struct{}
+
+func (statErrorFS) Open(string) (fs.File, error) {
+	return nil, fs.ErrNotExist
+}
+
+func (statErrorFS) Stat(string) (fs.FileInfo, error) {
+	return nil, fs.ErrPermission
+}
+
+func TestScanConflictMarkersSkipsUnreadableRoot(t *testing.T) {
+	t.Parallel()
+	if got := scanConflictMarkers(statErrorFS{}); len(got) != 0 {
+		t.Fatalf("scanConflictMarkers = %v, want empty", got)
+	}
+}
+
+type failingReadFile struct {
+	fs.File
+}
+
+func (f failingReadFile) Read([]byte) (int, error) {
+	return 0, fs.ErrPermission
+}
+
+type errorAfterDataFile struct {
+	fs.File
+
+	data       []byte
+	offset     int
+	errorAfter bool
+}
+
+func (f *errorAfterDataFile) Read(p []byte) (int, error) {
+	if f.offset >= len(f.data) {
+		return 0, fs.ErrPermission
+	}
+	n := copy(p, f.data[f.offset:])
+	f.offset += n
+	if f.errorAfter && f.offset >= len(f.data) {
+		return n, fs.ErrPermission
+	}
+	return n, nil
+}
+
+type partialReadFS struct {
+	fstest.MapFS
+}
+
+func (f partialReadFS) Open(name string) (fs.File, error) {
+	file, err := f.MapFS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	switch name {
+	case "zero-byte-marker.txt":
+		return failingReadFile{File: file}, nil
+	case "partial-marker.txt":
+		return &errorAfterDataFile{File: file, data: []byte("<<<<<<<"), errorAfter: true}, nil
+	case "marker-then-error.txt":
+		return &errorAfterDataFile{File: file, data: []byte("<<<<<<<\n")}, nil
+	}
+	return file, nil
+}
+
+func TestScanConflictMarkersSkipsPartialReadError(t *testing.T) {
+	t.Parallel()
+	fsys := partialReadFS{MapFS: fstest.MapFS{
+		"zero-byte-marker.txt":  {Data: []byte("<<<<<<<\n")},
+		"partial-marker.txt":    {Data: []byte("<<<<<<<")},
+		"marker-then-error.txt": {Data: []byte("<<<<<<<\n")},
+	}}
+	if got := scanConflictMarkers(fsys); len(got) != 0 {
+		t.Fatalf("scanConflictMarkers = %v, want empty", got)
+	}
+}
+
+type reverseReadDirFS struct {
+	fstest.MapFS
+}
+
+func (f reverseReadDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := f.MapFS.ReadDir(name)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(entries)
+	return entries, nil
+}
+
+func TestScanConflictMarkersSortsUnsortedWalkOrder(t *testing.T) {
+	t.Parallel()
+	fsys := reverseReadDirFS{MapFS: fstest.MapFS{
+		"a.txt": {Data: []byte("<<<<<<<\n")},
+		"z.txt": {Data: []byte(">>>>>>>\n")},
+	}}
+	got := scanConflictMarkers(fsys)
+	want := []string{"a.txt", "z.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
+	}
+}
+
+func TestScanConflictMarkersDirFSSkipsSymlinksAndUnreadableFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeMarkerTestFile(t, filepath.Join(root, "real.txt"), "<<<<<<<\n")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeMarkerTestFile(t, filepath.Join(root, ".git", "ignored.txt"), "=======\n")
+	if err := os.Symlink(filepath.Join(root, "real.txt"), filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		unreadable := filepath.Join(root, "unreadable.txt")
+		writeMarkerTestFile(t, unreadable, ">>>>>>>\n")
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+	}
+
+	got := scanConflictMarkers(os.DirFS(root))
+	if len(got) != 1 || got[0] != "real.txt" {
+		t.Fatalf("scanConflictMarkers = %v, want [real.txt]", got)
+	}
+}
+
+func writeMarkerTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
