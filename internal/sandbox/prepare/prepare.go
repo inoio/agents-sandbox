@@ -1072,6 +1072,10 @@ type reconfigPlan struct {
 	// from its live apply, with the callback that commits the verified
 	// fingerprint and clears it after setup's follow-up succeeds.
 	pendingLiveModify *vm.LiveModifyPending
+	// liveModifyBasis is the persisted-state snapshot the live-modify decision
+	// was planned from. The live apply re-checks it under the exclusive project
+	// lock and fails closed when another launch committed newer state meanwhile.
+	liveModifyBasis liveModifyBasis
 }
 
 // plannedLimits are the resource-limit settings a run applies.
@@ -1563,6 +1567,7 @@ func planReconfigFromAssessment(
 		limits:            plannedLimitsOf(opts),
 		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
 		pendingLiveModify: nil,
+		liveModifyBasis:   liveModifyBasisOf(home.homeState),
 	}, nil
 }
 
@@ -1637,6 +1642,9 @@ func projectVMCreationFor(
 		LiveModify:       liveModifyKind(plan.decision),
 		FallbackRecreate: plan.decision.FallbackRecreate,
 		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
+		CheckLiveModifyBasis: func() error {
+			return checkLiveModifyBasis(session.key, plan.liveModifyBasis)
+		},
 		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
 			return plan.beginLiveModify(session.key, home.fingerprints, kind)
 		},
@@ -1715,7 +1723,7 @@ func (plan *reconfigPlan) beginLiveModify(
 	if kindErr != nil {
 		return "", false, kindErr
 	}
-	token, resumed, beginErr := beginPendingLiveModify(k, stateKind)
+	token, resumed, beginErr := beginPendingLiveModify(k, stateKind, plan.liveModifyBasis)
 	if beginErr != nil {
 		return "", false, beginErr
 	}

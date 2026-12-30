@@ -206,7 +206,9 @@ succeeded, and only while its ownership token still matches.
 
 **Locking, fallback, and prompts.** The live apply runs in the ensure-vm stage under the exclusive per-`(slug, agent)`
 `ensure-vm.lock`; it re-resolves and verifies the same VM identity (ID when available, else name) under that lock and
-releases the lock before a fallback recreate reacquires it. Any readback error, non-bind extra mount, SDK error, plan
+releases the lock before a fallback recreate reacquires it. Before any mutation it re-reads the persisted state and
+compares it with the planning snapshot; a mismatch or an unreadable state aborts the run with an error, without writing
+a pending record, modifying the VM, or using the fallback recreate. Any readback error, non-bind extra mount, SDK error, plan
 conflict, identity mismatch, post-modify verification mismatch, or failed pre-mutation record write follows the
 fallback rule. With `FallbackRecreate` true (no other clients attached, or the alone-authorized mount path), failure
 returns to the exclusive recreate block, which re-checks `state.CountActiveClientsChecked` immediately before

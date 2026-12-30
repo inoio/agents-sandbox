@@ -5563,6 +5563,108 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxLiveEnvModifyAbortsWhenStateChangesBeforeLock pins the
+// TOCTOU guard between planning and the exclusive live-apply lock: when another
+// launch commits a newer env fingerprint before this launch takes the lock, the
+// live env modify fails closed without minting a pending record, changing the
+// VM, or overwriting the newer EnvState.
+func TestPrepareSandboxLiveEnvModifyAbortsWhenStateChangesBeforeLock(t *testing.T) {
+	f := newPrepareLiveFixture(
+		t,
+		options.RunOptions{Agent: "opencode2"},
+		"HOST_ENV=new\nIMAGE_DEFINED=host-loses\n",
+		[]string{"PATH=/usr/bin", "IMAGE_DEFINED=from-image"},
+		false,
+		func(hs *state.HomeState) {
+			hs.EnvState = state.EnvState{
+				Hash:    "old-env",
+				Entries: []string{"GONE", "HOST_ENV", "IMAGE_DEFINED", "PATH"},
+			}
+		},
+	)
+	newer := state.EnvState{
+		Hash:    "newer-env-from-other-launch",
+		Entries: []string{"HOST_ENV", "OTHER_LAUNCH"},
+	}
+	name := vm.ProjectVMName(f.key)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-live-env",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-live-env",
+		Status_: msb.SandboxStatusRunning,
+		Env: map[string]string{
+			"GONE": "x", "HOST_ENV": "old", "IMAGE_DEFINED": "from-image", "PATH": "/usr/bin",
+		},
+	}
+	daemonCalls := &[]msbtest.MockDetachedCall{}
+	wantSB := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          newPrepareTestFS(nil),
+		ExecDetachedCalls: daemonCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-live-env",
+		Status_: msb.SandboxStatusRunning,
+		Env: map[string]string{
+			"HOST_ENV": "new", "IMAGE_DEFINED": "from-image", "PATH": "/usr/bin",
+		},
+		ConnectSb: wantSB,
+	}
+	var commitErr error
+	f.opts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		commitErr = state.WithHomeState(f.key, func(cur *state.HomeState, exists bool) (bool, error) {
+			if !exists {
+				return false, nil
+			}
+			cur.EnvState = newer
+			cur.PendingLiveModify = nil
+			return true, nil
+		})
+		return func() {}, nil
+	}
+	mock := f.client(existing, pre, post)
+	msbtest.WithMsbMock(t, mock)
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), f.opts, false, &ui)
+	if err == nil {
+		if sess != nil {
+			sess.Cleanup()
+		}
+		t.Fatal("PrepareSandbox succeeded after the persisted state changed since planning, want a fail-closed error")
+	}
+	if commitErr != nil {
+		t.Fatalf("simulated newer state commit: %v", commitErr)
+	}
+	if !strings.Contains(err.Error(), "changed since planning") {
+		t.Errorf("error = %v, want it to name the stale planning state", err)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none after a state change since planning", pre.ModifiedOptions)
+	}
+	if len(mock.CreatedSandboxes) != 0 || existing.DidDestroy() || pre.DidDestroy() {
+		t.Error("the stale live env modify recreated or destroyed the existing VM")
+	}
+	got, readErr := state.ReadState(f.key)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	want := f.seeded
+	want.EnvState = newer
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want the newer launch state %+v", *got, want)
+	}
+}
+
 // TestPrepareSandboxLiveMountModifyRestartsRunningVM pins the end-to-end
 // mount-only live path: a running VM receives a Restart Modify with only the
 // extra-mount patch, no destroy/create occurs, the booted VM runs startup

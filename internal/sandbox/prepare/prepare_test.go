@@ -568,8 +568,9 @@ func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
 		decision: reconfigDecision{
 			ModifyEnv:        true,
 			Restart:          true,
@@ -678,9 +679,10 @@ func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
-		decision:   reconfigDecision{ModifyMounts: true},
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
+		decision:        reconfigDecision{ModifyMounts: true},
 	}
 	home := preparedHome{
 		client:       client,
@@ -764,8 +766,9 @@ func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testi
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
 		decision: reconfigDecision{
 			ModifyEnv: true,
 			Restart:   true,
@@ -920,9 +923,10 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				decision := tc.decision
 				decision.FallbackRecreate = fallback
 				plan := reconfigPlan{
-					existingVM: existing,
-					homeVolume: "vol",
-					decision:   decision,
+					existingVM:      existing,
+					homeVolume:      "vol",
+					liveModifyBasis: liveModifyBasisOf(seeded),
+					decision:        decision,
 				}
 
 				sb, boot, err := ensureVMStage(
@@ -1068,9 +1072,10 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				},
 			}
 			plan := reconfigPlan{
-				configFiles: &reprovision.ConfigFiles{},
-				existingVM:  existing,
-				homeVolume:  "vol",
+				configFiles:     &reprovision.ConfigFiles{},
+				existingVM:      existing,
+				homeVolume:      "vol",
+				liveModifyBasis: liveModifyBasisOf(seeded),
 				decision: reconfigDecision{
 					ModifyEnv: true,
 					Restart:   true,
