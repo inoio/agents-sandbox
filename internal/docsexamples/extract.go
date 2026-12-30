@@ -62,26 +62,12 @@ const (
 )
 
 type openFence struct {
-	marker     byte
-	length     int
-	indent     int
-	yaml       bool
-	containers []fenceContainer
-	line       int
-	openIndex  int
-	body       []string
-}
-
-type containerKind int
-
-const (
-	blockquoteContainer containerKind = iota
-	listItemContainer
-)
-
-type fenceContainer struct {
-	kind  containerKind
-	width int
+	marker    byte
+	length    int
+	yaml      bool
+	line      int
+	openIndex int
+	body      []string
 }
 
 var listMarkerPattern = regexp.MustCompile(`^(?:[-+*]|[0-9]+[.)])[ \t]+`)
@@ -198,37 +184,27 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 	var examples []Example
 	var violations []Violation
 	var fence *openFence
-	var previousContainers []fenceContainer
-	var afterBlank bool
-	var inComment bool
 
-	for index := 0; index < len(lines); index++ {
-		rawLine := lines[index]
+	for index := range lines {
+		line := strings.TrimSuffix(lines[index], "\r")
 		lineNumber := index + 1
-		line := strings.TrimSuffix(rawLine, "\r")
 		if fence == nil {
-			wasInComment := inComment
-			inComment = updateHTMLCommentState(line, inComment)
-			if wasInComment || inComment {
+			marker, length, info, ok := parseOpenFence(line)
+			if ok {
+				fence = &openFence{
+					marker:    marker,
+					length:    length,
+					yaml:      isYAMLInfo(info),
+					line:      lineNumber,
+					openIndex: index,
+					body:      nil,
+				}
 				continue
 			}
-			if strings.TrimSpace(line) == "" {
-				afterBlank = true
-				continue
-			}
-			fence, previousContainers = openFenceForLine(
-				line, lineNumber, index, previousContainers, !afterBlank,
-			)
-			afterBlank = false
+			violations = appendLineViolations(violations, rel, lineNumber, line)
 			continue
 		}
-		if !lineContinuesContainers(line, fence.containers) {
-			violations = appendUnterminatedYAML(violations, rel, fence)
-			fence = nil
-			index--
-			continue
-		}
-		if isClosingFence(stripContainers(line, fence.containers), fence.marker, fence.length) {
+		if isClosingFence(line, fence.marker, fence.length) {
 			if fence.yaml {
 				examples, violations = closeYAMLExample(examples, violations, rel, lines, fence)
 			}
@@ -236,7 +212,7 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 			continue
 		}
 		if fence.yaml {
-			fence.body = append(fence.body, stripIndent(stripContainers(line, fence.containers), fence.indent))
+			fence.body = append(fence.body, line)
 		}
 	}
 
@@ -244,8 +220,45 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 	return examples, violations
 }
 
-func updateHTMLCommentState(line string, inComment bool) bool {
+func appendLineViolations(violations []Violation, rel string, lineNumber int, line string) []Violation {
+	if nonTopLevelYAMLFence(line) {
+		return append(violations, Violation{
+			Path:    rel,
+			Line:    lineNumber,
+			Message: "YAML example must be a top-level fence starting at column 0",
+		})
+	}
+	if hasUnclosedHTMLComment(line) {
+		return append(violations, Violation{
+			Path:    rel,
+			Line:    lineNumber,
+			Message: "HTML comments must open and close on the same line",
+		})
+	}
+	return violations
+}
+
+func nonTopLevelYAMLFence(line string) bool {
 	rest := line
+	for {
+		rest = strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(rest, ">") {
+			rest = strings.TrimPrefix(rest[1:], " ")
+			continue
+		}
+		location := listMarkerPattern.FindStringIndex(rest)
+		if location == nil {
+			break
+		}
+		rest = rest[location[1]:]
+	}
+	_, _, info, ok := parseOpenFence(rest)
+	return ok && isYAMLInfo(info)
+}
+
+func hasUnclosedHTMLComment(line string) bool {
+	rest := line
+	inComment := false
 	for {
 		if inComment {
 			end := strings.Index(rest, "-->")
@@ -263,55 +276,6 @@ func updateHTMLCommentState(line string, inComment bool) bool {
 		rest = rest[start+4:]
 		inComment = true
 	}
-}
-
-func openFenceForLine(
-	line string,
-	lineNumber, openIndex int,
-	previous []fenceContainer,
-	lazyAllowed bool,
-) (*openFence, []fenceContainer) {
-	recognition, containers := parseContainerPrefix(line)
-	containers = extendListContainers(line, containers, previous)
-	marker, length, info, ok := parseOpenFence(recognition)
-	indent := leadingIndent(stripContainers(line, containers))
-	if !ok || indent > 3 {
-		if lazyAllowed && isLazyListContinuation(line, containers, previous) {
-			return nil, previous
-		}
-		return nil, containers
-	}
-	return &openFence{
-		marker:     marker,
-		length:     length,
-		indent:     indent,
-		yaml:       isYAMLInfo(info),
-		containers: containers,
-		line:       lineNumber,
-		openIndex:  openIndex,
-		body:       nil,
-	}, containers
-}
-
-func isLazyListContinuation(line string, containers, previous []fenceContainer) bool {
-	if len(previous) <= len(containers) {
-		return false
-	}
-	for index, container := range containers {
-		if previous[index] != container {
-			return false
-		}
-	}
-	for _, container := range previous[len(containers):] {
-		if container.kind != listItemContainer {
-			return false
-		}
-	}
-	remainder := strings.TrimLeft(stripContainers(line, containers), " \t")
-	if remainder == "" || listMarkerPattern.MatchString(remainder) {
-		return false
-	}
-	return remainder[0] != '#' && remainder[0] != '>'
 }
 
 func appendUnterminatedYAML(violations []Violation, rel string, fence *openFence) []Violation {
@@ -332,7 +296,7 @@ func closeYAMLExample(
 	lines []string,
 	fence *openFence,
 ) ([]Example, []Violation) {
-	schema, unknownSchema, status := findMarker(lines, fence.openIndex, fence.containers)
+	schema, unknownSchema, status := findMarker(lines, fence.openIndex)
 	switch status {
 	case markerValid:
 		body := ""
@@ -359,129 +323,6 @@ func closeYAMLExample(
 		})
 	}
 	return examples, violations
-}
-
-// parseContainerPrefix removes Markdown blockquote and list-item prefixes from
-// line and returns the remaining content together with the containers it
-// crossed. List-item containers record the content column for dedenting body
-// lines.
-func parseContainerPrefix(line string) (string, []fenceContainer) {
-	rest := line
-	var containers []fenceContainer
-	for {
-		trimmed := strings.TrimLeft(rest, " \t")
-		if strings.HasPrefix(trimmed, ">") {
-			containers = append(containers, fenceContainer{kind: blockquoteContainer, width: 0})
-			rest = strings.TrimPrefix(strings.TrimPrefix(trimmed, ">"), " ")
-			continue
-		}
-		if location := listMarkerPattern.FindStringIndex(trimmed); location != nil {
-			width := len(rest) - len(trimmed) + location[1]
-			containers = append(containers, fenceContainer{kind: listItemContainer, width: width})
-			rest = trimmed[location[1]:]
-			continue
-		}
-		return strings.TrimLeft(rest, " \t"), containers
-	}
-}
-
-// lineContinuesContainers reports whether line still belongs to the Markdown
-// containers that opened a fence. Blank lines continue list items, not a
-// blockquote's lazy continuation.
-func lineContinuesContainers(line string, containers []fenceContainer) bool {
-	rest := line
-	for index, container := range containers {
-		if strings.TrimSpace(rest) == "" {
-			return blankContinuesContainers(containers[index:])
-		}
-		if container.kind == blockquoteContainer {
-			if !strings.HasPrefix(strings.TrimLeft(rest, " \t"), ">") {
-				return false
-			}
-			rest = stripBlockquoteMarker(rest)
-			continue
-		}
-		if leadingIndent(rest) < container.width {
-			return false
-		}
-		rest = stripIndent(rest, container.width)
-	}
-	return true
-}
-
-func blankContinuesContainers(containers []fenceContainer) bool {
-	for _, container := range containers {
-		if container.kind == blockquoteContainer {
-			return false
-		}
-	}
-	return true
-}
-
-// stripContainers removes the prefixes of the containers that opened a fence
-// from a body line, preserving indentation and blockquote markers that belong
-// to the line's content.
-func stripContainers(line string, containers []fenceContainer) string {
-	rest := line
-	for _, container := range containers {
-		rest = stripContainer(rest, container)
-	}
-	return rest
-}
-
-func stripContainer(line string, container fenceContainer) string {
-	if container.kind == blockquoteContainer {
-		return stripBlockquoteMarker(line)
-	}
-	return stripIndent(line, container.width)
-}
-
-// extendListContainers appends trailing list-item containers from the previous
-// non-blank line when line is indented enough to continue those items, as when
-// a fence sits under a marker that starts a list item.
-func extendListContainers(line string, containers, previous []fenceContainer) []fenceContainer {
-	if len(previous) <= len(containers) {
-		return containers
-	}
-	for index, container := range containers {
-		if previous[index] != container {
-			return containers
-		}
-	}
-	requiredIndent := 0
-	for _, container := range previous[len(containers):] {
-		if container.kind != listItemContainer {
-			return containers
-		}
-		requiredIndent += container.width
-	}
-	if leadingIndent(stripContainers(line, containers)) < requiredIndent {
-		return containers
-	}
-	extended := make([]fenceContainer, 0, len(previous))
-	extended = append(extended, containers...)
-	return append(extended, previous[len(containers):]...)
-}
-
-func leadingIndent(line string) int {
-	indent := 0
-	for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
-		indent++
-	}
-	return indent
-}
-
-func stripBlockquoteMarker(line string) string {
-	trimmed := strings.TrimLeft(line, " \t")
-	return strings.TrimPrefix(strings.TrimPrefix(trimmed, ">"), " ")
-}
-
-func stripIndent(line string, width int) string {
-	removed := 0
-	for removed < width && removed < len(line) && (line[removed] == ' ' || line[removed] == '\t') {
-		removed++
-	}
-	return line[removed:]
 }
 
 func parseOpenFence(line string) (byte, int, string, bool) {
@@ -532,35 +373,15 @@ func isClosingFence(line string, marker byte, length int) bool {
 	return true
 }
 
-func findMarker(lines []string, openIndex int, fenceContainers []fenceContainer) (Schema, string, markerStatus) {
+func findMarker(lines []string, openIndex int) (Schema, string, markerStatus) {
 	for index := openIndex - 1; index >= 0; index-- {
-		line := strings.TrimSuffix(lines[index], "\r")
-		recognition, containers := parseContainerPrefix(line)
-		candidate := strings.TrimSpace(recognition)
+		candidate := strings.TrimSpace(strings.TrimSuffix(lines[index], "\r"))
 		if candidate == "" {
 			continue
-		}
-		if !markerContainersEncloseFence(containers, fenceContainers) {
-			return "", "", markerMissing
 		}
 		return parseMarker(candidate)
 	}
 	return "", "", markerMissing
-}
-
-// markerContainersEncloseFence reports whether the marker's container stack
-// matches the fence's or an enclosing prefix of it, so a marker inside a
-// blockquote or list item cannot mark a fence at a shallower container level.
-func markerContainersEncloseFence(markerContainers, fenceContainers []fenceContainer) bool {
-	if len(markerContainers) > len(fenceContainers) {
-		return false
-	}
-	for index, container := range markerContainers {
-		if fenceContainers[index] != container {
-			return false
-		}
-	}
-	return true
 }
 
 func parseMarker(line string) (Schema, string, markerStatus) {
