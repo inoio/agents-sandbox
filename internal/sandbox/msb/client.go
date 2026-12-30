@@ -161,6 +161,12 @@ var (
 // realMsbClient delegates to the actual microsandbox SDK.
 type realMsbClient struct{}
 
+// RealClient returns a Client backed by the actual microsandbox SDK, bypassing
+// the process-wide Get factory. Tests use it to opt into the real adapter.
+//
+//deadcode:ignore reason="tests opt back into the real msb adapter"
+func RealClient() Client { return &realMsbClient{} }
+
 func (realMsbClient) EnsureInstalled(ctx context.Context) error {
 	if skipRuntimeInstall {
 		return nil

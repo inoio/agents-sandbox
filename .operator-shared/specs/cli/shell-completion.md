@@ -17,9 +17,11 @@ shell-script entry point.
 - Completers are optional hints. A completer never fails the command, never
   writes to stderr, and never blocks on a prompt.
 - Completion callbacks are read-only and side-effect-free: no state mutation,
-  no network call, no runtime provisioning, no image build or cache refresh.
-  Backing listings are best-effort: an unavailable listing returns no
-  candidates rather than an error.
+  no network call, no runtime provisioning, no image build or cache refresh,
+  and no FFI-library materialization (SDK-backed completion proceeds only when
+  the private home already holds the cached library for the linked SDK version,
+  otherwise it returns no candidates). Backing listings are best-effort: an
+  unavailable listing returns no candidates rather than an error.
 - Non-path value completers return `ShellCompDirectiveNoFileComp` so shells do
   not fall back to host filenames. Path completers use the appropriate Cobra
   file/directory directive.
@@ -38,7 +40,8 @@ The completion entry points (`completion <shell>`, `__complete`, and
 - resolve the project identity or require a git checkout;
 - run the project-config trust gate, config resolver, CLI settings application,
   or setup validation;
-- provision the microsandbox runtime or refresh the runner-image cache;
+- provision the microsandbox runtime, refresh the runner-image cache, or extract
+  and write the embedded FFI library;
 - print warnings, prompts, or progress to stdout or stderr.
 
 Completion therefore works from any directory, including a non-git directory,
@@ -52,10 +55,10 @@ call site:
 | Value class | Source | Notes |
 | --- | --- | --- |
 | Agent profiles | registered agent profile names (`agent.Names()`) | `stop`/`kill` also accept removed profile names that can still own a legacy VM |
-| Sandbox names | local read-only sandbox listing | never creates or starts a sandbox |
+| Sandbox names | local read-only sandbox listing | never creates or starts a sandbox; includes task sandboxes only where the command accepts them (`sandbox inspect`, `sandbox remove --force`) |
 | Project targets | the project slugs and `<slug>-<agent>` keys the purge engine accepts | excludes the implicit current-checkout default |
 | Volume names | local read-only managed-volume listing | matches the names `volume inspect`/`remove`/ops accept |
-| Image references | local read-only cached runner-image listing | only launcher-owned runner image references |
+| Image references | private-home catalog read-only listing | only launcher-owned runner image references; scoped to the private microsandbox home, not the process-global `MSB_HOME` |
 
 Multi-value flags and variadic positionals do not suggest a candidate already
 present for the same flag or argument list.
@@ -78,7 +81,7 @@ present for the same flag or argument list.
 ### Sandbox names
 
 - `sandbox inspect <name>`;
-- `sandbox remove [name]` without `--purge`;
+- `sandbox remove [name]` without `--purge` (task sandboxes only with `--force`);
 - `sandbox compact [name]`.
 
 ### Project targets
@@ -126,6 +129,10 @@ present for the same flag or argument list.
   untrusted project config and asserts no prompt, warning, or preflight error,
   and clean stdout.
 - A failing backing listing yields no candidates and a successful exit.
+- An empty cache returns no candidates from dynamic completers and writes no
+  library files into the private home.
+- Image completion reads the private home catalog, not a different default
+  microsandbox home, and creates no SQLite sidecar files.
 - Rendered `completion bash` and `completion zsh` output is covered, and the
   existing `cli_*_test.go` suite still passes.
 - `docs/commands.md`'s `completion` section describes the dynamic value

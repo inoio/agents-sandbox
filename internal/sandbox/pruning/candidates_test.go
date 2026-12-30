@@ -844,3 +844,29 @@ func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
 		t.Fatalf("candidates = %+v, want only the orphan %q after the owned volumes", candidates, orphanSlug)
 	}
 }
+
+func TestEnumerateCandidatesFromImagesUsesSuppliedReferences(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	const slug = "supplied-1mjusbm3wikhb0"
+	runnerRef := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+
+	candidates, err := EnumerateCandidatesFromImages(context.Background(), 0, []string{
+		runnerRef,
+		"docker.io/library/foreign:1",
+		"manualimage:latest",
+	})
+	if err != nil {
+		t.Fatalf("EnumerateCandidatesFromImages: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %+v, want exactly the supplied runner image", candidates)
+	}
+	if got := candidates[0].Slug; got != slug {
+		t.Errorf("Slug = %q, want %q", got, slug)
+	}
+	wantKeys := []state.Key{{Slug: slug, Agent: "opencode"}}
+	if diff := cmp.Diff(wantKeys, candidates[0].Keys); diff != "" {
+		t.Errorf("Keys = %v, want %v (-want +got):\n%s", candidates[0].Keys, wantKeys, diff)
+	}
+}

@@ -56,6 +56,32 @@ type candidateBuilder struct {
 // from the runtime is returned; foreign artifacts that do not parse to a
 // launcher slug are ignored.
 func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, error) {
+	return enumerateCandidates(ctx, age, func(builderFor func(string) *candidateBuilder) error {
+		return enumerateImageCandidates(ctx, builderFor)
+	})
+}
+
+// EnumerateCandidatesFromImages is EnumerateCandidates with the runner-image
+// source supplied by the caller instead of listed through the runtime SDK. The
+// supplied references contribute candidate identity only; their activity stays
+// zero. It backs read-only callers such as shell completion, which must not load
+// the SDK or read another microsandbox home.
+func EnumerateCandidatesFromImages(
+	ctx context.Context,
+	age time.Duration,
+	imageReferences []string,
+) ([]Candidate, error) {
+	return enumerateCandidates(ctx, age, func(builderFor func(string) *candidateBuilder) error {
+		enumerateImageReferences(imageReferences, builderFor)
+		return nil
+	})
+}
+
+func enumerateCandidates(
+	ctx context.Context,
+	age time.Duration,
+	enumerateImages func(func(string) *candidateBuilder) error,
+) ([]Candidate, error) {
 	builders := map[string]*candidateBuilder{}
 	builderFor := func(slug string) *candidateBuilder {
 		builder, ok := builders[slug]
@@ -82,7 +108,7 @@ func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, e
 	if err := enumerateVolumeCandidates(ctx, ownership, builderFor); err != nil {
 		return nil, err
 	}
-	if err := enumerateImageCandidates(ctx, builderFor); err != nil {
+	if err := enumerateImages(builderFor); err != nil {
 		return nil, err
 	}
 	if err := enumerateSandboxCandidates(ctx, age, builderFor); err != nil {
@@ -217,6 +243,23 @@ func enumerateImageCandidates(ctx context.Context, builderFor func(string) *cand
 		builder.noteActivity(imageActivity(handle))
 	}
 	return nil
+}
+
+// enumerateImageReferences adds the parsed slug and agent of each supplied
+// launcher runner-image reference, skipping references outside the launcher's
+// ownership shape.
+func enumerateImageReferences(
+	imageReferences []string,
+	builderFor func(string) *candidateBuilder,
+) {
+	for _, ref := range imageReferences {
+		if !naming.IsRunnerImageRef(ref) {
+			continue
+		}
+		artifact := naming.ParseImageTag(ref)
+		builder := builderFor(artifact.Slug)
+		builder.keys[state.Key{Slug: artifact.Slug, Agent: artifact.Agent}] = struct{}{}
+	}
 }
 
 // imageActivity returns the newest activity signal an image carries: its last

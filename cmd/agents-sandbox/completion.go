@@ -9,10 +9,50 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
+
+// Dynamic listing seams let tests simulate a listing that returns both
+// candidates and an error, which the real adapters normalize to nil, so the
+// best-effort error branches are observable.
+var (
+	listCompletionSandboxes                 = sandbox.ListSandboxes
+	listCompletionVolumes                   = volume.ListVolumes
+	listCompletionImages                    = completionImages
+	listCompletionReadOnlyImages            = image.ListImagesReadOnly
+	listCompletionProjectTargets            = completionProjectTargets
+	enumerateCompletionCandidatesFromImages = pruning.EnumerateCandidatesFromImages
+	completionSDKReady                      = func() bool {
+		return !msb.IsRealClient() || msb.LoadCachedFFILibrary()
+	}
+)
+
+func completionImages(ctx context.Context) ([]image.Info, error) {
+	if msb.IsRealClient() {
+		return listCompletionReadOnlyImages(ctx)
+	}
+	return image.ListImages(ctx)
+}
+
+func completionProjectTargets(ctx context.Context) ([]pruning.Candidate, error) {
+	if !msb.IsRealClient() {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="completion reads only candidate slugs and keys, while the age only affects retirement liveness fields it never emits"
+		return pruning.EnumerateCandidates(ctx, 0)
+	}
+	images, err := listCompletionReadOnlyImages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	references := make([]string, 0, len(images))
+	for _, item := range images {
+		references = append(references, item.Reference)
+	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="completion reads only candidate slugs and keys, while the age only affects retirement liveness fields it never emits"
+	return enumerateCompletionCandidatesFromImages(ctx, 0, references)
+}
 
 func isCompletionCommand(cmd *cobra.Command) bool {
 	for current := cmd; current != nil; current = current.Parent() {
@@ -26,7 +66,7 @@ func isCompletionCommand(cmd *cobra.Command) bool {
 
 func commandPath(cmd *cobra.Command) string {
 	var parts []string
-	for current := cmd; current != nil && current.Parent() != nil; current = current.Parent() {
+	for current := cmd; current.Parent() != nil; current = current.Parent() {
 		parts = append(parts, current.Name())
 	}
 	slices.Reverse(parts)
@@ -54,25 +94,29 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 		}
 		switch commandPath(cmd) {
 		case "config agent":
-			cmd.ValidArgsFunction = completeAgentProfiles
+			cmd.ValidArgsFunction = completeSingle(completeAgentProfiles)
 		case "config provision":
-			cmd.ValidArgsFunction = completeAgentProfiles
+			cmd.ValidArgsFunction = completeSingle(completeAgentProfiles)
 			registerFlagCompletion(cmd, flagTarget, completeDirectoryValue)
 		case "prune", "storage prune":
 			registerFlagCompletion(cmd, flagPurge, completeProjectTargets)
 			cmd.ValidArgsFunction = completePruneTarget
 		case "sandbox inspect":
-			cmd.ValidArgsFunction = completeSandboxNames
+			cmd.ValidArgsFunction = completeSingle(completeSandboxNames(true))
 		case "sandbox compact":
-			cmd.ValidArgsFunction = completeSandboxNames
+			cmd.ValidArgsFunction = completeSingle(completeSandboxNames(false))
 			registerFlagCompletion(cmd, flagDisk, completeCompactDisk)
 		case "sandbox remove":
 			cmd.ValidArgsFunction = completeSandboxRemoveArg
 		case "copy", "sandbox copy":
 			cmd.ValidArgsFunction = completeCopyOperand
-		case "volume inspect", "volume remove", "volume migrate", "volume reset", "volume edit":
+		case "volume inspect", "volume migrate", "volume reset", "volume edit":
+			cmd.ValidArgsFunction = completeSingle(completeVolumeNames)
+		case "volume remove":
 			cmd.ValidArgsFunction = completeVolumeNames
-		case "image inspect", "image remove":
+		case "image inspect":
+			cmd.ValidArgsFunction = completeSingle(completeImageRefs)
+		case "image remove":
 			cmd.ValidArgsFunction = completeImageRefs
 		}
 		for _, child := range cmd.Commands() {
@@ -83,10 +127,16 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 }
 
 func registerFlagCompletion(cmd *cobra.Command, flagName string, fn cobra.CompletionFunc) {
-	if cmd.LocalFlags().Lookup(flagName) == nil {
-		return
-	}
 	_ = cmd.RegisterFlagCompletionFunc(flagName, fn)
+}
+
+func completeSingle(fn cobra.CompletionFunc) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) > 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return fn(cmd, args, toComplete)
+	}
 }
 
 func completeAgentProfiles(
@@ -112,20 +162,28 @@ func completionContext(cmd *cobra.Command) context.Context {
 	return context.Background()
 }
 
-func completeSandboxNames(
-	cmd *cobra.Command,
-	args []string,
-	toComplete string,
-) ([]string, cobra.ShellCompDirective) {
-	sandboxes, err := sandbox.ListSandboxes(completionContext(cmd), sandbox.ListOption{})
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
+func completeSandboxNames(includeTasks bool) cobra.CompletionFunc {
+	return func(
+		cmd *cobra.Command,
+		args []string,
+		toComplete string,
+	) ([]string, cobra.ShellCompDirective) {
+		if !completionSDKReady() {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		sandboxes, err := listCompletionSandboxes(
+			completionContext(cmd),
+			sandbox.ListOption{IncludeTasks: includeTasks},
+		)
+		if err != nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		names := make([]string, 0, len(sandboxes))
+		for _, item := range sandboxes {
+			names = append(names, item.Name)
+		}
+		return completeNames(names, args, toComplete)
 	}
-	names := make([]string, 0, len(sandboxes))
-	for _, item := range sandboxes {
-		names = append(names, item.Name)
-	}
-	return completeNames(names, args, toComplete)
 }
 
 func completeVolumeNames(
@@ -133,7 +191,10 @@ func completeVolumeNames(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	volumes, err := volume.ListVolumes(completionContext(cmd))
+	if !completionSDKReady() {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	volumes, err := listCompletionVolumes(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -149,7 +210,7 @@ func completeImageRefs(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	images, err := image.ListImages(completionContext(cmd))
+	images, err := listCompletionImages(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -165,7 +226,10 @@ func completeProjectTargets(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	candidates, err := pruning.EnumerateCandidates(completionContext(cmd), 0)
+	if !completionSDKReady() {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	candidates, err := listCompletionProjectTargets(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -194,7 +258,7 @@ func completePruneTarget(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	if !cmd.Flags().Changed(flagPurge) {
+	if len(args) > 0 || !cmd.Flags().Changed(flagPurge) {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return completeProjectTargets(cmd, args, toComplete)
@@ -205,10 +269,14 @@ func completeSandboxRemoveArg(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
 	if purge, _ := cmd.Flags().GetBool(flagPurge); purge {
 		return completeProjectTargets(cmd, args, toComplete)
 	}
-	return completeSandboxNames(cmd, args, toComplete)
+	force, _ := cmd.Flags().GetBool(flagForce)
+	return completeSandboxNames(force)(cmd, args, toComplete)
 }
 
 func completeDirectoryValue(
@@ -224,7 +292,7 @@ func completeCopyOperand(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	if strings.HasPrefix(toComplete, copyVMOperandPrefix) {
+	if strings.HasPrefix(toComplete, copyVMOperandPrefix) || len(args) >= 2 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	if len(args) == 0 {

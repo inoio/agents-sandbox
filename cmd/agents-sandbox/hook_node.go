@@ -143,7 +143,7 @@ func createFile(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	// G302: a project Dockerfile is committed and read like any source file, so 0644 is intended
+	//nolint:gosec // G302: a project Dockerfile is committed and read like any source file, so 0644 is intended
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, projectDockerfileMode)
 	if err != nil {
 		return err

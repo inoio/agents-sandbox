@@ -111,6 +111,15 @@ Built-in profiles cover the most widely used agents — `opencode2` (default, op
 `opencode2`, `pi`, `claude-code`, and `codex` are the tested agents; every other profile is experimental — not well
 tested with agents-sandbox.
 
+## Shell completion
+
+`agents-sandbox completion bash` (also `zsh`, `fish`, and `powershell`) prints a shell
+completion script. Beyond command and flag names, completion fills in argument and flag
+values such as agent profiles, sandbox, volume, and image names, project targets,
+enumerated flag values, and paths. See the
+[Commands reference](https://inoio.github.io/agents-sandbox/commands.html#completion) for
+details.
+
 ## Documentation
 
 There's dedicated documentation per topic. You can also browse the documentation on [GitHub Pages](https://inoio.github.io/agents-sandbox/).
