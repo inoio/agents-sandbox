@@ -139,6 +139,11 @@ agents-sandbox provisions a single agent config into the VM. No embedded provide
 Instead, the agent config is assembled from **snippet files** that match the agent's snippet pattern, collected from the
 agent config directories (generic user, per-slug user, project), and written to the agent's VM config path:
 
+> **Warning:** never put an API key or token into a snippet, or any other file in these config directories: everything
+> there is copied into the VM as plain text — snippets merged, and the [verbatim mirror](#verbatim-config-directory-mirror)
+> verbatim. Declare the key as a secret on the host and reference it in the snippet (for example `{env:NAME}` for
+> opencode2, `api_key_env` for kimi-code); see [Secrets]({% link configuration/secrets.md %}).
+
 - **opencode2** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`) in the
   `opencode2/` launcher config dirs (or the legacy `opencode/` fallback) and merge to
   `/home/dev/.config/opencode/opencode.jsonc`.
