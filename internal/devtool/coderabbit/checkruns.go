@@ -74,6 +74,7 @@ func (r *slotAnchorResolver) resolve(ctx context.Context, slot *trigger) error {
 	if found {
 		r.used[bestID] = true
 		slot.anchor = bestAt
+		slot.runAnchored = true
 	}
 	return nil
 }

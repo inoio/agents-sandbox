@@ -135,15 +135,17 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at          time.Time
-	url         string
-	head        string
-	commit      string
-	pullRequest int
-	pending     bool
-	anchor      time.Time
-	reviewedAt  time.Time
-	label       bool
+	at            time.Time
+	url           string
+	head          string
+	commit        string
+	pullRequest   int
+	pending       bool
+	anchor        time.Time
+	reviewedAt    time.Time
+	label         bool
+	labelFiltered bool
+	runAnchored   bool
 }
 
 func emptyTrigger() trigger {
@@ -154,11 +156,13 @@ func emptyTrigger() trigger {
 		head:   "",
 		commit: "",
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="non-trigger events ignore the trigger field, so its zero pullRequest is unobservable"
-		pullRequest: 0,
-		pending:     false,
-		anchor:      time.Time{},
-		reviewedAt:  time.Time{},
-		label:       false,
+		pullRequest:   0,
+		pending:       false,
+		anchor:        time.Time{},
+		reviewedAt:    time.Time{},
+		label:         false,
+		labelFiltered: false,
+		runAnchored:   false,
 	}
 }
 
@@ -268,15 +272,17 @@ func collectTriggers(
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
 				trigger{
-					at:          at,
-					url:         comment.HTMLURL,
-					head:        "",
-					commit:      "",
-					pullRequest: pullRequest,
-					pending:     false,
-					anchor:      time.Time{},
-					reviewedAt:  time.Time{},
-					label:       false,
+					at:            at,
+					url:           comment.HTMLURL,
+					head:          "",
+					commit:        "",
+					pullRequest:   pullRequest,
+					pending:       false,
+					anchor:        time.Time{},
+					reviewedAt:    time.Time{},
+					label:         false,
+					labelFiltered: false,
+					runAnchored:   false,
 				},
 			)
 		}
@@ -300,15 +306,17 @@ func collectTriggers(
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
 				trigger{
-					at:          at,
-					url:         event.Issue.HTMLURL,
-					head:        "",
-					commit:      "",
-					pullRequest: pullRequest,
-					pending:     false,
-					anchor:      time.Time{},
-					reviewedAt:  time.Time{},
-					label:       true,
+					at:            at,
+					url:           event.Issue.HTMLURL,
+					head:          "",
+					commit:        "",
+					pullRequest:   pullRequest,
+					pending:       false,
+					anchor:        time.Time{},
+					reviewedAt:    time.Time{},
+					label:         true,
+					labelFiltered: false,
+					runAnchored:   false,
 				},
 			)
 		}
@@ -368,7 +376,7 @@ func evaluatePullRequestTriggers(
 			return AllowanceResult{}, err
 		}
 		if !allowed {
-			pullRequestPending = commentTriggers(pullRequestPending)
+			markFilteredLabelTriggers(pullRequestPending)
 		}
 		charged = append(charged, pullRequestCharged...)
 		charged = append(charged, pullRequestPending...)
@@ -377,7 +385,21 @@ func evaluatePullRequestTriggers(
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot resolve check runs: %w", err)
 	}
-	return allowanceFromTriggers(windowSlots(resolved, now)), nil
+	return allowanceFromTriggers(windowSlots(dropUnexecutedFilteredLabels(resolved), now)), nil
+}
+
+func markFilteredLabelTriggers(triggers []trigger) {
+	for index := range triggers {
+		if triggers[index].label {
+			triggers[index].labelFiltered = true
+		}
+	}
+}
+
+func dropUnexecutedFilteredLabels(triggers []trigger) []trigger {
+	return slices.DeleteFunc(triggers, func(item trigger) bool {
+		return item.labelFiltered && !item.runAnchored
+	})
 }
 
 func collectPullRequestTriggers(
@@ -618,16 +640,6 @@ func hasLabelTrigger(triggers []trigger) bool {
 		}
 	}
 	return false
-}
-
-func commentTriggers(triggers []trigger) []trigger {
-	filtered := make([]trigger, 0, len(triggers))
-	for _, item := range triggers {
-		if !item.label {
-			filtered = append(filtered, item)
-		}
-	}
-	return filtered
 }
 
 type pullRequestEventKind int

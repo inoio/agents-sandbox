@@ -953,16 +953,7 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 	now := allowanceTestNow
 	older := now.Add(-20 * time.Minute)
 	recent := now.Add(-10 * time.Minute)
-	config := `reviews:
-  auto_review:
-    drafts: false
-    base_branches:
-      - "^main$"
-      - "^release/.*$"
-    ignore_usernames:
-      - "dependabot[bot]"
-      - "github-actions[bot]"
-`
+	config := labelPathFilterConfig
 
 	labelFake := func() *fakeCoderabbitGH {
 		fake := newAllowanceFake()
@@ -1308,6 +1299,81 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 				stdout.String(),
 				stderr.String(),
 			)
+		}
+	})
+}
+
+const labelPathFilterConfig = `reviews:
+  auto_review:
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^release/.*$"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "github-actions[bot]"
+`
+
+func TestAllowanceLabelPathFilterInProgressReview(t *testing.T) {
+	now := allowanceTestNow
+	older := now.Add(-20 * time.Minute)
+	recent := now.Add(-10 * time.Minute)
+
+	t.Run("a filtered label trigger with an in-progress review still counts", func(t *testing.T) {
+		for _, testCase := range []struct {
+			name  string
+			setup func(*fakeCoderabbitGH)
+		}{
+			{
+				name:  "after the pull request becomes a draft",
+				setup: func(fake *fakeCoderabbitGH) { fake.pullDrafts[8] = true },
+			},
+			{
+				name:  "after the base branch is retargeted away from the filter",
+				setup: func(fake *fakeCoderabbitGH) { fake.pullBases[8] = "feature/topic" },
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				fake := newAllowanceFake()
+				testCase.setup(fake)
+				fake.events[1] = []gh.IssueEvent{
+					coderabbitLabelEvent(
+						"someone",
+						"review-ready",
+						older,
+						"https://example.test/pull/8#label",
+						true,
+					),
+				}
+				started := older.Add(5 * time.Minute)
+				fake.checkRuns[fmt.Sprintf("%040x", 8)] = []gh.CheckRun{
+					testRun(1, "in_progress", "Reviewing", &started),
+				}
+				fake.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						recent,
+						"https://example.test/pull/8#comment",
+					),
+				}
+
+				result, status, _ := runAllowanceForPullRequest(
+					t,
+					8,
+					allowanceDepsWithConfig(t, fake, now, labelPathFilterConfig),
+				)
+
+				if status != 3 ||
+					result.URL != "https://example.test/pull/8#label" ||
+					!result.Until.Equal(started.Add(time.Hour).UTC()) {
+					t.Fatalf(
+						"status = %d result = %+v, want spent on the in-progress label trigger",
+						status,
+						result,
+					)
+				}
+			})
 		}
 	})
 }
