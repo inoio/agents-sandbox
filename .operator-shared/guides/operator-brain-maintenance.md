@@ -11,10 +11,13 @@ Only part of the brain is auto-injected, and the split is what makes compaction 
 - `index/index.md` — injected in full.
 - Every other `index/*.md` subindex — only its frontmatter `description`/`read_if` is injected (into the index
   listing); its body is read on demand.
+- Linked sub-catalogs such as `specs/catalog.md`, `plans/catalog.md`, and `research/catalog.md` — only the root
+  catalog's entry is injected; the sub-catalog itself is read on demand.
 
 So `catalog.md` and `index/index.md` are the two files whose size is paid every session, and moving detail from
-`index/index.md` into a subindex is free. A sub-**catalog** is not an option: this plugin injects only the root
-`catalog.md`, so the catalog must shrink in place.
+`index/index.md` into a subindex or from the root catalog into a linked sub-catalog is free in injected bytes at
+the cost of one extra lookup. Keep the root catalog as the top-level map and link a sub-catalog for a folder whose
+per-document entries grow large; each sub-catalog entry still carries `Description` and `Read If`.
 
 ## Catalog entries
 
@@ -31,13 +34,16 @@ The catalog is a map, not a second copy of the docs.
   The budget is 320 bytes: keep the strongest anchors and leave the per-symbol inventory to the document.
 - Keep entries to `Description` + `Read If`. Entries and their order are stable while the document set is; a reorganisation
   (merging, splitting, or regrouping docs) changes both, and the catalog is rewritten to match.
-- **Spec subsystems are one entry each.** A `specs/<subsystem>/` entry names the files it holds when they fit in the
-  byte budget, or summarizes the concerns when it holds many (the per-spec `read_if` lives in the file's frontmatter,
-  so a reader lists the subsystem directory and scans frontmatter for the exact contract). This keeps the
-  auto-injected catalog small at the cost of one extra lookup; do not expand a subsystem back into one entry per spec
+- **Spec subsystems are one entry each.** Within `specs/catalog.md`, a `specs/<subsystem>/` entry names the files it
+  holds when they fit in the byte budget, or summarizes the concerns when it holds many (the per-spec `read_if` lives
+  in the file's frontmatter, so a reader lists the subsystem directory and scans frontmatter for the exact contract).
+  This keeps the catalog small at the cost of one extra lookup; do not expand a subsystem back into one entry per spec
   file. The Description carries no per-file gloss (the gloss belongs to the file's own frontmatter), and the Read If
   keeps the strongest anchors per concern rather than a per-file symbol dump — that dump re-expands the subsystem into
-  per-file entries on the auto-injected surface.
+  per-file entries.
+- **Sub-catalogs use the same entry shape.** Root entries link `specs/catalog.md`, `plans/catalog.md`, and
+  `research/catalog.md`; each linked sub-catalog maps its folder's documents (or spec subsystems) with the same
+  `Description` + `Read If` fields and byte limits. Every non-root catalog must be named from the root catalog.
 
 ## Plans vs specs
 
@@ -60,6 +66,23 @@ The catalog is a map, not a second copy of the docs.
 - A fact fully covered by a tracked skill or a merged spec is **dropped** from the brain, not pointed at — one home per
   fact. Never retire a fact into an *untracked* skill; track it first.
 
+### Retiring plans in PR finalization
+
+Do the retirement in the implementation PR before its final review and push, not in a later cleanup:
+
+1. **Fold durable clauses into the owning spec.** Move the settled contract, invariant, and non-obvious decision into
+   the spec that owns the behaviour, in present tense as what is true now. If the plan spans several PRs, fold the
+   landed slice and rewrite the remaining plan to only unfinished work.
+2. **Clean the spec of implementation history.** Remove pre-implementation state ("currently", "before this change",
+   "today the code does X" when X is gone), branch/PR/issue narratives, phase and task steps, review-round notes,
+   test choreography, and superseded alternatives. Keep the contract, invariants, failure behaviour, and decisions a
+   future change must preserve. Move a repeatable procedure to a guide; delete one-off results with the plan.
+3. **Delete the plan file** and its catalog entry (normally in `plans/catalog.md`).
+4. **Refresh the catalog entry** for the owning spec or guide when the change moved its scope, symbols, or read
+   triggers. Replace the old wording; do not append a change note to the catalog.
+5. **Run `make brain-check`.** The catalog size report is informational; the link, coverage, plan-citation, and
+   entry-limit checks still have to pass.
+
 ## Index vs catalog
 
 - **Index** (`index/`) maps the *codebase*: architecture, packages, files.
@@ -69,21 +92,23 @@ The catalog is a map, not a second copy of the docs.
 ## Mechanical checks
 
 `make brain-check` (`scripts/brain-check.sh`) enforces the structural rules above: a non-empty `description`/`read_if`
-on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans and existence of
-every catalogued path, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into
-the private partition. It also resolves backticked brain paths cited in prose (`specs/…`, `../…`,
-`.operator-shared/…`; plans keep link checking only), so a moved file does not leave a dangling reference. Frontmatter values follow a **single-quoted, single-line subset**: write
-`description: '…'` and `read_if: '…'`, with `''` for a literal quote. An unquoted value that carries a `: ` or a
-` #` is therefore rejected rather than silently cut by a YAML reader, and so are folded continuations, block
-scalars, and anchors — the checker matches one line instead of approximating the YAML grammar. It also
-enforces the **injected-surface budget**: `catalog.md` ≤ 22000 bytes,
-`index/index.md` ≤ 3000, `operator.md` ≤ 2400, and ≤ 200 / ≤ 320 bytes for each catalog Description / Read If. A
-catalog field is one line (label plus value); a value wrapped onto the next line is refused because it would go
-unmeasured. A
-structural check proves consistency, not accuracy, but the budget is a hard per-session cost, so it is paid on every
-session and subagent and belongs in the gate. `make brain-check-test` exercises each rule against fixtures.
+on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans/research across
+the root catalog and its linked sub-catalogs, existence of every catalogued path, every non-root catalog linked from
+the root, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into the private
+partition. It also resolves backticked brain paths cited in prose (`specs/…`, `../…`, `.operator-shared/…`; plans
+keep link checking only), so a moved file does not leave a dangling reference. Frontmatter values follow a
+**single-quoted, single-line subset**: write `description: '…'` and `read_if: '…'`, with `''` for a literal quote. An
+unquoted value that carries a `: ` or a ` #` is therefore rejected rather than silently cut by a YAML reader, and so
+are folded continuations, block scalars, and anchors — the checker matches one line instead of approximating the YAML
+grammar. It also enforces the **injected-surface budget**: `index/index.md` ≤ 3000, `operator.md` ≤ 2400, and
+≤ 200 / ≤ 320 bytes for each catalog Description / Read If in the root catalog and its sub-catalogs. A catalog field
+is one line (label plus value); a value wrapped onto the next line is refused because it would go unmeasured. The
+root `catalog.md` size is reported on every run for visibility but is not gated; the report makes growth visible
+without forcing unrelated entries to be compressed. A structural check proves consistency, not accuracy, and a
+reasonable catalog size remains a reading and review task. `make brain-check-test` exercises each rule against
+fixtures.
 
 It runs in `make check`/`make verify` (and the fast loop selects it for a `.operator-shared/` change), so a dangling
-catalog entry or an over-budget injection fails the gate. `make check-docs` runs it with `docs-linkcheck` alone — the
-read-only loop for a brain- or docs-only change. The budget proves size, not content: a stale-but-consistent document
-still passes, so the content rules stay a reading task.
+catalog entry, unlinked sub-catalog, or over-budget index/operator file fails the gate. `make check-docs` runs it with
+`docs-linkcheck` alone — the read-only loop for a brain- or docs-only change. The checks prove consistency, not
+content: a stale-but-consistent document still passes, so the content rules stay a reading task.

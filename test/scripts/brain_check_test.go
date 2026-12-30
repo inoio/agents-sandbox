@@ -457,20 +457,145 @@ description: 'Demo contract.'
 		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
 	})
 
-	t.Run("catalog over the injected-surface budget fails", func(t *testing.T) {
+	t.Run("catalog size is reported without failing", func(t *testing.T) {
 		t.Parallel()
-		root := newBrainCheckBrain(t, "catalog-budget")
+		root := newBrainCheckBrain(t, "catalog-size")
 		brainCheckAppendFile(
 			t,
 			filepath.Join(root, ".operator-shared", "catalog.md"),
-			strings.Repeat("padding to exceed the budget\n", 900),
+			strings.Repeat("padding beyond the old ceiling\n", 800),
+		)
+		size := len(brainCheckDoc(t, root, "catalog.md"))
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "catalog.md is "+itoa(size)+" bytes")
+		assertContains(t, "output", brainCheckOutput(result), "reported, not gated")
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("linked subcatalog entries satisfy coverage", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "catalog.md"), `# Catalog
+
+- `+"`operator.md`"+`
+  - Description: Instructions.
+  - Read If: Auto-injected.
+- `+"`guides/demo.md`"+`
+  - Description: Demo guide.
+  - Read If: Following the demo.
+- `+"`specs/catalog.md`"+`
+  - Description: Spec catalog.
+  - Read If: Locating a demo contract.
+- `+"`plans/catalog.md`"+`
+  - Description: Plan catalog.
+  - Read If: Finding an active demo plan.
+`)
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "catalog.md"), `---
+description: 'Demo specs.'
+read_if: 'Working on the demo.'
+---
+
+# Spec catalog
+
+- `+"`specs/demo/`"+`
+  - Description: Demo contracts.
+  - Read If: Working on the demo.
+`)
+		writeDoc(t, filepath.Join(root, ".operator-shared", "plans", "catalog.md"), `---
+description: 'Demo plans.'
+read_if: 'Working on the demo plan.'
+---
+
+# Plan catalog
+
+- `+"`plans/demo-plan.md`"+`
+  - Description: Demo plan.
+  - Read If: Executing the demo plan.
+`)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "output", brainCheckOutput(result), "brain-check: ok")
+	})
+
+	t.Run("missing path in a linked subcatalog fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog-missing")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "catalog.md"), `---
+description: 'Demo specs.'
+read_if: 'Working on the demo.'
+---
+
+# Spec catalog
+
+- `+"`specs/demo/`"+`
+  - Description: Demo contracts.
+  - Read If: Working on the demo.
+- `+"`specs/gone/`"+`
+  - Description: Removed contracts.
+  - Read If: Nothing.
+`)
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating a spec.\n",
 		)
 
 		result := runBrainCheck(t, root)
 
 		assertStatus(t, result, 1)
-		assertContains(t, "output", brainCheckOutput(result), "catalog.md")
-		assertContains(t, "output", brainCheckOutput(result), "injected-surface budget")
+		assertContains(t, "output", brainCheckOutput(result), "specs/catalog.md: specs/gone/: no such directory")
+	})
+
+	t.Run("unlinked subcatalog fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog-unlinked")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "catalog.md"), `---
+description: 'Demo specs.'
+read_if: 'Working on the demo.'
+---
+
+# Spec catalog
+
+- `+"`specs/demo/`"+`
+  - Description: Demo contracts.
+  - Read If: Working on the demo.
+`)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "specs/catalog.md: not linked from catalog.md")
+	})
+
+	t.Run("subcatalog entry limits apply", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog-entry-budget")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "catalog.md"), `---
+description: 'Demo specs.'
+read_if: 'Working on the demo.'
+---
+
+# Spec catalog
+
+- `+"`specs/demo/`"+`
+  - Description: `+strings.Repeat("x", 201)+`
+  - Read If: Working on the demo.
+`)
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating a spec.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "specs/catalog.md: Description is 201 bytes")
 	})
 
 	for _, injected := range []struct {

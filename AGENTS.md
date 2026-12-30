@@ -160,8 +160,9 @@ Use the linter as a guide for code style: Run it after every major edit, for sma
 - Design docs and plans live in `.operator-shared/` (`specs/`, `plans/`), which is published with the repo.
   `docs/superpowers/` is gitignored scratch — a doc written there cannot be PR'd — so override the
   `brainstorming`/`writing-plans` default path and write to `.operator-shared/`. An issue design goes to
-  `.operator-shared/plans/YYYY-MM-DD-<topic>.md` with a catalog entry; its durable clauses fold into the owning
-  `specs/<subsystem>/` file when the work lands, and the plan is deleted then
+  `.operator-shared/plans/YYYY-MM-DD-<topic>.md` with a catalog entry; when finalizing the implementation PR, fold
+  durable clauses into the owning `specs/<subsystem>/` file, remove implementation-only details and pre-implementation
+  state from the spec, delete the plan and its catalog entry, and refresh the owning catalog entry
   (`guides/operator-brain-maintenance.md`).
 - When changing or adding behavior, keep `README.md` and `docs` directory (except `docs/superpowers`) in sync and
   current, and add a `changelog.d/<PR-number>.<type>.md` fragment (see `CONTRIBUTING.md`).
