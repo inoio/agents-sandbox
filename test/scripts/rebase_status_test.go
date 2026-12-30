@@ -62,6 +62,20 @@ func TestRebaseStatus(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "files with conflict markers: 1")
 	})
 
+	t.Run("staged file with conflict markers is reported", func(t *testing.T) {
+		t.Parallel()
+		repo := seedRebaseStatusRepo(t)
+		writeFixture(t, filepath.Join(repo, "staged.txt"), "<<<<<<< HEAD\n")
+		gitRun(t, repo, "add", "staged.txt")
+
+		result := runRebaseStatus(t, repo, "--repo", repo)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "files with conflict markers: 1")
+		assertContains(t, "stdout", result.Stdout, "    staged.txt\n")
+		assertContains(t, "stdout", result.Stdout, "working tree: 1 staged, 0 untracked")
+	})
+
 	t.Run("clean again after abort", func(t *testing.T) {
 		t.Parallel()
 		repo := seedRebaseStatusRepo(t)

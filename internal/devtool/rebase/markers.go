@@ -1,7 +1,9 @@
 package rebase
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
 	"io/fs"
 	"slices"
 )
@@ -19,7 +21,7 @@ func scanConflictMarkers(fsys fs.FS) []string {
 	var markers []string
 	_ = fs.WalkDir(fsys, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil //nolint:nilerr // unreadable entries are skipped
+			return nil
 		}
 		if entry.IsDir() {
 			if entry.Name() == ".git" {
@@ -30,11 +32,12 @@ func scanConflictMarkers(fsys fs.FS) []string {
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		data, err := fs.ReadFile(fsys, path)
+		file, err := fsys.Open(path)
 		if err != nil {
-			return nil //nolint:nilerr // unreadable entries are skipped
+			return nil
 		}
-		if hasConflictMarkerLine(data) {
+		defer func() { _ = file.Close() }()
+		if fileHasConflictMarker(file) {
 			markers = append(markers, path)
 		}
 		return nil
@@ -43,12 +46,25 @@ func scanConflictMarkers(fsys fs.FS) []string {
 	return markers
 }
 
-func hasConflictMarkerLine(data []byte) bool {
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
-		for _, prefix := range conflictMarkerPrefixes {
-			if bytes.HasPrefix(line, prefix) {
-				return true
-			}
+func fileHasConflictMarker(file fs.File) bool {
+	reader := bufio.NewReader(file)
+	atLineStart := true
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		if atLineStart && hasConflictMarkerPrefix(chunk) {
+			return true
+		}
+		atLineStart = len(chunk) > 0 && chunk[len(chunk)-1] == '\n'
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			return false
+		}
+	}
+}
+
+func hasConflictMarkerPrefix(line []byte) bool {
+	for _, prefix := range conflictMarkerPrefixes {
+		if bytes.HasPrefix(line, prefix) {
+			return true
 		}
 	}
 	return false

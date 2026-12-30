@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -23,11 +24,22 @@ func TestScanConflictMarkers(t *testing.T) {
 		"nested/dir/marker.txt": {Data: []byte(">>>>>>>\n")},
 		"binary.bin":            {Data: []byte{0x00, 0x01, 0x02, '\n', 0x00}},
 		"partial.txt":           {Data: []byte("<<<<<<")},
+		"long-line.txt": {
+			Data: []byte(strings.Repeat("a", 128*1024) + "\n>>>>>>> marker\n"),
+		},
+		"long-marker-line.txt": {
+			Data: []byte("<<<<<<< " + strings.Repeat("a", 128*1024) + "\nclean\n"),
+		},
+		"long-clean-line.txt": {
+			Data: []byte(strings.Repeat("b", 128*1024) + "\nclean\n"),
+		},
 	}
 
 	got := scanConflictMarkers(fsys)
 	want := []string{
 		".hidden.txt",
+		"long-line.txt",
+		"long-marker-line.txt",
 		"multiple.txt",
 		"nested/dir/marker.txt",
 		"ours.txt",
@@ -61,15 +73,27 @@ func TestScanConflictMarkersSkipsUnreadableRoot(t *testing.T) {
 	}
 }
 
+type failingReadFile struct {
+	fs.File
+}
+
+func (f failingReadFile) Read([]byte) (int, error) {
+	return 0, fs.ErrPermission
+}
+
 type partialReadFS struct {
 	fstest.MapFS
 }
 
-func (f partialReadFS) ReadFile(name string) ([]byte, error) {
-	if name == "partial-marker.txt" {
-		return []byte("<<<<<<<\n"), fs.ErrPermission
+func (f partialReadFS) Open(name string) (fs.File, error) {
+	file, err := f.MapFS.Open(name)
+	if err != nil {
+		return nil, err
 	}
-	return f.MapFS.ReadFile(name)
+	if name == "partial-marker.txt" {
+		return failingReadFile{File: file}, nil
+	}
+	return file, nil
 }
 
 func TestScanConflictMarkersSkipsPartialReadError(t *testing.T) {

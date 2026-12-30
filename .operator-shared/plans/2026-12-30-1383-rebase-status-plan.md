@@ -95,7 +95,7 @@ Build a table-driven fake runner that records calls (including context) and retu
 4. Rebase-apply fallback: only `rebase-apply` exists; state uses it.
 5. Bare/incomplete state directory: present directory with no `msgnum`/`end`/`onto`/`head-name` → `step ?/?`, `onto ?`, no parenthesized head-name.
 6. Onto lookup failure: stored `onto` exists but `rev-parse --short` returns an error → `onto ?`, status 0, no stderr.
-7. Unexpected git failures for each later command: merge path, apply path, diff, status. Assert exact captured stderr is written when present, no replacement prefix, and returned status equals the error exit code; without stderr the stderr writer stays empty and status is 1.
+7. Unexpected git failures for each later command: merge path, apply path, diff, status. Assert exact captured stderr is written when present, no replacement prefix, and returned status equals the error exit code (`git.ExitStatus(err)`); without stderr the stderr writer stays empty and the status is still the error's git exit code.
 8. Unmerged paths: multiple lines, blank lines ignored in count, output sorted/in git order as returned with four-space prefix.
 9. Status counts: staged lines starting `M`, `A`, `D`, `R`, `C` counted; leading-space modified and `??` untracked rules; zero when empty.
 10. Marker integration: repo temp tree with marker files is scanned and listed with four-space indentation sorted relative paths.
