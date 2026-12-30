@@ -262,10 +262,20 @@ func TestBeginPendingLiveModifyRejectsOppositeKind(t *testing.T) {
 func TestBeginPendingLiveModifyFailsClosedWithoutState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	missing := state.Key{Slug: "missing-live", Agent: "opencode2"}
-	if _, _, err := beginPendingLiveModify(missing, state.PendingLiveModifyEnv, liveModifyBasis{}); !errors.Is(err, vm.ErrLiveModifyBasisChanged) ||
+	if _, _, err := beginPendingLiveModify(
+		missing,
+		state.PendingLiveModifyEnv,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
 		!errors.Is(err, state.ErrStateNotFound) ||
 		!strings.Contains(err.Error(), "re-run to plan the live modification") {
-		t.Fatalf("beginPendingLiveModify(missing) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateNotFound with re-run guidance", err)
+		t.Fatalf(
+			"beginPendingLiveModify(missing) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateNotFound with re-run guidance",
+			err,
+		)
 	}
 	if _, err := state.ReadState(missing); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState(missing) error = %v, want ErrStateNotFound (no state created)", err)
@@ -277,10 +287,20 @@ func TestBeginPendingLiveModifyFailsClosedWithoutState(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupted: yaml: [")
-	if _, _, err := beginPendingLiveModify(corrupt, state.PendingLiveModifyMount, liveModifyBasis{}); !errors.Is(err, vm.ErrLiveModifyBasisChanged) ||
+	if _, _, err := beginPendingLiveModify(
+		corrupt,
+		state.PendingLiveModifyMount,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
 		!errors.Is(err, state.ErrStateUnparsable) ||
 		!strings.Contains(err.Error(), "re-run to plan the live modification") {
-		t.Fatalf("beginPendingLiveModify(corrupt) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateUnparsable with re-run guidance", err)
+		t.Fatalf(
+			"beginPendingLiveModify(corrupt) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateUnparsable with re-run guidance",
+			err,
+		)
 	}
 
 	// Any other read error also fails closed as a basis change, not just the
@@ -290,9 +310,19 @@ func TestBeginPendingLiveModifyFailsClosedWithoutState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(unreadableDir, "state.yaml"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := beginPendingLiveModify(unreadable, state.PendingLiveModifyEnv, liveModifyBasis{}); !errors.Is(err, vm.ErrLiveModifyBasisChanged) ||
+	if _, _, err := beginPendingLiveModify(
+		unreadable,
+		state.PendingLiveModifyEnv,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
 		!strings.Contains(err.Error(), "re-run to plan the live modification") {
-		t.Fatalf("beginPendingLiveModify(unreadable) error = %v, want ErrLiveModifyBasisChanged wrapping the read error with re-run guidance", err)
+		t.Fatalf(
+			"beginPendingLiveModify(unreadable) error = %v, want ErrLiveModifyBasisChanged wrapping the read error with re-run guidance",
+			err,
+		)
 	}
 }
 
@@ -651,12 +681,8 @@ func TestBeginPendingLiveModifyRejectsCompletionBetweenCheckAndWrite(t *testing.
 			if err != nil {
 				t.Fatalf("ReadState: %v", err)
 			}
-			if !reflect.DeepEqual(*got, *afterCompletion) {
-				t.Errorf(
-					"state after rejected begin = %+v, want the concurrent completion %+v untouched",
-					*got,
-					*afterCompletion,
-				)
+			if diff := cmp.Diff(*afterCompletion, *got); diff != "" {
+				t.Errorf("state after rejected begin (-want +got):\n%s", diff)
 			}
 			if kind == state.PendingLiveModifyEnv && got.EnvState.Hash != "env-new" {
 				t.Errorf("EnvState.Hash = %q, want the concurrently committed env-new", got.EnvState.Hash)
