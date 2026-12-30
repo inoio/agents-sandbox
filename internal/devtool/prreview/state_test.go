@@ -1915,6 +1915,16 @@ func TestUnresolvedThreads(t *testing.T) {
 	}
 }
 
+func TestFirstLineError(t *testing.T) {
+	t.Parallel()
+	if got := firstLineError(&proc.Error{Name: "gh", ExitCode: 3}); got != "gh exited with status 3" {
+		t.Fatalf("firstLineError = %q, want gh fallback", got)
+	}
+	if got := firstLineError(errors.New("plain failure\nsecond line")); got != "plain failure" {
+		t.Fatalf("firstLineError = %q, want plain failure", got)
+	}
+}
+
 func TestWriteGHStderr(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

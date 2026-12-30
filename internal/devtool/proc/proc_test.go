@@ -1549,6 +1549,11 @@ func TestHelpers(t *testing.T) {
 	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
 		t.Fatalf("command error = %v (%T), want *exec.ExitError", exitErr, exitErr)
 	}
+	zeroCommand := exec.Command("/bin/true")
+	if err := zeroCommand.Run(); err != nil {
+		t.Fatalf("run true: %v", err)
+	}
+	zeroExitErr := &exec.ExitError{ProcessState: zeroCommand.ProcessState}
 
 	tests := []struct {
 		name         string
@@ -1613,6 +1618,13 @@ func TestHelpers(t *testing.T) {
 			wantExitCode: 7,
 			wantSignaled: false,
 		},
+		{
+			name:         "zero exit exec exit error clamps to one",
+			err:          zeroExitErr,
+			wantStderr:   "",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1626,6 +1638,16 @@ func TestHelpers(t *testing.T) {
 				t.Errorf("Signaled(%v) = %t, want %t", tt.err, got, tt.wantSignaled)
 			}
 		})
+	}
+
+	if got := (&Error{ExitCode: 3}).Error(); got != "command exited with status 3" {
+		t.Fatalf("Error() = %q, want command fallback", got)
+	}
+	if got := (&Error{Name: "git", ExitCode: 128}).Error(); got != "git exited with status 128" {
+		t.Fatalf("Error() = %q, want git fallback", got)
+	}
+	if got := (&Error{Name: "gh", ExitCode: 4}).Error(); got != "gh exited with status 4" {
+		t.Fatalf("Error() = %q, want gh fallback", got)
 	}
 }
 

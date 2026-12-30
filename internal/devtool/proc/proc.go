@@ -78,6 +78,9 @@ type Error struct {
 	Stderr   string
 	ExitCode int
 	Signaled bool
+	// Name labels the command in the status fallback message; empty uses
+	// "command".
+	Name string
 }
 
 // Error returns the captured stderr, or the exit status when none was written.
@@ -85,7 +88,11 @@ func (e *Error) Error() string {
 	if message := strings.TrimSpace(e.Stderr); message != "" {
 		return message
 	}
-	return fmt.Sprintf("command exited with status %d", e.ExitCode)
+	name := e.Name
+	if name == "" {
+		name = "command"
+	}
+	return fmt.Sprintf("%s exited with status %d", name, e.ExitCode)
 }
 
 // Stderr returns the stderr a failed command wrote.
@@ -154,7 +161,7 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 }
 
 func newError(message string, exitCode int, signaled bool) *Error {
-	return &Error{Stderr: message, ExitCode: exitCode, Signaled: signaled}
+	return &Error{Stderr: message, ExitCode: exitCode, Signaled: signaled, Name: ""}
 }
 
 type processFiles struct {

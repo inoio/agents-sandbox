@@ -42,6 +42,9 @@ var procRun = proc.Run
 
 func (defaultRunner) Run(ctx context.Context, args ...string) (string, error) {
 	output, err := procRun(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
+	if procErr, ok := errors.AsType[*proc.Error](err); ok {
+		procErr.Name = "gh"
+	}
 	return strings.TrimRight(output.Stdout, "\n"), err
 }
 

@@ -423,7 +423,7 @@ func TestConfigGet(t *testing.T) {
 	})
 
 	t.Run("signaled exit one is not unset", func(t *testing.T) {
-		signaled := &proc.Error{ExitCode: 1, Signaled: true}
+		signaled := &proc.Error{Name: "git", ExitCode: 1, Signaled: true}
 		runner := fakeContextRunner{run: func(string, []string) (string, error) {
 			return "", signaled
 		}}
@@ -431,8 +431,8 @@ func TestConfigGet(t *testing.T) {
 		if !errors.Is(err, signaled) || found || value != "" {
 			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and signaled error", value, found, err)
 		}
-		if got := err.Error(); got != "command exited with status 1" {
-			t.Fatalf("Error() = %q, want generic status-1 presentation", got)
+		if got := err.Error(); got != "git exited with status 1" {
+			t.Fatalf("Error() = %q, want git status-1 presentation", got)
 		}
 	})
 
@@ -565,6 +565,24 @@ func TestDefaultContextRunner(t *testing.T) {
 			t.Fatalf("ExitStatus = %d, want 5", got)
 		}
 	})
+
+	t.Run("reports package fallback without stderr", func(t *testing.T) {
+		dir := writeFakeGit(t, "exit 5\n")
+		t.Setenv("PATH", dir)
+		_, err := DefaultRunner().Run(context.Background(), "repo", "status")
+		if err == nil {
+			t.Fatal("Run succeeded, want failure")
+		}
+		if got := err.Error(); got != "git exited with status 5" {
+			t.Fatalf("Error() = %q, want git exited with status 5", got)
+		}
+		if got := proc.Stderr(err); got != "" {
+			t.Fatalf("Stderr = %q, want empty", got)
+		}
+		if got := proc.ExitStatus(err); got != 5 {
+			t.Fatalf("ExitStatus = %d, want 5", got)
+		}
+	})
 }
 
 func writeFakeGit(t *testing.T, script string) string {
@@ -625,6 +643,9 @@ func TestDefaultRunnerPreservesSignaledFailure(t *testing.T) {
 	}
 	if procErr.Stderr != failure.Stderr || procErr.ExitCode != failure.ExitCode || !procErr.Signaled {
 		t.Fatalf("Error = %+v, want stderr, exit code, and signaled intact", procErr)
+	}
+	if procErr.Name != "git" {
+		t.Fatalf("Name = %q, want git", procErr.Name)
 	}
 	if !proc.Signaled(err) {
 		t.Fatal("Signaled = false, want true")

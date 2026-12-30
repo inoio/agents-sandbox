@@ -1848,6 +1848,9 @@ func TestGateEdgeCases(t *testing.T) {
 		if got := firstLineGitError(errors.New("plain failure\nsecond line")); got != "plain failure" {
 			t.Fatalf("firstLineGitError = %q, want plain failure", got)
 		}
+		if got := firstLineGitError(&proc.Error{Name: "git", ExitCode: 5}); got != "git exited with status 5" {
+			t.Fatalf("firstLineGitError = %q, want git fallback", got)
+		}
 	})
 
 	t.Run("reviewed commit stays absent after a successful fetch", func(t *testing.T) {

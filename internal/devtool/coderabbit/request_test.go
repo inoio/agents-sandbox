@@ -336,6 +336,9 @@ func TestRequestFailureDetailHelpers(t *testing.T) {
 	if got := failureDetail("", &proc.Error{Stderr: "srv failure", ExitCode: 1}); got != "srv failure" {
 		t.Fatalf("failureDetail command error = %q", got)
 	}
+	if got := failureDetail("", &proc.Error{Name: "gh", ExitCode: 1}); got != "gh exited with status 1" {
+		t.Fatalf("failureDetail empty stderr = %q, want gh fallback", got)
+	}
 	if got := failureDetail("  combined detail\n", errors.New("plain failure")); got != "combined detail" {
 		t.Fatalf("failureDetail combined = %q", got)
 	}

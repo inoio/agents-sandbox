@@ -2737,6 +2737,9 @@ func TestCommandErrorTextPreservesStderr(t *testing.T) {
 	if got := commandErrorText(errors.New("plain failure")); got != "plain failure" {
 		t.Fatalf("commandErrorText = %q, want plain failure", got)
 	}
+	if got := commandErrorText(&proc.Error{Name: "gh", ExitCode: 3}); got != "gh exited with status 3" {
+		t.Fatalf("commandErrorText = %q, want gh fallback", got)
+	}
 }
 
 func TestRequestCoderabbitReviewDefaultsMissingSeams(t *testing.T) {

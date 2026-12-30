@@ -34,6 +34,9 @@ func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) 
 	fullArgs := append([]string{"git", "-C", repo}, args...)
 	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
 	if err != nil {
+		if procErr, ok := errors.AsType[*proc.Error](err); ok {
+			procErr.Name = "git"
+		}
 		return "", err
 	}
 	return strings.TrimRight(output.Stdout, "\n"), nil

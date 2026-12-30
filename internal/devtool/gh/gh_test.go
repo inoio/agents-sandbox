@@ -330,6 +330,25 @@ func TestCombined(t *testing.T) {
 	})
 }
 
+func TestDefaultRunnerReportsPackageFallbackWithoutStderr(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeGH(t, dir, "exit 5\n")
+	t.Setenv("PATH", dir)
+	_, err := Default().Run(context.Background(), "pr", "view", "7")
+	if err == nil {
+		t.Fatal("Run succeeded, want failure")
+	}
+	if got := err.Error(); got != "gh exited with status 5" {
+		t.Fatalf("Error() = %q, want gh exited with status 5", got)
+	}
+	if got := proc.Stderr(err); got != "" {
+		t.Fatalf("Stderr = %q, want empty", got)
+	}
+	if got := proc.ExitStatus(err); got != 5 {
+		t.Fatalf("ExitStatus = %d, want 5", got)
+	}
+}
+
 func TestDefaultRunnerPassesProcErrorThroughUnchanged(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -362,6 +381,9 @@ func TestDefaultRunnerPassesProcErrorThroughUnchanged(t *testing.T) {
 				procErr.ExitCode != tt.wantErr.ExitCode ||
 				procErr.Signaled != tt.wantErr.Signaled {
 				t.Fatalf("Error = %+v, want %+v", procErr, tt.wantErr)
+			}
+			if procErr.Name != "gh" {
+				t.Fatalf("Name = %q, want gh", procErr.Name)
 			}
 		})
 	}
