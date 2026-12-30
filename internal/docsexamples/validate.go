@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -25,7 +26,7 @@ func Check(root string) ([]Violation, error) {
 		case SchemaSecret:
 			validationErr = envsecret.ValidateSecretSpecYAMLData([]byte(example.Body))
 		case SchemaYAML:
-			_, validationErr = configdecode.Decode(configdecode.FormatYAML, []byte(example.Body))
+			validationErr = validateYAMLSyntax([]byte(example.Body))
 		}
 		if validationErr != nil {
 			violations = append(violations, Violation{
@@ -42,4 +43,11 @@ func Check(root string) ([]Violation, error) {
 		return violations[i].Line < violations[j].Line
 	})
 	return violations, nil
+}
+
+// validateYAMLSyntax parses any YAML document without requiring a mapping, so
+// sequences, scalars, and other valid YAML pass while syntax errors fail.
+func validateYAMLSyntax(body []byte) error {
+	var document yaml.Node
+	return yaml.Unmarshal(body, &document)
 }

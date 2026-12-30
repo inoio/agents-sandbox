@@ -95,7 +95,7 @@ func TestDocsExamples(t *testing.T) {
 		t.Parallel()
 		root := newDocsExamplesFixture(t)
 		writeDocsExamplesFixture(t, root, "docs/configuration/ports.md",
-			"# Ports\n\n<!-- doc-example: yaml -->\n```yaml\nports: [3000]\n```\n")
+			"# Ports\n\n<!-- doc-example: yaml -->\n```yaml\n- ports: [3000]\n```\n")
 		result := runDocsExamples(t, root, nil)
 		requireDocsExamplesClean(t, result)
 	})

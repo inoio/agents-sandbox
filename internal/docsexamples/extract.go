@@ -218,7 +218,7 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 			}
 			continue
 		}
-		if isClosingFence(recognitionLine(line), fence.marker, fence.length) {
+		if isClosingFence(stripContainers(line, fence.containers), fence.marker, fence.length) {
 			if fence.yaml {
 				examples, violations = closeYAMLExample(examples, violations, rel, lines, fence)
 			}
@@ -247,7 +247,7 @@ func closeYAMLExample(
 	lines []string,
 	fence *openFence,
 ) ([]Example, []Violation) {
-	schema, unknownSchema, status := findMarker(lines, fence.openIndex)
+	schema, unknownSchema, status := findMarker(lines, fence.openIndex, fence.containers)
 	switch status {
 	case markerValid:
 		body := ""
@@ -274,13 +274,6 @@ func closeYAMLExample(
 		})
 	}
 	return examples, violations
-}
-
-// recognitionLine removes blockquote, list-item, and leading whitespace
-// prefixes so fences and markers match the way ci/check-docs.sh sees them.
-func recognitionLine(line string) string {
-	rest, _ := parseContainerPrefix(line)
-	return rest
 }
 
 // parseContainerPrefix removes Markdown blockquote and list-item prefixes from
@@ -371,7 +364,11 @@ func isYAMLInfo(info string) bool {
 }
 
 func isClosingFence(line string, marker byte, length int) bool {
-	trimmed := strings.TrimRightFunc(line, unicode.IsSpace)
+	content := strings.TrimLeft(line, " ")
+	if len(line)-len(content) > 3 {
+		return false
+	}
+	trimmed := strings.TrimRightFunc(content, unicode.IsSpace)
 	if len(trimmed) < length {
 		return false
 	}
@@ -383,17 +380,35 @@ func isClosingFence(line string, marker byte, length int) bool {
 	return true
 }
 
-func findMarker(lines []string, openIndex int) (Schema, string, markerStatus) {
+func findMarker(lines []string, openIndex int, fenceContainers []fenceContainer) (Schema, string, markerStatus) {
 	for index := openIndex - 1; index >= 0; index-- {
 		line := strings.TrimSuffix(lines[index], "\r")
-		recognition, _ := parseContainerPrefix(line)
+		recognition, containers := parseContainerPrefix(line)
 		candidate := strings.TrimSpace(recognition)
 		if candidate == "" {
 			continue
 		}
+		if !markerContainersEncloseFence(containers, fenceContainers) {
+			return "", "", markerMissing
+		}
 		return parseMarker(candidate)
 	}
 	return "", "", markerMissing
+}
+
+// markerContainersEncloseFence reports whether the marker's container stack
+// matches the fence's or an enclosing prefix of it, so a marker inside a
+// blockquote or list item cannot mark a fence at a shallower container level.
+func markerContainersEncloseFence(markerContainers, fenceContainers []fenceContainer) bool {
+	if len(markerContainers) > len(fenceContainers) {
+		return false
+	}
+	for index, container := range markerContainers {
+		if fenceContainers[index] != container {
+			return false
+		}
+	}
+	return true
 }
 
 func parseMarker(line string) (Schema, string, markerStatus) {

@@ -92,9 +92,27 @@ func TestCheckSecretSchemaMatchesProductionLoading(t *testing.T) {
 }
 
 func TestCheckYAMLSchemaIsSyntaxOnly(t *testing.T) {
-	t.Run("arbitrary valid yaml passes", func(t *testing.T) {
+	t.Run("mapping passes", func(t *testing.T) {
 		violations := checkFixture(t, map[string]string{
 			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\nanything: [1, 2]\nports: [3000]\n```\n",
+		})
+		if len(violations) != 0 {
+			t.Fatalf("Check() violations = %v, want none", violations)
+		}
+	})
+
+	t.Run("top-level sequence passes", func(t *testing.T) {
+		violations := checkFixture(t, map[string]string{
+			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\n- ports\n- 3000\n```\n",
+		})
+		if len(violations) != 0 {
+			t.Fatalf("Check() violations = %v, want none", violations)
+		}
+	})
+
+	t.Run("top-level scalar passes", func(t *testing.T) {
+		violations := checkFixture(t, map[string]string{
+			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\njust a string\n```\n",
 		})
 		if len(violations) != 0 {
 			t.Fatalf("Check() violations = %v, want none", violations)
@@ -110,6 +128,27 @@ func TestCheckYAMLSchemaIsSyntaxOnly(t *testing.T) {
 			t.Errorf("violation Message = %q, want yaml example prefix", violation.Message)
 		}
 	})
+}
+
+func TestCheckRejectsInvalidExampleAfterIndentedBackticks(t *testing.T) {
+	violations := checkFixture(t, map[string]string{
+		"docs/page.md": "<!-- doc-example: yaml -->\n" +
+			"```yaml\n" +
+			"message: |\n" +
+			"    ```\n" +
+			"```\n\n" +
+			"<!-- doc-example: yaml -->\n" +
+			"```yaml\n" +
+			"ports: [3000\n" +
+			"```\n",
+	})
+	violation := requireSingleViolation(t, violations)
+	if violation.Line != 8 {
+		t.Errorf("violation Line = %d, want 8", violation.Line)
+	}
+	if !strings.Contains(violation.Message, "yaml example:") {
+		t.Errorf("violation Message = %q, want yaml example prefix", violation.Message)
+	}
 }
 
 func TestCheckIgnoresLauncherEnvironment(t *testing.T) {

@@ -435,6 +435,89 @@ func TestExtractListContainerExample(t *testing.T) {
 	}
 }
 
+func TestExtractKeepsIndentedBackticksInYAMLBody(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "docs/page.md",
+		"<!-- doc-example: yaml -->\n"+
+			"```yaml\n"+
+			"message: |\n"+
+			"    ```\n"+
+			"```\n\n"+
+			"<!-- doc-example: yaml -->\n"+
+			"```yaml\n"+
+			"ports: [3000\n"+
+			"```\n")
+
+	examples, violations, err := Extract(root)
+	if err != nil {
+		t.Fatalf("Extract() error = %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("Extract() violations = %v, want none", violations)
+	}
+	want := []Example{
+		{Path: "docs/page.md", Line: 2, Schema: SchemaYAML, Body: "message: |\n    ```\n"},
+		{Path: "docs/page.md", Line: 8, Schema: SchemaYAML, Body: "ports: [3000\n"},
+	}
+	if !reflect.DeepEqual(examples, want) {
+		t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+	}
+}
+
+func TestExtractRejectsMarkerInDifferentContainer(t *testing.T) {
+	t.Run("quoted marker before top-level fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> <!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 {
+			t.Errorf("violation Line = %d, want 2", violations[0].Line)
+		}
+		if !strings.Contains(violations[0].Message, "needs a <!-- doc-example: config|secret|yaml --> marker") {
+			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
+		}
+	})
+
+	t.Run("quoted marker before list fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> <!-- doc-example: config -->\n"+
+				"- ```yaml\n"+
+				"  key: value\n"+
+				"  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 {
+			t.Errorf("violation Line = %d, want 2", violations[0].Line)
+		}
+		if !strings.Contains(violations[0].Message, "needs a <!-- doc-example: config|secret|yaml --> marker") {
+			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
+		}
+	})
+}
+
 func TestExtractReportsFilesystemErrors(t *testing.T) {
 	t.Run("missing root", func(t *testing.T) {
 		if _, _, err := Extract(filepath.Join(t.TempDir(), "missing")); err == nil {
