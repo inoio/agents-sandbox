@@ -107,7 +107,6 @@ func Run(
 		fmt.Fprintf(stderr, "new-changelog-fragment: %v\n", err)
 		return 1
 	}
-	//nolint:gosec // G302: changelog fragments are committed source files, so 0644 is intended
 	err = chmodFile(temporaryPath, 0o644)
 	if err != nil {
 		fmt.Fprintf(stderr, "new-changelog-fragment: %v\n", err)
