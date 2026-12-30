@@ -11,6 +11,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
+func TestRealClientReturnsRealAdapter(t *testing.T) {
+	client := RealClient()
+	if _, ok := client.(*realMsbClient); !ok {
+		t.Fatalf("RealClient() = %T, want *realMsbClient", client)
+	}
+}
+
 // destinationSeam is one rebound sandbox/volume seam, named so a test can drive
 // every seam and report which one failed.
 type destinationSeam struct {
