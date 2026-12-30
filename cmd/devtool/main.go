@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
+	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -57,6 +58,8 @@ var (
 	waitForReview   = prreview.WaitReview
 	waitForGreptile = prreview.WaitGreptile
 	enqueuePR       = enqueue.Run
+
+	rebaseStatus = rebase.Run
 
 	workingDirectory = os.Getwd
 )
@@ -203,6 +206,7 @@ Subcommands:
   enqueue-pr                Enqueue a pull request or stack into the merge queue.
   journeys-summary          Render the harness-journey test2json stream as a report.
   brain-check               Check the Operator brain's structural rules.
+  rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -344,7 +348,7 @@ func runContext(
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status",
 		)
 		return 2
 	}
@@ -390,6 +394,8 @@ func runContext(
 		return runJourneysSummary(args[1:], os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
 	case "brain-check":
 		return runBrainCheck(args[1:], stdout, stderr, getenv, workingDirectory)
+	case "rebase-status":
+		return runRebaseStatus(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
