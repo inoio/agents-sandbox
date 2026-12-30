@@ -305,11 +305,9 @@ func settingDiff(changed bool, applied, desired state.FingerprintState) reconfig
 // delegates the detection, dedup, prompt, and persistence to the shared
 // resourceproposal core, so the next-launch and post-attach paths share one
 // anti-nag state machine (specs/resources/resource-limit-proposal.md). It
-// returns the memory setting the user accepted and persisted, or "", whether the
-// user accepted the enable-auto-grow offer, and the memory-autogrow.max setting
-// a ceiling raise persisted, or "". The ceiling is returned so the run that
-// accepted the raise supervises against the new ceiling, not the CLI-resolved
-// value it superseded.
+// returns the shared outcome: the persisted memory setting, whether the
+// enable-auto-grow offer was accepted, and the persisted memory-autogrow.max
+// ceiling the run that accepted the raise supervises against.
 func detectAndOfferMemoryRaise(
 	ctx context.Context,
 	live liveProjectVM,
@@ -318,18 +316,21 @@ func detectAndOfferMemoryRaise(
 	hs state.HomeState,
 	paths configpaths.ConfigPaths,
 	ui promptUI,
-) (string, bool, string) {
+) resourceproposal.MemoryRaiseOutcome {
 	if live.handle == nil {
-		return "", false, ""
+		return resourceproposal.MemoryRaiseOutcome{}
 	}
 	currentMiB := uint32(0)
 	if live.config != nil {
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	raised, _, enabled, ceiling, _ := resourceproposal.DetectAndOfferMemoryRaise(
-		ctx, k, live.handle, hs.ResourcePressure,
-		resourceproposal.MemoryLimits{
+	return resourceproposal.DetectAndOfferMemoryRaise(resourceproposal.MemoryRaiseRequest{
+		Context:  ctx,
+		Key:      k,
+		Observer: live.handle,
+		Marker:   hs.ResourcePressure,
+		Limits: resourceproposal.MemoryLimits{
 			CurrentMiB: currentMiB,
 			// The enable offer derives its ceiling from the memory this run
 			// will apply, never from the VM's recorded limit: an unpinned growth
@@ -343,9 +344,12 @@ func detectAndOfferMemoryRaise(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
-		false, false, opts, paths, ui,
-	)
-	return raised, enabled, ceiling
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               opts,
+		Paths:                 paths,
+		UI:                    ui,
+	})
 }
 
 // bootMaxMemoryGrew reports whether a freshly created VM would boot with a

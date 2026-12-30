@@ -1156,7 +1156,7 @@ func assessReconfig(
 	// prepare skips it: like the deferred home action, a dry run must not
 	// prompt or persist a change.
 	if !skipVM {
-		raised, enabled, ceiling := detectAndOfferMemoryRaise(
+		outcome := detectAndOfferMemoryRaise(
 			ctx,
 			live,
 			session.key,
@@ -1165,14 +1165,14 @@ func assessReconfig(
 			paths,
 			ui,
 		)
-		if raised != "" {
-			opts.Memory = raised
+		if outcome.PersistedMemorySetting != "" {
+			opts.Memory = outcome.PersistedMemorySetting
 		}
-		if enabled {
+		if outcome.EnableAccepted {
 			opts.MemoryAutogrowEnabled = true
 		}
-		if ceiling != "" {
-			opts.MemoryAutogrowMax = ceiling
+		if outcome.PersistedCeilingSetting != "" {
+			opts.MemoryAutogrowMax = outcome.PersistedCeilingSetting
 		}
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}

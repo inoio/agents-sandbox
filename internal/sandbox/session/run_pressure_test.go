@@ -27,6 +27,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -58,6 +59,56 @@ func TestDefaultSeamsReadTheHostFigures(t *testing.T) {
 	}
 	if got, ok := defaultHostAvailableMemoryMiB(); got != 12345 || !ok {
 		t.Errorf("default hostAvailableMemoryMiB = (%d, %v), want the seam's (12345, true)", got, ok)
+	}
+}
+
+// TestShouldOfferPermanentRaisePinsTheGuardTruthTable pins the guard shared by
+// the attach and serve-only paths: offer only after an actual growth the
+// post-session repair offer neither persisted nor answered at an explicit
+// ceiling. A zero growth must not offer even when no repair ran, and a
+// persisted or answered repair suppresses the offer.
+func TestShouldOfferPermanentRaisePinsTheGuardTruthTable(t *testing.T) {
+	tests := []struct {
+		name            string
+		grownMiB        uint32
+		raisePersisted  bool
+		ceilingAnswered bool
+		want            bool
+	}{
+		{name: "no growth", grownMiB: 0, want: false},
+		{name: "one MiB growth", grownMiB: 1, want: true},
+		{name: "no growth but repair persisted", grownMiB: 0, raisePersisted: true, want: false},
+		{name: "no growth but ceiling answered", grownMiB: 0, ceilingAnswered: true, want: false},
+		{
+			name:            "no growth and both repair flags",
+			grownMiB:        0,
+			raisePersisted:  true,
+			ceilingAnswered: true,
+			want:            false,
+		},
+		{name: "growth suppressed by persisted raise", grownMiB: 1, raisePersisted: true, want: false},
+		{name: "growth suppressed by answered ceiling", grownMiB: 1, ceilingAnswered: true, want: false},
+		{
+			name:            "growth suppressed by both repair flags",
+			grownMiB:        1,
+			raisePersisted:  true,
+			ceilingAnswered: true,
+			want:            false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shouldOfferPermanentRaise(
+				autogrow.Outcome{GrownToMiB: tc.grownMiB},
+				resourceproposal.MemoryRaiseOutcome{
+					RaisePersisted:  tc.raisePersisted,
+					CeilingAnswered: tc.ceilingAnswered,
+				},
+			)
+			if got != tc.want {
+				t.Errorf("shouldOfferPermanentRaise = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -215,8 +266,8 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 }
 
 // TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun pins that a raise
-// accepted after a session tells the user when it applies: the VM keeps its
-// limit until the next run.
+// accepted after a session tells the user when it applies and reports the
+// persisted raise: the VM keeps its limit until the next run.
 func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
@@ -232,7 +283,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	offerMemoryRaiseAfterAttach(
+	outcome := offerMemoryRaiseAfterAttach(
 		context.Background(),
 		k,
 		sb,
@@ -244,6 +295,12 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		ui,
 	)
 
+	if !outcome.RaisePersisted {
+		t.Error("RaisePersisted = false, want true for the accepted memory raise")
+	}
+	if outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = true, want false for a memory raise without an explicit ceiling")
+	}
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q do not say the raise applies on the next run", ui.InfoCalls)
 	}
