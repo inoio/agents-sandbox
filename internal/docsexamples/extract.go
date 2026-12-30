@@ -63,11 +63,25 @@ type openFence struct {
 	marker     byte
 	length     int
 	yaml       bool
-	blockquote bool
+	containers []fenceContainer
 	line       int
 	openIndex  int
 	body       []string
 }
+
+type containerKind int
+
+const (
+	blockquoteContainer containerKind = iota
+	listItemContainer
+)
+
+type fenceContainer struct {
+	kind  containerKind
+	width int
+}
+
+var listMarkerPattern = regexp.MustCompile(`^(?:[-+*]|[0-9]+[.)])[ \t]+`)
 
 // Extract scans root-level Markdown files and Markdown files under docs/,
 // excluding docs/superpowers, docs/_site, and docs/vendor. Every YAML fence
@@ -190,7 +204,8 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 		lineNumber := index + 1
 		line := strings.TrimSuffix(rawLine, "\r")
 		if fence == nil {
-			marker, length, info, ok := parseOpenFence(recognitionLine(line))
+			recognition, containers := parseContainerPrefix(line)
+			marker, length, info, ok := parseOpenFence(recognition)
 			if !ok {
 				continue
 			}
@@ -198,7 +213,7 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 				marker:     marker,
 				length:     length,
 				yaml:       isYAMLInfo(info),
-				blockquote: hasBlockquotePrefix(line),
+				containers: containers,
 				line:       lineNumber,
 				openIndex:  index,
 				body:       nil,
@@ -213,11 +228,7 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 			continue
 		}
 		if fence.yaml {
-			bodyLine := line
-			if fence.blockquote {
-				bodyLine = stripBlockquotePrefix(line)
-			}
-			fence.body = append(fence.body, bodyLine)
+			fence.body = append(fence.body, stripContainers(line, fence.containers))
 		}
 	}
 
@@ -267,31 +278,67 @@ func closeYAMLExample(
 	return examples, violations
 }
 
-// recognitionLine removes blockquote markers and leading whitespace so fences
-// and markers match the way ci/check-docs.sh sees them.
+// recognitionLine removes blockquote, list-item, and leading whitespace
+// prefixes so fences and markers match the way ci/check-docs.sh sees them.
 func recognitionLine(line string) string {
-	return strings.TrimLeft(stripBlockquotePrefix(line), " \t")
+	rest, _ := parseContainerPrefix(line)
+	return rest
 }
 
-// hasBlockquotePrefix reports whether line starts with a blockquote marker,
-// allowing leading whitespace before it.
-func hasBlockquotePrefix(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " \t"), ">")
-}
-
-// stripBlockquotePrefix removes leading blockquote markers (`>` plus at most
-// one optional following space per marker) while preserving indentation that
-// belongs to the line's content, so quoted YAML keeps its structure.
-func stripBlockquotePrefix(line string) string {
+// parseContainerPrefix removes Markdown blockquote and list-item prefixes from
+// line and returns the remaining content together with the containers it
+// crossed. List-item containers record the content column for dedenting body
+// lines.
+func parseContainerPrefix(line string) (string, []fenceContainer) {
 	rest := line
+	var containers []fenceContainer
 	for {
 		trimmed := strings.TrimLeft(rest, " \t")
-		if !strings.HasPrefix(trimmed, ">") {
-			return rest
+		if strings.HasPrefix(trimmed, ">") {
+			containers = append(containers, fenceContainer{kind: blockquoteContainer, width: 0})
+			rest = strings.TrimPrefix(strings.TrimPrefix(trimmed, ">"), " ")
+			continue
 		}
-		trimmed = strings.TrimPrefix(trimmed[1:], " ")
-		rest = trimmed
+		if location := listMarkerPattern.FindStringIndex(trimmed); location != nil {
+			width := len(rest) - len(trimmed) + location[1]
+			containers = append(containers, fenceContainer{kind: listItemContainer, width: width})
+			rest = trimmed[location[1]:]
+			continue
+		}
+		return strings.TrimLeft(rest, " \t"), containers
 	}
+}
+
+// stripContainers removes the prefixes of the containers that opened a fence
+// from a body line, preserving indentation and blockquote markers that belong
+// to the line's content.
+func stripContainers(line string, containers []fenceContainer) string {
+	rest := line
+	for _, container := range containers {
+		switch container.kind {
+		case blockquoteContainer:
+			rest = stripBlockquoteMarker(rest)
+		case listItemContainer:
+			rest = stripListIndent(rest, container.width)
+		}
+	}
+	return rest
+}
+
+func stripBlockquoteMarker(line string) string {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, ">") {
+		return line
+	}
+	return strings.TrimPrefix(trimmed[1:], " ")
+}
+
+func stripListIndent(line string, width int) string {
+	removed := 0
+	for removed < width && removed < len(line) && (line[removed] == ' ' || line[removed] == '\t') {
+		removed++
+	}
+	return line[removed:]
 }
 
 func parseOpenFence(line string) (byte, int, string, bool) {
@@ -341,7 +388,8 @@ func isClosingFence(line string, marker byte, length int) bool {
 func findMarker(lines []string, openIndex int) (Schema, string, markerStatus) {
 	for index := openIndex - 1; index >= 0; index-- {
 		line := strings.TrimSuffix(lines[index], "\r")
-		candidate := strings.TrimSpace(stripBlockquotePrefix(line))
+		recognition, _ := parseContainerPrefix(line)
+		candidate := strings.TrimSpace(recognition)
 		if candidate == "" {
 			continue
 		}

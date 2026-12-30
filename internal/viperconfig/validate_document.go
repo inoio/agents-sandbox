@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 )
 
@@ -31,6 +32,9 @@ func ValidateConfigDocument(data []byte) error {
 	}
 	if _, err := resolveAgentNetworks([]map[string]any{layerSnapshot(values)}); err != nil {
 		return err
+	}
+	if _, _, err := homeconfig.ParseHomeConfig("config.yaml", data); err != nil {
+		return fmt.Errorf("decode launcher config: %w", err)
 	}
 	return nil
 }

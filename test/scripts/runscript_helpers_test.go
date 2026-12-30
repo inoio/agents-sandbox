@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,9 +162,11 @@ func listDevtoolGoInputs(root string) ([]string, error) {
 		"./cmd/devtool",
 	)
 	cmd.Dir = root
-	output, err := cmd.CombinedOutput()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps ./cmd/devtool: %w\n%s", err, output)
+		return nil, fmt.Errorf("go list -deps ./cmd/devtool: %w\n%s", err, stderr.String())
 	}
 	var directories []string
 	for line := range strings.SplitSeq(string(output), "\n") {
@@ -187,6 +190,47 @@ func listDevtoolGoInputs(root string) ([]string, error) {
 	}
 	sort.Strings(files)
 	return files, nil
+}
+
+func TestListDevtoolGoInputsParsesStdoutSeparatelyFromStderr(t *testing.T) {
+	packageDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(packageDir, "example.go"), []byte("package example\n"), 0o644); err != nil {
+		t.Fatalf("write example package: %v", err)
+	}
+	binDir := t.TempDir()
+	fakeGo := filepath.Join(binDir, "go")
+	script := "#!/bin/sh\n" +
+		"echo 'go: downloading example.com/dep v1.0.0' >&2\n" +
+		"printf '%s\\n' \"$FAKE_GO_LIST_OUTPUT\"\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake go: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_GO_LIST_OUTPUT", packageDir)
+
+	files, err := listDevtoolGoInputs(t.TempDir())
+	if err != nil {
+		t.Fatalf("listDevtoolGoInputs() error = %v, want success with stderr diagnostics", err)
+	}
+	want := []string{filepath.Join(packageDir, "example.go")}
+	if !slices.Equal(files, want) {
+		t.Errorf("listDevtoolGoInputs() = %v, want %v", files, want)
+	}
+}
+
+func TestListDevtoolGoInputsReportsStderrOnFailure(t *testing.T) {
+	binDir := t.TempDir()
+	fakeGo := filepath.Join(binDir, "go")
+	script := "#!/bin/sh\necho 'module lookup failed' >&2\nexit 1\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake go: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err := listDevtoolGoInputs(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "module lookup failed") {
+		t.Fatalf("listDevtoolGoInputs() error = %v, want failure naming stderr", err)
+	}
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's

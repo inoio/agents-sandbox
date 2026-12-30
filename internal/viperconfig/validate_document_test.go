@@ -29,6 +29,20 @@ func TestValidateConfigDocumentRejectsInvalidNetworkSetting(t *testing.T) {
 	}
 }
 
+func TestValidateConfigDocumentRejectsScalarHomeManifest(t *testing.T) {
+	err := ValidateConfigDocument([]byte("home: invalid\n"))
+	if err == nil || !strings.Contains(err.Error(), "home must be a map of target to source") {
+		t.Fatalf("error = %v, want scalar home manifest rejected", err)
+	}
+}
+
+func TestValidateConfigDocumentRejectsInvalidHomeHook(t *testing.T) {
+	err := ValidateConfigDocument([]byte("home:\n  .x:\n    source: x\n    hook: sometimes\n"))
+	if err == nil || !strings.Contains(err.Error(), `hook must be "startup", "docker", or "ready"`) {
+		t.Fatalf("error = %v, want invalid home hook rejected", err)
+	}
+}
+
 func TestValidateConfigDocumentIgnoresLauncherEnvironment(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_PORTS", "not-a-port")
 	if err := ValidateConfigDocument([]byte("ports:\n  - \"3000\"\n")); err != nil {

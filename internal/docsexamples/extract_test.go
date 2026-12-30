@@ -164,6 +164,29 @@ func TestExtractRequiresKnownMarker(t *testing.T) {
 			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
 		}
 	})
+
+	t.Run("list item fence missing marker", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- ```yaml\n  ports:\n    - 3000\n  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 1 {
+			t.Errorf("violation Line = %d, want 1", violations[0].Line)
+		}
+		if !strings.Contains(violations[0].Message, "needs a <!-- doc-example: config|secret|yaml --> marker") {
+			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
+		}
+	})
 }
 
 func TestExtractSkipsIgnoredAndNonYAMLFences(t *testing.T) {
@@ -299,13 +322,69 @@ func TestExtractStripsBlockquotePrefixFromFences(t *testing.T) {
 }
 
 func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
+	t.Run("plain fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"message: >\n"+
+				"  > text\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaConfig,
+			Body:   "message: >\n  > text\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("quoted fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> <!-- doc-example: config -->\n"+
+				"> ```yaml\n"+
+				"> message: >\n"+
+				">   > text\n"+
+				"> ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaConfig,
+			Body:   "message: >\n  > text\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+}
+
+func TestExtractListContainerExample(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "docs/page.md",
-		"<!-- doc-example: config -->\n"+
-			"```yaml\n"+
-			"message: >\n"+
-			"  > text\n"+
-			"```\n")
+		"<!-- doc-example: yaml -->\n"+
+			"- ```yaml\n"+
+			"  ports:\n"+
+			"    - 3000\n"+
+			"  ```\n")
 
 	examples, violations, err := Extract(root)
 	if err != nil {
@@ -317,8 +396,8 @@ func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
 	want := []Example{{
 		Path:   "docs/page.md",
 		Line:   2,
-		Schema: SchemaConfig,
-		Body:   "message: >\n  > text\n",
+		Schema: SchemaYAML,
+		Body:   "ports:\n  - 3000\n",
 	}}
 	if !reflect.DeepEqual(examples, want) {
 		t.Errorf("Extract() examples = %#v, want %#v", examples, want)
