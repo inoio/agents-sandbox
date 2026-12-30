@@ -96,6 +96,13 @@ filesystem for one.
 - GitHub only runs `pull_request` workflows when the PR is mergeable. While a PR has merge
   conflicts, the `ci` workflows (`lint`, `test`, codecov) silently do **not** run — they are
   absent, not failed. Rebase to resolve the conflict and they trigger on the next push.
+- The VM and host carry different git configs, so a host-only test failure can name a setting the
+  sandbox does not have (for example `README.md: merge: mergiraf`). Do not scan the filesystem for
+  the driver: inspect the sandbox with `git check-attr merge -- <paths>`, `git config
+  --show-origin --list | grep -i merge`, and `git ls-files '*gitattributes*'`, and read the test
+  isolation path (`testutil.GitIsolationEnvironment`); if the sandbox does not have the setting,
+  report the host-side cause to the user. Likewise avoid `find /` and recursive grep under
+  `/home/dev/go/pkg/mod`; a root scan takes 30–120s and rarely contains the answer.
 - microsandbox injects a TLS cert into the VM for egress inspection. The launcher trusts the CA the
   sandbox publishes in the runner image's tool stages (the agent, Node, and Docker installs)
   automatically, and trusts any extra CA files listed in `build-ca-certificates`, so `build` and

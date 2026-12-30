@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -94,9 +95,11 @@ const changedTargetsHelp = `devtool changed-targets - map the changed files to t
 Prints, one per line and sorted, the targets a change can affect: the
 ` + "`make check`" + ` gate targets plus the selectable-only ` + "`*-test`" + ` harnesses (a full
 ` + "`make check`" + ` covers those through ` + "`test`" + `, but a scripting change selects one on
-its own). Whole targets are selected or skipped, except ` + "`lint-changed`" + `, which
-lints only the packages the diff touches; ` + "`lint`" + ` stays the full-module gate
-and drops ` + "`lint-changed`" + ` when both would run. An unrecognized path selects the
+its own). Go changes select ` + "`test-changed`" + ` and ` + "`compile-changed`" + `, which
+scope the test and tagged-compile flags to the packages the diff touches;
+` + "`lint-changed`" + ` scopes lint the same way. The full-module ` + "`test`" + `,
+` + "`compile-all`" + `, and ` + "`lint`" + ` stay the gate and drop the matching scoped targets
+when both would run. An unrecognized path selects the
 full ` + "`make check`" + ` set (fail safe), as does an
 unresolvable base ref; that set is printed by make's ` + "`print-check-targets`" + `
 (the accumulated ` + "`CHECK_TARGETS`" + `) so the fail-safe cannot drift from what
@@ -134,14 +137,17 @@ DEVTOOL_REPO_ROOT); a git failure propagates git's non-zero status.
 const changedPackagesHelp = `devtool changed-packages - print the Go package directories a diff touched.
 
 The package-level projection of changed-files for the fast inner loop:
-lint-changed lints only these directories instead of the whole module. A change
-to the module's own inputs (go.mod, go.sum, .golangci.yml) affects every package
-and prints ./...; so does an unresolvable branch base, since the diff is then
+lint-changed, test-changed, compile-changed, and coverage-patch-changed scope
+their work to these directories instead of the whole module. A change to the
+module's own inputs (go.mod, go.sum, .golangci.yml) affects every package and
+prints ./...; so does an unresolvable branch base, since the diff is then
 undecidable.
 
 A changed Go file whose directory no longer exists, or holds no *.go files, is
-skipped: a deletion does not select a package that is gone. The output is
-unique and sorted.
+skipped: a deletion does not select a package that is gone. With --tags, a
+directory whose Go files are all disabled by those build constraints is also
+skipped, matching how Go expands ./... instead of failing an explicit package
+that has no enabled files. The output is unique and sorted.
 
 Usage:
   devtool changed-packages [options] <local|branch>
@@ -155,6 +161,8 @@ Options:
   --repo DIR   Repository worktree to inspect (default: the CWD).
   --base REF   Branch-mode base ref to merge-base against (default: origin/main).
                Ignored in local mode.
+  --tags LIST  Comma- or space-separated Go build tags (repeatable); skip
+               packages with no Go file enabled under them.
   -h, --help   Show this help.
 
 Exit status: 0 on success (including an empty list); the diff comes from
@@ -500,7 +508,7 @@ func parsePullRequestNumber(value string) (int, bool) {
 }
 
 func runChangedFiles(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-files", args, stdout, stderr, true, false)
+	options := parseChangedOptions("changed-files", args, stdout, stderr, true, false, false)
 	if options.status != 0 {
 		return options.status
 	}
@@ -529,7 +537,7 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 }
 
 func runChangedPackages(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-packages", args, stdout, stderr, false, false)
+	options := parseChangedOptions("changed-packages", args, stdout, stderr, false, false, true)
 	if options.status != 0 {
 		return options.status
 	}
@@ -540,7 +548,7 @@ func runChangedPackages(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
 		return 2
 	}
-	packages, err := changedPackages(options.repo, options.base, changed.Mode(options.mode))
+	packages, err := changedPackages(options.repo, options.base, changed.Mode(options.mode), options.tags...)
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
@@ -549,7 +557,7 @@ func runChangedPackages(args []string, stdout, stderr io.Writer) int {
 }
 
 func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	options := parseChangedOptions("changed-targets", args, stdout, stderr, false, true)
+	options := parseChangedOptions("changed-targets", args, stdout, stderr, false, true, false)
 	if options.status != 0 {
 		return options.status
 	}
@@ -670,6 +678,7 @@ type changedOptions struct {
 	base       string
 	mode       string
 	makeRoot   string
+	tags       []string
 	withStatus bool
 	status     int
 }
@@ -683,16 +692,24 @@ const (
 )
 
 func defaultChangedOptions() changedOptions {
-	return changedOptions{repo: "", base: "origin/main", mode: "", makeRoot: "", withStatus: false, status: 0}
+	return changedOptions{
+		repo:       "",
+		base:       "origin/main",
+		mode:       "",
+		makeRoot:   "",
+		tags:       nil,
+		withStatus: false,
+		status:     0,
+	}
 }
 
 func failedChangedOptions() changedOptions {
-	return changedOptions{repo: "", base: "", mode: "", makeRoot: "", withStatus: false, status: 2}
+	return changedOptions{repo: "", base: "", mode: "", makeRoot: "", tags: nil, withStatus: false, status: 2}
 }
 
 func helpChangedOptions() changedOptions {
 	// gomutants:disable-next-line RETURN_ZERO reason="the zero changedOptions is the help-success result: status 0 and no mode to run, identical to *new(changedOptions)"
-	return changedOptions{repo: "", base: "", mode: "", makeRoot: "", withStatus: false, status: 0}
+	return changedOptions{repo: "", base: "", mode: "", makeRoot: "", tags: nil, withStatus: false, status: 0}
 }
 
 func takeChangedOptionValue(
@@ -716,7 +733,7 @@ func parseChangedOption(
 	args []string,
 	index *int,
 	stdout, stderr io.Writer,
-	allowStatus, allowMakeRoot bool,
+	allowStatus, allowMakeRoot, allowTags bool,
 ) changedOptionOutcome {
 	argument := args[*index]
 	switch argument {
@@ -748,6 +765,16 @@ func parseChangedOption(
 			return changedOptionFailure
 		}
 		options.withStatus = true
+	case "--tags":
+		if !allowTags {
+			fmt.Fprintf(stderr, "%s: unknown argument: --tags\n", program)
+			return changedOptionFailure
+		}
+		value, ok := takeChangedOptionValue(program, "--tags", "tag list", args, index, stderr)
+		if !ok {
+			return changedOptionFailure
+		}
+		options.tags = append(options.tags, strings.Fields(strings.ReplaceAll(value, ",", " "))...)
 	case helpShort, helpLong:
 		writeChangedHelp(program, stdout)
 		return changedOptionHelp
@@ -776,13 +803,13 @@ func parseChangedOptions(
 	program string,
 	args []string,
 	stdout, stderr io.Writer,
-	allowStatus, allowMakeRoot bool,
+	allowStatus, allowMakeRoot, allowTags bool,
 ) changedOptions {
 	options := defaultChangedOptions()
 	index := 0
 	for index < len(args) {
 		outcome := parseChangedOption(
-			&options, program, args, &index, stdout, stderr, allowStatus, allowMakeRoot,
+			&options, program, args, &index, stdout, stderr, allowStatus, allowMakeRoot, allowTags,
 		)
 		switch outcome {
 		case changedOptionHelp:

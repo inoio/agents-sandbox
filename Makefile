@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached test-changed fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all compile-changed vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-changed coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test devtool-test with-run-lock-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
@@ -57,8 +57,8 @@ MSB_PARALLEL ?=
 MSB_PARALLEL_ENV = $(if $(MSB_PARALLEL),AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL))
 MSB_STARTUP_PACKAGES := ./test/msb/startup/...
 MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
-# Narrow test-msb, test-msb-startup, and test-msb-sdk to tests matching TEST
-# (a Go -run regexp, e.g. TEST='^TestName$'); unset runs the whole suite.
+# Narrow test-msb, test-msb-startup, test-msb-sdk, and test-integration to tests
+# matching TEST (a Go -run regexp, e.g. TEST='^TestName$'); unset runs the whole suite.
 TEST_RUN = $(if $(TEST),-run '$(value TEST)')
 # Every resource-bound recipe runs under this lock, which lives in the
 # checkout's git common directory: a host run and an in-sandbox run of the same
@@ -209,18 +209,33 @@ bootstrap:
 # when the sentinel is requested, so the pass really runs.
 TEST_COUNT = $(if $(AGENTS_SANDBOX_HERMETIC_SENTINEL),-count=1,)
 
+# Package patterns for the test, compile, and coverage targets. The gate targets
+# default to ./...; override PKGS for a scoped run (or use test-changed /
+# compile-changed / coverage-patch-changed) so the build uses the same trimpath,
+# FFI tag, CGO, and timeout flags as the gate instead of a bare go test.
+PKGS ?= ./...
+
 test:
-	@./scripts/quiet-run.sh test env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
+	@./scripts/quiet-run.sh test env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) $(PKGS)
 
 test-uncached:
-	@./scripts/quiet-run.sh test-uncached env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
+	@./scripts/quiet-run.sh test-uncached env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 $(PKGS)
+
+# Test only the Go packages a diff touches, using the same flags as test. The
+# diff-gated check loops select this target; full test (and make check) remains
+# the final gate.
+test-changed:
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags '$(NO_EMBEDDED_FFI_TAG)' $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "test-changed: no changed Go packages"; exit 0; fi; \
+	echo "test-changed:" $$packages; \
+	./scripts/quiet-run.sh test-changed env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) $$packages
 
 # Race-detector run across the module. The launcher runs concurrent state
 # transactions, legacy-volume copy campaigns, daemon health polling, and
 # watchers, so a data race is a real bug; kept out of `test`/`check` because
 # it is substantially slower.
 test-race:
-	@./scripts/quiet-run.sh test-race env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
+	@./scripts/quiet-run.sh test-race env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race $(PKGS)
 
 # Drive the fuzz targets with generated input for a bounded time per target.
 # The seed corpus (and any committed crasher) already runs as part of `make
@@ -260,7 +275,7 @@ fuzz:
 # disk- and CPU-heavy and share the docker daemon with the msb suite, so the
 # target takes the shared run lock.
 test-integration:
-	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) ./...
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags 'integration $(NO_EMBEDDED_FFI_TAG)' -timeout $(INTEGRATION_TIMEOUT) -count=1 -parallel $(INTEGRATION_PARALLEL) $(TEST_RUN) $(PKGS)
 
 # Harness smoke tests plus the real-client msb tests: start every registered
 # harness to its TUI in a real microsandbox VM, and drive the real SDK client
@@ -368,7 +383,15 @@ test-msb-journeys: msb-reuse-root
 # compiled instead of compiling a third variant of the module. The embedded-FFI
 # variant is the msb suite's (see NO_EMBEDDED_FFI_TAG).
 compile-all:
-	@./scripts/quiet-run.sh compile-all env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' ./...
+	@./scripts/quiet-run.sh compile-all env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' $(PKGS)
+
+# Compile only the changed packages with the same tag set as compile-all, for
+# the diff-gated fast loop.
+compile-changed:
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags 'integration msb microsandbox_ffi_path' $(MODE))" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "compile-changed: no changed Go packages"; exit 0; fi; \
+	echo "compile-changed:" $$packages; \
+	./scripts/quiet-run.sh compile-changed env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' $$packages
 
 # Scan the module for reachable vulnerabilities against the Go vulnerability
 # database. Needs network access on first run (and to refresh the DB); exits
@@ -453,7 +476,7 @@ mutation:
 		$(PKG)
 
 coverage:
-	@./scripts/quiet-run.sh coverage env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $(PKGS)
 	go tool cover -func=coverage.out | tail -1
 
 # Run the default coverage profile and fail on any uncovered added Go line in
@@ -473,9 +496,29 @@ base_assignment = $(if $(value BASE),BASE=$(call shell_quote,$(value BASE)))
 
 coverage-patch:
 	@./scripts/coverage-patch.sh --check-clean
-	@./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $(PKGS)
 	go tool cover -func=coverage.out | tail -1
 	./scripts/coverage-patch.sh --profile coverage.out --base $(call shell_quote,$(base_arg))
+
+# Patch coverage for the changed Go packages only, for the inner loop. Full
+# coverage-patch remains the final-checkout proof; this target skips the suite
+# entirely when the diff changes no Go package. Resolve and fetch the base once
+# and pass the pinned commit to both package selection and the coverage check.
+# A changed module input falls back to the full ./... selection, matching
+# changed-packages; an unresolvable base fails before running the suite.
+coverage-patch-changed:
+	@./scripts/coverage-patch.sh --check-clean
+	@base="$$(./scripts/coverage-patch.sh --resolve-base --base $(call shell_quote,$(base_arg)))" || { \
+		status=$$?; \
+		echo "coverage-patch-changed: base resolution failed" >&2; \
+		exit $$status; \
+	}; \
+	packages="$$(./scripts/devtool.sh changed-packages --base "$$base" --tags '$(NO_EMBEDDED_FFI_TAG)' branch)" || exit $$?; \
+	if [ -z "$$packages" ]; then echo "coverage-patch-changed: no changed Go packages"; exit 0; fi; \
+	echo "coverage-patch-changed:" $$packages; \
+	./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $$packages || exit $$?; \
+	go tool cover -func=coverage.out | tail -1 || exit $$?; \
+	./scripts/coverage-patch.sh --profile coverage.out --base "$$base"
 
 # Test the quiet-run wrapper and its recipe wiring (fixtures only).
 quiet-run-test:
@@ -501,7 +544,7 @@ fetch-base-test:
 
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
-	@./scripts/quiet-run.sh coverage-junit env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage-junit env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $(PKGS)
 	go tool cover -func=coverage.out | tail -1
 
 # Lint the whole module, including the integration, msb, and
@@ -514,7 +557,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed:
-	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags 'integration msb microsandbox_ffi_path' $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -773,7 +816,7 @@ check-branch-changes:
 # handed. MODE/BASE feed changelog-presence; CHECK_RUNNER is a test seam.
 CHECK_RUNNER ?= ./scripts/check.sh
 check-selected:
-	@MODE="$(MODE)" $(base_assignment) CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
+	@MODE="$(MODE)" $(base_assignment) CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)$(if $(filter test-changed,$(TARGETS)), test-changed)$(if $(filter compile-changed,$(TARGETS)), compile-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed list comes from

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
@@ -44,7 +46,7 @@ type testSeams struct {
 	stderr        func(error) string
 	exitStatus    func(error) int
 	files         func(changed.Options) ([]string, error)
-	packages      func(string, string, changed.Mode) ([]string, error)
+	packages      func(string, string, changed.Mode, ...string) ([]string, error)
 	fullTargets   func(string, string) ([]string, error)
 	mapTargets    func([]string, []string) []string
 	selectAll     func([]string) []string
@@ -73,7 +75,7 @@ func withSeams(t *testing.T, seams testSeams) {
 		seams.files = func(changed.Options) ([]string, error) { panic("unexpected changedFiles call") }
 	}
 	if seams.packages == nil {
-		seams.packages = func(string, string, changed.Mode) ([]string, error) {
+		seams.packages = func(string, string, changed.Mode, ...string) ([]string, error) {
 			panic("unexpected changedPackages call")
 		}
 	}
@@ -452,16 +454,20 @@ func TestRunChangedPackages(t *testing.T) {
 	t.Run("prints packages and forwards options", func(t *testing.T) {
 		var gotRepo, gotBase string
 		var gotMode changed.Mode
+		var gotTags []string
 		withSeams(t, testSeams{
 			isRepository: func(string) bool { return true },
-			packages: func(repo, base string, mode changed.Mode) ([]string, error) {
-				gotRepo, gotBase, gotMode = repo, base, mode
+			packages: func(repo, base string, mode changed.Mode, tags ...string) ([]string, error) {
+				gotRepo, gotBase, gotMode, gotTags = repo, base, mode, tags
 				return []string{"./pkg"}, nil
 			},
 		})
 		var stdout, stderr bytes.Buffer
 		status := run(
-			[]string{"changed-packages", "--repo", "/repo", "--base", "main", "branch"},
+			[]string{
+				"changed-packages", "--repo", "/repo", "--base", "main",
+				"--tags", "integration,msb microsandbox_ffi_path", "branch",
+			},
 			&stdout,
 			&stderr,
 			envMap(),
@@ -475,15 +481,19 @@ func TestRunChangedPackages(t *testing.T) {
 		if gotRepo != "/repo" || gotBase != "main" || gotMode != changed.Branch {
 			t.Fatalf("got repo=%q base=%q mode=%q", gotRepo, gotBase, gotMode)
 		}
+		if diff := cmp.Diff([]string{"integration", "msb", "microsandbox_ffi_path"}, gotTags); diff != "" {
+			t.Fatalf("tags = %v, want integration msb microsandbox_ffi_path (-want +got):\n%s", gotTags, diff)
+		}
 	})
 
 	t.Run("defaults repository to working directory", func(t *testing.T) {
 		var gotRepo string
+		var gotTags []string
 		withSeams(t, testSeams{
 			getwd:        func() (string, error) { return "/cwd", nil },
 			isRepository: func(string) bool { return true },
-			packages: func(repo, _ string, _ changed.Mode) ([]string, error) {
-				gotRepo = repo
+			packages: func(repo, _ string, _ changed.Mode, tags ...string) ([]string, error) {
+				gotRepo, gotTags = repo, tags
 				return nil, nil
 			},
 		})
@@ -494,6 +504,9 @@ func TestRunChangedPackages(t *testing.T) {
 		}
 		if gotRepo != "/cwd" {
 			t.Fatalf("repo = %q, want /cwd", gotRepo)
+		}
+		if gotTags != nil {
+			t.Fatalf("tags = %#v, want nil", gotTags)
 		}
 	})
 
@@ -514,7 +527,7 @@ func TestRunChangedPackages(t *testing.T) {
 	t.Run("propagates git failure with stderr and status", func(t *testing.T) {
 		withSeams(t, testSeams{
 			isRepository: func(string) bool { return true },
-			packages: func(string, string, changed.Mode) ([]string, error) {
+			packages: func(string, string, changed.Mode, ...string) ([]string, error) {
 				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
 			},
 		})
@@ -531,7 +544,7 @@ func TestRunChangedPackages(t *testing.T) {
 	t.Run("propagates failure without stderr", func(t *testing.T) {
 		withSeams(t, testSeams{
 			isRepository: func(string) bool { return true },
-			packages: func(string, string, changed.Mode) ([]string, error) {
+			packages: func(string, string, changed.Mode, ...string) ([]string, error) {
 				return nil, errors.New("plain failure")
 			},
 		})
@@ -1014,6 +1027,18 @@ func TestRunChangedOptionsUsageErrors(t *testing.T) {
 			stderr: "changed-packages: unknown argument: --status\n",
 		},
 		{
+			name:   "missing tag list",
+			args:   []string{"changed-packages", "--tags"},
+			status: 2,
+			stderr: "changed-packages: --tags needs a tag list\n",
+		},
+		{
+			name:   "tags rejected where unsupported",
+			args:   []string{"changed-files", "--tags", "integration", "local"},
+			status: 2,
+			stderr: "changed-files: unknown argument: --tags\n",
+		},
+		{
 			name:   "unknown argument",
 			args:   []string{"changed-files", "bogus"},
 			status: 2,
@@ -1200,7 +1225,7 @@ func TestRunOutputWriteErrors(t *testing.T) {
 			name: "changed-packages",
 			seam: testSeams{
 				isRepository: func(string) bool { return true },
-				packages: func(string, string, changed.Mode) ([]string, error) {
+				packages: func(string, string, changed.Mode, ...string) ([]string, error) {
 					return []string{"./pkg"}, nil
 				},
 			},

@@ -95,47 +95,72 @@ Common development commands (run from the Go module root):
   pending targets and reports them as `SKIP`, while already-running targets finish (`KEEP_GOING=1` runs
   every target). The CPU-heavy targets run one at a time and the rest in a `JOBS=<n>` pool, and on a
   terminal a live status line names the running targets (`VERBOSE=1` streams raw output, `SERIAL=1` runs
-  one target at a time, `CHECK_PROGRESS=1`/`0` forces the status line). Execute `make check` when finalizing work; if
-  it reports unformatted files, run `make fmt` to fix them. `make verify` adds `test-race`, `vulncheck`,
-  and `deadcode` to the heavy set.
+  one target at a time, `CHECK_PROGRESS=1` or `0` forces the status line). `make check` is the finalization gate:
+  clear any exported `PKGS` override (`make check PKGS=./...`, since a scoped `PKGS` narrows `test` and
+  `compile-all` and omits packages) and run a complete `make check` after the last edit, not after each fix. While fixing, rerun only the failing target until green,
+  but require a successful complete `make check` after the last fix: `make check` stops launching pending targets after
+  a failure and reports them as `SKIP`, so rerunning only the failed target leaves the others unrun, and a fix can
+  invalidate an earlier pass. If it reports unformatted files, run `make fmt` to fix them. `make verify` adds
+  `test-race`, `vulncheck`, and `deadcode` to the heavy set.
 - `make check-docs` — finalize a docs/brain-only branch: the brain check and documentation link gate, without the
-  Go-heavy targets. CI still runs the full `make check`.
-- `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
+  Go-heavy targets. It already runs `brain-check`, so never chain `make brain-check && make check-docs`; batch doc
+  edits and run it once at the end. CI still runs the full `make check`.
+- `make check-local-changes` / `make check-branch-changes` — a diff-gated inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
   `*-test` harnesses (the map lives in `internal/devtool/changed/changed.go` as `changed.MapTargets`,
-  invoked through `cmd/devtool changed-targets`). Lint is scoped there to the
-  packages the diff touches (`lint-changed`); `make check` and CI keep the full-module `lint`. It pays
-  only when the edit loop runs after it: skip it when `make check` follows closely (typically the
-  finalize step), because it repeats most of the gate. Its one addition over `make check` is the
-  changelog presence check
+  invoked through `cmd/devtool changed-targets`). Go changes select scoped `lint-changed`, `test-changed`, and
+  `compile-changed` for the packages the diff touches; module-input changes, an unresolvable base, and `make check`/CI
+  keep the full `lint`, `test`, and `compile-all`. It pays only when the edit loop runs after it: skip it when `make check`
+  follows closely (typically the finalize step), because it repeats most of the gate. Its one addition over
+  `make check` is the changelog presence check
   (`changelog-presence`, which `make check` does not run): in branch mode it also checks the slug of each
   added fragment against the branch's PR (auto-detected through `gh`, or `PR=<n>`). Use `make changelog-presence MODE=branch` as soon as the branch holds commits, since the bare form
   (`MODE=local`) inspects only the uncommitted tree against `HEAD` and passes with nothing uncommitted to look
   at.
 - `go run ./cmd/agents-sandbox --dry-run` — build and run locally without producing a binary or starting interactively
   (skips launching the agent)
-- `make test`/`go test ./...` — run all tests. `make test` passes `-tags microsandbox_ffi_path`, which keeps the
-  SDK's ~36 MB native library out of every test binary; a bare `go test ./...` links it and is slower. See
+- `make test`/`make test-uncached` — run the suite (`./...` by default, or `PKGS='./internal/foo/...'` for a scoped
+  run). They pass `-tags microsandbox_ffi_path`, `CGO_ENABLED=1`, and `-trimpath`, which keep the SDK's ~36 MB native
+  library out of every test binary and reuse the same build cache across worktrees; a bare `go test` links the
+  library, builds a different variant, and is slower. `make test-changed` scopes the tests to the diff's Go packages;
+  it defaults to `MODE=local` (uncommitted changes against `HEAD`), so after committing pass `MODE=branch` to diff
+  against `BASE` (default `origin/main`). For integration tests use
+  `make test-integration PKGS='./internal/sandbox/image/...' TEST='^TestName$'` (run lock, 60m timeout); a bare
+  integration `go test` uses Go's 10m default and can time out. See
   `.operator-shared/guides/test-and-check-performance.md`.
 - `make test-scrubbed`/`make test-hermetic` — run the default suite in the hermetic envelope (a temp copy outside any
   git checkout, a scrubbed environment, and the host-figure sentinel pass); `test-hermetic` (Linux) adds a
   loopback-only network namespace and runs as uid 0. The CI job running it is advisory on PRs and required on a
   release tag. See `.operator-shared/specs/testing/test-isolation.md`.
 - `make compile-all` — compile every test binary including `integration`-tagged files without a docker daemon (catches
-  tagged-only compile regressions; run by CI on every PR). Its `-run='^$'` output reads `[no tests to run]` for every
-  package — that is compile-only, not skipped tests.
+  tagged-only compile regressions; run by CI on every PR). `PKGS='...'` narrows it to packages, and
+  `make compile-changed` scopes it to the diff's Go packages (same `MODE=local` default as `test-changed`; pass
+  `MODE=branch` for committed changes, with `BASE=<ref>` for a non-default base branch). Its `-run='^$'` output reads
+  `[no tests to run]` for every package — that is compile-only, not skipped tests.
 - `make test-msb` — run the `msb`-tagged harness smoke tests and the real-client `msb` tests in a real microsandbox VM.
   They need KVM, a docker daemon, and network (a KVM host, or this VM with `nested-virt`). Put the
   `AGENTS_SANDBOX_MSB_*` tuning in the bare root's `.agents-sandbox/env` before creating a dev VM: the launcher bakes it
   in at creation, so an existing VM keeps the old values until recreated. `TEST='^TestName$'` narrows `test-msb`,
   `test-msb-startup`, or `test-msb-sdk` to matching tests. The suite matrix, cache, run lock, and tuning are in
   `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
+- `make coverage-patch`/`make coverage-patch-changed` — check patch coverage against `BASE` (default `origin/main`);
+  use `coverage-patch-changed` while iterating (it always diffs the branch against `BASE` in branch mode, runs only the
+  changed Go packages, falling back to `./...` for `go.mod`/`go.sum`/`.golangci.yml` changes, failing before running
+  the suite when `BASE` cannot be resolved, and exiting immediately when none changed) and full `coverage-patch`
+  with `PKGS=./...` once at the final head. Both reject uncommitted
+  Go/.codecov.yml/go.mod changes.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
-  build-tagged files too. ALWAYS use! DON'T use `go vet`!
+  build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` (same `MODE=local`
+  default and `MODE=branch`/`BASE` behavior as `test-changed`) or pass the changed
+  packages to `golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' <packages>`; full `make lint` is
+  for the final gate.
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck
 - `make shell-portability` — refuse GNU-only commands/flags/checksums and bash-4 features in the tracked shell
   scripts (macOS is bash 3.2 + BSD); see `.operator-shared/guides/shell-portability.md`
-- `make fmt`/`golangci-lint fmt` — format all files. ALWAYS use! DON'T manually rewrite / use `go fmt`!
+- `make fmt`/`golangci-lint fmt` — format all files. ALWAYS use! DON'T manually rewrite / use `go fmt`! Batch edits
+  and run it once afterward, not after every small edit.
+- Avoid `find /` and recursive grep over `/home/dev/go/pkg/mod`: they take 30–120s per call in this VM. Use `git grep`,
+  `git ls-files`, `rg`, or targeted paths.
 - `go mod tidy` — sync `go.mod`/`go.sum` (run after adding/removing imports).
 - `make build` - build binary to `./agents-sandbox`
 
