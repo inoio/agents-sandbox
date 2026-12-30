@@ -434,11 +434,8 @@ func isHexSHA(value string) bool {
 	return true
 }
 
-func stubBirthTime(t *testing.T, fn func(string) (int64, bool)) {
-	t.Helper()
-	previous := readBirthTime
-	readBirthTime = fn
-	t.Cleanup(func() { readBirthTime = previous })
+func withBirthTime(fn func(string) (int64, bool)) func(*Deps) {
+	return func(deps *Deps) { deps.readBirthTime = fn }
 }
 
 func testOptions() Options {
@@ -476,12 +473,26 @@ func runBuildPlan(
 	options Options,
 ) planResult {
 	t.Helper()
+	return runBuildPlanWithDeps(t, repository, ghRunner, options, nil)
+}
+
+func runBuildPlanWithDeps(
+	t *testing.T,
+	repository *fakeRepository,
+	ghRunner *fakeGH,
+	options Options,
+	configure func(*Deps),
+) planResult {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	deps := Deps{
 		Git:        repository,
 		GH:         ghRunner,
 		Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
 		IsTerminal: func() bool { return false },
+	}
+	if configure != nil {
+		configure(&deps)
 	}
 	plan, status, ok := BuildPlan(context.Background(), options, deps, &stdout, &stderr)
 	return planResult{
@@ -500,7 +511,18 @@ func mustBuildPlan(
 	options Options,
 ) Plan {
 	t.Helper()
-	result := runBuildPlan(t, repository, ghRunner, options)
+	return mustBuildPlanWithDeps(t, repository, ghRunner, options, nil)
+}
+
+func mustBuildPlanWithDeps(
+	t *testing.T,
+	repository *fakeRepository,
+	ghRunner *fakeGH,
+	options Options,
+	configure func(*Deps),
+) Plan {
+	t.Helper()
+	result := runBuildPlanWithDeps(t, repository, ghRunner, options, configure)
 	if !result.ok || result.status != 0 {
 		t.Fatalf(
 			"BuildPlan failed: ok=%v status=%d stderr=%q",
@@ -820,12 +842,13 @@ func TestBuildPlan(t *testing.T) {
 		unknownPath := repository.addDetachedWorktree("fresh-unknown", shaShared)
 		repository.setWorktreeTime(unknownPath, 20*24*60*60)
 		repository.markMerged(shaShared)
-		stubBirthTime(t, func(string) (int64, bool) { return 0, false })
-
 		options := testOptions()
 		options.NoGH = true
 		options.FreshAfter = 30 * time.Minute
-		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		plan := mustBuildPlanWithDeps(
+			t, repository, newFakeGH(), options,
+			withBirthTime(func(string) (int64, bool) { return 0, false }),
+		)
 
 		if entry := findWorktreeEntry(t, plan, exactPath); !entry.Remove || entry.Fresh {
 			t.Fatalf("fresh at exact boundary = %+v, want planned removal", entry)
@@ -848,17 +871,18 @@ func TestBuildPlan(t *testing.T) {
 		freshPath := repository.addDetachedWorktree("birth-fresh", shaShared)
 		repository.setWorktreeTime(freshPath, 20*24*60*60)
 		repository.markMerged(shaShared)
-		stubBirthTime(t, func(path string) (int64, bool) {
-			if path == oldPath {
-				return nowUnix - 3600, true
-			}
-			return nowUnix - 60, true
-		})
-
 		options := testOptions()
 		options.NoGH = true
 		options.FreshAfter = 30 * time.Minute
-		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		plan := mustBuildPlanWithDeps(
+			t, repository, newFakeGH(), options,
+			withBirthTime(func(path string) (int64, bool) {
+				if path == oldPath {
+					return nowUnix - 3600, true
+				}
+				return nowUnix - 60, true
+			}),
+		)
 
 		if entry := findWorktreeEntry(t, plan, oldPath); !entry.Remove || entry.Fresh {
 			t.Fatalf("old birth-time worktree = %+v, want planned removal", entry)
@@ -874,12 +898,13 @@ func TestBuildPlan(t *testing.T) {
 		path := repository.addDetachedWorktree("birth-unknown", shaUnique)
 		repository.setWorktreeTime(path, 20*24*60*60)
 		repository.markMerged(shaUnique)
-		stubBirthTime(t, func(string) (int64, bool) { return 0, false })
-
 		options := testOptions()
 		options.NoGH = true
 		options.FreshAfter = 30 * time.Minute
-		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		plan := mustBuildPlanWithDeps(
+			t, repository, newFakeGH(), options,
+			withBirthTime(func(string) (int64, bool) { return 0, false }),
+		)
 
 		entry := findWorktreeEntry(t, plan, path)
 		if entry.Remove || entry.Reason != "fresh session; kept" || !entry.Fresh {

@@ -3,6 +3,7 @@ package cleanup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -289,6 +290,27 @@ func TestExecuteInteractiveConfirmation(t *testing.T) {
 		}
 	})
 
+	t.Run("json keeps prompt off stdout", func(t *testing.T) {
+		options := executeTestOptions()
+		options.AssumeYes = false
+		options.Format = "json"
+		git := &executeGit{t: t}
+		deps := Deps{Git: git, IsTerminal: func() bool { return true }}
+		var stdout, stderr bytes.Buffer
+		status := Execute(
+			context.Background(), plan, options, deps, strings.NewReader("y\n"), &stdout, &stderr,
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if !json.Valid(stdout.Bytes()) {
+			t.Fatalf("stdout is not valid json: %q", stdout.String())
+		}
+		if stderr.String() != prompt {
+			t.Fatalf("stderr = %q, want prompt %q", stderr.String(), prompt)
+		}
+	})
+
 	for _, reply := range []string{"y\n", "yes\n", "YES\n"} {
 		t.Run("accepts "+strings.TrimSpace(reply), func(t *testing.T) {
 			options := executeTestOptions()
@@ -483,4 +505,39 @@ func TestExecuteActionFailures(t *testing.T) {
 			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), wantStdout)
 		}
 	})
+}
+
+type cancelingGit struct {
+	t      *testing.T
+	cancel context.CancelFunc
+	calls  []string
+}
+
+func (g *cancelingGit) Run(ctx context.Context, repo string, args ...string) (string, error) {
+	g.calls = append(g.calls, repo+"|"+strings.Join(args, " "))
+	g.cancel()
+	return "", ctx.Err()
+}
+
+func (g *cancelingGit) RunInput(ctx context.Context, repo, _ string, args ...string) (string, error) {
+	return g.Run(ctx, repo, args...)
+}
+
+func TestExecuteStopsRemovalsOnCancel(t *testing.T) {
+	plan := executeTestPlan()
+	options := executeTestOptions()
+	ctx, cancel := context.WithCancel(context.Background())
+	git := &cancelingGit{t: t, cancel: cancel}
+	deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+	var stdout, stderr bytes.Buffer
+	status := Execute(ctx, plan, options, deps, strings.NewReader(""), &stdout, &stderr)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if len(git.calls) != 1 {
+		t.Fatalf("calls = %q, want only the in-flight removal", git.calls)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
 }

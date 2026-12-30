@@ -39,15 +39,18 @@ type Deps struct {
 	GH         gh.Runner
 	Clock      poll.Clock
 	IsTerminal func() bool
+
+	readBirthTime func(string) (int64, bool)
 }
 
 // DefaultDeps returns production seams.
 func DefaultDeps() Deps {
 	return Deps{
-		Git:        git.DefaultRunner(),
-		GH:         gh.Default(),
-		Clock:      poll.Real{},
-		IsTerminal: defaultIsTerminal,
+		Git:           git.DefaultRunner(),
+		GH:            gh.Default(),
+		Clock:         poll.Real{},
+		IsTerminal:    defaultIsTerminal,
+		readBirthTime: fileBirthTime,
 	}
 }
 
@@ -63,6 +66,9 @@ func (deps Deps) withDefaults() Deps {
 	}
 	if deps.IsTerminal == nil {
 		deps.IsTerminal = defaultIsTerminal
+	}
+	if deps.readBirthTime == nil {
+		deps.readBirthTime = fileBirthTime
 	}
 	return deps
 }

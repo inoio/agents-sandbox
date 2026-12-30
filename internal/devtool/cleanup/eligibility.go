@@ -56,8 +56,6 @@ const (
 
 var reflogTimestampPattern = regexp.MustCompile(`HEAD@\{([0-9]+)\}`)
 
-var readBirthTime = fileBirthTime
-
 type worktree struct {
 	path     string
 	branch   string
@@ -862,7 +860,7 @@ func (p *planner) worktreeCreationAge(path string) (time.Duration, bool) {
 			}
 		}
 	}
-	if birth, ok := readBirthTime(path); ok {
+	if birth, ok := p.deps.readBirthTime(path); ok {
 		return time.Duration(p.now-birth) * time.Second, true
 	}
 	return 0, false

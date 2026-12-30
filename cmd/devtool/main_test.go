@@ -1815,6 +1815,10 @@ func TestCommandCancelsChildrenOnSignal(t *testing.T) {
 		changedPackagesCommand,
 		changedTargetsCommand,
 		releaseBranchCommand,
+		"rebase-status",
+		"upstream-drift",
+		"new-changelog-fragment",
+		"cleanup-merged-branches",
 	} {
 		if !commandCancelsChildrenOnSignal([]string{command}) {
 			t.Errorf("%s does not cancel its children on signal", command)

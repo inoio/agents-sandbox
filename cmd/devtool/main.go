@@ -241,12 +241,12 @@ func commandCancelsChildrenOnSignal(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	switch args[0] {
-	case changedFilesCommand, changedPackagesCommand, changedTargetsCommand, releaseBranchCommand:
-		return true
-	default:
-		return false
+	for _, entry := range commands {
+		if entry.name == args[0] {
+			return entry.cancelsChildrenOnSignal
+		}
 	}
+	return false
 }
 
 func main() {

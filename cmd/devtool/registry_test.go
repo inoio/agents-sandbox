@@ -48,6 +48,14 @@ func TestRegistryCompleteness(t *testing.T) {
 				got,
 			)
 		}
+		if got := commandCancelsChildrenOnSignal([]string{entry.name}); got != entry.cancelsChildrenOnSignal {
+			t.Errorf(
+				"%s cancelsChildrenOnSignal = %v, commandCancelsChildrenOnSignal = %v",
+				entry.name,
+				entry.cancelsChildrenOnSignal,
+				got,
+			)
+		}
 	}
 
 	var stderr bytes.Buffer

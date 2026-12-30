@@ -36,28 +36,10 @@ func Execute(
 		fmt.Fprint(stdout, renderPlan(plan))
 	}
 
-	actionCount := len(worktrees) + len(local) + len(remote)
-	if !options.DryRun && !options.AssumeYes && actionCount > 0 {
-		if !deps.IsTerminal() {
-			fmt.Fprintln(
-				stderr,
-				"error: refusing to delete without a terminal; re-run with --yes to confirm",
-			)
-			return 1
-		}
-		fmt.Fprintf(
-			stdout,
-			"About to remove %d worktree(s), delete %d local and %d origin branch(es). Continue? [y/N] ",
-			len(worktrees),
-			len(local),
-			len(remote),
-		)
-		reply, _ := bufio.NewReader(stdin).ReadString('\n')
-		reply = strings.TrimSuffix(reply, "\n")
-		if !strings.EqualFold(reply, "y") && !strings.EqualFold(reply, "yes") {
-			fmt.Fprintln(stderr, "error: aborted")
-			return 1
-		}
+	if status, ok := confirmRemovals(
+		ctx, worktrees, local, remote, options, deps, stdin, stdout, stderr, isJSON,
+	); !ok {
+		return status
 	}
 
 	result := removalResult{
@@ -72,6 +54,9 @@ func Execute(
 		result.Remote = remote
 	} else {
 		applyRemovals(ctx, worktrees, local, remote, deps, &result, stderr)
+		if ctx.Err() != nil {
+			return 1
+		}
 	}
 
 	if isJSON {
@@ -91,6 +76,54 @@ func Execute(
 	return 0
 }
 
+func confirmRemovals(
+	ctx context.Context,
+	worktrees, local, remote []Entry,
+	options Options,
+	deps Deps,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	isJSON bool,
+) (int, bool) {
+	if options.DryRun || options.AssumeYes || len(worktrees)+len(local)+len(remote) == 0 {
+		return 0, true
+	}
+	if !deps.IsTerminal() {
+		fmt.Fprintln(
+			stderr,
+			"error: refusing to delete without a terminal; re-run with --yes to confirm",
+		)
+		return 1, false
+	}
+	promptWriter := stdout
+	if isJSON {
+		promptWriter = stderr
+	}
+	fmt.Fprintf(
+		promptWriter,
+		"About to remove %d worktree(s), delete %d local and %d origin branch(es). Continue? [y/N] ",
+		len(worktrees),
+		len(local),
+		len(remote),
+	)
+	replyChannel := make(chan string, 1)
+	go func() {
+		text, _ := bufio.NewReader(stdin).ReadString('\n')
+		replyChannel <- text
+	}()
+	select {
+	case reply := <-replyChannel:
+		reply = strings.TrimSuffix(reply, "\n")
+		if !strings.EqualFold(reply, "y") && !strings.EqualFold(reply, "yes") {
+			fmt.Fprintln(stderr, "error: aborted")
+			return 1, false
+		}
+		return 0, true
+	case <-ctx.Done():
+		return 1, false
+	}
+}
+
 func applyRemovals(
 	ctx context.Context,
 	worktrees, local, remote []Entry,
@@ -99,29 +132,35 @@ func applyRemovals(
 	stderr io.Writer,
 ) {
 	for _, entry := range worktrees {
+		if ctx.Err() != nil {
+			return
+		}
 		args := []string{"worktree", "remove"}
 		if entry.Force {
 			args = append(args, "--force")
 		}
 		args = append(args, entry.Path)
-		if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
-			writeFailureStderr(stderr, err)
-			fmt.Fprintf(stderr, "error: could not remove worktree %s\n", entry.Path)
-			result.Failures++
+		if !runRemoval(ctx, deps, stderr, result, args, "error: could not remove worktree "+entry.Path) {
 			continue
 		}
 		result.Worktrees = append(result.Worktrees, entry)
 	}
 	for _, entry := range local {
-		if _, err := deps.Git.Run(ctx, ".", "branch", "-D", entry.Branch); err != nil {
-			writeFailureStderr(stderr, err)
-			fmt.Fprintf(stderr, "error: could not delete local branch %s\n", entry.Branch)
-			result.Failures++
+		if ctx.Err() != nil {
+			return
+		}
+		if !runRemoval(
+			ctx, deps, stderr, result, []string{"branch", "-D", entry.Branch},
+			"error: could not delete local branch "+entry.Branch,
+		) {
 			continue
 		}
 		result.Local = append(result.Local, entry)
 	}
 	for _, entry := range remote {
+		if ctx.Err() != nil {
+			return
+		}
 		args := []string{
 			"push",
 			"--quiet",
@@ -130,14 +169,31 @@ func applyRemovals(
 			"--force-with-lease=refs/heads/" + entry.Branch + ":" + entry.SHA,
 			entry.Branch,
 		}
-		if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
-			writeFailureStderr(stderr, err)
-			fmt.Fprintf(stderr, "error: could not delete origin/%s\n", entry.Branch)
-			result.Failures++
+		if !runRemoval(ctx, deps, stderr, result, args, "error: could not delete origin/"+entry.Branch) {
 			continue
 		}
 		result.Remote = append(result.Remote, entry)
 	}
+}
+
+func runRemoval(
+	ctx context.Context,
+	deps Deps,
+	stderr io.Writer,
+	result *removalResult,
+	args []string,
+	failureMessage string,
+) bool {
+	if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+		writeFailureStderr(stderr, err)
+		fmt.Fprintln(stderr, failureMessage)
+		result.Failures++
+		return false
+	}
+	return true
 }
 
 func writeFailureStderr(stderr io.Writer, err error) {

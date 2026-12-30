@@ -515,6 +515,91 @@ wait $!
 	}
 }
 
+// TestDevtoolLauncherStopsCleanupOnCtrlC pins that cleanup-merged-branches is
+// cancellation-aware for its foreground git children, so Ctrl+C tears down a
+// slow fetch instead of leaving it orphaned.
+func TestDevtoolLauncherStopsCleanupOnCtrlC(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatalf("create repo dir: %v", err)
+	}
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	realBinary := devtoolBinary(t)
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+cp "$FAKE_GO_BINARY_SOURCE" "$out"
+`))
+	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
+for argument in "$@"; do
+	if [ "$argument" = "fetch" ]; then
+		trap 'echo stopped > "$CTRLC_STOPPED"; exit 143' INT TERM
+		(
+			echo started > "$CTRLC_STARTED"
+			exec sleep 300
+		) &
+		wait $!
+	fi
+done
+exit 0
+`))
+	started := filepath.Join(root, "started")
+	stopped := filepath.Join(root, "stopped")
+	cmd := scriptCommand(t, repoDir, map[string]string{
+		"DEVTOOL":               "",
+		"DEVTOOL_REPO_ROOT":     "",
+		"FAKE_GO_BINARY_SOURCE": realBinary,
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the launcher build invokes go and git from PATH
+		"CTRLC_STARTED": started,
+		"CTRLC_STOPPED": stopped,
+	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"),
+		"cleanup-merged-branches", "--yes", "--no-gh")
+	waited := startLauncherCommand(t, cmd)
+	waitFor(t, "the cleanup git fetch child to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if err := syscall.Kill(
+		-cmd.Process.Pid,
+		syscall.SIGINT,
+	); err != nil { //testenv:allow simulates terminal Ctrl+C to the test's launcher group
+		t.Fatalf("send SIGINT to launcher group: %v", err)
+	}
+	if status := waited.wait(t, 5*time.Second); status != 130 {
+		t.Fatalf("launcher exit status = %d, want 130", status)
+	}
+	waitFor(t, "the cleanup git fetch child to stop", func() bool {
+		_, err := os.Stat(stopped)
+		return err == nil
+	})
+	data, err := os.ReadFile(stopped)
+	if err != nil {
+		t.Fatalf("read cleanup child stop marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "stopped" {
+		t.Fatalf("cleanup child marker = %q, want stopped", got)
+	}
+}
+
 // TestDevtoolLauncherPreservesStdin pins that both the foreground and the
 // background cancellation-aware launch paths preserve standard input, so
 // --body-file /dev/stdin keeps working through the launcher.
