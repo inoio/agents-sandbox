@@ -231,6 +231,20 @@ func (opencode2Policy) ProviderEntry(provider string) []string {
 	return []string{providerKey(), provider}
 }
 
+// CredentialEndpoint is the baseURL of either provider spelling.
+func (opencode2Policy) CredentialEndpoint(credentialPath []string) []string {
+	if len(credentialPath) < 2 {
+		return nil
+	}
+	switch credentialPath[0] {
+	case keyProvider:
+		return []string{keyProvider, credentialPath[1], keyOptions, keyBaseURL}
+	case keyProviders:
+		return []string{keyProviders, credentialPath[1], keySettings, keyBaseURL}
+	}
+	return nil
+}
+
 // SpellingPairs names each v1/v2 spelling pair, v1 first.
 func (opencode2Policy) SpellingPairs() [][2]string { return slices.Clone(opencode2SpellingPairs) }
 

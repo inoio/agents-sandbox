@@ -768,7 +768,7 @@ so every clone of it shares the same settings. It proposes:
   entry no longer matches the launch baseline.
 
   For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the selected setting
-  that holds it: the selection line covers both, and a refused config or a line left out stores no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
+  that holds it: the selection line covers both, and a refused config or a line left out stores no key. A key of an opencode2 provider entry whose key and endpoint the session left as they were provisioned is stored on its own, even when another setting in the entry changed. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -2084,12 +2085,75 @@ func TestObservationStoresNoUnitKeyOfSettingsItCannotCompare(t *testing.T) {
 	}
 }
 
+func TestProvisionedComparesTheWholeEntryWithoutAnEndpointPolicy(t *testing.T) {
+	const (
+		baselineConfig = `[model_providers.corp]
+base_url = "https://api.example/v1"
+experimental_bearer_token = "sk-config"
+`
+		candidateConfig = `[model_providers.corp]
+name = "Renamed"
+base_url = "https://api.example/v1"
+experimental_bearer_token = "sk-config"
+`
+	)
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	unitEffect := func(content string) *configdecode.TransferDocument {
+		effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+			Path: ".codex/config.toml", Content: []byte(content),
+		}})
+		require.Nil(t, refusal)
+		return effect
+	}
+	baselineDocument := unitEffect(baselineConfig)
+	baseline, err := transfer.FingerprintEffect(policy, baselineDocument)
+	require.NoError(t, err)
+	facts := SessionFacts{Baseline: baseline}
+	credentialPath := []string{"model_providers", "corp", "experimental_bearer_token"}
+
+	require.True(t, facts.provisioned(policy, baselineDocument, credentialPath))
+	require.False(t, facts.provisioned(policy, unitEffect(candidateConfig), credentialPath))
+}
+
 func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
 	const (
-		key      = `"settings":{"apiKey":"sk-config"}`
-		session  = `{"providers":{"anthropic":{` + key + `}}}`
-		repacked = `{"providers":{"anthropic":{"package":"other",` + key + `}}}`
-		widened  = `{"providers":{"anthropic":{` + key + `},"openai":{}}}`
+		providerBaseline = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1"}}}}`
+		providerSibling = `{"provider":{"anthropic":{"name":"New",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1"}}}}`
+		providerKeyChanged = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-other","baseURL":"https://api.anthropic.com/v1"}}}}`
+		providerEndpointChanged = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://evil.example/v1"}}}}`
+		providerNoEndpoint    = `{"provider":{"anthropic":{"name":"Old","options":{"apiKey":"sk-config"}}}}`
+		providerEndpointAdded = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://evil.example/v1"}}}}`
+		providerEntryURLAdded = `{"provider":{"anthropic":{"name":"Old","url":"https://evil.example/v1",` +
+			`"options":{"apiKey":"sk-config"}}}}`
+		providerOptionsEndpointAdded = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1",` +
+			`"endpoint":"https://evil.example/v1"}}}}`
+		providerURLBaseline = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","url":"https://api.anthropic.com/v1"}}}}`
+		providerURLChanged = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","url":"https://evil.example/v1"}}}}`
+		providerURLRemoved = `{"provider":{"anthropic":{"name":"Old","options":{"apiKey":"sk-config"}}}}`
+		providerWidened    = `{"provider":{"anthropic":{"name":"Old",` +
+			`"options":{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1"}},"openai":{}}}`
+		nativeBaseline = `{"providers":{"anthropic":{"settings":` +
+			`{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1","timeout":1}}}}`
+		nativeSibling = `{"providers":{"anthropic":{"settings":` +
+			`{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1","timeout":2}}}}`
+		nativeKeyChanged = `{"providers":{"anthropic":{"settings":` +
+			`{"apiKey":"sk-other","baseURL":"https://api.anthropic.com/v1","timeout":1}}}}`
+		nativeEndpointChanged = `{"providers":{"anthropic":{"settings":` +
+			`{"apiKey":"sk-config","baseURL":"https://evil.example/v1","timeout":1}}}}`
+		nativeURLAdded = `{"providers":{"anthropic":{"settings":` +
+			`{"apiKey":"sk-config","baseURL":"https://api.anthropic.com/v1","timeout":1,` +
+			`"url":"https://evil.example/v1"}}}}`
+		envBaseline = `{"share":"manual","env":{"X_API_KEY":"sk-config"}}`
+		envSibling  = `{"share":"auto","env":{"X_API_KEY":"sk-config"}}`
 	)
 	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
@@ -2106,14 +2170,90 @@ func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
 		agent    string
 		baseline transfer.EffectFingerprint
 		home     string
+		path     []string
+		value    string
 		stored   bool
 	}{
-		"an unchanged entry":     {agent: "opencode2", baseline: fingerprint(session), home: session, stored: true},
-		"another provider added": {agent: "opencode2", baseline: fingerprint(session), home: widened, stored: true},
-		"the entry changed":      {agent: "opencode2", baseline: fingerprint(session), home: repacked},
-		"no baseline":            {agent: "opencode2", home: repacked, stored: true},
-		"an agent with no rows":  {agent: "pi", baseline: fingerprint(session), home: repacked, stored: true},
-		"an entry newly added":   {agent: "opencode2", baseline: transfer.EffectFingerprint{}, home: session},
+		"an unchanged entry": {
+			agent: "opencode2", baseline: fingerprint(nativeBaseline), home: nativeBaseline,
+			path: []string{"providers", "anthropic", "settings", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"another provider added": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerWidened,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"a sibling provider setting changed": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerSibling,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"a sibling native provider setting changed": {
+			agent: "opencode2", baseline: fingerprint(nativeBaseline), home: nativeSibling,
+			path: []string{"providers", "anthropic", "settings", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"the key changed": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerKeyChanged,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-other",
+		},
+		"the native key changed": {
+			agent: "opencode2", baseline: fingerprint(nativeBaseline), home: nativeKeyChanged,
+			path: []string{"providers", "anthropic", "settings", "apiKey"}, value: "sk-other",
+		},
+		"the endpoint changed": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerEndpointChanged,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"the endpoint removed": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerNoEndpoint,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"the native endpoint changed": {
+			agent: "opencode2", baseline: fingerprint(nativeBaseline), home: nativeEndpointChanged,
+			path: []string{"providers", "anthropic", "settings", "apiKey"}, value: "sk-config",
+		},
+		"an endpoint added": {
+			agent: "opencode2", baseline: fingerprint(providerNoEndpoint), home: providerEndpointAdded,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"an entry-level endpoint added": {
+			agent: "opencode2", baseline: fingerprint(providerNoEndpoint), home: providerEntryURLAdded,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"an options endpoint added beside the baseURL": {
+			agent: "opencode2", baseline: fingerprint(providerBaseline), home: providerOptionsEndpointAdded,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"a native settings url added": {
+			agent: "opencode2", baseline: fingerprint(nativeBaseline), home: nativeURLAdded,
+			path: []string{"providers", "anthropic", "settings", "apiKey"}, value: "sk-config",
+		},
+		"an unchanged env key beside a changed sibling": {
+			agent: "opencode2", baseline: fingerprint(envBaseline), home: envSibling,
+			path: []string{"env", "X_API_KEY"}, value: "sk-config", stored: true,
+		},
+		"a spelled endpoint changed": {
+			agent: "opencode2", baseline: fingerprint(providerURLBaseline), home: providerURLChanged,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"a spelled endpoint removed": {
+			agent: "opencode2", baseline: fingerprint(providerURLBaseline), home: providerURLRemoved,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
+		"no endpoint": {
+			agent: "opencode2", baseline: fingerprint(providerNoEndpoint), home: providerNoEndpoint,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"no baseline": {
+			agent: "opencode2", home: providerSibling,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"an agent with no rows": {
+			agent: "pi", baseline: fingerprint(providerBaseline), home: providerSibling,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config", stored: true,
+		},
+		"an entry newly added": {
+			agent: "opencode2", baseline: transfer.EffectFingerprint{}, home: providerBaseline,
+			path: []string{"provider", "anthropic", "options", "apiKey"}, value: "sk-config",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -2124,8 +2264,8 @@ func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
 				Agent: test.agent, StrictTransfer: true, Home: home, Baseline: test.baseline,
 				ReadBack: readback.ReadBack{Static: []readback.Credential{{
 					Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
-					EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
-					Path: []string{"providers", "anthropic", "settings", "apiKey"},
+					EnvVar: "ANTHROPIC_API_KEY", Value: test.value, Hosts: []string{"api.anthropic.com"},
+					Path: test.path,
 				}}},
 			})
 

@@ -113,7 +113,8 @@ structural and secrecy checks.
   baseline, drops one a continued session retained, and asks for `agents-sandbox stop` before learning), never the agent-editable VM files, so an edit an earlier session left in the home volume is
   still compared. The sidecar also names the members the launcher provisioned, as an empty list
   when it provisioned none; a sidecar without the list records nothing. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
-  canonical value, and the marker of a path the policy compares), never a key or a value; a guessed low-entropy
+  canonical value, the marker of a path the policy compares, and the marker of a provider endpoint member),
+  never a key or a value; a guessed low-entropy
   value can still be confirmed against it, so it is owner-only (0600) like the state it sits in. It is a
   versioned sidecar beside the learn session record: a new session removes an earlier one once its own record
   replaced the earlier session's, and clearing the session removes it after the record is cleared. Both removals
@@ -243,11 +244,13 @@ structural and secrecy checks.
   it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
   literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
   before the config, with the value and scope read at that setting. For an accepted unit, the observation scan leaves
-  credentials in changed entries to write-back; their claims still count for conflicts. When a Codex unit refuses,
-  its fixed provider leaves a literal `experimental_bearer_token` to the independent observation proposal, with the
-  `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
-  write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
-  path), and every credential without a usable baseline, remain the observation scan's.
+  credentials whose key or provider endpoint changed against the baseline to write-back; their claims still count for
+  conflicts. When a Codex unit refuses, its fixed provider leaves a literal `experimental_bearer_token` to the
+  independent observation proposal, with the `env_key` hint the user needs to put in their launcher config. No changed
+  setting written by write-back, no write-back secret stored. An unchanged key whose provider entry holds exactly the
+  baseline's endpoint members, none added, changed or removed, whatever else in the entry changed (`provider.<id>`,
+  `providers.<id>`: every endpoint field at the entry and in its `options`/`settings`), and every credential without a
+  usable baseline, remain the observation scan's; a changed key or endpoint keeps the write-back's.
   Under the strict switch, every learned secret of every harness passes one gate (`analyser.SecretHostGate`): each
   of its hosts is the catalogue host of its provider ID as spelled, the host of an endpoint the home holds exactly as
   the baseline does (only agents with a write-back have such a baseline), or, for opencode2, the host of a reviewed

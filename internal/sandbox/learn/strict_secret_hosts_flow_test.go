@@ -171,6 +171,32 @@ func TestStrictSaveDoesNotDropANativeProviderKeySilently(t *testing.T) {
 	})
 }
 
+func TestStrictSaveStoresAnUnchangedKeyBesideAChangedSibling(t *testing.T) {
+	const provider = `{"provider":{"anthropic":{"name":"Old","options":{"apiKey":"` + savedKey +
+		`","baseURL":"https://api.anthropic.com/v1"}}}}`
+	const providerSibling = `{"provider":{"anthropic":{"name":"New","options":{"apiKey":"` + savedKey +
+		`","baseURL":"https://api.anthropic.com/v1"}}}}`
+	const native = `{"providers":{"anthropic":{"settings":{"apiKey":"` + savedKey +
+		`","baseURL":"https://api.anthropic.com/v1","timeout":1}}}}`
+	const nativeSibling = `{"providers":{"anthropic":{"settings":{"apiKey":"` + savedKey +
+		`","baseURL":"https://api.anthropic.com/v1","timeout":2}}}}`
+	for name, test := range map[string]struct {
+		baseline, session string
+	}{
+		"provider setting":        {baseline: provider, session: providerSibling},
+		"native provider setting": {baseline: native, session: nativeSibling},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", test.baseline, map[string]string{openCodeJSONC: test.session})
+
+			save.apply(t, true)
+
+			require.Equal(t, savedKey, save.secrets()["ANTHROPIC_API_KEY"].Value, "%v", save.ui.WarnCalls)
+			require.Equal(t, []string{"api.anthropic.com"}, save.secrets()["ANTHROPIC_API_KEY"].Hosts)
+		})
+	}
+}
+
 func TestStrictSaveStoresTheKeyOfAnUntrustedHostWhenConfirmed(t *testing.T) {
 	save := newStrictSave(t, "opencode2", `{}`, map[string]string{openCodeExtra: `{"provider":{"custom":` +
 		`{"options":{"apiKey":"sk-real","baseURL":"` + evilBaseURL + `"}}}}`})

@@ -644,7 +644,7 @@ func (s SessionFacts) scannedSecrets() []readback.Credential {
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
-		return slices.Contains(policy.UnitFiles(), credential.Source) && !s.provisioned(effect, credential.Path)
+		return slices.Contains(policy.UnitFiles(), credential.Source) && !s.provisioned(policy, effect, credential.Path)
 	})
 }
 
@@ -663,18 +663,71 @@ func (s SessionFacts) scannedSecretsAfterWriteBackRefusal(policy transfer.WriteB
 // key together with the settings that decide where it is sent.
 const providerEntryDepth = 2
 
-// provisioned reports whether the entry holding the credential at keyPath is as
-// the session was provisioned with it.
-func (s SessionFacts) provisioned(effect *configdecode.TransferDocument, keyPath []string) bool {
+// provisioned reports whether the credential at keyPath and its provider
+// entry's endpoint members are as the session was provisioned with them. A
+// policy that names no endpoint keeps the whole entry comparison.
+func (s SessionFacts) provisioned(
+	policy transfer.WriteBackPolicy, effect *configdecode.TransferDocument, keyPath []string,
+) bool {
 	if effect == nil {
 		return false
 	}
+	endpointPolicy, endpointAware := policy.(transfer.CredentialEndpointPolicy)
+	if !endpointAware {
+		entry := keyPath[:min(providerEntryDepth, len(keyPath))]
+		return s.unchanged(effect, entry)
+	}
+	endpoint := endpointPolicy.CredentialEndpoint(keyPath)
+	if endpoint == nil {
+		return s.unchanged(effect, keyPath)
+	}
 	entry := keyPath[:min(providerEntryDepth, len(keyPath))]
-	node := transfer.LookupTransferPath(effect, entry)
-	if node == nil {
+	if !s.unchangedEndpoints(effect, entry) || s.Baseline.MissingEndpoint(effect) {
 		return false
 	}
-	comparison, _ := s.Baseline.Compare(entry, node) // an error compares as changed
+	return s.matches(effect, endpoint) && s.unchanged(effect, keyPath)
+}
+
+// unchangedEndpoints reports whether every endpoint member of the entry and of
+// its options and settings equals the baseline's.
+func (s SessionFacts) unchangedEndpoints(
+	effect *configdecode.TransferDocument, entry []string,
+) bool {
+	containers := [][]string{entry}
+	for _, option := range []string{"options", "settings"} {
+		containers = append(containers, append(slices.Clip(entry), option))
+	}
+	for _, containerPath := range containers {
+		container := transfer.LookupTransferPath(effect, containerPath)
+		if container == nil {
+			continue
+		}
+		for _, member := range container.Members {
+			if readback.EndpointHost(member.Key, member.Value.Scalar) == "" {
+				continue
+			}
+			memberPath := append(slices.Clip(containerPath), member.Key)
+			if !s.unchanged(effect, memberPath) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// unchanged reports whether effect holds at keyPath a value equal to the
+// baseline's; a missing node is never equal.
+func (s SessionFacts) unchanged(effect *configdecode.TransferDocument, keyPath []string) bool {
+	if transfer.LookupTransferPath(effect, keyPath) == nil {
+		return false
+	}
+	return s.matches(effect, keyPath)
+}
+
+// matches reports whether effect's node at keyPath, missing included, equals
+// the baseline's.
+func (s SessionFacts) matches(effect *configdecode.TransferDocument, keyPath []string) bool {
+	comparison, _ := s.Baseline.Compare(keyPath, transfer.LookupTransferPath(effect, keyPath))
 	return comparison == transfer.NodeEqual
 }
 

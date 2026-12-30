@@ -125,6 +125,52 @@ func splitTestPath(path string) []string {
 	return strings.Split(path, ".")
 }
 
+func TestEffectFingerprintMarksAnUncomparedProviderEndpoint(t *testing.T) {
+	t.Parallel()
+	fingerprint := fingerprintOf(t,
+		`{"provider":{"url":"https://g.example","p":{"url":"https://a.example","name":"x","options":`+
+			`{"endpoint":"https://b.example","baseURL":"https://c.example","note":"https://not-endpoint.example"},`+
+			`"models":{"url":"https://h.example"}}},`+
+			`"providers":{"q":{"url":"https://d.example","settings":{"base_url":"https://e.example"}}},`+
+			`"other":{"url":"https://f.example","p":{"url":"https://i.example"}}}`)
+
+	marked := map[string]bool{}
+	for _, path := range []string{
+		"provider.url", "provider.p.url", "provider.p.name", "provider.p.options.endpoint",
+		"provider.p.options.baseURL", "provider.p.options.note", "provider.p.models.url",
+		"providers.q.url", "providers.q.settings.base_url", "other.url", "other.p.url",
+	} {
+		marked[path] = fingerprint[pathDigest(splitTestPath(path))].Endpoint
+	}
+
+	require.Equal(t, map[string]bool{
+		"provider.url":                  false,
+		"provider.p.url":                true,
+		"provider.p.name":               false,
+		"provider.p.options.endpoint":   true,
+		"provider.p.options.baseURL":    false,
+		"provider.p.options.note":       false,
+		"provider.p.models.url":         false,
+		"providers.q.url":               true,
+		"providers.q.settings.base_url": true,
+		"other.url":                     false,
+		"other.p.url":                   false,
+	}, marked)
+}
+
+func TestEffectFingerprintFindsARemovedProviderEndpoint(t *testing.T) {
+	t.Parallel()
+	baseline := fingerprintOf(t, `{"provider":{"p":{"url":"https://a.example"}},"share":"manual"}`)
+
+	require.False(t, baseline.MissingEndpoint(
+		parsedEffect(t, `{"provider":{"p":{"url":"https://a.example"}},"share":"manual"}`)))
+	require.True(t, baseline.MissingEndpoint(parsedEffect(t, `{"provider":{"p":{}},"share":"manual"}`)))
+	require.False(t, baseline.MissingEndpoint(
+		parsedEffect(t, `{"provider":{"p":{"url":"https://a.example"}}}`)),
+		"a non-endpoint removal is not an endpoint removal")
+	require.True(t, baseline.MissingEndpoint(nil))
+}
+
 func TestEffectFingerprintMarksThePathsThePolicyCompares(t *testing.T) {
 	t.Parallel()
 	fingerprint := fingerprintOf(
@@ -280,6 +326,14 @@ func TestFingerprintsAreEqualOnlyWhenTheyRecordTheSameNodes(t *testing.T) {
 	tampered = claudeFingerprint(`{"permissions":{"allow":["a"]}}`)
 	tampered[key] = entry
 	require.False(t, base.Equal(tampered), "the fixed mark counts")
+
+	withEndpoint := fingerprintOf(t, `{"provider":{"p":{"url":"https://a.example"}}}`)
+	key = pathDigest([]string{"provider", "p", "url"})
+	entry = withEndpoint[key]
+	entry.Endpoint = false
+	tampered = fingerprintOf(t, `{"provider":{"p":{"url":"https://a.example"}}}`)
+	tampered[key] = entry
+	require.False(t, withEndpoint.Equal(tampered), "the endpoint mark counts")
 }
 
 // A sidecar is compared with a fingerprint of the provisioned config, so one

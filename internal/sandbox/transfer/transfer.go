@@ -250,6 +250,15 @@ type WriteBackPolicy interface {
 	Dependencies(path []string) [][]string
 }
 
+// CredentialEndpointPolicy is the optional write-back policy role for agents
+// whose provider entries let sibling settings change while every endpoint
+// member decides where the credential at credentialPath is sent.
+// CredentialEndpoint names the provider entry's base URL path, or nil for a
+// credential outside a provider entry.
+type CredentialEndpointPolicy interface {
+	CredentialEndpoint(credentialPath []string) []string
+}
+
 // WriteBackPolicyFor returns the harness's reviewed policy when it supports
 // the write-back.
 func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {

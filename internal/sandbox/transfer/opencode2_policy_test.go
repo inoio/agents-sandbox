@@ -2838,6 +2838,22 @@ func TestOpencode2DeclaredReferenceStatesNoHeaderLimit(t *testing.T) {
 	require.Empty(t, decision.Meaning)
 }
 
+func TestOpencode2CredentialEndpoint(t *testing.T) {
+	t.Parallel()
+	policy := opencode2Policy{}
+
+	require.Equal(t, []string{keyProvider, "p", keyOptions, keyBaseURL},
+		policy.CredentialEndpoint([]string{keyProvider, "p", keyOptions, keyAPIKey}))
+	require.Equal(t, []string{keyProvider, "p", keyOptions, keyBaseURL},
+		policy.CredentialEndpoint([]string{keyProvider, "p"}))
+	require.Equal(t, []string{keyProviders, "p", keySettings, keyBaseURL},
+		policy.CredentialEndpoint([]string{keyProviders, "p", keySettings, keyAPIKey}))
+	require.Equal(t, []string{keyProviders, "p", keySettings, keyBaseURL},
+		policy.CredentialEndpoint([]string{keyProviders, "p"}))
+	require.Nil(t, policy.CredentialEndpoint([]string{keyProvider}))
+	require.Nil(t, policy.CredentialEndpoint([]string{keyEnv, keyAPIKey}))
+}
+
 func TestReviewedServerHostsBelongToOpencode2Alone(t *testing.T) {
 	require.Equal(t,
 		[]string{"mcp.context7.com", "api.githubcopilot.com", "api.githubcopilot.com"},
