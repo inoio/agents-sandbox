@@ -400,6 +400,16 @@ These rows serve the seed. The write-back leaves the whole `providers` table out
 Its `settings.baseURL` still has a fixed endpoint comparison: adding or changing it refuses the whole save, and removing a
 provisioned native path the policy compares refuses. A model of a provider the table names is withheld.
 
+### OpenCode 2 identities
+
+The current v2 schema at `v2.opencode.ai/config.json` (mutable, no release id) declares `identities.<name>` as an
+`oidc` or `command` identity. A `command` identity runs a program that prints a token; an `oidc` identity holds a
+`client_secret`. Neither is in the reviewed v2.2.5 schema source (`packages/schema/src/config.ts` at tag v2.2.5). Both
+refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the seed never offers them and the write-back
+never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
+`runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
+because v2.2.5 does not declare it.
+
 ### Provider key headers
 
 A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-key`, `x-goog-api-key`
@@ -495,10 +505,11 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
-  telemetry helper.
+  telemetry helper, and opencode2's `identities` entries are credential helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
-- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
-  claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
+- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
+  source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
+  settings reference and SchemaStore schema (mutable, current on 2026-12-30, without a pinned 2.1.358 schema copy).
 - The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
 
 ### Parts of a config
@@ -626,11 +637,19 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
   in `auto` or `bypassPermissions` (`importOnlySettings`).
 - **What claude-code saves itself.** `editorMode` (`normal`, `vim`), `tui` (`default`, `fullscreen`), `effortLevel`
-  (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`), and the
-  switches `alwaysThinkingEnabled`, `autoCompactEnabled`, `autoScrollEnabled`, `prefersReducedMotion`,
-  `showTurnDuration`, `spinnerTipsEnabled`, `terminalProgressBarEnabled`. A value or type outside these is unreviewed
-  rather than refused, so it never blocks a save. `fileCheckpointingEnabled` is unreviewed: a session could otherwise
-  remove the `/rewind` safety net unasked. The `strict-claude-save` journey runs `/model` and `/effort` and saves both.
+  (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`),
+  `preferredNotifChannel` (`auto`, `terminal_bell`, `iterm2`, `iterm2_with_bell`, `kitty`, `ghostty`,
+  `notifications_disabled`), and the switches `alwaysThinkingEnabled`, `autoCompactEnabled`, `autoScrollEnabled`,
+  `awaySummaryEnabled`, `fastMode`, `idleCompaction`, `precomputeCompactionEnabled`, `prefersReducedMotion`,
+  `promptSuggestionEnabled`, `respectGitignore`, `showTurnDuration`, `spinnerTipsEnabled`,
+  `terminalProgressBarEnabled`. A value or type outside these is unreviewed rather than refused, so it never blocks a
+  save. `fileCheckpointingEnabled` is unreviewed: a session could otherwise remove the `/rewind` safety net unasked;
+  other `/config` rows whose behaviour is not a plain reviewed boolean or enum stay unreviewed. The
+  `strict-claude-save` journey runs `/model` and `/effort` and saves both. The SchemaStore schema and settings
+  reference are mutable and carry no release id: checked 2026-12-30, their descriptions place `processWrapper` at
+  v2.1.210 and the reviewed `/config` rows in the 2.1.358 release, but no immutable 2.1.358 schema snapshot could be
+  verified; the enum value sets such as `preferredNotifChannel` are pinned in the policy from that schema and
+  reference.
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
@@ -643,7 +662,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 - **Refused.** The credential helpers (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,
   `otelHeadersHelper`, `customHeadersHelper`, `proxyAuthHelper`, `mcpServers.<id>.headersHelper`, and under
   `extraKnownMarketplaces` or its alias `additionalMarketplaces` a `source.headersHelper` or a `settings` plugin
-  entry's `headersHelper`) and
+  entry's `headersHelper`), `processWrapper` (which runs a program and has the `runs a program` effect with the same
+  never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)

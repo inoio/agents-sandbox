@@ -74,6 +74,8 @@ and other `settings` keys (such as `resourceName` or `region`) are unreviewed: y
 [import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
+`identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
+identity holds a client secret.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -96,11 +98,15 @@ credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcp
 `extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
 telemetry, in a profile too, and a profile provider's `auth` command. Those profile-scoped Codex settings refuse the
 whole save. Other credential helpers are never saved: a changed one is named while the other settings are saved, unless
-one of your saved patterns covers it, in which case the whole save is refused. What Claude Code saves itself is
+one of your saved patterns covers it, in which case the whole save is refused. `processWrapper` runs a program and is
+treated the same way: never offered or saved, with the `runs a program` effect. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
-`modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
+`modelSettings`, `preferredNotifChannel`, and the on/off preferences such as `fastMode`, `autoCompactEnabled`,
+`promptSuggestionEnabled`, `respectGitignore`, `awaySummaryEnabled`, `idleCompaction`, `precomputeCompactionEnabled` or
+`spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358.
+[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358 (the mutable
+settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358 schema snapshot is published).
 
 ### Choosing what to import
 

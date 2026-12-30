@@ -55,6 +55,7 @@ const (
 	keyHeadersHelper        = "headersHelper"
 	keyModelSettings        = "modelSettings"
 	keyEffortLevel          = "effortLevel"
+	keyProcessWrapper       = "processWrapper"
 	claudeAPIKeyHeader      = "x-api-key"
 	claudeAuthTokenHeader   = "authorization"
 )
@@ -86,8 +87,16 @@ var (
 	claudeEffortLevels = []string{"low", "medium", "high", "xhigh"}
 	// claudeSwitches are the on/off preferences claude-code saves itself.
 	claudeSwitches = []string{
-		"alwaysThinkingEnabled", "autoCompactEnabled", "autoScrollEnabled",
-		"prefersReducedMotion", "showTurnDuration", "spinnerTipsEnabled", "terminalProgressBarEnabled",
+		"alwaysThinkingEnabled", "autoCompactEnabled", "autoScrollEnabled", "awaySummaryEnabled",
+		"fastMode", "idleCompaction", "precomputeCompactionEnabled", "prefersReducedMotion",
+		"promptSuggestionEnabled", "respectGitignore", "showTurnDuration", "spinnerTipsEnabled",
+		"terminalProgressBarEnabled",
+	}
+	// claudeNotificationChannels are the values /config's Local notifications
+	// row offers.
+	claudeNotificationChannels = []string{
+		"auto", "terminal_bell", "iterm2", "iterm2_with_bell", "kitty", "ghostty",
+		"notifications_disabled",
 	}
 )
 
@@ -184,6 +193,10 @@ var claudeCodeRows = []policyRow{
 		valueRow(claudeCompactWindowDecision),
 		named(keyModelSettings), matching(isClaudeModelName), named("autoCompactWindow"),
 	).saved().having(harmless),
+	row(
+		reviewedScalarRow(configdecode.TransferString, claudeNotificationChannels...),
+		named("preferredNotifChannel"),
+	).saved().having(harmless),
 
 	row(objectRow, named("permissions")).saved().having(harmless),
 	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).saved().
@@ -212,6 +225,8 @@ var claudeCodeRows = []policyRow{
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)).leftOut(),
 
 	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)).leftOut(),
+	rowAndBelow(credentialHelper, named(keyProcessWrapper)).leftOut().
+		having(runsProgram("runs a program")),
 	rowAndBelow(credentialHelper, named(claudeMCPServers), anyKey, named(keyHeadersHelper)).leftOut(),
 	rowAndBelow(
 		credentialHelper,
@@ -460,7 +475,9 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 // line, each MCP server).
 func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
 	var entries [][]string
-	for _, name := range slices.Concat(claudeOmittableTopLevel, claudeUnreviewedTopLevel) {
+	for _, name := range slices.Concat(
+		claudeOmittableTopLevel, []string{keyProcessWrapper}, claudeUnreviewedTopLevel,
+	) {
 		if lookupMember(document, name) != nil {
 			entries = append(entries, []string{name})
 		}
