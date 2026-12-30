@@ -20,7 +20,6 @@ func checkInjectedBudget(brain string) []string {
 		relative string
 		maximum  int
 	}{
-		{"catalog.md", maxCatalogBytes},
 		{"index/index.md", maxIndexBytes},
 		{"operator.md", maxOperatorBytes},
 	}
@@ -41,11 +40,29 @@ func checkInjectedBudget(brain string) []string {
 	return violations
 }
 
-func checkCatalogEntryBudget(brain string) []string {
-	content, ok := readFile(filepath.Join(brain, "catalog.md"))
-	if !ok {
-		return nil
+// CatalogSize returns the byte size of the root catalog when it exists.
+func CatalogSize(root string) (int, bool) {
+	content, err := os.ReadFile(filepath.Join(root, ".operator-shared", rootCatalogName))
+	if err != nil {
+		return 0, false
 	}
+	return len(content), true
+}
+
+func checkCatalogEntryBudget(brain string) []string {
+	var violations []string
+	for _, catalog := range catalogFiles(brain) {
+		content, ok := readFile(catalog)
+		if !ok {
+			continue
+		}
+		relative := relativeToBrain(brain, catalog)
+		violations = append(violations, catalogEntryBudgetViolations(relative, content)...)
+	}
+	return violations
+}
+
+func catalogEntryBudgetViolations(relative, content string) []string {
 	lines := splitContentLines(content)
 	var violations []string
 	for index, line := range lines {
@@ -58,17 +75,17 @@ func checkCatalogEntryBudget(brain string) []string {
 			next++
 		}
 		if next < len(lines) && continuesIndented(lines[next], indent) {
-			violations = append(violations, "catalog.md: "+key+" continues on a following line")
+			violations = append(violations, relative+": "+key+" continues on a following line")
 			continue
 		}
 		if value == "" {
-			violations = append(violations, "catalog.md: "+key+" has no value on its label line")
+			violations = append(violations, relative+": "+key+" has no value on its label line")
 			continue
 		}
 		if len(value) > maximum {
 			violations = append(violations, fmt.Sprintf(
-				"catalog.md: %s is %d bytes, over the %d-byte limit (%s…)",
-				key, len(value), maximum, truncateRunes(value, 48),
+				"%s: %s is %d bytes, over the %d-byte limit (%s…)",
+				relative, key, len(value), maximum, truncateRunes(value, 48),
 			))
 		}
 	}

@@ -69,12 +69,15 @@ func runBrainCheck(
 		root = workdir
 	}
 	violations := braincheck.Check(root)
+	for _, violation := range violations {
+		fmt.Fprintf(stdout, "brain-check: %s\n", violation)
+	}
+	if size, ok := braincheck.CatalogSize(root); ok {
+		fmt.Fprintf(stdout, "brain-check: catalog.md is %d bytes (reported, not gated)\n", size)
+	}
 	if len(violations) == 0 {
 		fmt.Fprint(stdout, "brain-check: ok\n")
 		return 0
-	}
-	for _, violation := range violations {
-		fmt.Fprintf(stdout, "brain-check: %s\n", violation)
 	}
 	fmt.Fprintf(stderr, "brain-check: %d violation(s)\n", len(violations))
 	return 1

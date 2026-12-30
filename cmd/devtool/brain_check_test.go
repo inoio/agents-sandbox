@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,21 @@ func writeBrainCheckCLIFile(t *testing.T, path, content string) {
 	}
 }
 
+func brainCheckCLICatalogSize(t *testing.T, root string) int {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(root, ".operator-shared", "catalog.md"))
+	if err != nil {
+		t.Fatalf("stat catalog: %v", err)
+	}
+	return int(info.Size())
+}
+
+func brainCheckCLICatalogSizeLine(t *testing.T, root string) string {
+	t.Helper()
+	return "brain-check: catalog.md is " + strconv.Itoa(brainCheckCLICatalogSize(t, root)) +
+		" bytes (reported, not gated)\n"
+}
+
 func TestBrainCheckCommandClean(t *testing.T) {
 	t.Parallel()
 	root := newBrainCheckCLIFixture(t)
@@ -55,12 +71,45 @@ func TestBrainCheckCommandClean(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
-	if stdout.String() != "brain-check: ok\n" {
-		t.Fatalf("stdout = %q, want brain-check: ok", stdout.String())
+	wantStdout := brainCheckCLICatalogSizeLine(t, root) + "brain-check: ok\n"
+	if stdout.String() != wantStdout {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), wantStdout)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
+}
+
+func TestBrainCheckCommandOversizedCatalogIsReportedNotGated(t *testing.T) {
+	t.Parallel()
+	root := newBrainCheckCLIFixture(t)
+	catalog := filepath.Join(root, ".operator-shared", "catalog.md")
+	content := brainCheckCLIDoc(t, catalog) + strings.Repeat("padding beyond the old ceiling\n", 800)
+	writeBrainCheckCLIFile(t, catalog, content)
+	if size := brainCheckCLICatalogSize(t, root); size <= 22000 {
+		t.Fatalf("fixture catalog size = %d, want over the old 22000-byte ceiling", size)
+	}
+	var stdout, stderr bytes.Buffer
+	status := runBrainCheck([]string{root}, &stdout, &stderr, envMap(), nil)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	wantStdout := brainCheckCLICatalogSizeLine(t, root) + "brain-check: ok\n"
+	if stdout.String() != wantStdout {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), wantStdout)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func brainCheckCLIDoc(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(content)
 }
 
 func TestBrainCheckCommandViolations(t *testing.T) {
@@ -80,12 +129,35 @@ func TestBrainCheckCommandViolations(t *testing.T) {
 		t.Fatalf("status = %d, want 1", status)
 	}
 	wantStdout := "brain-check: index/index.md: missing injected file\n" +
-		"brain-check: operator.md: missing injected file\n"
+		"brain-check: operator.md: missing injected file\n" +
+		brainCheckCLICatalogSizeLine(t, root)
 	if stdout.String() != wantStdout {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), wantStdout)
 	}
 	if stderr.String() != "brain-check: 2 violation(s)\n" {
 		t.Fatalf("stderr = %q, want violation summary", stderr.String())
+	}
+}
+
+func TestBrainCheckCommandMissingRootCatalog(t *testing.T) {
+	t.Parallel()
+	root := newBrainCheckCLIFixture(t)
+	if err := os.Remove(filepath.Join(root, ".operator-shared", "catalog.md")); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	status := runBrainCheck([]string{root}, &stdout, &stderr, envMap(), nil)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if strings.Contains(stdout.String(), "catalog.md is ") {
+		t.Fatalf("stdout = %q, must not report a missing catalog's size", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "catalog.md: guides/demo.md: no catalog entry\n") {
+		t.Fatalf("stdout = %q, want catalog coverage violations", stdout.String())
+	}
+	if stderr.String() != "brain-check: 3 violation(s)\n" {
+		t.Fatalf("stderr = %q, want three violations", stderr.String())
 	}
 }
 

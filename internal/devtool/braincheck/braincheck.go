@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxCatalogBytes     = 22000
+	rootCatalogName     = "catalog.md"
 	maxIndexBytes       = 3000
 	maxOperatorBytes    = 2400
 	maxDescriptionBytes = 200
@@ -22,7 +22,7 @@ const (
 var (
 	markdownLinkPattern      = regexp.MustCompile(`\]\([^)]*\)`)
 	backtickReferencePattern = regexp.MustCompile("`[^`]*\\.md[^`]*`")
-	catalogPathPattern       = regexp.MustCompile("`(specs|guides|plans|index)/[^`]*`")
+	catalogPathPattern       = regexp.MustCompile("`(specs|guides|plans|index|research|adr)/[^`]*`")
 	readIfRestatesPattern    = regexp.MustCompile(`^[[:space:]]*- Read If: (Implementing|Reviewing|Resuming)`)
 )
 
@@ -191,16 +191,22 @@ func hasBrainReferencePrefix(target string) bool {
 }
 
 func checkCatalog(brain string) []string {
-	var violations []string
-	content, _ := readFile(filepath.Join(brain, "catalog.md"))
-	catalogued := map[string]struct{}{}
-	for _, entry := range catalogEntries(content) {
-		catalogued[entry] = struct{}{}
-		if problem := catalogEntryProblem(brain, entry); problem != "" {
-			violations = append(violations, "catalog.md: "+entry+": "+problem)
+	catalogs := catalogFiles(brain)
+	catalogued, rootEntries, violations := collectCatalogEntries(brain, catalogs)
+	for _, catalog := range catalogs {
+		relative := relativeToBrain(brain, catalog)
+		if relative == rootCatalogName {
+			continue
+		}
+		if _, ok := rootEntries[relative]; !ok {
+			violations = append(violations, relative+": not linked from catalog.md")
 		}
 	}
-	for _, file := range markdownFiles(filepath.Join(brain, "guides"), filepath.Join(brain, "plans")) {
+	for _, file := range markdownFiles(
+		filepath.Join(brain, "guides"),
+		filepath.Join(brain, "plans"),
+		filepath.Join(brain, "research"),
+	) {
 		relative := relativeToBrain(brain, file)
 		if _, ok := catalogued[relative]; !ok {
 			violations = append(violations, "catalog.md: "+relative+": no catalog entry")
@@ -212,6 +218,32 @@ func checkCatalog(brain string) []string {
 		}
 	}
 	return violations
+}
+
+func collectCatalogEntries(
+	brain string,
+	catalogs []string,
+) (map[string]struct{}, map[string]struct{}, []string) {
+	catalogued := map[string]struct{}{}
+	rootEntries := map[string]struct{}{}
+	var violations []string
+	for _, catalog := range catalogs {
+		relative := relativeToBrain(brain, catalog)
+		content, _ := readFile(catalog)
+		for _, entry := range catalogEntries(content) {
+			if entry == "" {
+				continue
+			}
+			catalogued[entry] = struct{}{}
+			if relative == rootCatalogName {
+				rootEntries[entry] = struct{}{}
+			}
+			if problem := catalogEntryProblem(brain, entry); problem != "" {
+				violations = append(violations, relative+": "+entry+": "+problem)
+			}
+		}
+	}
+	return catalogued, rootEntries, violations
 }
 
 func catalogEntries(content string) []string {
@@ -280,16 +312,19 @@ func checkPlanCitations(brain string) []string {
 }
 
 func checkReadIfStyle(brain string) []string {
-	content, ok := readFile(filepath.Join(brain, "catalog.md"))
-	if !ok {
-		return nil
-	}
 	var violations []string
-	for index, line := range splitContentLines(content) {
-		if readIfRestatesPattern.MatchString(line) {
-			violations = append(violations, fmt.Sprintf(
-				"catalog.md: Read If restates the description (%d: %s)", index+1, line,
-			))
+	for _, catalog := range catalogFiles(brain) {
+		content, ok := readFile(catalog)
+		if !ok {
+			continue
+		}
+		relative := relativeToBrain(brain, catalog)
+		for index, line := range splitContentLines(content) {
+			if readIfRestatesPattern.MatchString(line) {
+				violations = append(violations, fmt.Sprintf(
+					"%s: Read If restates the description (%d: %s)", relative, index+1, line,
+				))
+			}
 		}
 	}
 	return violations
@@ -315,6 +350,12 @@ func checkPartitionIsolation(brain string) []string {
 		}
 	}
 	return violations
+}
+
+func catalogFiles(brain string) []string {
+	return walkRegularFiles([]string{brain}, func(path string) bool {
+		return filepath.Base(path) == rootCatalogName
+	})
 }
 
 func markdownFiles(roots ...string) []string {

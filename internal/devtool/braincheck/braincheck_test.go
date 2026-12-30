@@ -352,6 +352,86 @@ func TestBrainCheckCatalog(t *testing.T) {
 			"catalog.md: specs/zeta/: no catalog entry",
 		})
 	})
+
+	t.Run("linked subcatalogs satisfy coverage across guides plans research and specs", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Working on the demo.\n")
+		writeFixtureFile(t, brainPath(root, "plans/catalog.md"),
+			"# Plans\n\n- `plans/demo-plan.md`\n  - Description: Demo plan.\n  - Read If: Executing.\n")
+		writeFixtureFile(t, brainPath(root, "research/note.md"), "# Note\n")
+		writeFixtureFile(t, brainPath(root, "research/catalog.md"),
+			"# Research\n\n- `research/note.md`\n  - Description: Note.\n  - Read If: Reading.\n")
+		writeFixtureFile(t, brainPath(root, "adr/decision.md"), "# Decision\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n"+
+				"- `plans/catalog.md`\n  - Description: Plan catalog.\n  - Read If: Locating plans.\n"+
+				"- `research/catalog.md`\n  - Description: Research catalog.\n  - Read If: Locating research.\n"+
+				"- `adr/decision.md`\n  - Description: Decision.\n  - Read If: Reading the decision.\n")
+		assertViolations(t, root, nil)
+	})
+
+	t.Run("missing path in a subcatalog reports the subcatalog path", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Working.\n"+
+				"- `specs/gone/`\n  - Description: Gone.\n  - Read If: Nothing.\n"+
+				"- `index/gone.txt`\n  - Description: Gone file.\n  - Read If: Nothing.\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"specs/catalog.md: specs/gone/: no such directory",
+			"specs/catalog.md: index/gone.txt: no such file",
+		})
+	})
+
+	t.Run("unlinked subcatalog reports its path", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Working.\n")
+		assertViolations(t, root, []string{
+			"specs/catalog.md: not linked from catalog.md",
+		})
+	})
+
+	t.Run("subcatalog linked only from another subcatalog is unlinked", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Working.\n"+
+				"- `specs/nested/`\n  - Description: Nested contracts.\n  - Read If: Working.\n"+
+				"- `specs/nested/catalog.md`\n  - Description: Nested.\n  - Read If: Working.\n")
+		writeFixtureFile(t, brainPath(root, "specs/nested/catalog.md"),
+			"---\ndescription: 'Nested specs.'\nread_if: 'Working.'\n---\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"specs/nested/catalog.md: not linked from catalog.md",
+		})
+	})
+
+	t.Run("research and adr entries are checked with placeholders ignored", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "research/note.md"), "# Note\n")
+		writeFixtureFile(t, brainPath(root, "adr/decision.md"), "# Decision\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `research/note.md`\n  - Description: Note.\n  - Read If: Reading.\n"+
+				"- `adr/decision.md`\n  - Description: Decision.\n  - Read If: Reading.\n"+
+				"- `adr/missing`\n  - Description: Missing.\n  - Read If: Nothing.\n"+
+				"- `research/<topic>/`\n  - Description: Placeholder.\n  - Read If: Nothing.\n"+
+				"- `adr/*/x.md`\n  - Description: Placeholder.\n  - Read If: Nothing.\n")
+		assertViolations(t, root, []string{
+			"catalog.md: adr/missing: no such file",
+		})
+	})
 }
 
 func TestBrainCheckPlanCitations(t *testing.T) {
@@ -409,6 +489,19 @@ func TestBrainCheckReadIfStyle(t *testing.T) {
 				"- Note: implementing\n")
 		assertViolations(t, root, nil)
 	})
+
+	t.Run("subcatalogs report their own path", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n# Spec catalog\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Implementing the demo.\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"specs/catalog.md: Read If restates the description (10:   - Read If: Implementing the demo.)",
+		})
+	})
 }
 
 func TestBrainCheckPartitionIsolation(t *testing.T) {
@@ -443,7 +536,6 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 		rel  string
 		size int
 	}{
-		{"catalog.md", maxCatalogBytes},
 		{"index/index.md", maxIndexBytes},
 		{"operator.md", maxOperatorBytes},
 	}
@@ -467,6 +559,33 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 		})
 	}
 
+	t.Run("root catalog over the old ceiling passes", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		file := brainPath(root, "catalog.md")
+		writeFixtureFile(t, file, padToSize(t, readFixtureFile(t, file), 22001))
+		assertViolations(t, root, nil)
+		size, ok := CatalogSize(root)
+		if !ok || size != 22001 {
+			t.Fatalf("CatalogSize() = (%d, %v), want (22001, true)", size, ok)
+		}
+	})
+
+	t.Run("catalog size absent when root catalog or brain is missing", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		if err := os.Remove(brainPath(root, "catalog.md")); err != nil {
+			t.Fatal(err)
+		}
+		if size, ok := CatalogSize(root); ok {
+			t.Fatalf("CatalogSize() = (%d, true), want absent", size)
+		}
+		missingRoot := filepath.Join(t.TempDir(), "absent")
+		if size, ok := CatalogSize(missingRoot); ok {
+			t.Fatalf("CatalogSize(absent) = (%d, true), want absent", size)
+		}
+	})
+
 	t.Run("missing index and operator files are reported", func(t *testing.T) {
 		t.Parallel()
 		for _, rel := range []string{"index/index.md", "operator.md"} {
@@ -478,17 +597,17 @@ func TestBrainCheckInjectedBudget(t *testing.T) {
 		}
 	})
 
-	t.Run("missing catalog is reported", func(t *testing.T) {
+	t.Run("missing root catalog is not an injected-budget violation", func(t *testing.T) {
 		t.Parallel()
 		root := newFixtureBrain(t)
 		if err := os.Remove(brainPath(root, "catalog.md")); err != nil {
 			t.Fatal(err)
 		}
-		got := Check(root)
-		want := "catalog.md: missing injected file"
-		if !slices.Contains(got, want) {
-			t.Fatalf("Check() = %#v, want it to contain %q", got, want)
-		}
+		assertViolations(t, root, []string{
+			"catalog.md: guides/demo.md: no catalog entry",
+			"catalog.md: plans/demo-plan.md: no catalog entry",
+			"catalog.md: specs/demo/: no catalog entry",
+		})
 	})
 }
 
@@ -646,6 +765,57 @@ func TestBrainCheckCatalogEntryBudget(t *testing.T) {
 			"- `guides/demo.md`\n  - Description: short\n    "+strings.Repeat("x", 190))
 		assertViolations(t, root, []string{
 			"catalog.md: Description continues on a following line",
+		})
+	})
+	t.Run("subcatalog budgets report the subcatalog path", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n# Spec catalog\n\n"+
+				"- `specs/demo/`\n  - Description: "+strings.Repeat("x", 201)+
+				"\n  - Read If: "+strings.Repeat("y", 321)+"\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"specs/catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+				strings.Repeat("x", 48) + "…)",
+			"specs/catalog.md: Read If is 321 bytes, over the 320-byte limit (" +
+				strings.Repeat("y", 48) + "…)",
+		})
+	})
+
+	t.Run("subcatalog continuation and empty value report rel", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n# Spec catalog\n\n"+
+				"- `specs/demo/`\n  - Description: Demo contracts.\n  - Read If: Working.\n"+
+				"  - Description:\n    wrapped value\n  - Read If:\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"specs/catalog.md: Description continues on a following line",
+			"specs/catalog.md: Read If has no value on its label line",
+		})
+	})
+
+	t.Run("budgets apply across catalogs in sorted order", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		writeFixtureFile(t, brainPath(root, "adr/catalog.md"),
+			"# ADR catalog\n\n  - Description: "+strings.Repeat("a", 201)+"\n")
+		writeFixtureFile(t, brainPath(root, "specs/catalog.md"),
+			"---\ndescription: 'Demo specs.'\nread_if: 'Working.'\n---\n\n# Spec catalog\n\n"+
+				"- `specs/demo/`\n  - Description: "+strings.Repeat("s", 201)+
+				"\n  - Read If: Working.\n")
+		appendFixtureFile(t, brainPath(root, "catalog.md"),
+			"- `adr/catalog.md`\n  - Description: ADR catalog.\n  - Read If: Locating ADRs.\n"+
+				"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating specs.\n")
+		assertViolations(t, root, []string{
+			"adr/catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+				strings.Repeat("a", 48) + "…)",
+			"specs/catalog.md: Description is 201 bytes, over the 200-byte limit (" +
+				strings.Repeat("s", 48) + "…)",
 		})
 	})
 }

@@ -598,6 +598,92 @@ read_if: 'Working on the demo.'
 		assertContains(t, "output", brainCheckOutput(result), "specs/catalog.md: Description is 201 bytes")
 	})
 
+	t.Run("research file without a catalog entry fails", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "research-uncatalogued")
+		if err := os.MkdirAll(filepath.Join(root, ".operator-shared", "research"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		writeDoc(t, filepath.Join(root, ".operator-shared", "research", "notes.md"), "# Notes\n")
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"catalog.md: research/notes.md: no catalog entry")
+	})
+
+	t.Run("subcatalog read if style reports the subcatalog path", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog-read-if-style")
+		writeDoc(t, filepath.Join(root, ".operator-shared", "specs", "catalog.md"), `---
+description: 'Demo specs.'
+read_if: 'Working on the demo.'
+---
+
+# Spec catalog
+
+- `+"`specs/demo/`"+`
+  - Description: Demo contracts.
+  - Read If: Implementing the demo contract.
+`)
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `specs/catalog.md`\n  - Description: Spec catalog.\n  - Read If: Locating a spec.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result),
+			"specs/catalog.md: Read If restates the description (10:   - Read If: Implementing the demo contract.)")
+	})
+
+	t.Run("adr entries are checked with the subcatalog path", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "subcatalog-adr-entry")
+		if err := os.MkdirAll(filepath.Join(root, ".operator-shared", "adr"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		writeDoc(t, filepath.Join(root, ".operator-shared", "adr", "catalog.md"), `# ADR catalog
+
+- `+"`adr/gone`"+`
+  - Description: Missing decision.
+  - Read If: Nothing.
+`)
+		brainCheckAppendFile(
+			t,
+			filepath.Join(root, ".operator-shared", "catalog.md"),
+			"- `adr/catalog.md`\n  - Description: ADR catalog.\n  - Read If: Finding decisions.\n",
+		)
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "output", brainCheckOutput(result), "adr/catalog.md: adr/gone: no such file")
+	})
+
+	t.Run("missing root catalog does not panic", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "missing-root-catalog")
+		if err := os.Remove(filepath.Join(root, ".operator-shared", "catalog.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		result := runBrainCheck(t, root)
+
+		assertStatus(t, result, 1)
+		output := brainCheckOutput(result)
+		assertContains(t, "output", output, "catalog.md: guides/demo.md: no catalog entry")
+		if strings.Contains(output, "missing injected file") {
+			t.Errorf("output = %q, must not treat the root catalog as an injected file", output)
+		}
+		if strings.Contains(output, "catalog.md is ") {
+			t.Errorf("output = %q, must not report a missing catalog's size", output)
+		}
+	})
+
 	for _, injected := range []struct {
 		name  string
 		path  string
