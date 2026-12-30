@@ -39,7 +39,7 @@
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: The review procedure: sources, request order and budget, recording steps, reviewer rounds, behaviour flips, CodeRabbit limits and config; the gate contract lives in `specs/ci/review-gate.md`.
+  - Description: The review procedure: sources, request order, records, rounds, CodeRabbit config; the gate contract is `specs/ci/review-gate.md`.
   - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/devtool.sh request-coderabbit-review`.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
@@ -84,8 +84,8 @@
   - Description: How a secret placeholder reaches the model transport, why every secret forwards it unchanged, and the retired `allow-placeholder-for` key.
   - Read If: Changing `BuildSecretsFromSpecs`, `AllowPlaceholderFor`, or placeholder passthrough; a request reaching an upstream with `$MSB_...`; the retired `allow-placeholder-for` key.
 - `guides/shell-portability.md`
-  - Description: Why the bash scripts must stay bash-3.2/BSD-portable on macOS: the tool survey, the `ci/check-shell-portability.sh` rule list, the judgement rules, and allow markers.
-  - Read If: Writing/reviewing `*.sh`; diagnosing `make shell-portability` or `make shellcheck`; macOS bash 3.2/BSD limits, portability markers, or a portability-gate change.
+  - Description: Keeping scripts bash-3.2/BSD-portable: tool survey, checker rules, judgement rules, allow markers.
+  - Read If: Writing/reviewing `*.sh`; a `make shell-portability`/`shellcheck` finding; portability markers or gate changes.
 - `guides/test-and-check-performance.md`
   - Description: Where test wall time goes, how the build cache keys variants, which targets compile what, and how to diagnose a slow run.
   - Read If: Speeding up `make test`/`make check`; adding a test seam; changing a target's tags or `GOCACHE`; reading per-target timing.
