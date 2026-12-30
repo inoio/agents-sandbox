@@ -161,3 +161,32 @@ func TestRunRebaseStatusWorkingDirectoryFailure(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
+
+func TestRunDispatchesRebaseStatus(t *testing.T) {
+	stubRebaseStatus(t, func(
+		_ context.Context,
+		_ git.Runner,
+		options rebase.Options,
+		stdout, _ io.Writer,
+	) int {
+		if options.Repo != "/default/cwd" {
+			t.Errorf("options = %#v, want repo /default/cwd", options)
+		}
+		_, _ = io.WriteString(stdout, "seam stdout\n")
+		return 5
+	})
+	stub(t, &workingDirectory, func() (string, error) {
+		return "/default/cwd", nil
+	})
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"rebase-status"}, &stdout, &stderr, envMap())
+	if status != 5 {
+		t.Fatalf("status = %d, want 5", status)
+	}
+	if stdout.String() != "seam stdout\n" {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}

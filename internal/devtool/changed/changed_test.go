@@ -601,6 +601,9 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: ".github/workflows/ci.yml", want: true},
 		{path: "ci/deadcodecheck/report.txt", want: true},
 		{path: "internal/coveragepatch/run.go", want: true},
+		{path: "internal/devtool/rebase/rebase.go", want: true},
+		{path: "cmd/devtool/rebase_status.go", want: true},
+		{path: "cmd/devtool/rebase_status_test.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {
