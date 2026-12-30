@@ -22,6 +22,7 @@ self-contained, so you can jump straight to the one you need.
 - [Access Git Servers Without an SSH Key]({% link recipes/git-access.md %})
 - [Reach Package Registries]({% link recipes/package-registries.md %})
 - [Reuse Host Package Caches]({% link recipes/host-package-caches.md %})
+- [Keep Tool Environments Out of /workspace]({% link recipes/tool-environments.md %})
 
 ## Request a recipe
 
