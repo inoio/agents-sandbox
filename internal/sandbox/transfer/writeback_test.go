@@ -174,6 +174,23 @@ func TestNarrowSettingsToChangesKeepsASettingWithoutARenderedLine(t *testing.T) 
 	}
 }
 
+func TestNarrowSettingsToChangesKeepsSelectionPathsAndLaterSettings(t *testing.T) {
+	t.Parallel()
+	unmatched := ImportSetting{Name: "unmatched", Paths: [][]string{{"x"}}}
+	matched := ImportSetting{Name: "original", Paths: [][]string{{"a", "b"}, {"a", "c"}}}
+	rendered := ImportSetting{Name: "narrowed", Paths: [][]string{{"a", "b"}}}
+	want := []ImportSetting{
+		unmatched,
+		{Name: "narrowed", Paths: matched.Paths},
+	}
+
+	narrowed := narrowSettingsToChanges([]ImportSetting{unmatched, matched}, []ImportSetting{rendered})
+
+	if diff := cmp.Diff(want, narrowed); diff != "" {
+		t.Fatalf("narrowed settings (-want +got):\n%s", diff)
+	}
+}
+
 func TestWriteBackSettingsForShowsOnlyTheLeavesOfTheChanges(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t, `{}`,
@@ -1168,6 +1185,26 @@ func TestRenameChangePathsAndRenamedPath(t *testing.T) {
 	require.Equal(t, []string{"d"}, renamedPath(renames, []string{"d"}))
 	long := [][2][]string{{{"a", "b", "c"}, {"x"}}}
 	require.Equal(t, []string{"x", "d"}, renamedPath(long, []string{"a", "b", "c", "d"}))
+}
+
+func TestCandidateChangePathsMapsEachEffectPathToItsCandidatePath(t *testing.T) {
+	t.Parallel()
+	renames := [][2][]string{
+		{{"candidate", "path"}, {"effect"}},
+		{{"other"}, {"effect", "nested"}},
+	}
+	changes := [][]string{
+		{"effect", "nested", "leaf"},
+		{"z"},
+	}
+	want := [][]string{
+		{"candidate", "path", "nested", "leaf"},
+		{"z"},
+	}
+
+	if diff := cmp.Diff(want, candidateChangePaths(renames, changes)); diff != "" {
+		t.Fatalf("candidate changes (-want +got):\n%s", diff)
+	}
 }
 
 func TestWriteBackRefusalNumbersAnUnnamedKeyFromOne(t *testing.T) {

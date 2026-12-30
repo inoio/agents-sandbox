@@ -143,22 +143,20 @@ func narrowSettingsToChanges(settings, rendered []ImportSetting) []ImportSetting
 // candidateChangePaths maps effect change paths back to the candidate paths
 // the setting lines are rendered from.
 func candidateChangePaths(renames [][2][]string, changes [][]string) [][]string {
-	// gomutants:disable-next-line EXPRESSION_REMOVE,INTEGER_DECREMENT,INTEGER_INCREMENT reason="an empty rename or change list returns changes unchanged"
-	if len(renames) == 0 || len(changes) == 0 {
-		return changes
-	}
-	candidate := make([][]string, 0, len(changes))
-	for _, change := range changes {
-		path := change
-		for _, rename := range renames {
-			if PathWithin(change, rename[1]) {
-				path = append(slices.Clone(rename[0]), change[len(rename[1]):]...)
-				break
-			}
-		}
-		candidate = append(candidate, path)
+	candidate := make([][]string, len(changes))
+	for index, change := range changes {
+		candidate[index] = candidateChangePath(renames, change)
 	}
 	return candidate
+}
+
+func candidateChangePath(renames [][2][]string, change []string) []string {
+	for _, rename := range renames {
+		if PathWithin(change, rename[1]) {
+			return append(slices.Clone(rename[0]), change[len(rename[1]):]...)
+		}
+	}
+	return change
 }
 
 // pathVariants returns the candidate path and its renamed effect path.
