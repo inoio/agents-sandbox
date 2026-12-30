@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
@@ -199,6 +201,7 @@ Subcommands:
   wait-for-review           Wait, bounded, for a review at one head.
   wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
   enqueue-pr                Enqueue a pull request or stack into the merge queue.
+  journeys-summary          Render the harness-journey test2json stream as a report.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -340,7 +343,7 @@ func runContext(
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary",
 		)
 		return 2
 	}
@@ -382,6 +385,8 @@ func runContext(
 		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
 	case "enqueue-pr":
 		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
+	case "journeys-summary":
+		return runJourneysSummary(args[1:], os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
