@@ -168,3 +168,34 @@ func TestRunUpstreamDriftWorkingDirectoryFailure(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
+
+func TestRunContextDispatchesUpstreamDrift(t *testing.T) {
+	var gotOptions drift.Options
+	stubUpstreamDrift(t, func(
+		_ context.Context,
+		_ git.Runner,
+		options drift.Options,
+		_, _ io.Writer,
+	) int {
+		gotOptions = options
+		return 0
+	})
+	stub(t, &workingDirectory, func() (string, error) {
+		return "/repo", nil
+	})
+	var stdout, stderr bytes.Buffer
+	status := runContext(
+		context.Background(),
+		[]string{"upstream-drift", "--no-fetch"},
+		&stdout,
+		&stderr,
+		envMap(),
+	)
+	if status != 0 || stderr.Len() != 0 {
+		t.Fatalf("status = %d stderr = %q, want 0 and empty", status, stderr.String())
+	}
+	want := drift.Options{Base: "origin/main", Repo: "/repo", NoFetch: true, Quiet: false}
+	if gotOptions != want {
+		t.Fatalf("options = %#v, want %#v", gotOptions, want)
+	}
+}
