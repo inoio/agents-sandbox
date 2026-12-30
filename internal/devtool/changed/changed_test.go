@@ -994,6 +994,14 @@ func TestHasGoFile(t *testing.T) {
 			t.Fatal("hasGoFile skipped a package whose Go file MatchFile failed to read")
 		}
 	})
+
+	t.Run("malformed build constraint keeps package selected", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "bad.go", "//go:build (\n\npackage bad\n")
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile skipped a package whose Go file has a malformed build constraint")
+		}
+	})
 }
 
 func TestFullTargets(t *testing.T) {
