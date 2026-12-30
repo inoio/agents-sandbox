@@ -71,7 +71,8 @@ func refuseActivatedPlaceholder(write Write, opts ApplyOptions) *refusal {
 // against the per-slug copy instead.
 func movesProjectEntry(finding Finding, envVar string) bool {
 	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
-		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove && write.Secret.EnvVar == envVar
+		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
+			write.Secret.EnvVar == envVar
 	})
 }
 
