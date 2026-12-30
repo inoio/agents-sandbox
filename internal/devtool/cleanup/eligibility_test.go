@@ -1,0 +1,1308 @@
+package cleanup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
+)
+
+const (
+	nowUnix   int64 = 1_700_000_000
+	shaMain         = "1111111111111111111111111111111111111111"
+	shaOld          = "2222222222222222222222222222222222222222"
+	shaUnique       = "3333333333333333333333333333333333333333"
+	shaShared       = "4444444444444444444444444444444444444444"
+)
+
+type fixedClock struct {
+	now time.Time
+}
+
+func (c fixedClock) Now() time.Time { return c.now }
+
+type fakeWorktree struct {
+	path     string
+	branch   string
+	head     string
+	bare     bool
+	prunable bool
+}
+
+type fakeGH struct {
+	repoSlug  string
+	repoErr   error
+	prRecords []string
+	prErr     error
+	protected map[string]bool
+	calls     int
+}
+
+func newFakeGH() *fakeGH {
+	return &fakeGH{
+		repoSlug:  "inoio/agents-sandbox",
+		protected: map[string]bool{},
+	}
+}
+
+func (g *fakeGH) Run(_ context.Context, args ...string) (string, error) {
+	g.calls++
+	if len(args) == 0 {
+		return "", errors.New("fake gh: no arguments")
+	}
+	switch args[0] {
+	case "repo":
+		if g.repoErr != nil {
+			return "", g.repoErr
+		}
+		return g.repoSlug, nil
+	case "pr":
+		if g.prErr != nil {
+			return "", g.prErr
+		}
+		return strings.Join(g.prRecords, "\n"), nil
+	case "api":
+		prefix := "repos/" + g.repoSlug + "/branches/"
+		const suffix = "/protection"
+		if len(args) < 3 || !strings.HasPrefix(args[len(args)-1], prefix) ||
+			!strings.HasSuffix(args[len(args)-1], suffix) {
+			return "", errors.New("fake gh: unexpected api call")
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(args[len(args)-1], prefix), suffix)
+		if g.protected[name] {
+			return "", nil
+		}
+		return "", &proc.Error{ExitCode: 1, Stderr: "HTTP 404"}
+	default:
+		return "", errors.New("fake gh: unexpected call: " + strings.Join(args, " "))
+	}
+}
+
+type fakeRepository struct {
+	root            string
+	commonDir       string
+	defaultRef      string
+	currentWorktree string
+	currentBranch   string
+	targets         []string
+	releaseTargets  []string
+	worktrees       []fakeWorktree
+	localBranches   []string
+	remoteBranches  []string
+	ancestor        map[string]bool
+	cherry          map[string]string
+	merges          map[string][]string
+	mergeTrees      map[string]string
+	trees           map[string]string
+	revParse        map[string]string
+	commitTimes     map[string]string
+	status          map[string]string
+	reflogs         map[string]string
+	upstream        map[string]string
+	fail            map[string]error
+}
+
+func newFakeRepository(t *testing.T) *fakeRepository {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatalf("create .git: %v", err)
+	}
+	mainPath := filepath.Join(root, "main")
+	if err := os.MkdirAll(mainPath, 0o750); err != nil {
+		t.Fatalf("create main worktree: %v", err)
+	}
+	repository := &fakeRepository{
+		root:            root,
+		commonDir:       filepath.Join(root, ".git"),
+		defaultRef:      "origin/main",
+		currentWorktree: mainPath,
+		currentBranch:   "main",
+		targets:         []string{"origin/main"},
+		ancestor:        map[string]bool{},
+		cherry:          map[string]string{},
+		merges:          map[string][]string{},
+		mergeTrees:      map[string]string{},
+		trees:           map[string]string{},
+		revParse:        map[string]string{},
+		commitTimes:     map[string]string{},
+		status:          map[string]string{},
+		reflogs:         map[string]string{},
+		upstream:        map[string]string{},
+		fail:            map[string]error{},
+	}
+	repository.worktrees = append(repository.worktrees, fakeWorktree{
+		path:   mainPath,
+		branch: "main",
+		head:   shaMain,
+	})
+	return repository
+}
+
+func (f *fakeRepository) addWorktree(dir, branch, head string) string {
+	path := filepath.Join(f.root, dir)
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		panic(fmt.Sprintf("create worktree %s: %v", path, err))
+	}
+	f.worktrees = append(f.worktrees, fakeWorktree{path: path, branch: branch, head: head})
+	return path
+}
+
+func (f *fakeRepository) addDetachedWorktree(dir, head string) string {
+	return f.addWorktree(dir, "", head)
+}
+
+func (f *fakeRepository) addPrunableWorktree(dir, branch, head string) string {
+	path := filepath.Join(f.root, dir)
+	f.worktrees = append(f.worktrees, fakeWorktree{
+		path:     path,
+		branch:   branch,
+		head:     head,
+		prunable: true,
+	})
+	return path
+}
+
+func (f *fakeRepository) addLocalBranch(name string) {
+	f.localBranches = append(f.localBranches, name)
+}
+
+func (f *fakeRepository) addRemoteBranch(name string) {
+	f.remoteBranches = append(f.remoteBranches, name)
+}
+
+func (f *fakeRepository) addReleaseTarget(name string) {
+	f.releaseTargets = append(f.releaseTargets, name)
+	f.targets = append(f.targets, name)
+}
+
+func (f *fakeRepository) markMerged(ref string) {
+	f.ancestor[ref+"\x00origin/main"] = true
+}
+
+func (f *fakeRepository) markRemoteMerged(name string) {
+	f.markMerged("origin/" + name)
+}
+
+func (f *fakeRepository) markAheadOfDefault(ref string) {
+	f.ancestor["main\x00"+ref] = true
+}
+
+func (f *fakeRepository) setRev(ref, sha string) {
+	f.setRevIn(".", ref, sha)
+}
+
+func (f *fakeRepository) setRevIn(repo, ref, sha string) {
+	f.revParse[repo+"\x00"+ref] = sha
+}
+
+func (f *fakeRepository) setCommitTime(repo, ref string, secondsAgo int64) {
+	f.commitTimes[repo+"\x00"+ref] = strconv.FormatInt(nowUnix-secondsAgo, 10)
+}
+
+func (f *fakeRepository) setBranchTime(name string, secondsAgo int64) {
+	f.setCommitTime(".", name, secondsAgo)
+}
+
+func (f *fakeRepository) setWorktreeTime(path string, secondsAgo int64) {
+	f.setCommitTime(path, "HEAD", secondsAgo)
+}
+
+func (f *fakeRepository) setRemoteTime(name string, secondsAgo int64) {
+	f.setCommitTime(".", "refs/remotes/origin/"+name, secondsAgo)
+}
+
+func (f *fakeRepository) setStatus(path, output string) {
+	f.status[path] = output
+}
+
+func (f *fakeRepository) setReflogAge(path string, secondsAgo int64) {
+	f.reflogs[path] = fmt.Sprintf("HEAD@{%d} checkout\n", nowUnix-secondsAgo)
+}
+
+func (f *fakeRepository) setCherry(ref, output string) {
+	f.cherry["origin/main\x00"+ref] = output
+}
+
+func (f *fakeRepository) setMerge(target, ref, merge, mergedTree, actualTree string) {
+	f.merges[target+".."+ref] = append(f.merges[target+".."+ref], merge)
+	f.mergeTrees[merge] = mergedTree
+	f.trees[merge] = actualTree
+}
+
+func (f *fakeRepository) setFail(command string, err error) {
+	f.fail[command] = err
+}
+
+func (f *fakeRepository) Run(_ context.Context, repo string, args ...string) (string, error) {
+	if err, ok := f.fail[strings.Join(args, " ")]; ok {
+		return "", err
+	}
+	if len(args) == 0 {
+		return "", errors.New("fake git: no arguments")
+	}
+	switch args[0] {
+	case "rev-parse":
+		return f.revParseCommand(repo, args)
+	case "symbolic-ref":
+		if len(args) >= 4 && args[3] == "refs/remotes/origin/HEAD" {
+			return f.defaultRef, nil
+		}
+		if len(args) >= 4 && args[3] == "HEAD" {
+			return f.currentBranch, nil
+		}
+		return "", &proc.Error{ExitCode: 1}
+	case "fetch", "remote":
+		return "", nil
+	case "for-each-ref":
+		return f.forEachRef(args)
+	case "worktree":
+		if len(args) >= 2 && args[1] == "list" {
+			return f.porcelain(), nil
+		}
+	}
+	return f.runObjectCommand(repo, args)
+}
+
+func (f *fakeRepository) runObjectCommand(repo string, args []string) (string, error) {
+	switch args[0] {
+	case "log":
+		if len(args) >= 4 && args[1] == "-1" {
+			ref := args[len(args)-1]
+			if value, ok := f.commitTimes[repo+"\x00"+ref]; ok {
+				return value, nil
+			}
+			return "", &proc.Error{ExitCode: 128, Stderr: "fatal: bad revision"}
+		}
+	case "merge-base":
+		if len(args) >= 4 && args[1] == "--is-ancestor" {
+			if f.ancestor[args[2]+"\x00"+args[3]] {
+				return "", nil
+			}
+			return "", &proc.Error{ExitCode: 1}
+		}
+	case "cherry":
+		if len(args) >= 3 {
+			return f.cherry[args[1]+"\x00"+args[2]], nil
+		}
+	case "rev-list":
+		if len(args) >= 3 && args[1] == "--merges" {
+			return strings.Join(f.merges[args[2]], "\n"), nil
+		}
+	case "merge-tree":
+		if len(args) >= 4 && args[1] == "--write-tree" {
+			merge := strings.TrimSuffix(args[2], "^1")
+			if value, ok := f.mergeTrees[merge]; ok {
+				return value, nil
+			}
+			return "", &proc.Error{ExitCode: 1}
+		}
+	case "status":
+		if len(args) >= 2 && args[1] == "--porcelain" {
+			return f.status[repo], nil
+		}
+	case "reflog":
+		if len(args) >= 2 && args[1] == "show" {
+			return f.reflogs[repo], nil
+		}
+	}
+	return "", fmt.Errorf("fake git: unhandled %s %v", repo, args)
+}
+
+func (f *fakeRepository) RunInput(
+	ctx context.Context,
+	repo, _ string,
+	args ...string,
+) (string, error) {
+	return f.Run(ctx, repo, args...)
+}
+
+func (f *fakeRepository) revParseCommand(repo string, args []string) (string, error) {
+	if len(args) == 2 {
+		switch args[1] {
+		case "--git-dir":
+			return ".git", nil
+		case "--git-common-dir":
+			return f.commonDir, nil
+		case "--show-toplevel":
+			return f.currentWorktree, nil
+		}
+	}
+	if len(args) == 4 && args[1] == "--verify" && args[2] == "--quiet" {
+		if slices.Contains(f.targets, args[3]) {
+			return "verify-" + args[3], nil
+		}
+		return "", &proc.Error{ExitCode: 1}
+	}
+	if len(args) != 2 {
+		return "", fmt.Errorf("fake git: unhandled rev-parse %v", args)
+	}
+	ref := args[1]
+	if commit, ok := strings.CutSuffix(ref, "^{tree}"); ok {
+		if value, ok := f.trees[commit]; ok {
+			return value, nil
+		}
+		return "tree-" + commit, nil
+	}
+	if value, ok := f.revParse[repo+"\x00"+ref]; ok {
+		return value, nil
+	}
+	if ref == "HEAD" {
+		for _, worktree := range f.worktrees {
+			if worktree.path == repo && worktree.head != "" {
+				return worktree.head, nil
+			}
+		}
+	}
+	if repo == "." {
+		if slices.Contains(f.localBranches, ref) {
+			return "sha-" + ref, nil
+		}
+		if name, ok := strings.CutPrefix(ref, "origin/"); ok && slices.Contains(f.remoteBranches, name) {
+			return "sha-" + name, nil
+		}
+		if isHexSHA(ref) {
+			return ref, nil
+		}
+	}
+	return "", &proc.Error{ExitCode: 128, Stderr: "fatal: bad revision"}
+}
+
+func (f *fakeRepository) forEachRef(args []string) (string, error) {
+	if len(args) >= 3 && args[1] == "--format=%(refname:short)" {
+		switch args[2] {
+		case "refs/remotes/origin/release/*":
+			return strings.Join(f.releaseTargets, "\n"), nil
+		case "refs/heads":
+			return strings.Join(f.localBranches, "\n"), nil
+		}
+	}
+	if len(args) >= 3 && args[1] == "--format=%(refname)" && args[2] == "refs/remotes/origin" {
+		refs := make([]string, 0, len(f.remoteBranches))
+		for _, name := range f.remoteBranches {
+			refs = append(refs, "refs/remotes/origin/"+name)
+		}
+		return strings.Join(refs, "\n"), nil
+	}
+	if len(args) >= 3 && args[1] == "--format=%(upstream:track)" {
+		branch, ok := strings.CutPrefix(args[2], "refs/heads/")
+		if !ok {
+			return "", fmt.Errorf("fake git: unexpected upstream ref %s", args[2])
+		}
+		return f.upstream[branch], nil
+	}
+	return "", fmt.Errorf("fake git: unhandled for-each-ref %v", args)
+}
+
+func (f *fakeRepository) porcelain() string {
+	var builder strings.Builder
+	for _, worktree := range f.worktrees {
+		fmt.Fprintf(&builder, "worktree %s\n", worktree.path)
+		fmt.Fprintf(&builder, "HEAD %s\n", worktree.head)
+		if worktree.branch != "" {
+			fmt.Fprintf(&builder, "branch refs/heads/%s\n", worktree.branch)
+		}
+		if worktree.bare {
+			builder.WriteString("bare\n")
+		}
+		if worktree.prunable {
+			builder.WriteString("prunable gitdir file points to non-existent location\n")
+		}
+		builder.WriteString("\n")
+	}
+	return builder.String()
+}
+
+func isHexSHA(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	for _, char := range value {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func testOptions() Options {
+	return Options{
+		DryRun:     true,
+		Force:      false,
+		AssumeYes:  false,
+		LocalOnly:  false,
+		RemoteOnly: false,
+		NoGH:       false,
+		NoFetch:    true,
+		Quiet:      false,
+		Configure:  false,
+		OlderThan:  0,
+		StaleAfter: 14 * 24 * time.Hour,
+		FreshAfter: 0,
+		Excludes:   nil,
+		Color:      "never",
+		Format:     "text",
+	}
+}
+
+type planResult struct {
+	plan   Plan
+	stdout string
+	stderr string
+	status int
+	ok     bool
+}
+
+func runBuildPlan(
+	t *testing.T,
+	repository *fakeRepository,
+	ghRunner *fakeGH,
+	options Options,
+) planResult {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	deps := Deps{
+		Git:        repository,
+		GH:         ghRunner,
+		Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+		IsTerminal: func() bool { return false },
+	}
+	plan, status, ok := BuildPlan(context.Background(), options, deps, &stdout, &stderr)
+	return planResult{
+		plan:   plan,
+		stdout: stdout.String(),
+		stderr: stderr.String(),
+		status: status,
+		ok:     ok,
+	}
+}
+
+func mustBuildPlan(
+	t *testing.T,
+	repository *fakeRepository,
+	ghRunner *fakeGH,
+	options Options,
+) Plan {
+	t.Helper()
+	result := runBuildPlan(t, repository, ghRunner, options)
+	if !result.ok || result.status != 0 {
+		t.Fatalf(
+			"BuildPlan failed: ok=%v status=%d stderr=%q",
+			result.ok,
+			result.status,
+			result.stderr,
+		)
+	}
+	return result.plan
+}
+
+func findWorktreeEntry(t *testing.T, plan Plan, path string) Entry {
+	t.Helper()
+	for _, entry := range plan.Worktrees {
+		if entry.Path == path {
+			return entry
+		}
+	}
+	t.Fatalf("worktree entry %s not found in %+v", path, plan.Worktrees)
+	return Entry{}
+}
+
+func findLocalEntry(t *testing.T, plan Plan, branch string) Entry {
+	t.Helper()
+	for _, entry := range plan.Local {
+		if entry.Branch == branch {
+			return entry
+		}
+	}
+	t.Fatalf("local entry %s not found in %+v", branch, plan.Local)
+	return Entry{}
+}
+
+func findRemoteEntry(t *testing.T, plan Plan, branch string) Entry {
+	t.Helper()
+	for _, entry := range plan.Remote {
+		if entry.Branch == branch {
+			return entry
+		}
+	}
+	t.Fatalf("remote entry %s not found in %+v", branch, plan.Remote)
+	return Entry{}
+}
+
+//nolint:gocyclo,cyclop // plan scenarios are grouped under one test so -run TestBuildPlan covers them all
+func TestBuildPlan(t *testing.T) {
+	t.Run("merged worktree and branches are planned for removal", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		oldWorkPath := repository.addWorktree("oldwork", "old-work", shaOld)
+		repository.setWorktreeTime(oldWorkPath, 20*24*60*60)
+		repository.markMerged("old-work")
+		repository.addLocalBranch("old-work")
+		repository.setBranchTime("old-work", 20*24*60*60)
+		repository.addLocalBranch("stale-branch")
+		repository.setBranchTime("stale-branch", 20*24*60*60)
+		repository.markMerged("stale-branch")
+		repository.addRemoteBranch("stale-branch")
+		repository.setRemoteTime("stale-branch", 15*24*60*60)
+		repository.markRemoteMerged("stale-branch")
+
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		oldWork := findWorktreeEntry(t, plan, oldWorkPath)
+		if !oldWork.Remove || oldWork.Reason != "" || !oldWork.Stale {
+			t.Fatalf("old-work worktree = %+v, want planned removal", oldWork)
+		}
+		localOld := findLocalEntry(t, plan, "old-work")
+		if !localOld.Remove {
+			t.Fatalf("old-work local = %+v, want planned removal", localOld)
+		}
+		localStale := findLocalEntry(t, plan, "stale-branch")
+		if !localStale.Remove {
+			t.Fatalf("stale-branch local = %+v, want planned removal", localStale)
+		}
+		remoteStale := findRemoteEntry(t, plan, "stale-branch")
+		if !remoteStale.Remove || remoteStale.Path != "origin/stale-branch" {
+			t.Fatalf("stale-branch remote = %+v, want planned removal", remoteStale)
+		}
+	})
+
+	t.Run("config worktree and branch protection", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			dir     string
+			branch  string
+			symlink string
+		}{
+			{name: "named and symlinked", dir: "config", branch: "agents-sandbox-config", symlink: "relative"},
+			{name: "other name relative symlink", dir: "mirror", branch: "cfg-mirror", symlink: "relative"},
+			{name: "other name absolute symlink", dir: "mirror2", branch: "cfg-mirror", symlink: "absolute"},
+			{name: "named without symlink", dir: "config", branch: "cfg-mirror", symlink: "none"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				repository, configPath := newConfigFixture(t, tc.dir, tc.branch, tc.symlink)
+				options := testOptions()
+				options.NoGH = true
+				plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+				config := findWorktreeEntry(t, plan, configPath)
+				if config.Remove || config.Reason != "config mirror; protected" {
+					t.Fatalf("config worktree = %+v, want protected", config)
+				}
+				if oldWork := findWorktreeEntry(t, plan, filepath.Join(repository.root, "oldwork")); !oldWork.Remove {
+					t.Fatalf("merged worktree = %+v, want planned removal", oldWork)
+				}
+				if branch := findLocalEntry(t, plan, tc.branch); branch.Remove ||
+					branch.Reason != "config mirror; protected" {
+					t.Fatalf("config local branch = %+v, want protected", branch)
+				}
+				if branch := findRemoteEntry(t, plan, tc.branch); branch.Remove ||
+					branch.Reason != "config mirror; protected" {
+					t.Fatalf("config remote branch = %+v, want protected", branch)
+				}
+				if stale := findLocalEntry(t, plan, "stale-branch"); !stale.Remove {
+					t.Fatalf("stale local branch = %+v, want planned removal", stale)
+				}
+			})
+		}
+
+		t.Run("mirror branch name is protected without a worktree", func(t *testing.T) {
+			repository := newFakeRepository(t)
+			repository.addLocalBranch("agents-sandbox-config")
+			repository.setBranchTime("agents-sandbox-config", 20*24*60*60)
+			repository.markMerged("agents-sandbox-config")
+			repository.addRemoteBranch("agents-sandbox-config")
+			repository.setRemoteTime("agents-sandbox-config", 20*24*60*60)
+			repository.markRemoteMerged("agents-sandbox-config")
+			options := testOptions()
+			options.NoGH = true
+			plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+			if entry := findLocalEntry(t, plan, "agents-sandbox-config"); entry.Remove ||
+				entry.Reason != "config mirror; protected" {
+				t.Fatalf("mirror local branch = %+v, want protected", entry)
+			}
+			if entry := findRemoteEntry(t, plan, "agents-sandbox-config"); entry.Remove ||
+				entry.Reason != "config mirror; protected" {
+				t.Fatalf("mirror remote branch = %+v, want protected", entry)
+			}
+		})
+	})
+
+	t.Run("dirty config worktree kept under force", func(t *testing.T) {
+		repository, configPath := newConfigFixture(
+			t,
+			"config",
+			"agents-sandbox-config",
+			"relative",
+		)
+		repository.setStatus(configPath, "?? untracked.txt\n")
+		options := testOptions()
+		options.NoGH = true
+		options.Force = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		config := findWorktreeEntry(t, plan, configPath)
+		if config.Remove || config.Reason != "config mirror; protected" {
+			t.Fatalf("dirty config worktree = %+v, want protected", config)
+		}
+		if oldWork := findWorktreeEntry(t, plan, filepath.Join(repository.root, "oldwork")); !oldWork.Remove {
+			t.Fatalf("merged worktree = %+v, want planned removal", oldWork)
+		}
+	})
+
+	t.Run("content containment proofs", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("containment")
+		repository.setBranchTime("containment", 20*24*60*60)
+		repository.setCherry("containment", "- aaa\n")
+		repository.setMerge("origin/main", "containment", "merge-auto", "tree-shared", "tree-shared")
+
+		repository.addLocalBranch("containment-manual")
+		repository.setBranchTime("containment-manual", 20*24*60*60)
+		repository.setCherry("containment-manual", "- bbb\n")
+		repository.setMerge(
+			"origin/main",
+			"containment-manual",
+			"merge-manual",
+			"tree-merged",
+			"tree-actual",
+		)
+
+		repository.addLocalBranch("unique")
+		repository.setBranchTime("unique", 20*24*60*60)
+		repository.setCherry("unique", "+ aaa\n+ bbb\n")
+
+		repository.addRemoteBranch("containment")
+		repository.setRemoteTime("containment", 20*24*60*60)
+		repository.setCherry("origin/containment", "- ccc\n")
+		repository.setMerge(
+			"origin/main",
+			"origin/containment",
+			"merge-remote",
+			"tree-remote",
+			"tree-remote",
+		)
+
+		repository.addRemoteBranch("unique-remote")
+		repository.setRemoteTime("unique-remote", 20*24*60*60)
+		repository.setCherry("origin/unique-remote", "+ ddd\n")
+
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		if entry := findLocalEntry(t, plan, "containment"); !entry.Remove {
+			t.Fatalf("auto-merge branch = %+v, want planned removal", entry)
+		}
+		manual := findLocalEntry(t, plan, "containment-manual")
+		if manual.Remove || manual.Reason != "unmerged" {
+			t.Fatalf("manual-merge branch = %+v, want retained unmerged", manual)
+		}
+		unique := findLocalEntry(t, plan, "unique")
+		if unique.Remove || unique.Reason != "2 commits not in origin/main" {
+			t.Fatalf("unique branch = %+v, want retained with commit count", unique)
+		}
+		if entry := findRemoteEntry(t, plan, "containment"); !entry.Remove {
+			t.Fatalf("remote contained branch = %+v, want planned removal", entry)
+		}
+		uniqueRemote := findRemoteEntry(t, plan, "unique-remote")
+		if uniqueRemote.Remove || uniqueRemote.Reason != "1 commit not in origin/main" {
+			t.Fatalf("remote unique branch = %+v, want retained", uniqueRemote)
+		}
+	})
+
+	t.Run("detached worktrees", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		containedPath := repository.addDetachedWorktree("detached-contained", shaOld)
+		repository.setWorktreeTime(containedPath, 20*24*60*60)
+		repository.markMerged(shaOld)
+
+		uniquePath := repository.addDetachedWorktree("detached-unique", shaUnique)
+		repository.setWorktreeTime(uniquePath, 20*24*60*60)
+		repository.setCherry(shaUnique, "+ aaa\n+ bbb\n")
+
+		currentPath := repository.addDetachedWorktree("detached-current", shaMain)
+		repository.setWorktreeTime(currentPath, 20*24*60*60)
+		repository.markMerged(shaMain)
+		repository.markAheadOfDefault(shaMain)
+
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		if entry := findWorktreeEntry(t, plan, containedPath); !entry.Remove {
+			t.Fatalf("detached contained worktree = %+v, want planned removal", entry)
+		}
+		unique := findWorktreeEntry(t, plan, uniquePath)
+		if unique.Remove || unique.Reason != "detached; 2 commits not in origin/main" {
+			t.Fatalf("detached unique worktree = %+v, want retained", unique)
+		}
+		current := findWorktreeEntry(t, plan, currentPath)
+		if current.Remove || current.Reason != "default branch or newer; kept" {
+			t.Fatalf("detached current worktree = %+v, want retained default", current)
+		}
+		main := findWorktreeEntry(t, plan, repository.currentWorktree)
+		if main.Remove || main.Reason != "current worktree" {
+			t.Fatalf("current worktree = %+v, want retained current", main)
+		}
+	})
+
+	t.Run("dirty detached worktree kept without force", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addDetachedWorktree("detached-contained", shaOld)
+		repository.setWorktreeTime(path, 20*24*60*60)
+		repository.markMerged(shaOld)
+		repository.setStatus(path, "?? scratch.txt\n")
+
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		kept := findWorktreeEntry(t, plan, path)
+		if kept.Remove || kept.Reason != "dirty (merged); use --force" {
+			t.Fatalf("dirty detached worktree = %+v, want retained dirty", kept)
+		}
+
+		options.Force = true
+		forcedPlan := mustBuildPlan(t, repository, newFakeGH(), options)
+		if forced := findWorktreeEntry(t, forcedPlan, path); !forced.Remove {
+			t.Fatalf("dirty detached worktree under force = %+v, want planned removal", forced)
+		}
+	})
+
+	t.Run("fresh detached worktree kept", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		freshPath := repository.addDetachedWorktree("detached-fresh", shaShared)
+		repository.setWorktreeTime(freshPath, 20*24*60*60)
+		repository.markMerged(shaShared)
+		repository.setReflogAge(freshPath, 60)
+
+		options := testOptions()
+		options.NoGH = true
+		options.FreshAfter = 30 * time.Minute
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		fresh := findWorktreeEntry(t, plan, freshPath)
+		if fresh.Remove || fresh.Reason != "fresh session; kept" || !fresh.Fresh {
+			t.Fatalf("fresh detached worktree = %+v, want retained fresh", fresh)
+		}
+	})
+
+	t.Run("fresh window thresholds", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		exactPath := repository.addWorktree("fresh-exact", "fresh-exact", shaShared)
+		repository.setWorktreeTime(exactPath, 20*24*60*60)
+		repository.markMerged("fresh-exact")
+		repository.setReflogAge(exactPath, 30*60)
+
+		underPath := repository.addWorktree("fresh-under", "fresh-under", shaShared)
+		repository.setWorktreeTime(underPath, 20*24*60*60)
+		repository.markMerged("fresh-under")
+		repository.setReflogAge(underPath, 30*60-1)
+
+		unknownPath := repository.addDetachedWorktree("fresh-unknown", shaShared)
+		repository.setWorktreeTime(unknownPath, 20*24*60*60)
+		repository.markMerged(shaShared)
+
+		options := testOptions()
+		options.NoGH = true
+		options.FreshAfter = 30 * time.Minute
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		if entry := findWorktreeEntry(t, plan, exactPath); !entry.Remove || entry.Fresh {
+			t.Fatalf("fresh at exact boundary = %+v, want planned removal", entry)
+		}
+		under := findWorktreeEntry(t, plan, underPath)
+		if under.Remove || under.Reason != "fresh session; kept" || !under.Fresh {
+			t.Fatalf("fresh under boundary = %+v, want retained fresh", under)
+		}
+		unknown := findWorktreeEntry(t, plan, unknownPath)
+		if unknown.Remove || unknown.Reason != "fresh session; kept" || !unknown.Fresh {
+			t.Fatalf("fresh unknown creation time = %+v, want retained fresh", unknown)
+		}
+	})
+
+	t.Run("older-than and stale thresholds", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		exactOlder := repository.addWorktree("older-exact", "older-exact", shaOld)
+		repository.setWorktreeTime(exactOlder, 30*24*60*60)
+		repository.addLocalBranch("older-exact")
+		repository.setBranchTime("older-exact", 3600)
+		repository.markMerged("older-exact")
+
+		repository.addLocalBranch("too-young")
+		repository.setBranchTime("too-young", 3599)
+		repository.markMerged("too-young")
+
+		repository.addLocalBranch("stale-exact")
+		repository.setBranchTime("stale-exact", 14*24*60*60)
+		repository.setCherry("stale-exact", "+ aaa\n")
+		repository.addLocalBranch("stale-under")
+		repository.setBranchTime("stale-under", 14*24*60*60-1)
+		repository.setCherry("stale-under", "+ bbb\n")
+
+		options := testOptions()
+		options.NoGH = true
+		options.OlderThan = time.Hour
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		if entry := findWorktreeEntry(t, plan, exactOlder); !entry.Remove {
+			t.Fatalf("worktree at older-than boundary = %+v, want planned removal", entry)
+		}
+		if entry := findLocalEntry(t, plan, "older-exact"); !entry.Remove {
+			t.Fatalf("branch at older-than boundary = %+v, want planned removal", entry)
+		}
+		young := findLocalEntry(t, plan, "too-young")
+		if young.Remove || young.Reason != "younger than --older-than (merged)" || young.Stale {
+			t.Fatalf("young branch = %+v, want retained younger", young)
+		}
+		staleExact := findLocalEntry(t, plan, "stale-exact")
+		if !staleExact.Stale || staleExact.Remove {
+			t.Fatalf("stale exact branch = %+v, want retained stale", staleExact)
+		}
+		staleUnder := findLocalEntry(t, plan, "stale-under")
+		if staleUnder.Stale || staleUnder.Remove {
+			t.Fatalf("stale under branch = %+v, want retained non-stale", staleUnder)
+		}
+	})
+
+	t.Run("remote-only and local-only scope", func(t *testing.T) {
+		setup := func(t *testing.T) (*fakeRepository, string) {
+			t.Helper()
+			repository := newFakeRepository(t)
+			oldWorkPath := repository.addWorktree("oldwork", "old-work", shaOld)
+			repository.setWorktreeTime(oldWorkPath, 20*24*60*60)
+			repository.markMerged("old-work")
+			repository.addLocalBranch("stale-branch")
+			repository.setBranchTime("stale-branch", 20*24*60*60)
+			repository.markMerged("stale-branch")
+			repository.addRemoteBranch("stale-branch")
+			repository.setRemoteTime("stale-branch", 20*24*60*60)
+			repository.markRemoteMerged("stale-branch")
+			return repository, oldWorkPath
+		}
+
+		t.Run("remote-only", func(t *testing.T) {
+			repository, oldWorkPath := setup(t)
+			options := testOptions()
+			options.NoGH = true
+			options.RemoteOnly = true
+			plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+			oldWork := findWorktreeEntry(t, plan, oldWorkPath)
+			if oldWork.Remove || oldWork.Reason != "merged (--remote-only)" {
+				t.Fatalf("worktree under remote-only = %+v, want retained", oldWork)
+			}
+			local := findLocalEntry(t, plan, "stale-branch")
+			if local.Remove || local.Reason != "merged (--remote-only)" {
+				t.Fatalf("local under remote-only = %+v, want retained", local)
+			}
+			if remote := findRemoteEntry(t, plan, "stale-branch"); !remote.Remove {
+				t.Fatalf("remote under remote-only = %+v, want planned removal", remote)
+			}
+		})
+
+		t.Run("local-only", func(t *testing.T) {
+			repository, oldWorkPath := setup(t)
+			options := testOptions()
+			options.NoGH = true
+			options.LocalOnly = true
+			plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+			if oldWork := findWorktreeEntry(t, plan, oldWorkPath); !oldWork.Remove {
+				t.Fatalf("worktree under local-only = %+v, want planned removal", oldWork)
+			}
+			if local := findLocalEntry(t, plan, "stale-branch"); !local.Remove {
+				t.Fatalf("local under local-only = %+v, want planned removal", local)
+			}
+			remote := findRemoteEntry(t, plan, "stale-branch")
+			if remote.Remove || remote.Reason != "merged (--local-only)" {
+				t.Fatalf("remote under local-only = %+v, want retained", remote)
+			}
+		})
+	})
+
+	t.Run("gh merged PR proof", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("pr-branch")
+		repository.setBranchTime("pr-branch", 20*24*60*60)
+		repository.setRev("pr-branch", shaUnique)
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{fmt.Sprintf("42 MERGED main pr-branch %s", shaUnique)}
+
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		if entry := findLocalEntry(t, plan, "pr-branch"); !entry.Remove {
+			t.Fatalf("merged PR branch = %+v, want planned removal", entry)
+		}
+	})
+
+	t.Run("gh moved merged PR branch keeps context", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("moved")
+		repository.setBranchTime("moved", 20*24*60*60)
+		repository.setRev("moved", shaShared)
+		repository.setCherry("moved", "+ aaa\n")
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{fmt.Sprintf("43 MERGED main moved %s", shaOld)}
+
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findLocalEntry(t, plan, "moved")
+		want := "1 commit not in origin/main; merged PR #43, branch moved since"
+		if entry.Remove || entry.Reason != want {
+			t.Fatalf("moved PR branch = %+v, want reason %q", entry, want)
+		}
+	})
+
+	t.Run("gh closed unmerged PR is not removal proof", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addRemoteBranch("fix-issue-94")
+		repository.setRemoteTime("fix-issue-94", 20*24*60*60)
+		repository.setCherry("origin/fix-issue-94", "+ aaa\n")
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{
+			"98 CLOSED main fix-issue-94 1111111111111111111111111111111111111111",
+		}
+
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findRemoteEntry(t, plan, "fix-issue-94")
+		want := "1 commit not in origin/main; PR #98 closed, not merged"
+		if entry.Remove || entry.Reason != want {
+			t.Fatalf("closed PR branch = %+v, want reason %q", entry, want)
+		}
+	})
+
+	t.Run("gh non-target base PR is not removal proof", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("unique")
+		repository.setBranchTime("unique", 20*24*60*60)
+		repository.setRev("unique", shaUnique)
+		repository.setCherry("unique", "+ aaa\n+ bbb\n")
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{fmt.Sprintf("777 MERGED feature-base unique %s", shaUnique)}
+
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findLocalEntry(t, plan, "unique")
+		want := "2 commits not in origin/main; merged PR #777, branch moved since"
+		if entry.Remove || entry.Reason != want {
+			t.Fatalf("non-target base PR branch = %+v, want reason %q", entry, want)
+		}
+	})
+
+	t.Run("gh protected origin branch kept", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addRemoteBranch("protected-branch")
+		repository.setRemoteTime("protected-branch", 20*24*60*60)
+		repository.markRemoteMerged("protected-branch")
+		ghRunner := newFakeGH()
+		ghRunner.protected["protected-branch"] = true
+
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findRemoteEntry(t, plan, "protected-branch")
+		if entry.Remove || entry.Reason != "protected on origin" {
+			t.Fatalf("protected remote branch = %+v, want retained protected", entry)
+		}
+	})
+
+	t.Run("no-gh mode skips gh and warns nothing", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("pr-branch")
+		repository.setBranchTime("pr-branch", 20*24*60*60)
+		repository.setRev("pr-branch", shaUnique)
+		ghRunner := newFakeGH()
+		ghRunner.repoErr = errors.New("gh must not be called")
+		ghRunner.prRecords = []string{fmt.Sprintf("42 MERGED main pr-branch %s", shaUnique)}
+
+		options := testOptions()
+		options.NoGH = true
+		result := runBuildPlan(t, repository, ghRunner, options)
+		if !result.ok || result.status != 0 || result.stderr != "" {
+			t.Fatalf("BuildPlan result = %+v, want clean success", result)
+		}
+		if ghRunner.calls != 0 {
+			t.Fatalf("gh calls = %d, want 0", ghRunner.calls)
+		}
+		entry := findLocalEntry(t, result.plan, "pr-branch")
+		if entry.Remove || entry.Reason != "unmerged" {
+			t.Fatalf("no-gh PR branch = %+v, want retained unmerged", entry)
+		}
+	})
+
+	t.Run("gh unavailable warns and continues", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		ghRunner := newFakeGH()
+		ghRunner.repoErr = errors.New("gh unavailable")
+
+		options := testOptions()
+		result := runBuildPlan(t, repository, ghRunner, options)
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+		const want = "warning: gh merged-PR detection unavailable; squash-merges may be missed\n"
+		if result.stderr != want {
+			t.Fatalf("stderr = %q, want %q", result.stderr, want)
+		}
+	})
+
+	t.Run("excluded globs keep matching entries", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("keep-me")
+		repository.setBranchTime("keep-me", 20*24*60*60)
+		repository.markMerged("keep-me")
+		repository.addLocalBranch("feature/one")
+		repository.setBranchTime("feature/one", 20*24*60*60)
+		repository.markMerged("feature/one")
+		repository.addLocalBranch("drop-me")
+		repository.setBranchTime("drop-me", 20*24*60*60)
+		repository.markMerged("drop-me")
+		repository.addRemoteBranch("keep-remote")
+		repository.setRemoteTime("keep-remote", 20*24*60*60)
+		repository.markRemoteMerged("keep-remote")
+		keepWorktree := repository.addWorktree("keep-wt", "keep-wt", shaOld)
+		repository.setWorktreeTime(keepWorktree, 20*24*60*60)
+		repository.markMerged("keep-wt")
+		keepDetached := repository.addDetachedWorktree("keep-detached", shaUnique)
+		repository.setWorktreeTime(keepDetached, 20*24*60*60)
+		repository.markMerged(shaUnique)
+
+		options := testOptions()
+		options.NoGH = true
+		options.Excludes = []string{"keep-*", "feature/*", "*keep-detached*"}
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		for _, branch := range []string{"keep-me", "feature/one"} {
+			entry := findLocalEntry(t, plan, branch)
+			if entry.Remove || entry.Reason != "excluded (merged)" {
+				t.Fatalf("excluded local branch %s = %+v, want retained excluded", branch, entry)
+			}
+		}
+		if entry := findLocalEntry(t, plan, "drop-me"); !entry.Remove {
+			t.Fatalf("non-excluded branch = %+v, want planned removal", entry)
+		}
+		if entry := findRemoteEntry(t, plan, "keep-remote"); entry.Remove ||
+			entry.Reason != "excluded (merged)" {
+			t.Fatalf("excluded remote branch = %+v, want retained excluded", entry)
+		}
+		if entry := findWorktreeEntry(t, plan, keepWorktree); entry.Remove ||
+			entry.Reason != "excluded (merged)" {
+			t.Fatalf("excluded worktree = %+v, want retained excluded", entry)
+		}
+		if entry := findWorktreeEntry(t, plan, keepDetached); entry.Remove ||
+			entry.Reason != "excluded (merged)" {
+			t.Fatalf("excluded detached worktree = %+v, want retained excluded", entry)
+		}
+	})
+
+	t.Run("fetch failure warns and continues without remote set-head failure", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"fetch --prune --quiet origin",
+			&proc.Error{ExitCode: 128, Stderr: "fatal: network down\n"},
+		)
+		repository.setFail(
+			"remote set-head origin -a",
+			&proc.Error{ExitCode: 128, Stderr: "fatal: no remote\n"},
+		)
+		options := testOptions()
+		options.DryRun = false
+		options.NoFetch = false
+		options.NoGH = true
+
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+		const want = "warning: git fetch --prune origin failed; merge detection may be stale\n"
+		if result.stderr != want {
+			t.Fatalf("stderr = %q, want %q", result.stderr, want)
+		}
+	})
+
+	t.Run("no-fetch skips fetch without warning", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"fetch --prune --quiet origin",
+			&proc.Error{ExitCode: 128, Stderr: "fatal: network down\n"},
+		)
+		options := testOptions()
+		options.DryRun = false
+		options.NoFetch = true
+		options.NoGH = true
+
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if !result.ok || result.status != 0 || result.stderr != "" {
+			t.Fatalf("BuildPlan result = %+v, want clean success", result)
+		}
+	})
+
+	t.Run("failing worktree list propagates stderr and status", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"worktree list --porcelain",
+			&proc.Error{ExitCode: 7, Stderr: "fatal: worktree list exploded\n"},
+		)
+
+		result := runBuildPlan(t, repository, newFakeGH(), testOptions())
+		if result.ok || result.status != 7 {
+			t.Fatalf("BuildPlan result = %+v, want failure status 7", result)
+		}
+		if result.stderr != "fatal: worktree list exploded\n" {
+			t.Fatalf("stderr = %q, want propagated git stderr", result.stderr)
+		}
+	})
+
+	t.Run("failing local branch list propagates stderr and status", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"for-each-ref --format=%(refname:short) refs/heads",
+			&proc.Error{ExitCode: 3, Stderr: "fatal: bad local refs\n"},
+		)
+
+		result := runBuildPlan(t, repository, newFakeGH(), testOptions())
+		if result.ok || result.status != 3 {
+			t.Fatalf("BuildPlan result = %+v, want failure status 3", result)
+		}
+		if result.stderr != "fatal: bad local refs\n" {
+			t.Fatalf("stderr = %q, want propagated git stderr", result.stderr)
+		}
+	})
+
+	t.Run("not inside a git repository", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.setFail(
+			"rev-parse --git-dir",
+			&proc.Error{ExitCode: 128, Stderr: "fatal: not a git repository\n"},
+		)
+
+		result := runBuildPlan(t, repository, newFakeGH(), testOptions())
+		if result.ok || result.status != 1 {
+			t.Fatalf("BuildPlan result = %+v, want status 1 failure", result)
+		}
+		if result.stderr != "error: not inside a git repository\n" {
+			t.Fatalf("stderr = %q, want not-a-repository error", result.stderr)
+		}
+	})
+
+	t.Run("missing targets is an operational error", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.targets = nil
+		options := testOptions()
+		options.NoGH = true
+
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if result.ok || result.status != 1 {
+			t.Fatalf("BuildPlan result = %+v, want status 1 failure", result)
+		}
+		const want = "error: no origin/main or origin/release/* refs found (missing remote?)\n"
+		if result.stderr != want {
+			t.Fatalf("stderr = %q, want %q", result.stderr, want)
+		}
+	})
+
+	t.Run("prunable worktree left for host", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addPrunableWorktree("gone", "gone-branch", shaOld)
+		repository.setBranchTime("gone-branch", 20*24*60*60)
+		options := testOptions()
+		options.NoGH = true
+
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findWorktreeEntry(t, plan, path)
+		if entry.Remove || entry.Reason != "prunable; left for the host" {
+			t.Fatalf("prunable worktree = %+v, want retained prunable", entry)
+		}
+	})
+
+	t.Run("release target proves merge and release branch stays", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addReleaseTarget("origin/release/1.0")
+		repository.addLocalBranch("backport")
+		repository.setBranchTime("backport", 20*24*60*60)
+		repository.ancestor["backport\x00origin/release/1.0"] = true
+		repository.addRemoteBranch("release/1.0")
+		repository.setRemoteTime("release/1.0", 20*24*60*60)
+		repository.ancestor["origin/release/1.0\x00origin/release/1.0"] = true
+		options := testOptions()
+		options.NoGH = true
+
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		if entry := findLocalEntry(t, plan, "backport"); !entry.Remove {
+			t.Fatalf("release-target merged branch = %+v, want planned removal", entry)
+		}
+		release := findRemoteEntry(t, plan, "release/1.0")
+		if release.Remove || release.Reason != "release branch" {
+			t.Fatalf("release branch = %+v, want retained release branch", release)
+		}
+	})
+}
+
+func newConfigFixture(
+	t *testing.T,
+	dir, branch, symlink string,
+) (*fakeRepository, string) {
+	t.Helper()
+	repository := newFakeRepository(t)
+	oldWorkPath := repository.addWorktree("oldwork", "old-work", shaOld)
+	repository.setWorktreeTime(oldWorkPath, 20*24*60*60)
+	repository.markMerged("old-work")
+
+	configPath := repository.addWorktree(dir, branch, shaOld)
+	repository.setWorktreeTime(configPath, 20*24*60*60)
+	repository.addLocalBranch(branch)
+	repository.setBranchTime(branch, 20*24*60*60)
+	repository.markMerged(branch)
+	repository.addRemoteBranch(branch)
+	repository.setRemoteTime(branch, 20*24*60*60)
+	repository.markRemoteMerged(branch)
+
+	repository.addLocalBranch("stale-branch")
+	repository.setBranchTime("stale-branch", 20*24*60*60)
+	repository.markMerged("stale-branch")
+
+	if symlink == "none" {
+		return repository, configPath
+	}
+	agentsDir := filepath.Join(repository.root, ".agents-sandbox")
+	if err := os.MkdirAll(agentsDir, 0o750); err != nil {
+		t.Fatalf("create .agents-sandbox: %v", err)
+	}
+	targetDir := filepath.Join(configPath, ".agents-sandbox")
+	if err := os.MkdirAll(targetDir, 0o750); err != nil {
+		t.Fatalf("create target .agents-sandbox: %v", err)
+	}
+	var target string
+	switch symlink {
+	case "relative":
+		target = filepath.Join("..", dir, ".agents-sandbox", "Dockerfile")
+	case "absolute":
+		target = filepath.Join(targetDir, "Dockerfile")
+	default:
+		t.Fatalf("unknown symlink mode %q", symlink)
+	}
+	if err := os.Symlink(target, filepath.Join(agentsDir, "Dockerfile")); err != nil {
+		t.Fatalf("symlink %s: %v", target, err)
+	}
+	return repository, configPath
+}
+
+func TestDefaultDeps(t *testing.T) {
+	deps := DefaultDeps()
+	if deps.Git == nil || deps.GH == nil || deps.Clock == nil || deps.IsTerminal == nil {
+		t.Fatalf("DefaultDeps() = %+v, want all seams populated", deps)
+	}
+	_ = deps.IsTerminal()
+}
