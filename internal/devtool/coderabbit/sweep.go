@@ -16,7 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
-const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){isInMergeQueue autoMergeRequest{enabledAt}}}}`
+const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue autoMergeRequest{enabledAt}}}}`
 
 const (
 	sweepOpenLimit          = 1000
@@ -374,7 +374,8 @@ func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 		Data struct {
 			Repository struct {
 				PullRequest *struct {
-					IsInMergeQueue   bool `json:"isInMergeQueue"`
+					State            string `json:"state"`
+					IsInMergeQueue   bool   `json:"isInMergeQueue"`
 					AutoMergeRequest *struct {
 						EnabledAt string `json:"enabledAt"`
 					} `json:"autoMergeRequest"`
@@ -411,7 +412,7 @@ func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
 			candidate.number,
 		))
 	}
-	return pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
+	return pull.State != "OPEN" || pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
 }
 
 func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
@@ -728,7 +729,7 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 	if landing {
 		fmt.Fprintf(
 			r.stdout,
-			"request-coderabbit-review: nothing - PR #%d is already landing\n",
+			"request-coderabbit-review: nothing - PR #%d is already landing or not open\n",
 			selected.number,
 		)
 		return 0

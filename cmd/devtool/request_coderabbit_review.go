@@ -40,7 +40,8 @@ without an active rate-limit or skip notice.
 Selection prefers labelled candidates, then the oldest head commit, then the
 lowest PR number. --list prints every eligible pull request in that order, one
 would-label or would-comment line each, without checking the allowance or
-writing. The head is re-read before writing; a push in between prints a nothing
+writing. The head and landing state are re-read before writing; a push, or a PR
+that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0. --dry-run prints the chosen action without writing and does
 not wait out a spent allowance. Each pass triggers at most one pull request, so
 when both slots are free a later pass uses the second.

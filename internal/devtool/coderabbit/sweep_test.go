@@ -82,6 +82,7 @@ type sweepFake struct {
 	commitRaw         map[string]string
 	queued            map[int]bool
 	autoMerge         map[int]bool
+	states            map[int]string
 	allowanceComments []gh.IssueComment
 	allowanceEvents   []gh.IssueEvent
 	readErrors        []sweepFakeError
@@ -109,6 +110,7 @@ func newSweepFake() *sweepFake {
 		commitRaw:         map[string]string{},
 		queued:            map[int]bool{},
 		autoMerge:         map[int]bool{},
+		states:            map[int]string{},
 		allowanceComments: nil,
 		allowanceEvents:   nil,
 		readErrors:        nil,
@@ -235,7 +237,8 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 
 func (f *sweepFake) handleGraphQL(args []string) (string, error) {
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "isInMergeQueue") ||
+	if !strings.Contains(joined, "{state ") ||
+		!strings.Contains(joined, "isInMergeQueue") ||
 		!strings.Contains(joined, "autoMergeRequest{enabledAt}") ||
 		!strings.Contains(joined, "n=") {
 		return "", fmt.Errorf("unexpected graphql query: %s", joined)
@@ -254,7 +257,12 @@ func (f *sweepFake) handleGraphQL(args []string) (string, error) {
 	if f.graphQLRaw != "" {
 		return f.graphQLRaw, nil
 	}
+	state := f.states[number]
+	if state == "" {
+		state = "OPEN"
+	}
 	pull := map[string]any{
+		"state":            state,
 		"isInMergeQueue":   f.queued[number],
 		"autoMergeRequest": nil,
 	}
@@ -1556,7 +1564,7 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		}
 		if !strings.Contains(
 			h.stdout.String(),
-			"request-coderabbit-review: nothing - PR #42 is already landing",
+			"request-coderabbit-review: nothing - PR #42 is already landing or not open",
 		) {
 			t.Errorf("stdout = %q, want the already-landing line", h.stdout.String())
 		}
@@ -1586,6 +1594,40 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		}
 		h.assertNoWrites()
 	})
+}
+
+func TestRequestCoderabbitReviewNotOpenBeforeTrigger(t *testing.T) {
+	for _, state := range []string{"MERGED", "CLOSED"} {
+		t.Run("PR becomes "+state+" between evaluation and trigger writes nothing", func(t *testing.T) {
+			h := newSweepHarness(t)
+			h.addPR(sweepPRFixture{number: 42, head: "head42"})
+			landingReads := 0
+			h.fake.onCall = func(args []string) {
+				if len(args) > 2 && args[0] == "api" && args[1] == "graphql" {
+					landingReads++
+					if landingReads == 2 {
+						h.fake.states[42] = state
+					}
+				}
+			}
+
+			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+			}
+			if landingReads != 2 {
+				t.Errorf("landing reads = %d, want 2", landingReads)
+			}
+			if !strings.Contains(
+				h.stdout.String(),
+				"request-coderabbit-review: nothing - PR #42 is already landing or not open",
+			) {
+				t.Errorf("stdout = %q, want the not-open line", h.stdout.String())
+			}
+			h.assertNoWrites()
+		})
+	}
 }
 
 func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
