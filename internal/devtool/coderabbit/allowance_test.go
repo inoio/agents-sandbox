@@ -1025,6 +1025,25 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 		}
 	})
 
+	t.Run("filtered label triggers keep explicit review comments", func(t *testing.T) {
+		fake := labelFake()
+		fake.pullDrafts[8] = true
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", older, "https://example.test/pull/8#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/8#b"),
+		}
+
+		result, status, _ := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, config),
+		)
+
+		if status != 3 || result.URL != "https://example.test/pull/8#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the comments", status, result)
+		}
+	})
+
 	t.Run("a matching base branch still counts label triggers", func(t *testing.T) {
 		fake := labelFake()
 		fake.pullBases[8] = "release/0.8"
@@ -1062,6 +1081,30 @@ func TestAllowanceLabelPathFilters(t *testing.T) {
 		if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "CodeRabbit configuration") {
 			t.Fatalf(
 				"status = %d stdout = %q stderr = %q, want configuration failure",
+				status,
+				stdout.String(),
+				stderr.String(),
+			)
+		}
+	})
+
+	t.Run("a malformed configuration fails", func(t *testing.T) {
+		fake := labelFake()
+		malformedConfig := `reviews: [
+`
+		var stdout, stderr bytes.Buffer
+
+		_, status := Allowance(
+			context.Background(),
+			allowanceDepsWithConfig(t, fake, now, malformedConfig),
+			&stdout,
+			&stderr,
+		)
+
+		if status != 1 || stdout.Len() != 0 ||
+			!strings.Contains(stderr.String(), "cannot parse .coderabbit.yaml") {
+			t.Fatalf(
+				"status = %d stdout = %q stderr = %q, want configuration parse failure",
 				status,
 				stdout.String(),
 				stderr.String(),
