@@ -149,13 +149,26 @@ func TestRequestWorktreeDaemonRefusesOutputThatIsNoCompleteResponse(t *testing.T
 }
 
 func TestRequestWorktreeDaemonReportsANonZeroCommand(t *testing.T) {
-	result := msbtest.NewTestResult(false, curlExitCannotConnect, "", "curl: (7) connection refused", nil)
-	_, err := requestWithResult(t, result)
-	var commandErr worktreeCommandError
-	if !errors.As(err, &commandErr) || commandErr.exitCode != curlExitCannotConnect {
-		t.Fatalf("error = %v, want a worktreeCommandError with exit %d", err, curlExitCannotConnect)
-	}
-	if !strings.Contains(err.Error(), "curl: (7) connection refused") {
-		t.Errorf("error = %q, want curl's stderr", err)
+	for name, tc := range map[string]struct {
+		stderr string
+		want   string
+	}{
+		"with stderr": {
+			stderr: "curl: (7) connection refused",
+			want:   "exit 7: curl: (7) connection refused",
+		},
+		"empty stderr": {want: "exit 7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := msbtest.NewTestResult(false, curlExitCannotConnect, "", tc.stderr, nil)
+			_, err := requestWithResult(t, result)
+			var commandErr worktreeCommandError
+			if !errors.As(err, &commandErr) || commandErr.exitCode != curlExitCannotConnect {
+				t.Fatalf("error = %v, want a worktreeCommandError with exit %d", err, curlExitCannotConnect)
+			}
+			if err.Error() != tc.want {
+				t.Errorf("error = %q, want %q", err, tc.want)
+			}
+		})
 	}
 }
