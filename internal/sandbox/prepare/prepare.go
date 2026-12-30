@@ -644,8 +644,10 @@ func planReconfigStage(
 	if err != nil {
 		return reconfigPlan{}, err
 	}
+	bindMountTargets := mounts.MountTargets(opts.Mounts)
+	configFiles.BindMountTargets = bindMountTargets
 	reprovision.WarnUnprovisionedDependencies(
-		session.agent, configFiles, mounts.MountTargets(opts.Mounts), provisionHostConfig(opts), ui,
+		session.agent, configFiles, bindMountTargets, provisionHostConfig(opts), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {

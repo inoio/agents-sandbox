@@ -1130,6 +1130,78 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	}
 }
 
+func TestPrepareSandboxLeavesAgentConfigInConfiguredBindMountUntouched(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+
+	installPrepareSandboxDockerMock(t)
+
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	if err := os.MkdirAll(snippetDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll snippet dir: %v", err)
+	}
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-test.jsonc"), `{"theme":"dark"}`)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := installPrepareSandboxMSBMock(t)
+	created, ok := mock.CreatedSandbox.(*msbtest.MockSandbox)
+	if !ok {
+		t.Fatalf("created sandbox is %T, want *msbtest.MockSandbox", mock.CreatedSandbox)
+	}
+	mainConfig := "/home/dev/.config/opencode/opencode.jsonc"
+	mainConfigBase := "/home/dev/.local/state/agents-sandbox/config-base/.config/opencode/opencode.jsonc"
+	siblingConfig := "/home/dev/.config/opencode/opencode.json"
+	mainContent := `{"model":"host","theme":"light"}`
+	baseContent := `{"model":"previous"}`
+	siblingContent := `{"legacy":"host"}`
+	fs := msbtest.NewTestFS(map[string][]byte{
+		mainConfig:     []byte(mainContent),
+		mainConfigBase: []byte(baseContent),
+		siblingConfig:  []byte(siblingContent),
+	})
+	created.FSValue_ = fs
+	seedMatchingHomeState(t, key)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent:  "opencode2",
+			Mounts: mounts.Mounts{"/home/dev/.config/opencode": {Source: t.TempDir()}},
+			Seams: options.Seams{DaemonHealth: func(
+				_ context.Context, _ msb.Sandbox, _ string,
+			) (string, int, error) {
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}},
+		}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if got := string(fs.Contents[mainConfig]); got != mainContent {
+		t.Errorf("main config = %q, want mounted host config %q unchanged", got, mainContent)
+	}
+	if _, written := fs.Writes[mainConfig]; written {
+		t.Error("the mounted main config was rewritten")
+	}
+	if got := string(fs.Contents[mainConfigBase]); got != baseContent {
+		t.Errorf("base = %q, want %q unchanged", got, baseContent)
+	}
+	if _, written := fs.Writes[mainConfigBase]; written {
+		t.Error("the base was rewritten")
+	}
+	if got := string(fs.Contents[siblingConfig]); got != siblingContent {
+		t.Errorf("sibling = %q, want mounted host config %q unchanged", got, siblingContent)
+	}
+	if slices.Contains(fs.Removed, siblingConfig) {
+		t.Error("the mounted sibling config was removed")
+	}
+}
+
 // TestPrepareSandboxRecordsBakedAgentVersion verifies that a run records the
 // release baked into the runner image as this project's upgrade baseline. The
 // image label is the authority: the resolver's own release deliberately differs,
