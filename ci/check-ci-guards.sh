@@ -151,8 +151,7 @@ refuse_early_exit_reader_pipes() {
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
 # below must classify exactly these paths; the changelog rule adds one more (a
-# *_test.go change needs no fragment), asserted separately. `internal/testutil/`
-# is test-only support code (it imports `testing`), so it is inert here too.
+# *_test.go change needs no fragment), asserted separately.
 canonical="$(
   printf '%s\n' \
     'docs/**' \
@@ -160,8 +159,9 @@ canonical="$(
     'Formula/**' \
     '.github/ISSUE_TEMPLATE/**' \
     '.agents-sandbox/**' \
+    '.agents/**' \
     '.idea/**' \
-    'internal/testutil/**' \
+    'opencode.jsonc' \
     '.coderabbit.yaml' \
     '**.md' \
     '.gitignore' | LC_ALL=C sort
@@ -254,6 +254,8 @@ globs_from_changes_regex() {
       printf '%s\n' '.gitignore'
     elif [[ "$alt" == '^\.coderabbit\.yaml$' ]]; then
       printf '%s\n' '.coderabbit.yaml'
+    elif [[ "$alt" == '^opencode\.jsonc$' ]]; then
+      printf '%s\n' 'opencode.jsonc'
     else
       report "ci/classify-changes.sh: changes gate regex has an unrecognized alternative '$alt'"
     fi
@@ -303,6 +305,8 @@ globs_from_changelog_check() {
       printf '%s\n' '.gitignore'
     elif [[ "$expr" =~ \!=\ *\"\.coderabbit\.yaml\" ]]; then
       printf '%s\n' '.coderabbit.yaml'
+    elif [[ "$expr" =~ \!=\ *\"opencode\.jsonc\" ]]; then
+      printf '%s\n' 'opencode.jsonc'
     elif [[ "$expr" =~ ^\!.*=\~\ *\^\((.+)\)$ ]]; then
       dir_prefix_globs "${BASH_REMATCH[1]}"
     elif [[ "$expr" =~ ^\!.*=\~\ *\\\.md\$ ]]; then
@@ -436,15 +440,15 @@ fi
 
 # --- Fast-path and fail-closed workflow invariants. ---------------------------
 #
-# The `changes` gate emits three outputs, `code`, `exec`, and `harness`, all derived from the
+# The `changes` gate emits two outputs, `code` and `harness`, all derived from the
 # shared `ci/event-base.sh` base and classified by the tested
-# `ci/classify-changes.sh`: the Go jobs gate on `merge_group || exec` (a docs-only
-# change is inert for them too), the integration jobs on `code`. These invariants
-# tie that shape down. A job that re-inlines the merge-base, swallows a failed
-# diff, drops the `docs/` exec rule, inlines classification, forgets a `needs:`,
-# loses its timeout, drops its job-level `!cancelled()`, or reverts a consumer to
-# `== 'true'` silently undoes the optimization or the fail-closed behavior. Every
-# message names the job (or the classifier) and the missing token.
+# `ci/classify-changes.sh`: the Go jobs gate on `merge_group || code`, as do the
+# integration jobs. These invariants tie that shape down. A job that re-inlines
+# the merge-base, swallows a failed diff, inlines classification, forgets a
+# `needs:`, loses its timeout, drops its job-level `!cancelled()`, or reverts a
+# consumer to `== 'true'` silently undoes the optimization or the fail-closed
+# behavior. Every message names the job (or the classifier) and the missing
+# token.
 
 # job_block JOB: print JOB's block (its `  <job>:` line's body up to the next
 # top-level job key). Scoping to the block keeps a job-local assertion honest:
@@ -637,16 +641,11 @@ if block_matches "$changes_block" 'git diff.*\|\|[[:space:]]*true'; then
   report "ci.yml: 'changes' keeps a 'git diff ... || true' that hides a failed diff"
 fi
 
-# The exec rule and its derivation from code live in the classifier: a docs/
-# change runs the Go jobs (a default-suite test reads docs/), an execution-inert
-# change skips them.
 classify_content=""
 { IFS= read -r -d '' classify_content <"$CLASSIFY_SH"; } 2>/dev/null || true
-has_token "$classify_content" "grep -qE '^docs/'" \
-  "ci/classify-changes.sh: missing the exec rule grep -qE '^docs/'"
-# shellcheck disable=SC2016 # literal '[ "$code" = true ]' token, not an expansion
-has_token "$classify_content" '[ "$code" = true ]' \
-  "ci/classify-changes.sh: does not derive exec from code (missing [ \"\$code\" = true ])"
+if block_matches "$classify_content" 'exec='; then
+  report "ci/classify-changes.sh: still emits an exec output (the Go jobs gate on code)"
+fi
 # The `changes` step's inline shell stays pipe-free: with no single `|` in the
 # block, nothing there can pipe a producer into an early exit, and the check
 # needs no shell parsing. `||` is a logical OR, not a pipeline, a block scalar's
@@ -682,7 +681,7 @@ fi
 # `before`, so a diff that looks execution-inert could otherwise skip a required
 # check's work on a release.
 has_token "$changes_block" 'refs/tags/' \
-  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true, exec=true, and harness=true)"
+  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true and harness=true)"
 
 # The `harness` output gates the KVM-only msb suite. The gate job must expose it
 # and the classify step must parse it; the msb PR workflow re-runs the same
@@ -713,30 +712,30 @@ for job in lint test race deadcode; do
   fi
 done
 
-# Every exec-gated body step must keep `merge_group` running (the queue) and
-# skip only on an execution-inert changeset. Every one, not just one of them: a
-# job with several gated steps (test has three) would otherwise hide a single
-# step that lost the merge_group fast path behind a sibling that kept it.
+# Every code-gated body step must keep `merge_group` running (the queue) and
+# skip only on an inert changeset. Every one, not just one of them: a job with
+# several gated steps (test has three) would otherwise hide a single step that
+# lost the merge_group fast path behind a sibling that kept it.
 for job in lint test race deadcode; do
   gate_count=0
   group_count=0
   while IFS= read -r gate_line; do
     [[ "$gate_line" == '        if:'* ]] || continue
-    [[ "$gate_line" == *"needs.changes.outputs.exec != 'false'"* ]] || continue
+    [[ "$gate_line" == *"needs.changes.outputs.code != 'false'"* ]] || continue
     gate_count=$((gate_count + 1))
     if [[ "$gate_line" == *merge_group* ]]; then
       group_count=$((group_count + 1))
     fi
   done <<<"$(job_block "$job")"
   if [[ "$gate_count" -eq 0 ]]; then
-    report "ci.yml: '$job' body-step if: is missing needs.changes.outputs.exec != 'false'"
+    report "ci.yml: '$job' body-step if: is missing needs.changes.outputs.code != 'false'"
     continue
   fi
   [[ "$group_count" -eq "$gate_count" ]] \
     || report "ci.yml: '$job' body-step if: is missing merge_group on $((gate_count - group_count)) of $gate_count gated step(s) (the gate must keep the merge queue running)"
 done
 
-# The code-affecting integration jobs gate on code, not the rawer exec.
+# The code-affecting integration jobs gate on code too.
 for job in integration integration-cache-writer vulncheck; do
   has_token "$(job_block "$job")" "needs.changes.outputs.code != 'false'" \
     "ci.yml: '$job' if: is missing needs.changes.outputs.code != 'false'"

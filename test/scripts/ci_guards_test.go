@@ -111,6 +111,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "un-negated exempt test")
 	})
 
+	t.Run("check-changelog.sh dropping the opencode.jsonc clause", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/check-changelog.sh", " && [[ \"$line\" != \"opencode.jsonc\" ]]", "")
+		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
+	})
+
 	t.Run("check-changelog.sh reversing the *_test.go exemption", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -187,18 +194,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "declares no types")
 	})
 
-	t.Run("classifier exec rule losing its ^docs/ anchor", func(t *testing.T) {
+	t.Run("classifier still emitting an exec output", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", "grep -qE '^docs/'", "grep -qE 'docs/'")
-		ciGuardsExpect(t, f.root, 1, "missing the exec rule")
+		f.replace("ci/classify-changes.sh", "code=false\n", "exec=false\ncode=false\n")
+		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
 	})
 
-	t.Run("classifier exec rule no longer derived from code", func(t *testing.T) {
+	t.Run("classifier printing a non-assignment exec output", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", `[ "$code" = true ]`, `[ "$code" = false ]`)
-		ciGuardsExpect(t, f.root, 1, "does not derive exec from code")
+		f.replace("ci/classify-changes.sh", "code=false\n", "printf 'exec=%s\\n' \"$code\"\ncode=false\n")
+		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
 	})
 
 	t.Run("changes dropping the classifier invocation", func(t *testing.T) {
@@ -339,9 +346,9 @@ func TestCIGuards(t *testing.T) {
 		f.replace(
 			".github/workflows/ci.yml",
 			"      - run: make coverage-junit\n"+
-				"        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}\n",
+				"        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}\n",
 			"      - run: make coverage-junit\n"+
-				"        if: ${{ needs.changes.outputs.exec != 'false' }}\n",
+				"        if: ${{ needs.changes.outputs.code != 'false' }}\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "missing merge_group")
 	})
@@ -1392,8 +1399,9 @@ const ciGuardsCodeQLPullRequestBlock = `  pull_request:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1504,7 +1512,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      exec: ${{ steps.filter.outputs.exec }}
       harness: ${{ steps.filter.outputs.harness }}
     steps:
       - uses: actions/checkout@v7
@@ -1518,25 +1525,20 @@ jobs:
         run: |
           set -euo pipefail
           code=false
-          exec=false
           harness=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(ci/classify-changes.sh /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
-            exec="$(sed -n 's/^exec=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
           else
             code=true
-            exec=true
             harness=true
           fi
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
-            exec=true
             harness=true
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "exec=$exec" >> "$GITHUB_OUTPUT"
           echo "harness=$harness" >> "$GITHUB_OUTPUT"
 
   changelog:
@@ -1577,7 +1579,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: golangci/golangci-lint-action@v9
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
         with:
           version: v2.15
       - run: make docs-linkcheck
@@ -1591,11 +1593,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make coverage-junit
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
       - uses: codecov/codecov-action@v7
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.code != 'false') }}
         uses: codecov/codecov-action@v7
 
   race:
@@ -1607,7 +1609,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make test-race
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
 
   deadcode:
     name: deadcode
@@ -1618,7 +1620,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make deadcode
-        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
+        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}
 
   vulncheck:
     name: vulncheck
@@ -1686,7 +1688,7 @@ jobs:
           go-version-file: .go-version
           cache: true
       - name: Enable rootless user namespaces for the envelope's network namespace
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -1694,10 +1696,10 @@ jobs:
             echo "no unprivileged-userns restriction on this runner"
           fi
       - name: Warm the module cache for the offline envelope
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         run: go mod download
       - name: Run the hermetic envelope
-        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.exec != 'false' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.code != 'false' }}
         run: make test-hermetic
 
   tag-guard:
@@ -1743,15 +1745,12 @@ const ciGuardsClassifyContent = `#!/usr/bin/env bash
 set -euo pipefail
 changed_files="$1"
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
 fi
-exec=false
-if [ "$code" = true ] || grep -qE '^docs/' "$changed_files"; then
-  exec=true
-fi
+harness=false
 printf 'code=%s\n' "$code"
-printf 'exec=%s\n' "$exec"
+printf 'harness=%s\n' "$harness"
 `
 
 // ciGuardsMutationContent is the fixture mutation.yml with one paths-ignore block.
@@ -1764,8 +1763,9 @@ const ciGuardsMutationContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
@@ -1782,8 +1782,9 @@ const ciGuardsCodeQLContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
   pull_request:
@@ -1794,8 +1795,9 @@ const ciGuardsCodeQLContent = `on:
       - 'Formula/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
+      - '.agents/**'
       - '.idea/**'
-      - 'internal/testutil/**'
+      - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1810,10 +1812,11 @@ set -euo pipefail
 IGNORE='README.md README.rst README .gitignore .gitkeep .keep'
 check_presence() {
   while IFS= read -r line; do
-    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/) ]] \
+    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]] \
+      && [[ "$line" != "opencode.jsonc" ]] \
       && [[ "$line" != ".coderabbit.yaml" ]]; then
       code=1
     fi

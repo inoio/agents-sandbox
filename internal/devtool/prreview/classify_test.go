@@ -65,7 +65,7 @@ func TestClassifyChanges(t *testing.T) {
 		root := writeClassifierScript(
 			t,
 			"cp \"$1\" '"+copied+"'\n"+
-				"printf 'code=%s\\nexec=true\\nharness=false\\n' false",
+				"printf 'code=%s\\nharness=false\\n' false",
 		)
 
 		hasCode, err := ClassifyChanges(
@@ -119,7 +119,7 @@ func TestClassifyChanges(t *testing.T) {
 			wantText string
 		}{
 			"no code line": {
-				body:     "printf 'exec=true\\n'",
+				body:     "printf 'harness=true\\n'",
 				wantText: "printed no code= line",
 			},
 			"unexpected value": {

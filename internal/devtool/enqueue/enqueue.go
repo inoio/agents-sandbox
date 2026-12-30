@@ -387,6 +387,9 @@ func (r *runner) refuseIfUnreviewed(pr int) bool {
 		&output,
 	)
 	if status == 0 {
+		if strings.Contains(output.String(), ": warning: ") {
+			fmt.Fprintln(r.stderr, strings.TrimRight(output.String(), "\n"))
+		}
 		return r.ctx.Err() == nil
 	}
 	if r.ctx.Err() != nil {

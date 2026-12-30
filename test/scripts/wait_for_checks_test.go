@@ -250,6 +250,9 @@ type waitForChecksHarness struct {
 
 func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
 	t.Helper()
+	// Build devtool before a caller starts timing a wait: the one-time build
+	// otherwise lands inside a deadline subtest's elapsed measurement.
+	_ = devtoolBinary(t)
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {

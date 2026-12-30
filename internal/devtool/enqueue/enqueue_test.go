@@ -579,6 +579,26 @@ func TestRunPreflights(t *testing.T) {
 		}
 	})
 
+	t.Run("a passing gate's warning is surfaced on stderr", func(t *testing.T) {
+		fake := newSingle()
+		gate := &gateStub{
+			calls: nil,
+			results: func(int, prreview.GateOptions) (int, string) {
+				return 0, "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+					"review-gate: PR #42: warning: codecov/patch fail at same-head; inspect the Codecov report\n"
+			},
+		}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.stderr, "warning: codecov/patch fail")
+		assertNotContains(t, "stdout", result.stdout, "warning: codecov/patch")
+		if !fake.hasCall("merge-async") {
+			t.Errorf("merge-async was not called: %v", fake.joinedCalls())
+		}
+	})
+
 	t.Run("decision preflight runs before the gate", func(t *testing.T) {
 		fake := newSingle(decisionRoute(42, "CHANGES_REQUESTED"))
 		gate := &gateStub{
