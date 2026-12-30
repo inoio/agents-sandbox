@@ -597,14 +597,13 @@ Scenario: notify
   When the user quits the harness and the launcher exits 0
 ```
 
-
 ## hermes-tool-ownership
 
 Runs on: hermes
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests
+- claude-code, codex, goose, grok-build, kimi-code, mistral-vibe, oh-my-pi, opencode, opencode2, pi, qwen-code: the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests
 
 ```gherkin
 Scenario: hermes-tool-ownership
