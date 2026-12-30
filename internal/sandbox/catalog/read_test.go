@@ -351,6 +351,45 @@ func TestReadVolumesReadsRowsAndBounds(t *testing.T) {
 	}
 }
 
+func TestReadVolumesBoundaryValues(t *testing.T) {
+	databasePath := newReadDatabasePath(t)
+	execCatalogSQL(t, databasePath,
+		`CREATE TABLE volume (name TEXT, kind TEXT, quota_mib INTEGER, capacity_bytes INTEGER, created_at TEXT)`,
+		`INSERT INTO volume VALUES
+			('bounds-zero', 'dir', 0, 0, NULL),
+			('bounds-max-quota', 'dir', 4294967295, 0, NULL),
+			('bounds-min-capacity', 'dir', 0, -1, NULL)`,
+	)
+
+	result, err := ReadVolumes(context.Background(), databasePath)
+	if err != nil {
+		t.Fatalf("ReadVolumes() error = %v", err)
+	}
+	byName := map[string]Volume{}
+	for _, volume := range result {
+		byName[volume.Name] = volume
+	}
+
+	zero := byName["bounds-zero"]
+	if zero.QuotaMiB == nil || *zero.QuotaMiB != 0 ||
+		zero.CapacityBytes == nil || *zero.CapacityBytes != 0 {
+		t.Errorf("bounds-zero bounds = %+v, want pointer to 0 for both", zero)
+	}
+
+	maxQuota := byName["bounds-max-quota"]
+	if maxQuota.QuotaMiB == nil || *maxQuota.QuotaMiB != 4294967295 {
+		t.Errorf("bounds-max-quota QuotaMiB = %v, want 4294967295", maxQuota.QuotaMiB)
+	}
+
+	minCapacity := byName["bounds-min-capacity"]
+	if minCapacity.QuotaMiB == nil || *minCapacity.QuotaMiB != 0 {
+		t.Errorf("bounds-min-capacity QuotaMiB = %v, want pointer to 0", minCapacity.QuotaMiB)
+	}
+	if minCapacity.CapacityBytes != nil {
+		t.Errorf("bounds-min-capacity CapacityBytes = %v, want nil for -1", *minCapacity.CapacityBytes)
+	}
+}
+
 func TestReadVolumesRowIterationError(t *testing.T) {
 	withOpenReadOnlyCatalog(t, openRowErrorDB(t, volumeRowErrorDriverName))
 	result, err := ReadVolumes(context.Background(), newReadDatabasePath(t))

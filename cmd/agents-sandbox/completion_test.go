@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	goRuntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -800,7 +799,6 @@ func TestCompletionRealProjectTargetsUseReadOnlyCatalog(t *testing.T) {
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
 	enumerationCalled := false
 	swapCompletionSeam(
 		t,
@@ -836,7 +834,6 @@ func TestCompletionRealProjectTargetsErrorDropsCandidates(t *testing.T) {
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
 	swapCompletionSeam(
 		t,
 		&enumerateCompletionCandidatesReadOnly,
@@ -876,7 +873,7 @@ func TestCompletionProjectTargetsPropagatesReadOnlyError(t *testing.T) {
 	}
 }
 
-func TestCompletionWithEmptyCacheWritesNoLibraryFiles(t *testing.T) {
+func TestCompletionWithMissingCatalogWritesNoLibraryFiles(t *testing.T) {
 	base := t.TempDir()
 	privateHome := filepath.Join(base, "data", "msb")
 	dummyLibrary := filepath.Join(base, "libmicrosandbox_go_ffi.so")
@@ -948,25 +945,12 @@ func TestCompletionImageRefsUseOnlyPrivateHomeCache(t *testing.T) {
 	}
 }
 
-func TestCompletionWithCachedLibraryAndMissingCatalogCreatesNoCatalogFiles(t *testing.T) {
+func TestCompletionWithMissingCatalogCreatesNoCatalogFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	privateHome := configpaths.MSBHome()
-	cachedPath := filepath.Join(
-		privateHome,
-		"lib",
-		"v"+msb.PinnedRuntimeVersion(),
-		cachedLibraryFilename(),
-	)
-	if err := os.MkdirAll(filepath.Dir(cachedPath), 0o700); err != nil {
-		t.Fatalf("create cached library directory: %v", err)
-	}
-	if err := os.WriteFile(cachedPath, []byte("cached"), 0o700); err != nil {
-		t.Fatalf("write cached library: %v", err)
-	}
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
 
 	for _, args := range [][]string{
 		{"sandbox", "inspect", ""},
@@ -998,25 +982,16 @@ func TestCompletionWithCachedLibraryAndMissingCatalogCreatesNoCatalogFiles(t *te
 	}
 }
 
-func cachedLibraryFilename() string {
-	switch goRuntime.GOOS {
-	case "darwin":
-		return "libmicrosandbox_go_ffi.dylib"
-	case "windows":
-		return "microsandbox_go_ffi.dll"
-	default:
-		return "libmicrosandbox_go_ffi.so"
-	}
-}
-
-func TestCompletionRealReadOnlyListsSeededCatalogWithoutSidecars(t *testing.T) {
+func TestCompletionRealReadOnlyListsSeededCatalogWithoutCachedLibrary(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	privateHome := configpaths.MSBHome()
+	if _, err := os.Stat(filepath.Join(privateHome, "lib")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cached library directory stat error = %v, want not-exist", err)
+	}
 	seedReadOnlyCatalog(t, privateHome)
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
 
 	projectName := "agents-sandbox-vm-" + purgeTestSlug
 	taskName := naming.TaskSandboxName(purgeTestSlug, purgeTestAgent, 1729000000000000000)

@@ -54,6 +54,10 @@ func TestOpenReadOnlyReadsWithoutSidecarsAcrossPathCharacters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenReadOnly() error = %v", err)
 			}
+			if got := database.DB.Stats().MaxOpenConnections; got != 1 {
+				_ = database.Close()
+				t.Fatalf("MaxOpenConnections = %d, want 1", got)
+			}
 			var reference string
 			if err := database.DB.QueryRowContext(
 				context.Background(),
@@ -174,6 +178,39 @@ func TestOpenReadOnlyRefusesSidecarsWhenWALDisappears(t *testing.T) {
 	}
 	if after := listDir(t, dir); !slices.Equal(before, after) {
 		t.Errorf("catalog entries after failed read = %v, want unchanged %v (no sidecars)", after, before)
+	}
+}
+
+func TestCatalogDSNSetsReadOnlyAndWALSelection(t *testing.T) {
+	tests := []struct {
+		name          string
+		hasWAL        bool
+		wantImmutable bool
+		wantLocking   bool
+	}{
+		{name: "without WAL opens immutable", hasWAL: false, wantImmutable: true},
+		{name: "with WAL reads in-memory shared memory", hasWAL: true, wantLocking: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parsed, err := url.Parse(catalogDSN("test-vfs", test.hasWAL))
+			if err != nil {
+				t.Fatalf("url.Parse(catalogDSN) error = %v", err)
+			}
+			query := parsed.Query()
+			if got := query.Get("vfs"); got != "test-vfs" {
+				t.Errorf("vfs = %q, want test-vfs", got)
+			}
+			if got := query.Get("mode"); got != "ro" {
+				t.Errorf("mode = %q, want ro", got)
+			}
+			if got := query.Get("immutable") == "1"; got != test.wantImmutable {
+				t.Errorf("immutable set = %v, want %v", got, test.wantImmutable)
+			}
+			if got := slices.Contains(query["_pragma"], "locking_mode(EXCLUSIVE)"); got != test.wantLocking {
+				t.Errorf("locking_mode pragma set = %v, want %v", got, test.wantLocking)
+			}
+		})
 	}
 }
 
@@ -338,7 +375,7 @@ func TestCatalogFileSystemOpenConfinesCatalogFiles(t *testing.T) {
 			t.Fatalf("Close(%q) error = %v", catalogFileName+suffix, err)
 		}
 	}
-	for _, name := range []string{"other.db", "catalog.db-other", "catalog.db-mj123"} {
+	for _, name := range []string{"", "other.db", "catalog.db-other", "catalog.db-mj123"} {
 		if _, err := filesystem.Open(name); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Open(%q) error = %v, want fs.ErrNotExist", name, err)
 		}

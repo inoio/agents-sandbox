@@ -143,9 +143,6 @@ func ReadVolumes(ctx context.Context, databasePath string) ([]Volume, error) {
 }
 
 func parseCatalogTime(raw string) time.Time {
-	if raw == "" {
-		return time.Time{}
-	}
 	for _, layout := range []string{
 		time.RFC3339Nano,
 		"2006-01-02 15:04:05.999999999",

@@ -27,10 +27,6 @@ var (
 	listCompletionReadOnlyVolumes         = volume.ListVolumesReadOnly
 	listCompletionProjectTargets          = completionProjectTargets
 	enumerateCompletionCandidatesReadOnly = pruning.EnumerateCandidatesReadOnly
-	loadCompletionFFILibrary              = msb.LoadCachedFFILibrary
-	completionSDKReady                    = func() bool {
-		return !msb.IsRealClient() || loadCompletionFFILibrary()
-	}
 )
 
 func completionImages(ctx context.Context) ([]image.Info, error) {
@@ -189,9 +185,6 @@ func completeSandboxNames(includeTasks bool) cobra.CompletionFunc {
 		args []string,
 		toComplete string,
 	) ([]string, cobra.ShellCompDirective) {
-		if !completionSDKReady() {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
 		sandboxes, err := completionSandboxes(
 			completionContext(cmd),
 			sandbox.ListOption{IncludeTasks: includeTasks},
@@ -212,9 +205,6 @@ func completeVolumeNames(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	if !completionSDKReady() {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
 	volumes, err := completionVolumes(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -247,9 +237,6 @@ func completeProjectTargets(
 	args []string,
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
-	if !completionSDKReady() {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
 	candidates, err := listCompletionProjectTargets(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp

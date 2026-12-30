@@ -30,6 +30,10 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 - `ceiling.go` (`ResolveCeiling`/`CeilingSource`: the explicit `memory-autogrow.max` or the derived 50 %-above-applied ceiling, clamped by the boot maximum, and the 5 % growth step), `autogrow.go` (`Config`/`Start`/the one-in-flight resize loop, the host-reserve guard, the live-limit reread, and the post-session outcome) — the policy half of `specs/resources/memory-autogrow.md`, run beside the pressure watcher on the attach and serve-only paths.
 
+### `catalog/` — Read-only private microsandbox catalog
+
+- `catalog.go` (`OpenReadOnly`: read-only VFS confining catalog files, immutable open without a WAL and exclusive locking with in-memory shared memory for a live WAL), `read.go` (`ReadSandboxes`/`ReadVolumes`: read-only catalog rows) — lets completion read the private home catalog without loading the SDK or creating SQLite sidecars.
+
 ### `channel/` — Learn-mode observation channel (terminating proxy, capture, store)
 
 - `observation.go` (`Destination`/`Attribution`/`Observation`, the value-free scrubbed capture and its recorder), `proxy.go` (the `elazarl/goproxy` terminating proxy: `Start`/`Handle.Stop`/`CAPEM`/`CAFile`, per-session CA, destination and header-name recording, CONNECT dialing for HTTP upstreams and `Transport.Proxy` only for SOCKS5), `proxylog.go` (bounded, value-free warning log and session-correlated handshake failures), `upgrade_relay.go` (tracks the I/O of every upgraded `101` connection, forwards a client half-close, and joins its warnings during teardown), `session.go` (`StartObservation`/`Observer`, the in-memory network overlay), `store.go` (`Save`/`Load`/`Delete`/`Prune` under `<UserStateDir>/learn/`) — the destination/credential-attribution fact source of `specs/onboarding/learn-mode/observation-channel.md`; started by `learn.Begin` before the VM is prepared.

@@ -202,7 +202,7 @@ type readOnlySandboxSeed struct {
 	labels       map[string]string
 }
 
-func seedSandboxCatalog(t *testing.T, sandboxes []readOnlySandboxSeed) string {
+func seedSandboxCatalog(t *testing.T, sandboxes []readOnlySandboxSeed) {
 	t.Helper()
 	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
@@ -258,7 +258,6 @@ func seedSandboxCatalog(t *testing.T, sandboxes []readOnlySandboxSeed) string {
 			}
 		}
 	}
-	return databasePath
 }
 
 func TestListSandboxesReadOnlyMissingCatalogIsEmpty(t *testing.T) {
@@ -375,7 +374,47 @@ func TestListSandboxesReadOnlyPropagatesCatalogError(t *testing.T) {
 	if !strings.Contains(err.Error(), "list sandboxes:") {
 		t.Errorf("ListSandboxesReadOnly() error = %v, want list sandboxes wrap", err)
 	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListSandboxesReadOnly() error = %v, want wrapped catalog cause", err)
+	}
 	if result != nil {
 		t.Errorf("ListSandboxesReadOnly() = %+v, want nil", result)
+	}
+}
+
+func TestListSandboxesReadOnlyContinuesAfterLabelMismatch(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	rejectedName := "agents-sandbox-vm-aaa-rejected"
+	wantedName := "agents-sandbox-vm-zzz-wanted"
+	seedSandboxCatalog(t, []readOnlySandboxSeed{
+		{
+			name:   rejectedName,
+			status: "Running",
+			labels: map[string]string{
+				naming.LabelType:  naming.SandboxTypeProject,
+				naming.LabelSlug:  "rejected-1mjusbm3wikhb0",
+				naming.LabelAgent: "codex",
+			},
+		},
+		{
+			name:   wantedName,
+			status: "Running",
+			labels: map[string]string{
+				naming.LabelType:  naming.SandboxTypeProject,
+				naming.LabelSlug:  "wanted-1mjusbm3wikhb0",
+				naming.LabelAgent: "opencode",
+			},
+		},
+	})
+
+	infos, err := ListSandboxesReadOnly(
+		context.Background(),
+		ListOption{Labels: map[string]string{naming.LabelAgent: "opencode"}},
+	)
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly() error = %v", err)
+	}
+	if len(infos) != 1 || infos[0].Name != wantedName {
+		t.Errorf("filtered listing = %+v, want only %s after the rejected row", infos, wantedName)
 	}
 }

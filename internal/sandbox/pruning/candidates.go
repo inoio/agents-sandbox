@@ -88,22 +88,6 @@ func EnumerateCandidatesReadOnly(ctx context.Context, age time.Duration) ([]Cand
 	)
 }
 
-// EnumerateCandidatesFromImages is EnumerateCandidates with the runner-image
-// source supplied by the caller instead of listed through the runtime SDK. The
-// supplied references contribute candidate identity only; their activity stays
-// zero. It backs read-only callers such as shell completion, which must not load
-// the SDK or read another microsandbox home.
-func EnumerateCandidatesFromImages(
-	ctx context.Context,
-	age time.Duration,
-	imageReferences []string,
-) ([]Candidate, error) {
-	return enumerateCandidates(ctx, age, func(builderFor func(string) *candidateBuilder) error {
-		enumerateImageReferences(imageReferences, builderFor)
-		return nil
-	})
-}
-
 func enumerateCandidates(
 	ctx context.Context,
 	age time.Duration,

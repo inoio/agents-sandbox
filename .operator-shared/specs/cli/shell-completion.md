@@ -18,10 +18,8 @@ shell-script entry point.
   writes to stderr, and never blocks on a prompt.
 - Completion callbacks are read-only and side-effect-free: no state mutation,
   no network call, no runtime provisioning, no image build or cache refresh,
-  and no FFI-library materialization (SDK-backed completion proceeds only when
-  the private home already holds the cached library for the linked SDK version,
-  otherwise it returns no candidates). Backing listings are best-effort: an
-  unavailable listing returns no candidates rather than an error.
+  and no SDK or FFI-library loading or materialization. Backing listings are
+  best-effort: an unavailable listing returns no candidates rather than an error.
 - Non-path value completers return `ShellCompDirectiveNoFileComp` so shells do
   not fall back to host filenames. Path completers use the appropriate Cobra
   file/directory directive.
@@ -40,8 +38,8 @@ The completion entry points (`completion <shell>`, `__complete`, and
 - resolve the project identity or require a git checkout;
 - run the project-config trust gate, config resolver, CLI settings application,
   or setup validation;
-- provision the microsandbox runtime, refresh the runner-image cache, or extract
-  and write the embedded FFI library;
+- provision the microsandbox runtime, refresh the runner-image cache, or load,
+  extract, or write the embedded FFI library;
 - print warnings, prompts, or progress to stdout or stderr.
 
 Completion therefore works from any directory, including a non-git directory,
@@ -136,13 +134,15 @@ present for the same flag or argument list.
   untrusted project config and asserts no prompt, warning, or preflight error,
   and clean stdout.
 - A failing backing listing yields no candidates and a successful exit.
-- An empty cache returns no candidates from dynamic completers and writes no
-  library files into the private home.
-- With a cached library present and no catalog, sandbox, volume, project-target,
-  and image completion return successfully without creating the catalog database,
-  WAL, shared-memory, or migration-lock files.
-- Catalog completion reads a seeded private-home catalog, not a different default
-  microsandbox home, and creates no SQLite sidecar files.
+- An absent catalog returns no candidates from dynamic completers and writes no
+  library or catalog files into the private home.
+- With no cached FFI library, a seeded private-home catalog completes sandbox,
+  volume, project-target, and image names without loading a native library or
+  creating SQLite sidecar files, and reads that home's catalog rather than a
+  different default microsandbox home.
+- With no catalog, sandbox, volume, project-target, and image completion return
+  successfully without creating the catalog database, WAL, shared-memory, or
+  migration-lock files.
 - Rendered `completion bash` and `completion zsh` output is covered, and the
   existing `cli_*_test.go` suite still passes.
 - `docs/commands.md`'s `completion` section describes the dynamic value

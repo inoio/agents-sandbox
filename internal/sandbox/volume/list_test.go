@@ -151,7 +151,7 @@ func seedVolumeCatalog(t *testing.T) string {
 	}
 	if _, err := db.Exec(
 		`INSERT INTO volume (name, quota_mib, capacity_bytes, created_at, kind) VALUES (?, ?, ?, ?, ?)`,
-		"other-volume",
+		"aaa-other-volume",
 		nil,
 		nil,
 		"2026-12-01 00:00:00",
@@ -228,6 +228,9 @@ func TestListVolumesReadOnlyPropagatesCatalogError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "list volumes:") {
 		t.Errorf("ListVolumesReadOnly() error = %v, want list volumes wrap", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListVolumesReadOnly() error = %v, want wrapped catalog cause", err)
 	}
 	if result != nil {
 		t.Errorf("ListVolumesReadOnly() = %+v, want nil", result)
