@@ -600,6 +600,21 @@ func TestCheck(t *testing.T) {
 			t.Errorf("check-selected keeps a selected heavy target = %q, want %q", got, want)
 		}
 	})
+
+	t.Run("check-selected keeps the changed-scope heavy targets", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		got := h.runSelected(checkRunSelectedCase{
+			targets: "validate-fmt lint-changed test-changed compile-changed docs-linkcheck",
+			mode:    "branch",
+			base:    "origin/main",
+			heavy:   "validate-fmt lint test compile-all",
+		})
+		want := "heavy=[validate-fmt lint-changed test-changed compile-changed] mode=[branch] base=[origin/main] args=[validate-fmt lint-changed test-changed compile-changed docs-linkcheck changelog-presence]"
+		if got != want {
+			t.Errorf("check-selected changed-scope wiring = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestCheckOutput covers the summary-line detail knob and the failing-log cap.

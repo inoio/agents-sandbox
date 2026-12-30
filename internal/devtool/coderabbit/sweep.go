@@ -17,6 +17,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
+const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue autoMergeRequest{enabledAt}}}}`
+
 const (
 	sweepOpenLimit          = 1000
 	sweepInflightSeconds    = int64(3600)
@@ -330,6 +332,13 @@ func (r *sweepRun) isCandidate(pullRequest sweepPullRequest) bool {
 }
 
 func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
+	landing, code := r.readLandingState(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if landing {
+		return false, 0
+	}
 	headEpoch, code := r.readHeadCommitTime(*candidate)
 	if code != 0 {
 		return false, code
@@ -376,6 +385,55 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 		return false, code
 	}
 	return hasCode, 0
+}
+
+func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
+	var response struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Data struct {
+			Repository struct {
+				PullRequest *struct {
+					State            string `json:"state"`
+					IsInMergeQueue   bool   `json:"isInMergeQueue"`
+					AutoMergeRequest *struct {
+						EnabledAt string `json:"enabledAt"`
+					} `json:"autoMergeRequest"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := gh.GraphQLJSON(
+		r.ctx,
+		r.deps.GH,
+		&response,
+		sweepLandingQuery,
+		gh.TypedVar("owner", "{owner}"),
+		gh.TypedVar("name", "{repo}"),
+		gh.TypedVar("n", strconv.Itoa(candidate.number)),
+	); err != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	if len(response.Errors) > 0 {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: %s",
+			candidate.number,
+			firstLine(response.Errors[0].Message),
+		))
+	}
+	pull := response.Data.Repository.PullRequest
+	if pull == nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: missing pullRequest",
+			candidate.number,
+		))
+	}
+	return pull.State != "OPEN" || pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
 }
 
 func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
@@ -680,6 +738,14 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 	}
 	if payload.HeadRefOid != selected.head {
 		r.messagef("nothing: PR #%d head moved before trigger", selected.number)
+		return 0
+	}
+	landing, code := r.readLandingState(selected)
+	if code != 0 {
+		return code
+	}
+	if landing {
+		r.messagef("nothing: PR #%d is already landing or not open", selected.number)
 		return 0
 	}
 	if selected.ready {

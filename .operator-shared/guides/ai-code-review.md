@@ -107,12 +107,14 @@ Each pass selects at most one open, non-draft PR with no CodeRabbit review at it
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
-`main`/`release/*`, `review-churn` PRs,
+`main`/`release/*`, PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
 head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping the label path's filters),
-comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
+comments `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
+before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
+line and exits 0.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
 every eligible PR in selection order without checking the allowance or writing.
 `REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` tunes the settle window.
@@ -173,7 +175,12 @@ branch into that remote's tracking ref with `scripts/fetch-base.sh <remote> <bas
 `base_ref="$(scripts/fetch-base.sh <remote> <base-branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`
 (the fetch runs with hooks disabled and automatic maintenance suppressed), so both checks evaluate the same
 snapshot even if another fetch moves the tracking ref. Pass the pinned commit quoted to
-`scripts/check-base-merge.sh "$base"` (rerun the check if HEAD changes) and `make coverage-patch BASE="$base"`.
+`scripts/check-base-merge.sh "$base"` (rerun the check if HEAD changes) and
+`make coverage-patch PKGS=./... BASE="$base"` once at the final head (clear any exported scoped `PKGS`, which would
+narrow the profile and hide uncovered added lines); while iterating, `make coverage-patch-changed BASE="$base"` runs
+only the changed Go packages
+(falling back to `./...` for `go.mod`, `go.sum`, or `.golangci.yml` changes, and failing before running the suite when
+the base cannot be resolved) and exits immediately when none changed.
 The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
 (resolving a symbolic remote-tracking base such as `origin/HEAD` to its target branch and using the fully qualified
 tracking ref `fetch-base.sh` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA

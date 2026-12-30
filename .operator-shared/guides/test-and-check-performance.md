@@ -244,12 +244,28 @@ Identical paths in the second column are shared artifacts. Run it once per set a
 
 | Targets | Tags |
 | --- | --- |
-| `test`, `test-uncached`, `test-race`, `coverage`, `coverage-junit`, every `test/scripts` harness target, `test-scrubbed`/`test-hermetic` | `microsandbox_ffi_path` |
-| `lint`, `lint-changed`, `compile-all` | `integration msb microsandbox_ffi_path` |
+| `test`, `test-uncached`, `test-changed`, `test-race`, `coverage`, `coverage-junit`, `coverage-patch`, `coverage-patch-changed`, every `test/scripts` harness target, `test-scrubbed`/`test-hermetic` | `microsandbox_ffi_path` |
+| `lint`, `lint-changed`, `compile-all`, `compile-changed` | `integration msb microsandbox_ffi_path` |
 | `deadcode` matrix | `microsandbox_ffi_path`, `integration microsandbox_ffi_path`, `msb microsandbox_ffi_path`, `integration msb microsandbox_ffi_path` |
 | `test-integration` | `integration microsandbox_ffi_path` |
 | `test-msb*` family | `msb` (embedded FFI, deliberate) |
 | `build`, `run`, `fmt`, `vulncheck`, `mutation` | none |
+
+The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compile-changed`, `lint-changed`, and
+`PKGS=<patterns>` on `test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`)
+use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
+building a separate path- or tag-dependent one. The exception is `test-integration` (which also accepts `PKGS`): it
+uses the `integration microsandbox_ffi_path` tags but does not set `GOFLAGS_TRIMPATH`, so with default `GOFLAGS` it
+builds an untrimmed, path-dependent variant instead of reusing the gate's trimmed one. `test-integration` also accepts
+`TEST=<run-regexp>`, mirroring the `test-msb*` family. The automatic changed-package targets inspect the diff and select `./...` when it changes `go.mod`,
+`go.sum`, or `.golangci.yml`; an unresolvable base also selects `./...` for `changed-packages`, while
+`coverage-patch-changed` resolves the base first and fails before running the suite when it cannot. A `PKGS` override
+does not inspect the diff and stays scoped, so `make test PKGS=./internal/foo` still runs only `./internal/foo` after a
+`go.mod` change. The changed-package targets also drop a directory whose Go files are all disabled by that target's
+build tags, matching how Go expands `./...` instead of failing an explicit package with no enabled files.
+`coverage-patch-changed` is an automatic changed-package target: it normally runs only the changed Go packages,
+falling back to `./...` on a module-input change and failing on an unresolvable base; this matches patch coverage
+because Go's per-package profile measures each package's own tests (`specs/testing/test-coverage.md`).
 
 Inside `make check` that leaves two necessary variants: the unit set (A) and the tagged lint/compile set (B). They share every package whose file set the extra tags do not change. `-race` and `-cover` add their own variants on top, which is why `test-race`/`coverage` are not in `check`.
 

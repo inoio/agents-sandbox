@@ -3,6 +3,7 @@ package changed
 import (
 	"errors"
 	"fmt"
+	"go/build"
 	"maps"
 	"os"
 	"os/exec"
@@ -250,7 +251,7 @@ func TestFiles(t *testing.T) {
 
 func TestMapTargets(t *testing.T) {
 	all := []string{"validate-fmt", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
-	goTargets := []string{"compile-all", "lint-changed", "test", "validate-fmt"}
+	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt"}
 	moduleTargets := []string{"compile-all", "lint", "test", "validate-fmt"}
 	fullImageTargets := []string{
 		"compile-all",
@@ -269,7 +270,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "go file under internal",
 			files: []string{"internal/foo/foo.go"},
-			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "go file outside cmd and internal",
@@ -279,7 +280,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "cmd go file unions docs",
 			files: []string{"cmd/app/main.go"},
-			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "module input drops scoped lint",
@@ -333,11 +334,11 @@ func TestMapTargets(t *testing.T) {
 			name:  "coveragepatch implementation selects coverage-patch-test",
 			files: []string{"internal/coveragepatch/run.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"coverage-patch-test",
 				"docs-linkcheck",
 				"lint-changed",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -364,7 +365,7 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"enqueue-pr-test",
 				"lint-changed",
@@ -372,7 +373,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
@@ -387,7 +388,7 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"enqueue-pr-test",
 				"lint-changed",
@@ -395,7 +396,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
@@ -410,7 +411,7 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"enqueue-pr-test",
 				"lint-changed",
@@ -418,7 +419,7 @@ func TestMapTargets(t *testing.T) {
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-greptile-test",
@@ -429,10 +430,10 @@ func TestMapTargets(t *testing.T) {
 			name:  "pr-review-state flow test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_flow_test.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"lint-changed",
 				"pr-review-state-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -440,10 +441,10 @@ func TestMapTargets(t *testing.T) {
 			name:  "pr-review-state fixtures test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_fixtures_test.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"lint-changed",
 				"pr-review-state-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -473,7 +474,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "devtool launcher test selects its harness test",
 			files: []string{"test/scripts/devtool_test.go"},
-			want:  []string{"compile-all", "devtool-test", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "devtool-test", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "run lock script selects its harness test",
@@ -483,12 +484,12 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "run lock harness test selects its harness test",
 			files: []string{"test/scripts/with_run_lock_test.go"},
-			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
 		},
 		{
 			name:  "run lock targets test selects its harness test",
 			files: []string{"test/scripts/run_lock_targets_test.go"},
-			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
 		},
 	}
 	for _, tt := range cases {
@@ -532,7 +533,7 @@ func TestExactTargetGroups(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			want := slices.Clone(exactTargetGroups[path])
 			if strings.HasSuffix(path, ".go") {
-				want = append(want, "compile-all", "lint-changed", "test", "validate-fmt")
+				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt")
 			}
 			if strings.HasSuffix(path, ".sh") {
 				want = append(want, "shell-portability", "shellcheck")
@@ -843,6 +844,105 @@ func TestPackages(t *testing.T) {
 	})
 }
 
+func TestPackagesWithTags(t *testing.T) {
+	newRepo := func(t *testing.T) string {
+		t.Helper()
+		repo := t.TempDir()
+		write(t, repo, "internal/unit/unit.go", "package unit\n")
+		write(t, repo, "internal/integration/only.go", "//go:build integration\n\npackage integration\n")
+		write(t, repo, "internal/msb/only.go", "//go:build integration && msb\n\npackage msb\n")
+		write(t, repo, "internal/tagonly/only.go", "//go:build microsandbox_ffi_path\n\npackage tagonly\n")
+		write(t, repo, "internal/testonly/only_test.go", "//go:build integration\n\npackage testonly\n")
+		write(t, repo, "internal/mixed/mixed.go", "package mixed\n")
+		write(t, repo, "internal/mixed/extra.go", "//go:build integration\n\npackage mixed\n")
+		stubPackagesGit(t,
+			"internal/unit/unit.go",
+			"internal/integration/only.go",
+			"internal/msb/only.go",
+			"internal/tagonly/only.go",
+			"internal/testonly/only_test.go",
+			"internal/mixed/mixed.go",
+			"internal/mixed/extra.go",
+		)
+		return repo
+	}
+
+	t.Run("unit tags exclude integration and msb only packages", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{"./internal/mixed", "./internal/tagonly", "./internal/unit"}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("full tags keep integration msb and test-only packages", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "integration", "msb", "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{
+			"./internal/integration",
+			"./internal/mixed",
+			"./internal/msb",
+			"./internal/tagonly",
+			"./internal/testonly",
+			"./internal/unit",
+		}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("multiple tags are conjunctive", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "msb")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{"./internal/mixed", "./internal/unit"}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("no tags keeps any Go file directory", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{
+			"./internal/integration",
+			"./internal/mixed",
+			"./internal/msb",
+			"./internal/tagonly",
+			"./internal/testonly",
+			"./internal/unit",
+		}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("cgo-only package is kept when CGO_ENABLED is 0", func(t *testing.T) {
+		previous := build.Default
+		build.Default.CgoEnabled = false
+		t.Cleanup(func() { build.Default = previous })
+		t.Setenv("CGO_ENABLED", "0")
+		repo := t.TempDir()
+		write(t, repo, "internal/cgoonly/only.go", "//go:build cgo\n\npackage cgoonly\n")
+		stubPackagesGit(t, "internal/cgoonly/only.go")
+		got, err := Packages(repo, "", Local, "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if diff := cmp.Diff([]string{"./internal/cgoonly"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/cgoonly (-want +got):\n%s", got, diff)
+		}
+	})
+}
+
 func TestPackagesModuleInputs(t *testing.T) {
 	for _, input := range []string{"go.mod", "go.sum", ".golangci.yml"} {
 		t.Run("module input "+input+" selects the whole module", func(t *testing.T) {
@@ -916,7 +1016,7 @@ func TestInNestedModule(t *testing.T) {
 
 func TestHasGoFile(t *testing.T) {
 	t.Run("missing directory", func(t *testing.T) {
-		if hasGoFile(filepath.Join(t.TempDir(), "missing")) {
+		if hasGoFile(filepath.Join(t.TempDir(), "missing"), nil) {
 			t.Fatal("hasGoFile reported a Go file in a missing directory")
 		}
 	})
@@ -924,7 +1024,7 @@ func TestHasGoFile(t *testing.T) {
 	t.Run("no Go files", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile reported a Go file in a non-Go directory")
 		}
 	})
@@ -932,7 +1032,7 @@ func TestHasGoFile(t *testing.T) {
 	t.Run("dotfile is skipped", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, ".hidden.go", "package hidden\n")
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile counted a dotfile Go source")
 		}
 	})
@@ -942,8 +1042,19 @@ func TestHasGoFile(t *testing.T) {
 		if err := os.Symlink("missing", filepath.Join(dir, "broken.go")); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile counted a dangling symlink")
+		}
+	})
+
+	t.Run("dangling symlink before Go file does not stop the scan", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink("missing", filepath.Join(dir, "a-broken.go")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		write(t, dir, "z.go", "package z\n")
+		if !hasGoFile(dir, nil) {
+			t.Fatal("hasGoFile stopped at a dangling symlink before the Go file")
 		}
 	})
 
@@ -951,8 +1062,35 @@ func TestHasGoFile(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")
 		write(t, dir, "foo.go", "package foo\n")
-		if !hasGoFile(dir) {
+		if !hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile missed the Go file")
+		}
+	})
+
+	t.Run("build tags filter Go files", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "only.go", "//go:build integration\n\npackage only\n")
+		if hasGoFile(dir, []string{"microsandbox_ffi_path"}) {
+			t.Fatal("hasGoFile counted a Go file disabled by the build tags")
+		}
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile missed a Go file enabled by the build tags")
+		}
+	})
+
+	t.Run("unreadable Go file keeps package selected", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "bad.go", "package bad\n\x00")
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile skipped a package whose Go file MatchFile failed to read")
+		}
+	})
+
+	t.Run("malformed build constraint keeps package selected", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "bad.go", "//go:build (\n\npackage bad\n")
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile skipped a package whose Go file has a malformed build constraint")
 		}
 	})
 }
@@ -1187,8 +1325,18 @@ func TestSortedUnique(t *testing.T) {
 	if got := sortedUnique(map[string]struct{}{}); got != nil {
 		t.Fatalf("sortedUnique(empty) = %#v, want nil", got)
 	}
-	got := sortedUnique(map[string]struct{}{"test": {}, "lint": {}, "lint-changed": {}, "validate-fmt": {}})
-	want := []string{"lint", "test", "validate-fmt"}
+	got := sortedUnique(
+		map[string]struct{}{
+			"test":            {},
+			"test-changed":    {},
+			"lint":            {},
+			"lint-changed":    {},
+			"compile-all":     {},
+			"compile-changed": {},
+			"validate-fmt":    {},
+		},
+	)
+	want := []string{"compile-all", "lint", "test", "validate-fmt"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("sortedUnique = %v, want %v (-want +got):\n%s", got, want, diff)
 	}

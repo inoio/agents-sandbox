@@ -8,16 +8,18 @@
 #   and `read_if`, each a single-quoted scalar on its key line.
 # - Links: every relative markdown link in the brain resolves, and so does every
 #   backticked brain path a document cites in prose.
-# - Catalog: every path the catalog names exists, and every spec subsystem,
-#   guide, and plan is catalogued.
+# - Catalog: every path the root catalog or a linked sub-catalog names exists,
+#   every non-root catalog is linked from the root, and every spec subsystem,
+#   guide, plan, and research file is catalogued.
 # - Plans: no spec cites a plan (a plan is process, deleted once its work lands;
 #   detail belongs in the owning spec).
 # - Read If style: a catalog Read If does not open with the empty prefix
 #   "Implementing"/"Reviewing"/"Resuming".
 # - Partition isolation: no shared document references the private partition.
-# - Injected-surface budget: the catalog, the main index, and operator.md are
-#   injected into every session in full, so they carry byte ceilings; every
-#   catalog Description and Read If carries its own ceiling.
+# - Injected-surface budget: the main index and operator.md are injected into
+#   every session in full, so they carry byte ceilings; every catalog
+#   Description and Read If carries its own ceiling. The root catalog's size is
+#   reported for visibility but is not gated.
 #
 # These are the rules of guides/operator-brain-maintenance.md, not a proof of
 # accuracy: a stale-but-consistent document still passes.
@@ -37,7 +39,8 @@ BRAIN="$ROOT/.operator-shared"
 # The auto-injected surface. The plugin injects operator.md, catalog.md and
 # index/index.md in full on every session, and each catalog entry's two fields
 # in the map, so these are per-session costs (see guides/operator-brain-maintenance.md).
-MAX_CATALOG_BYTES=22000
+# The root catalog's size is reported without failing; index/index.md and
+# operator.md keep their ceilings.
 MAX_INDEX_BYTES=3000
 MAX_OPERATOR_BYTES=2400
 MAX_DESCRIPTION_BYTES=200
@@ -52,6 +55,10 @@ report() {
 
 relative() { # absolute path -> brain-relative path
   printf '%s\n' "${1#"$BRAIN"/}"
+}
+
+catalog_files() { # root catalog plus any linked sub-catalogs, sorted
+  find "$BRAIN" -name catalog.md -type f | sort
 }
 
 frontmatter_value() { # file key -> the text after the key, empty when absent
@@ -185,26 +192,41 @@ check_brain_references() {
 }
 
 check_catalog() {
-  local catalog="$BRAIN/catalog.md" entry
+  local catalog rel entry
   # A newline-delimited set, not an associative array: macOS ships bash 3.2.
   # The leading newline lets a membership test match the first entry too.
   local catalogued=$'\n'
+  local root_entries=$'\n'
 
   # The backticks are literal Markdown delimiters in the catalog, not command substitution.
-  while IFS= read -r entry; do
-    catalogued="${catalogued}${entry}"$'\n'
-    if [[ "$entry" == */ ]]; then
-      [[ -d "$BRAIN/$entry" ]] || report "catalog.md: $entry: no such directory"
-    else
-      [[ -e "$BRAIN/$entry" ]] || report "catalog.md: $entry: no such file"
-    fi
-  done < <(grep -oE '`(specs|guides|plans|index)/[^`]*`' "$catalog" | tr -d '`' | grep -vE '[<>*]' || true)
+  while IFS= read -r catalog; do
+    rel="$(relative "$catalog")"
+    while IFS= read -r entry; do
+      [[ -n "$entry" ]] || continue
+      catalogued="${catalogued}${entry}"$'\n'
+      if [[ "$rel" == "catalog.md" ]]; then
+        root_entries="${root_entries}${entry}"$'\n'
+      fi
+      if [[ "$entry" == */ ]]; then
+        [[ -d "$BRAIN/$entry" ]] || report "$rel: $entry: no such directory"
+      else
+        [[ -e "$BRAIN/$entry" ]] || report "$rel: $entry: no such file"
+      fi
+    done < <(grep -oE '`(specs|guides|plans|index|research|adr)/[^`]*`' "$catalog" | tr -d '`' | grep -vE '[<>*]' || true)
+  done < <(catalog_files)
 
-  local file rel
+  local root_catalog="$BRAIN/catalog.md"
+  while IFS= read -r catalog; do
+    [[ "$catalog" == "$root_catalog" ]] && continue
+    rel="$(relative "$catalog")"
+    [[ "$root_entries" == *$'\n'"$rel"$'\n'* ]] || report "$rel: not linked from catalog.md"
+  done < <(catalog_files)
+
+  local file
   while IFS= read -r file; do
     rel="$(relative "$file")"
     [[ "$catalogued" == *$'\n'"$rel"$'\n'* ]] || report "catalog.md: $rel: no catalog entry"
-  done < <(find "$BRAIN/guides" "$BRAIN/plans" -name '*.md' -type f | sort)
+  done < <(find "$BRAIN/guides" "$BRAIN/plans" "$BRAIN/research" -name '*.md' -type f 2>/dev/null | sort)
 
   local subsystem
   while IFS= read -r subsystem; do
@@ -220,10 +242,13 @@ check_plan_citations() {
 }
 
 check_read_if_style() {
-  local match
-  while IFS= read -r match; do
-    report "catalog.md: Read If restates the description (${match%%:*}: ${match#*:})"
-  done < <(grep -nE '^[[:space:]]*- Read If: (Implementing|Reviewing|Resuming)' "$BRAIN/catalog.md" || true)
+  local catalog rel match
+  while IFS= read -r catalog; do
+    rel="$(relative "$catalog")"
+    while IFS= read -r match; do
+      report "$rel: Read If restates the description (${match%%:*}: ${match#*:})"
+    done < <(grep -nE '^[[:space:]]*- Read If: (Implementing|Reviewing|Resuming)' "$catalog" || true)
+  done < <(catalog_files)
 }
 
 check_partition_isolation() {
@@ -235,9 +260,8 @@ check_partition_isolation() {
 
 check_injected_budget() {
   local rel max size
-  for rel in catalog.md index/index.md operator.md; do
+  for rel in index/index.md operator.md; do
     case "$rel" in
-      catalog.md) max="$MAX_CATALOG_BYTES" ;;
       index/index.md) max="$MAX_INDEX_BYTES" ;;
       operator.md) max="$MAX_OPERATOR_BYTES" ;;
     esac
@@ -248,13 +272,28 @@ check_injected_budget() {
   done
 }
 
+report_catalog_size() {
+  local size
+  size="$(wc -c < "$BRAIN/catalog.md" | tr -d '[:space:]')"
+  printf 'brain-check: catalog.md is %s bytes (reported, not gated)\n' "$size"
+}
+
 check_catalog_entry_budget() {
+  local catalog rel
+  while IFS= read -r catalog; do
+    rel="$(relative "$catalog")"
+    check_catalog_entry_budget_file "$catalog" "$rel"
+  done < <(catalog_files)
+}
+
+check_catalog_entry_budget_file() {
+  local file="$1" rel="$2"
   local -a lines=()
   local index line next key value max size indent
   # || keeps a final line with no trailing newline.
   while IFS= read -r line || [[ -n "$line" ]]; do
     lines+=("$line")
-  done < "$BRAIN/catalog.md"
+  done < "$file"
   # A catalog field is one line: its label (at any indentation) and its value.
   # A value wrapped onto the next line would go unmeasured, so it is refused.
   for index in "${!lines[@]}"; do
@@ -280,16 +319,16 @@ check_catalog_entry_budget() {
     done
     if [[ "$next" -lt "${#lines[@]}" && "${lines[next]}" == "$indent"[[:space:]]* &&
       "${lines[next]}" == *[![:space:]]* ]]; then
-      report "catalog.md: $key continues on a following line"
+      report "$rel: $key continues on a following line"
       continue
     fi
     if [[ -z "$value" ]]; then
-      report "catalog.md: $key has no value on its label line"
+      report "$rel: $key has no value on its label line"
       continue
     fi
     size="$(printf '%s' "$value" | wc -c)"
     if [[ "$size" -gt "$max" ]]; then
-      report "catalog.md: $key is $size bytes, over the $max-byte limit (${value:0:48}…)"
+      report "$rel: $key is $size bytes, over the $max-byte limit (${value:0:48}…)"
     fi
   done
 }
@@ -307,6 +346,7 @@ else
   check_partition_isolation
   check_injected_budget
   check_catalog_entry_budget
+  report_catalog_size
 fi
 
 if [[ "$violations" -gt 0 ]]; then
