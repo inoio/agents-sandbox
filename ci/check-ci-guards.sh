@@ -643,7 +643,7 @@ fi
 
 classify_content=""
 { IFS= read -r -d '' classify_content <"$CLASSIFY_SH"; } 2>/dev/null || true
-if block_matches "$classify_content" '^exec='; then
+if block_matches "$classify_content" 'exec='; then
   report "ci/classify-changes.sh: still emits an exec output (the Go jobs gate on code)"
 fi
 # The `changes` step's inline shell stays pipe-free: with no single `|` in the

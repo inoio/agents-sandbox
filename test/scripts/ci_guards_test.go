@@ -201,6 +201,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
 	})
 
+	t.Run("classifier printing a non-assignment exec output", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("ci/classify-changes.sh", "code=false\n", "printf 'exec=%s\\n' \"$code\"\ncode=false\n")
+		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
+	})
+
 	t.Run("changes dropping the classifier invocation", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
