@@ -41,6 +41,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -156,6 +157,119 @@ func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testin
 	}
 	require.Contains(t, names, "GROUP_SECRET")
 	require.NotContains(t, names, "PROJECT_SECRET")
+}
+
+// TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive pins that
+// the launch read takes the per-slug lock the automatic secret writers hold,
+// keeps it through the env/secret load and fingerprint derivation, and releases
+// it before returning.
+func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	testutil.WriteFile(
+		t,
+		configpaths.Get().UserSlugConfigDir(slug),
+		configpaths.EnvSecretFileName+".yaml",
+		"TOKEN:\n  value: token-value\n  host: api.example.com\n",
+	)
+	var locked []string
+	held := false
+	released := false
+	derivedWhileHeld := false
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(slug, name string, _ func()) (func(), error) {
+		locked = append(locked, slug+"/"+name)
+		held = true
+		return func() {
+			held = false
+			released = true
+		}, nil
+	}
+
+	opts := options.RunOptions{
+		ConfigSlug: slug,
+		Seams: options.Seams{
+			HostEnvDefaults: func([]configpaths.ConfigScope) map[string]string {
+				derivedWhileHeld = held
+				return nil
+			},
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	env, fingerprints, err := loadEnvFingerprints(opts, nil, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{slug + "/" + secretbinding.LockName}, locked)
+	require.True(t, derivedWhileHeld, "the env/secret read and fingerprint derivation ran under the lock")
+	require.True(t, released, "the lock was released after deriving the fingerprints")
+	require.False(t, held)
+	require.Equal(t, state.BuildSecretState(env.Secrets).Hash, fingerprints.Secret.Hash)
+}
+
+// TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock pins that the
+// launch read shows the shared wait notice through its UI when another
+// launcher holds the slug lock.
+func TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_, _ string, onWait func()) (func(), error) {
+		onWait()
+		return func() {}, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{secretbinding.LockWaitNotice(slug)}, ui.InfoCalls)
+}
+
+// TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure pins that a
+// secret load failure still releases the lock it acquired.
+func TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	secretFile := filepath.Join(
+		configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+	)
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+	released := 0
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_, _ string, _ func()) (func(), error) {
+		return func() { released++ }, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.ErrorContains(t, err, secretFile)
+	require.Equal(t, 1, released, "the lock was released after the failed load")
+}
+
+// TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails pins that
+// a lock acquisition failure fails the read instead of falling back to an
+// unlocked read of the secret files.
+func TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	secretFile := filepath.Join(
+		configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+	)
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+	lockErr := errors.New("lock unavailable")
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_, _ string, _ func()) (func(), error) {
+		return nil, lockErr
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.ErrorIs(t, err, lockErr)
+	require.NotContains(t, err.Error(), secretFile, "the secret file was read after the lock failure")
 }
 
 // TestPrepareSandboxValidatesGroupSecretFiles pins the run-side preflight:
@@ -4112,7 +4226,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), nil, nil,
 			sessionIdentity{key: state.Key{Slug: "slug", Agent: "opencode2"}},
 			&imageDecision{}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !strings.Contains(err.Error(), secretFile) {
 			t.Fatalf("ensureHomeForRun error = %v, want one naming %s", err, secretFile)
@@ -4137,7 +4251,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "plan home volume") {
 			t.Fatalf("ensureHomeForRun error = %v, want wrapped plan home volume error %v", err, cause)
@@ -4167,7 +4281,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err != nil {
 			t.Fatalf("ensureHomeForRun: %v", err)
@@ -4201,7 +4315,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !strings.Contains(err.Error(), "volume setup failed") ||
 			!strings.Contains(err.Error(), "home volume changed concurrently") {
@@ -4396,7 +4510,7 @@ func TestEnsureHomeForRunPersistsAgentVersionWithoutOfferedMark(t *testing.T) {
 		sessionIdentity{key: key},
 		&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target", AgentVersion: "2.0.0"}},
 		false,
-		options.RunOptions{Seams: options.Seams{
+		options.RunOptions{ConfigSlug: testConfigSlug, Seams: options.Seams{
 			RuntimeHomeMigrationOffer: func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return nil },
 		}},
 		&ui,
@@ -4493,7 +4607,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
 			state.Key{Slug: "missing", Agent: "opencode2"},
-			options.RunOptions{},
+			options.RunOptions{ConfigSlug: testConfigSlug},
 			nil,
 			&ui,
 		)
@@ -4512,7 +4626,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
 		if err != nil || !fresh {
 			t.Errorf("loadHomeInputs(unparsable) = (fresh %v, err %v), want (true, nil)", fresh, err)
 		}
@@ -4524,7 +4638,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(existing) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4536,7 +4650,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(unreadable) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4547,7 +4661,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		testutil.WritePath(t, secretFile, "API_KEY: [\n")
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
-			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{}, nil, &ui,
+			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui,
 		)
 		if err == nil {
 			t.Fatal("loadHomeInputs error = nil, want secret load failure")
