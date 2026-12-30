@@ -237,8 +237,8 @@ agents-sandbox cp ./patch.diff vm:/workspace/patches/patch.diff --format json
 ### prune
 
 Prune stale VMs, runner images, dangling Docker images, unused runtime RAM, and stale internal state in one pass.
-Staleness is determined by age — resources older than the threshold are pruned — except for the native image-data sweep,
-which reclaims the image data no sandbox or snapshot holds, whatever its age (see
+Staleness is determined by age — resources older than the threshold are pruned. The native image-data sweep has no age
+term of its own, so it runs only when it cannot remove a runner image the launcher keeps (see
 [`image prune`](#image-prune)). Batch `prune` is the **safe tier**: it
 never removes a home volume or the state that points at a surviving one, so `prune --yes` can never destroy agent state.
 To prune a single artifact type, use the `image prune`, `volume prune`, or `sandbox prune` subcommands.
@@ -338,12 +338,12 @@ Docker-phase entries). Their ownership boundary is the one `image list` and
 `image remove` enforce: a reference whose parsed slug does not embed the launcher's 14-character hash — a manually
 loaded single-segment image, or a registry image — is never removed by the launcher.
 
-After them it runs microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
-holds. That sweep has no age term and no ownership check, so it can reclaim a within-age variant that no VM boots from
-and a foreign reference too. `--older-than` does not reach the sweep, and `--dry-run` skips it along with the
-launcher's own removals. Because it cannot be told which keys to keep, it runs only when the invocation retains none:
-`image prune` always does (it removes no VM, so it retires no key), a `run`/`shell` startup auto-prune passes its own
-key and defers it, and a batch `prune` defers it only when it leaves a stale VM in place. Its `N skipped (in use)`
+After them it can run microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
+holds. That sweep takes no age term, keep list or ownership check: it drops every reference whose image no sandbox or
+snapshot holds. The launcher therefore runs it only when every runner-image ref it kept is one a project VM holds, or
+points at the same image as one that does; otherwise the sweep waits for a later prune. It can still reclaim a foreign reference, and a held reference reloaded under the same name after its VM was
+created, while the image the VM pinned stays. `--dry-run` skips it. A `run`/`shell` startup auto-prune passes its
+own key and always defers it, as does a batch `prune` that leaves a stale VM in place. Its `N skipped (in use)`
 counts entries the runtime skipped as busy — a concurrent pull, import, or export — so a nonzero count means a partial
 pass, not data kept because a sandbox holds it; its reclaimed byte count renders as `-` when the runtime cannot
 measure it. An msb image's `stale_for_seconds` detail is filled from its last use (falling back to its creation

@@ -155,12 +155,11 @@ of its project-and-agent key from the launcher's removal: nothing rules an image
 
 After its own removals the launcher runs microsandbox's native image-data prune, which reclaims cached image data no
 sandbox or snapshot holds, including the manifests and layers that become unreachable after a runner-image refresh.
-That sweep has no age term: `--older-than` does not reach it, and it can reclaim a within-age variant that no VM boots
-from. Because it cannot be told which keys to keep, it runs only when the invocation retains none — an explicit `prune`
-that leaves nothing in place, an `image prune` (which retires no key), or a `run` whose identity did not resolve — while
-a `run`/`shell`'s startup auto-prune passes its own key and defers it, keeping the image it is about to load. A batch
-`prune` that leaves a stale VM in place likewise retains that key and defers the sweep; a kept VM it never targeted
-leaves the retain set empty, so the sweep runs. See [Commands]({% link commands.md %})
+That sweep takes no age term or keep list, so it runs only when every runner-image ref the launcher kept is one a
+project VM holds, or points at the same image as one that does. A held reference reloaded under the same name after
+its VM was created is the exception: the sweep can still remove that reference, while the image the VM pinned stays. A `run`/`shell`'s startup auto-prune passes its own
+key and always defers it, keeping the image it is about to load, as does a batch `prune` that leaves a stale VM in
+place. See [Commands]({% link commands.md %})
 for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
