@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
@@ -59,7 +60,8 @@ var (
 	waitForGreptile = prreview.WaitGreptile
 	enqueuePR       = enqueue.Run
 
-	rebaseStatus = rebase.Run
+	rebaseStatus  = rebase.Run
+	upstreamDrift = drift.Run
 
 	workingDirectory = os.Getwd
 )
@@ -208,6 +210,7 @@ Subcommands:
   journeys-summary          Render the harness-journey test2json stream as a report.
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
+  upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -349,7 +352,7 @@ func runContext(
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift",
 		)
 		return 2
 	}
@@ -397,6 +400,8 @@ func runContext(
 		return runBrainCheck(args[1:], stdout, stderr, getenv, workingDirectory)
 	case "rebase-status":
 		return runRebaseStatus(args[1:], stdout, stderr)
+	case "upstream-drift":
+		return runUpstreamDrift(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
