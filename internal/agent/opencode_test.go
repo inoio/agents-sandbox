@@ -51,7 +51,7 @@ func TestOpencodeWorktreeCreateCmdUsesName(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	worktree := mustWorktree(t, a)
 	got := worktree.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feature/x"}, agent.WorktreeProject{})
-	want := "curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"feature/x\"}'"
+	want := `curl -sS -w '\n%{http_code}' -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{"name":"feature/x"}'`
 	if got != want {
 		t.Errorf("WorktreeCreateCmd = %q, want %q", got, want)
 	}
@@ -112,7 +112,7 @@ func TestOpencodeWorktreeHasNoResolveStep(t *testing.T) {
 	}
 	if got := worktree.WorktreeListCmd(
 		agent.WorktreeProject{},
-	); got != "curl -sf http://127.0.0.1:4096/experimental/worktree" {
+	); got != `curl -sS -w '\n%{http_code}' http://127.0.0.1:4096/experimental/worktree` {
 		t.Errorf("WorktreeListCmd = %q, want the global v1 route", got)
 	}
 	// v1 has no resolve step, so the paired parser is never called in
@@ -171,6 +171,24 @@ func TestOpencodeWorktreeNotDetached(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	if _, ok := agent.AsDetachedWorktreeReporter(a); ok {
 		t.Error("opencode must not implement DetachedWorktreeReporter (v1 keeps a branch)")
+	}
+}
+
+func TestOpencodeWorktreeParseError(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	worktree := mustWorktree(t, a)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{name: "top-level", body: `{"message":"refused"}`, want: "refused"},
+		{name: "nested", body: `{"data":{"message":"nested"}}`, want: "nested"},
+		{name: "not JSON", body: `oops`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := worktree.WorktreeParseError(tc.body); got != tc.want {
+				t.Errorf("WorktreeParseError = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

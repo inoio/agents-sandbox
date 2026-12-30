@@ -28,11 +28,17 @@ const (
 	opencode2ServerPassword = "opencode"
 )
 
-// opencode2CurlFlags apply to every v2 worktree API call: -m bounds the request
-// so a hung daemon cannot block the launcher indefinitely, and -sS keeps curl's
+// opencode2CurlFlags apply to the v2 session list call: -m bounds the request so
+// a hung daemon cannot block the launcher indefinitely, and -sS keeps curl's
 // error message on stderr (plain -s would silence it, leaving an empty error
 // message) while -f makes an HTTP error status a failure.
 const opencode2CurlFlags = "-fsS -m 30"
+
+// opencode2WorktreeCurlFlags apply to every v2 worktree API call: -m bounds the
+// request, and without -f a rejected request keeps the daemon's response body.
+// The write-out appends the HTTP status code so the launcher can classify the
+// response itself.
+const opencode2WorktreeCurlFlags = "-sS -m 30 " + worktreeStatusWriteOut
 
 // opencode2CurlAuth is the curl basic-auth flag for the fixed opencode2 server
 // credential, used by the health probe and the worktree API calls.
@@ -183,7 +189,7 @@ const opencode2ServerURL = "http://127.0.0.1:" + opencode2Port
 // WorktreeResolveCmd resolves the launch directory to its project through v2's
 // /api/location route, which registers the project as a side effect.
 func (opencode2Profile) WorktreeResolveCmd(target string) string {
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " --get --data-urlencode " +
+	return "curl " + opencode2WorktreeCurlFlags + " " + opencode2CurlAuth + " --get --data-urlencode " +
 		shellQuote("location[directory]="+target) + " " + opencode2ServerURL + "/api/location"
 }
 
@@ -213,7 +219,7 @@ func (opencode2Profile) WorktreeParseProject(stdout string) (WorktreeProject, bo
 // WorktreeListCmd lists the project's worktrees. The canonical root is dropped
 // by WorktreeParseList, not here.
 func (opencode2Profile) WorktreeListCmd(project WorktreeProject) string {
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " " +
+	return "curl " + opencode2WorktreeCurlFlags + " " + opencode2CurlAuth + " " +
 		opencode2ServerURL + "/api/worktree?projectID=" + shellQuote(project.ID)
 }
 
@@ -262,10 +268,14 @@ func (opencode2Profile) WorktreeCreateCmd(spec WorktreeSpec, project WorktreePro
 		Name:      spec.Name,
 		Branch:    spec.Base,
 	})
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " -X POST " + opencode2ServerURL + "/api/worktree " +
+	return "curl " + opencode2WorktreeCurlFlags + " " + opencode2CurlAuth + " -X POST " + opencode2ServerURL + "/api/worktree " +
 		"-H 'Content-Type: application/json' -d " + shellQuote(
 		string(body),
 	)
+}
+
+func (opencode2Profile) WorktreeParseError(body string) string {
+	return parseWorktreeErrorMessage(body)
 }
 
 func (opencode2Profile) WorktreeParseDir(stdout string) (string, bool) {

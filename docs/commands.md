@@ -237,8 +237,8 @@ agents-sandbox cp ./patch.diff vm:/workspace/patches/patch.diff --format json
 ### prune
 
 Prune stale VMs, runner images, dangling Docker images, unused runtime RAM, and stale internal state in one pass.
-Staleness is determined by age — resources older than the threshold are pruned — except for the native image-data sweep,
-which reclaims the image data no sandbox or snapshot holds, whatever its age (see
+Staleness is determined by age — resources older than the threshold are pruned. The native image-data sweep has no age
+term of its own, so it runs only when it cannot remove a runner image the launcher keeps (see
 [`image prune`](#image-prune)). Batch `prune` is the **safe tier**: it
 never removes a home volume or the state that points at a surviving one, so `prune --yes` can never destroy agent state.
 To prune a single artifact type, use the `image prune`, `volume prune`, or `sandbox prune` subcommands.
@@ -338,12 +338,12 @@ Docker-phase entries). Their ownership boundary is the one `image list` and
 `image remove` enforce: a reference whose parsed slug does not embed the launcher's 14-character hash — a manually
 loaded single-segment image, or a registry image — is never removed by the launcher.
 
-After them it runs microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
-holds. That sweep has no age term and no ownership check, so it can reclaim a within-age variant that no VM boots from
-and a foreign reference too. `--older-than` does not reach the sweep, and `--dry-run` skips it along with the
-launcher's own removals. Because it cannot be told which keys to keep, it runs only when the invocation retains none:
-`image prune` always does (it removes no VM, so it retires no key), a `run`/`shell` startup auto-prune passes its own
-key and defers it, and a batch `prune` defers it only when it leaves a stale VM in place. Its `N skipped (in use)`
+After them it can run microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
+holds. That sweep takes no age term, keep list or ownership check: it drops every reference whose image no sandbox or
+snapshot holds. The launcher therefore runs it only when every runner-image ref it kept is one a project VM holds, or
+points at the same image as one that does; otherwise the sweep waits for a later prune. It can still reclaim a foreign reference, and a held reference reloaded under the same name after its VM was
+created, while the image the VM pinned stays. `--dry-run` skips it. A `run`/`shell` startup auto-prune passes its
+own key and always defers it, as does a batch `prune` that leaves a stale VM in place. Its `N skipped (in use)`
 counts entries the runtime skipped as busy — a concurrent pull, import, or export — so a nonzero count means a partial
 pass, not data kept because a sandbox holds it; its reclaimed byte count renders as `-` when the runtime cannot
 measure it. An msb image's `stale_for_seconds` detail is filled from its last use (falling back to its creation
@@ -553,7 +553,7 @@ config dirs (primary):
 
 One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading a shared legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
 
-Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings, or one of its removed siblings) or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
+Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings unless that path or its recorded base is covered by a configured bind mount), `skipped` (a file of the config-file family, not copied because snippets exist), or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
 
 #### config provision [name]
 
@@ -561,6 +561,8 @@ Materialize the agent's provisioned config into a host directory instead of a VM
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
 copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
 a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
+If the target reaches your own home, the command still writes into it but does not delete your agent config files
+there.
 
 ```console
 agents-sandbox config provision --target /home/dev
@@ -656,12 +658,9 @@ It writes nothing non-interactively or under `--dry-run`, and the global `--yes`
 It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
-  per-slug addition), keeping the entry's `placeholder`. An entry with a custom `placeholder` is reported, not moved,
-  when an agent config reaching the VM already references that placeholder: writing it at the per-slug scope, shared by
-  every clone of the remote, would substitute the secret there before the project entry is removed. That check reads
-  this clone's project agent config and the generic and per-slug user configs; another clone's project agent config is
-  not checked, so check those before moving a custom-`placeholder` secret shared across clones. Removing it from the
-  file does not remove it from git history — rotate the credential.
+  per-slug addition), keeping the entry's `placeholder`. The per-slug config is shared by every clone of the remote,
+  so after the move an agent config in any clone that references the secret receives it. Removing it from the file does
+  not remove it from git history — rotate the credential.
 - a secret that allows any host (`allow_any_host_dangerous`) → drop the field, keeping its declared hosts and its
   `placeholder` (a generic-user-scope secret, a secret with no hosts, or a secret with an empty `value` is reported
   instead).

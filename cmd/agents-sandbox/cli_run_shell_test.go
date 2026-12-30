@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,6 +29,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+// worktreeHTTPResult builds a successful worktree curl result whose stdout is
+// body followed by the HTTP status trailer curl writes out.
+func worktreeHTTPResult(status int, body string) sandboxmsb.ShellResult {
+	return msbtest.NewTestResult(true, 0, body+"\n"+strconv.Itoa(status), "", nil)
+}
 
 // setupRunMocks configures all mock dependencies needed for run/shell tests,
 // builds the root command for the given args, and returns it with the UI so
@@ -73,34 +80,22 @@ func setupShellRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToRetu
 		if sb.ShellOut == nil {
 			sb.ShellOut = make(map[string]sandboxmsb.ShellResult)
 		}
-		sb.ShellOut["curl -sf http://127.0.0.1:4096/experimental/worktree"] = msbtest.NewTestResult(
-			true,
-			0,
-			`[]`,
-			"",
-			nil,
-		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"x\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/x"}`,
-			"",
-			nil,
-		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"main\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/main"}`,
-			"",
-			nil,
-		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"foo\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/foo"}`,
-			"",
-			nil,
-		)
+		a, ok := agent.Lookup("opencode")
+		if !ok {
+			t.Fatal("opencode agent not registered")
+		}
+		provider, ok := agent.AsWorktreeProvider(a)
+		if !ok {
+			t.Fatal("opencode does not implement WorktreeProvider")
+		}
+		project := agent.WorktreeProject{}
+		sb.ShellOut[provider.WorktreeListCmd(project)] = worktreeHTTPResult(200, `[]`)
+		for _, name := range []string{"x", "main", "foo"} {
+			sb.ShellOut[provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: name}, project)] = worktreeHTTPResult(
+				200,
+				`{"directory":"/workspace/worktrees/`+name+`"}`,
+			)
+		}
 	}
 
 	return setupRunMocks(t, mock, sandboxToReturn, args...)
@@ -325,12 +320,17 @@ func TestRunShellWorktreeReusesExisting(t *testing.T) {
 		ShellOut:   map[string]sandboxmsb.ShellResult{},
 		ShellCalls: &[]string{},
 	}
-	sb.ShellOut["curl -sf http://127.0.0.1:4096/experimental/worktree"] = msbtest.NewTestResult(
-		true,
-		0,
+	a, ok := agent.Lookup("opencode")
+	if !ok {
+		t.Fatal("opencode agent not registered")
+	}
+	provider, ok := agent.AsWorktreeProvider(a)
+	if !ok {
+		t.Fatal("opencode does not implement WorktreeProvider")
+	}
+	sb.ShellOut[provider.WorktreeListCmd(agent.WorktreeProject{})] = worktreeHTTPResult(
+		200,
 		`["/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"]`,
-		"",
-		nil,
 	)
 	root, ui := setupRunMocks(t, mock, sb, "run", "--agent", "opencode", "--worktree", "bugfix-exit-zero")
 	_ = root.Execute()
@@ -396,19 +396,13 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 		ShellCalls: &[]string{},
 	}
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
-	sb.ShellOut[provider.WorktreeResolveCmd(mounts.WorkspaceMountPath)] = msbtest.NewTestResult(
-		true,
-		0,
+	sb.ShellOut[provider.WorktreeResolveCmd(mounts.WorkspaceMountPath)] = worktreeHTTPResult(
+		200,
 		`{"project":{"id":"abc","canonical":"/repo"}}`,
-		"",
-		nil,
 	)
-	sb.ShellOut[provider.WorktreeListCmd(project)] = msbtest.NewTestResult(
-		true,
-		0,
+	sb.ShellOut[provider.WorktreeListCmd(project)] = worktreeHTTPResult(
+		200,
 		`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`,
-		"",
-		nil,
 	)
 	root, ui := setupRunMocks(t, mock, sb, "run", "--agent", "opencode2", "--worktree", "bugfix-exit-zero")
 	_ = root.Execute()
@@ -427,6 +421,35 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 		if strings.Contains(call, "POST /api/worktree") {
 			t.Errorf("expected reuse without create, but created a new worktree: %q", call)
 		}
+	}
+}
+
+// TestRunShellWorktreeReportsWhyTheCreateFailed pins that the user sees the
+// daemon's own reason when it refuses to create the worktree.
+func TestRunShellWorktreeReportsWhyTheCreateFailed(t *testing.T) {
+	initTestProjectDir(t)
+	a, _ := agent.Lookup("opencode2")
+	provider, _ := agent.AsWorktreeProvider(a)
+	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
+	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "x"}, project)
+	sb := &msbtest.MockSandbox{ShellOut: map[string]sandboxmsb.ShellResult{
+		provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeHTTPResult(
+			200,
+			`{"project":{"id":"abc","canonical":"/repo"}}`,
+		),
+		provider.WorktreeListCmd(project): worktreeHTTPResult(200, `[]`),
+		createCmd: worktreeHTTPResult(
+			400,
+			`{"data":{"message":"Preparing worktree\npost-checkout: git-lfs: not found"}}`,
+		),
+	}}
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, sb, "run", "--agent", "opencode2", "--worktree", "x")
+
+	err := root.Execute()
+
+	want := `create worktree "x" failed: HTTP 400: Preparing worktree; post-checkout: git-lfs: not found`
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "may still have created") {
+		t.Errorf("error = %v, want it to contain %q and no note that the worktree may exist", err, want)
 	}
 }
 

@@ -34,6 +34,26 @@ func (opencodeProfile) AcceptsVersion(version string) bool {
 // GuestTools declares the daemon's in-VM runtime tools for the image-build check.
 func (opencodeProfile) GuestTools() []string { return daemonGuestTools }
 
+// opencodeResolveAsset sets $opencode_asset to the v1 release tarball for the
+// build machine, picking the x64 baseline build for a CPU without AVX2 as the
+// upstream installer did.
+const opencodeResolveAsset = `case "$(uname -m)" in ` +
+	`x86_64|amd64) opencode_asset=opencode-linux-x64; ` +
+	`grep -qwi avx2 /proc/cpuinfo || opencode_asset=opencode-linux-x64-baseline ;; ` +
+	`aarch64|arm64) opencode_asset=opencode-linux-arm64 ;; ` +
+	`*) echo "opencode: unsupported architecture $(uname -m)" >&2; exit 1 ;; ` +
+	`esac`
+
+// opencodeReleaseAssetURL is the release tarball of $opencode_asset; a pin
+// given as v1.19.6 names the same v1.19.6 tag as 1.19.6.
+const opencodeReleaseAssetURL = `https://github.com/anomalyco/opencode/releases/download/` +
+	`v${OPENCODE_VERSION#v}/${opencode_asset}.tar.gz`
+
+// ImageSpec installs v1 from its GitHub release tarball, published from 1.0.93
+// on: the opencode.ai installer resolves versions through npm packages that
+// carry no 1.x release. The archive's file is owned by its builder's uid, so
+// it is extracted as root's. The build runs the binary once so a broken
+// download never ships.
 func (opencodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
 		VersionArg: versionArgFor(opencode1Name),
@@ -41,11 +61,14 @@ func (opencodeProfile) ImageSpec() ImageSpec {
 			"OPENCODE_DISABLE_AUTOUPDATE":      opencodeAutoupdateDisabled,
 			"OPENCODE_EXPERIMENTAL_WORKSPACES": "true",
 		},
-		InstallCommand: `curl -fsSL https://opencode.ai/install | bash -s -- --version "$OPENCODE_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin`,
-		RequiresNode:   false,
-		OwnsToolTree:   false,
-		RuntimeLibs:    nil,
-		RunnerCommand:  "",
+		InstallCommand: opencodeResolveAsset + ` && ` +
+			`curl -fsSL "` + opencodeReleaseAssetURL + `" | ` +
+			`tar -xz --no-same-owner -C /opt/agents-sandbox/bin opencode && ` +
+			`/opt/agents-sandbox/bin/opencode --version`,
+		RequiresNode:  false,
+		OwnsToolTree:  false,
+		RuntimeLibs:   nil,
+		RunnerCommand: "",
 	}
 }
 
@@ -102,7 +125,7 @@ func (opencodeProfile) WorktreeParseProject(string) (WorktreeProject, bool) {
 
 // WorktreeListCmd lists worktrees via v1's global route.
 func (opencodeProfile) WorktreeListCmd(WorktreeProject) string {
-	return "curl -sf http://127.0.0.1:4096/experimental/worktree"
+	return "curl -sS " + worktreeStatusWriteOut + " http://127.0.0.1:4096/experimental/worktree"
 }
 
 // WorktreeParseList decodes v1's list — path strings or {directory} objects —
@@ -144,14 +167,19 @@ func (opencodeProfile) WorktreeCreateCmd(spec WorktreeSpec, _ WorktreeProject) s
 	if spec.Base != "" {
 		body = fmt.Sprintf(`{"name":%q,"startCommand":"git reset --hard %s"}`, spec.Name, spec.Base)
 	}
-	return fmt.Sprintf(
-		"curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '%s'",
-		body,
-	)
+	return "curl -sS " + worktreeStatusWriteOut +
+		fmt.Sprintf(
+			" -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '%s'",
+			body,
+		)
 }
 
 func (opencodeProfile) WorktreeParseDir(stdout string) (string, bool) {
 	return parseWorktreeDirectory(stdout)
+}
+
+func (opencodeProfile) WorktreeParseError(body string) string {
+	return parseWorktreeErrorMessage(body)
 }
 
 func (opencodeProfile) LatestVersion(ctx context.Context) (string, error) {

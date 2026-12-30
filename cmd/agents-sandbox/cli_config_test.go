@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -80,14 +81,14 @@ func TestConfigAgentPrintsMergedAndHostFiles(t *testing.T) {
 	if !strings.Contains(joined, "agent: opencode") {
 		t.Errorf("expected the agent header line, got:\n%s", joined)
 	}
-	sawMerged := false
+	sawSkipped := false
 	for _, line := range ui.OutCalls {
-		if strings.HasPrefix(line, "  merged ") {
-			sawMerged = true
+		if strings.HasPrefix(line, "  skipped ") {
+			sawSkipped = true
 		}
 	}
-	if !sawMerged {
-		t.Errorf("expected a 'merged' host-file status, got:\n%s", joined)
+	if !sawSkipped {
+		t.Errorf("expected a 'skipped' host-file status, got:\n%s", joined)
 	}
 }
 
@@ -130,6 +131,51 @@ func TestConfigAgentNoSnippetsMarksReconciledMainConfigMerged(t *testing.T) {
 	if strings.Contains(joined, "no merged config is provisioned") {
 		t.Errorf("the no-snippets notice contradicts the 'merged' listing:\n%s", joined)
 	}
+}
+
+func TestConfigAgentWithSnippetsListsHostConfigFamilyAsSkipped(t *testing.T) {
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "provision-host-config: true\n")
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-model.json"),
+		`{"model":"snippet"}`)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	hostDir := filepath.Join(hostHome, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	testutil.WritePath(t, filepath.Join(hostDir, "opencode.json"), `{"model":"host"}`)
+
+	require.NoError(t, cmd.Execute())
+
+	var statuses []string
+	for _, line := range ui.OutCalls {
+		if strings.Contains(line, "  ->  "+filepath.Join(reprovision.VMHomeDir, ".config", "opencode")) {
+			statuses = append(statuses, strings.Fields(line)[0])
+		}
+	}
+	require.Equal(t, []string{"skipped"}, statuses, strings.Join(ui.OutCalls, "\n"))
+}
+
+func TestConfigProvisionIntoTheHostHomeKeepsHostConfigFiles(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "config", "provision")
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "provision-host-config: true\n")
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-model.json"),
+		`{"model":"snippet"}`)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
+	testutil.WritePath(t, hostFile, `{"theme":"host"}`)
+	cmd.SetArgs([]string{"config", "provision", "--target", hostHome})
+
+	require.NoError(t, cmd.Execute())
+
+	content, err := os.ReadFile(hostFile)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"theme":"host"}`, string(content))
 }
 
 func TestConfigHomeListsMappings(t *testing.T) {
@@ -1766,56 +1812,43 @@ func hardenScopeSecretFile(t *testing.T, slug string) string {
 	return filepath.Join(configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml")
 }
 
-// TestConfigHardenRefusesAMoveThatActivatesACustomPlaceholder pins the fail-closed
-// activation check end to end: a sibling clone's per-slug agent config that already
-// references the project entry's custom placeholder refuses the move, leaving the
-// project entry in place; without such a reference the move applies and keeps the
-// custom placeholder.
-func TestConfigHardenRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		snippet string
-		applied bool
-	}{
-		{name: "referenced in a sibling config", snippet: "\"auth\": \"msb-custom\"", applied: false},
-		{name: "not referenced", snippet: "\"model\": \"o3\"", applied: true},
+// TestConfigHardenMovesASecretWhoseCustomPlaceholderIsReferenced pins that the
+// activation check does not refuse a move: a per-slug agent config that already
+// references the project entry's custom placeholder resolved it against the
+// project entry, and after the move resolves it against the per-slug copy, the
+// same value on the same hosts. The move applies and keeps the placeholder.
+func TestConfigHardenMovesASecretWhoseCustomPlaceholderIsReferenced(t *testing.T) {
+	for name, snippet := range map[string]string{
+		"referenced in a sibling config": "\"auth\": \"msb-custom\"",
+		"not referenced":                 "\"model\": \"o3\"",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			initTestProjectDir(t)
 			cmd, ui := setupCommandFixtures(t, cmdConfig, cmdHarden)
 			stubPrepareMSBRuntime(t)
 			acceptEveryFinding(ui)
 			slug := hardenSlug(t, cmd)
-			testutil.WritePath(
-				t,
-				filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"),
-				"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-custom\n",
-			)
+			projectSecret := filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
+			testutil.WritePath(t, projectSecret,
+				"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-custom\n")
 			agentDir := configpathstest.CreateDir(
 				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
 			)
-			testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"), "{"+tc.snippet+"}")
+			testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"), "{"+snippet+"}")
 			approveProjectConfig(t)
 
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("config harden: %v", err)
 			}
-			joined := strings.Join(ui.InfoCalls, "\n")
-			if !tc.applied {
-				if !strings.Contains(joined, "already references it") {
-					t.Fatalf("InfoCalls = %v, want the activation refusal", ui.InfoCalls)
-				}
-				if _, err := os.Stat(hardenScopeSecretFile(t, slug)); !os.IsNotExist(err) {
-					t.Errorf("config harden moved a refused entry (stat err = %v)", err)
-				}
-				return
-			}
 			written, err := os.ReadFile(hardenScopeSecretFile(t, slug))
 			if err != nil {
-				t.Fatalf("config harden did not write the per-slug secret file: %v", err)
+				t.Fatalf("config harden did not write the per-slug secret file: %v (%v)", err, ui.InfoCalls)
 			}
 			if !strings.Contains(string(written), "placeholder: msb-custom") {
 				t.Errorf("per-slug secret file = %q, want the custom placeholder kept", written)
+			}
+			if remaining, _ := os.ReadFile(projectSecret); strings.Contains(string(remaining), "sk-project") {
+				t.Errorf("project secret file = %q, want the entry moved out", remaining)
 			}
 		})
 	}
@@ -1943,8 +1976,8 @@ func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
 }
 
 // TestConfigHardenRefusesABorrowedTokenReferencedElsewhere pins the guard without
-// a project move: an inline credential borrows an existing project declaration's
-// custom token, and a per-slug agent config already references that token, so the
+// a project move: an inline credential borrows the project declaration of its
+// env var's custom token, and a per-slug agent config already references that token, so the
 // inline write alone (the project move declined) would activate it and is
 // refused. With no such reference the write applies with the borrowed token.
 func TestConfigHardenRefusesABorrowedTokenReferencedElsewhere(t *testing.T) {
@@ -1964,7 +1997,7 @@ func TestConfigHardenRefusesABorrowedTokenReferencedElsewhere(t *testing.T) {
 			testutil.WritePath(
 				t,
 				filepath.Join(configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"),
-				"WIDGET_TOKEN:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n",
+				"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n",
 			)
 			agentDir := configpathstest.CreateDir(
 				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
