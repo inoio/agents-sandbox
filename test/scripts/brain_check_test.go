@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// TestBrainCheck ports every case of the bash harness scripts/test-brain-check.sh,
-// asserting the same exit codes and output substrings the checker reports for
-// each structural rule. The harness never runs git: it builds Operator brain
-// fixtures in a temp dir and drives scripts/brain-check.sh against them.
+// TestBrainCheck asserts the exit codes and output substrings the checker
+// reports for each structural rule. The harness never runs git: it builds
+// Operator brain fixtures in a temp dir and drives devtool brain-check against
+// them.
 func TestBrainCheck(t *testing.T) {
 	t.Parallel()
 	t.Run("valid brain exits 0", func(t *testing.T) {
@@ -855,16 +855,115 @@ func brainCheckDescriptionEmbeddingReadIf(length int) string {
 	return prefix + strings.Repeat("x", length-len(prefix))
 }
 
-// brainCheckOutput merges the script's streams, matching the bash harness's
+// brainCheckOutput merges the command's streams, matching the bash harness's
 // `2>&1` capture.
 func brainCheckOutput(result ScriptResult) string {
 	return result.Stdout + result.Stderr
 }
 
-// runBrainCheck runs scripts/brain-check.sh against a fixture root.
+// runBrainCheck runs devtool brain-check against a fixture root.
 func runBrainCheck(t *testing.T, root string) ScriptResult {
 	t.Helper()
-	return RunScript(t, root, nil, repositoryScript(t, "brain-check.sh"), root)
+	return RunDevtool(t, root, nil, "brain-check", root)
+}
+
+func TestBrainCheckCLI(t *testing.T) {
+	t.Parallel()
+	t.Run("help exits zero", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-help")
+		for _, flag := range []string{"-h", "--help"} {
+			result := RunDevtool(t, root, nil, "brain-check", flag)
+			assertStatus(t, result, 0)
+			if !strings.Contains(result.Stdout, "devtool brain-check") ||
+				!strings.Contains(result.Stdout, "Usage:") {
+				t.Errorf("%s stdout = %q", flag, result.Stdout)
+			}
+			if result.Stderr != "" {
+				t.Errorf("%s stderr = %q, want empty", flag, result.Stderr)
+			}
+		}
+	})
+
+	t.Run("root help names brain-check", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-root-help")
+		result := RunDevtool(t, root, nil, "--help")
+		assertStatus(t, result, 0)
+		if !strings.Contains(result.Stdout, "brain-check") {
+			t.Fatalf("stdout = %q, want brain-check", result.Stdout)
+		}
+	})
+
+	t.Run("usage errors exit two", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-usage")
+		for _, args := range [][]string{
+			{"brain-check", root, root},
+			{"brain-check", "-x"},
+			{"brain-check", "--unknown"},
+		} {
+			result := RunDevtool(t, root, nil, args...)
+			assertStatus(t, result, 2)
+			if result.Stdout != "" {
+				t.Errorf("%v stdout = %q, want empty", args, result.Stdout)
+			}
+			if !strings.Contains(result.Stderr, "usage:") {
+				t.Errorf("%v stderr = %q, want usage:", args, result.Stderr)
+			}
+		}
+	})
+
+	t.Run("missing brain reports one violation", func(t *testing.T) {
+		t.Parallel()
+		root := filepath.Join(t.TempDir(), "missing")
+		result := RunDevtool(t, t.TempDir(), nil, "brain-check", root)
+		assertStatus(t, result, 1)
+		wantStdout := "brain-check: " + filepath.Join(root, ".operator-shared") + ": no such directory\n"
+		if result.Stdout != wantStdout {
+			t.Fatalf("stdout = %q, want %q", result.Stdout, wantStdout)
+		}
+		if result.Stderr != "brain-check: 1 violation(s)\n" {
+			t.Fatalf("stderr = %q, want one violation summary", result.Stderr)
+		}
+	})
+
+	t.Run("environment root is used without a positional", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-env-root")
+		otherDirectory := t.TempDir()
+		result := RunDevtool(t, otherDirectory, map[string]string{"DEVTOOL_REPO_ROOT": root}, "brain-check")
+		assertStatus(t, result, 0)
+		if !strings.Contains(brainCheckOutput(result), "brain-check: ok") {
+			t.Fatalf("output = %q, want ok", brainCheckOutput(result))
+		}
+	})
+
+	t.Run("positional root overrides the environment", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-positional-root")
+		result := RunDevtool(
+			t,
+			t.TempDir(),
+			map[string]string{"DEVTOOL_REPO_ROOT": filepath.Join(t.TempDir(), "missing")},
+			"brain-check",
+			root,
+		)
+		assertStatus(t, result, 0)
+		if !strings.Contains(brainCheckOutput(result), "brain-check: ok") {
+			t.Fatalf("output = %q, want ok", brainCheckOutput(result))
+		}
+	})
+
+	t.Run("working directory is the fallback root", func(t *testing.T) {
+		t.Parallel()
+		root := newBrainCheckBrain(t, "cli-cwd-root")
+		result := RunDevtool(t, root, map[string]string{"DEVTOOL_REPO_ROOT": ""}, "brain-check")
+		assertStatus(t, result, 0)
+		if !strings.Contains(brainCheckOutput(result), "brain-check: ok") {
+			t.Fatalf("output = %q, want ok", brainCheckOutput(result))
+		}
+	})
 }
 
 // newBrainCheckBrain writes the well-formed Operator brain the bash harness's
