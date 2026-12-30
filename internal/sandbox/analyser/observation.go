@@ -572,6 +572,12 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			secret.headerNames = sortedUnique(headerNames)
 			names = append(names, credential.EnvVar)
 		}
+		// Under strict transfer, sources that name different providers name none,
+		// whatever their order, so no catalogue host is claimed. Without it, the
+		// provider only matches a declared binding, which the first one does.
+		if s.StrictTransfer && credential.Provider != "" && credential.Provider != secret.provider {
+			secret.provider = ""
+		}
 		// Limits that differ leave the secret unlimited: either one alone could
 		// break a login, and their union limits the unlimited one.
 		if !slices.Equal(secret.headerNames, sortedUnique(headerNames)) {

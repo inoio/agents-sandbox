@@ -145,7 +145,9 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    not clear an older `CHANGES_REQUESTED`. It also refuses a non-trivial PR that carries no review of
    its current content: `scripts/devtool.sh pr-review-gate <n>` makes that decision, and its clauses, accepted
    sources, records, and freshness rule are in [the review gate](../specs/ci/review-gate.md) and the
-   [review guide](ai-code-review.md). It watches exactly the required checks
+   [review guide](ai-code-review.md). For a single PR, `--skip-review-gate` explicitly skips that
+   review-gate preflight and prints a warning; merge conflicts and `CHANGES_REQUESTED` still refuse. It
+   watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does. `--force` also works with
    `--stack` and `--native-stack`.

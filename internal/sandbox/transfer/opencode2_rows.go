@@ -1,5 +1,7 @@
 package transfer
 
+// gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+
 import (
 	"slices"
 
@@ -236,6 +238,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
 			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")).
 			leftOutWarning(leftOutPlugins),
+		rowAndBelow(credentialHelper, named(keyIdentities)).leftOut().havingEffect(identityEffect),
 		rowAndBelow(
 			nil,
 			named("agent"),
@@ -365,10 +368,44 @@ func (opencode2Policy) OmittableEntries(document *configdecode.TransferDocument)
 			}
 		}
 	}
+	if lookupMember(document, keyIdentities) != nil {
+		entries = append(entries, []string{keyIdentities})
+	}
 	if onlyAddsFormatters(lookupMember(document, keyFormatter)) {
 		entries = append(entries, []string{keyFormatter})
 	}
 	return entries
+}
+
+// identityEffect states that a command identity runs a program to print a
+// token; an OIDC identity runs none.
+func identityEffect(
+	keyPath []string, _ *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	identities := lookupMember(document, keyIdentities)
+	if identities == nil {
+		return undecided
+	}
+	if len(keyPath) >= 2 {
+		return identityEntryEffect(lookupChild(identities, keyPath[1]))
+	}
+	if slices.ContainsFunc(identities.Members, func(member configdecode.TransferMember) bool {
+		return identityEntryEffect(member.Value).kind == EffectRunsProgram
+	}) {
+		return runsProgram("runs a program")
+	}
+	return undecided
+}
+
+// identityEntryEffect states the effect of one identity entry.
+func identityEntryEffect(identity *configdecode.TransferValue) settingEffect {
+	if identity == nil {
+		return undecided
+	}
+	if kind := lookupChild(identity, "type"); kind != nil && kind.Scalar == hookCommand {
+		return runsProgram("runs a program")
+	}
+	return undecided
 }
 
 // onlyAddsFormatters reports whether node is a formatter table that switches no

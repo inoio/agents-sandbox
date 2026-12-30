@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1785,5 +1786,101 @@ func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
 		connectErr,
 	) {
 		t.Fatalf("deferLiveModify error = %v, want connect failure %v", err, connectErr)
+	}
+}
+
+// TestEnsureProjectVMLiveModifyStaleBasisAbortsBeforeMutation pins that a
+// failing live-modify basis check aborts the run fail-closed under the project
+// lock before a pending record is written, the VM is modified, or a recreate
+// fallback is used.
+func TestEnsureProjectVMLiveModifyStaleBasisAbortsBeforeMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind LiveModifyKind
+	}{
+		{name: "env", kind: LiveModifyEnv},
+		{name: "mounts", kind: LiveModifyMounts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
+			f.connect(f.post)
+			staleBasisErr := errors.New("state changed since planning")
+			f.creation.CheckLiveModifyBasis = func() error {
+				return staleBasisErr
+			}
+
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
+			if err == nil {
+				t.Fatalf("EnsureProjectVM = %v, %v, nil; want a fail-closed error", sb, boot)
+			}
+			if !errors.Is(err, staleBasisErr) {
+				t.Errorf("error = %v, want the basis failure %v wrapped", err, staleBasisErr)
+			}
+			if !strings.Contains(err.Error(), "basis validation failed") ||
+				!strings.Contains(err.Error(), "state changed since planning") {
+				t.Errorf("error = %v, want the neutral basis-validation failure", err)
+			}
+			if sb != nil {
+				t.Errorf("sandbox = %v, want nil on a fail-closed error", sb)
+			}
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a stale-basis failure", f.pre.ModifiedOptions)
+			}
+			if len(f.recorder.begins) != 0 {
+				t.Errorf("BeginLiveModify calls = %v, want none after a stale-basis failure", f.recorder.begins)
+			}
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none after a stale-basis failure", f.recorder.completes)
+			}
+			if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() || f.pre.DidDestroy() {
+				t.Error("the stale live modify recreated or destroyed the existing VM")
+			}
+		})
+	}
+}
+
+// TestEnsureProjectVMLiveModifyBasisMismatchAtBeginPropagatesWithoutFallback
+// pins that a pending-record write rejected because the persisted state changed
+// since planning aborts the run directly, even when fallback recreation is
+// allowed, without modifying or recreating the VM.
+func TestEnsureProjectVMLiveModifyBasisMismatchAtBeginPropagatesWithoutFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind LiveModifyKind
+	}{
+		{name: "env", kind: LiveModifyEnv},
+		{name: "mounts", kind: LiveModifyMounts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
+			f.connect(f.post)
+			f.recorder.beginErr = fmt.Errorf("begin: %w", ErrLiveModifyBasisChanged)
+
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
+			if err == nil {
+				t.Fatalf("EnsureProjectVM = %v, %v, nil; want a fail-closed basis error", sb, boot)
+			}
+			if !errors.Is(err, ErrLiveModifyBasisChanged) {
+				t.Errorf("error = %v, want ErrLiveModifyBasisChanged wrapped", err)
+			}
+			if !strings.Contains(err.Error(), "basis validation failed") {
+				t.Errorf("error = %v, want neutral basis-validation wording", err)
+			}
+			if sb != nil {
+				t.Errorf("sandbox = %v, want nil on a fail-closed error", sb)
+			}
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a basis mismatch", f.pre.ModifiedOptions)
+			}
+			if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() || f.pre.DidDestroy() {
+				t.Error("a basis mismatch at record creation fell back to recreating the VM")
+			}
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none", f.recorder.completes)
+			}
+			if f.lock.held {
+				t.Error("the project lock is still held after EnsureProjectVM returned")
+			}
+		})
 	}
 }

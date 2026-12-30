@@ -177,6 +177,19 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"claude credential helper": {
 			claudeCodePolicyName, `{"apiKeyHelper":"x"}`, []string{"apiKeyHelper"}, EffectUndecided, AdviseNothing,
 		},
+		"claude process wrapper": {
+			claudeCodePolicyName, `{"processWrapper":"/opt/corp/launcher"}`,
+			[]string{"processWrapper"},
+			EffectRunsProgram, AdviseLeaveOut,
+		},
+		"claude fast mode": {
+			claudeCodePolicyName, `{"fastMode":true}`, []string{"fastMode"}, EffectHarmless, AdviseTakeOver,
+		},
+		"claude notification channel": {
+			claudeCodePolicyName, `{"preferredNotifChannel":"terminal_bell"}`,
+			[]string{"preferredNotifChannel"},
+			EffectHarmless, AdviseTakeOver,
+		},
 		"codex notify": {
 			codexPolicyName, `{"notify":["x"]}`, []string{"notify"}, EffectRunsProgram, AdviseLeaveOut,
 		},
@@ -257,6 +270,30 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 			opencode2PolicyName, `{"websearch":{"provider":"random"}}`,
 			[]string{"websearch", "provider"},
 			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 command identity": {
+			opencode2PolicyName,
+			`{"identities":{"acme":{"type":"command","name":"Acme","command":["print-token"]}}}`,
+			[]string{"identities", "acme"},
+			EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 command identity table": {
+			opencode2PolicyName,
+			`{"identities":{"acme":{"type":"command","name":"Acme","command":["print-token"]}}}`,
+			[]string{"identities"},
+			EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 oidc identity": {
+			opencode2PolicyName,
+			`{"identities":{"acme":{"type":"oidc","name":"Acme","issuer":"https://id.example.com","client_id":"x"}}}`,
+			[]string{"identities", "acme"},
+			EffectUndecided, AdviseNothing,
+		},
+		"opencode2 oidc identity table": {
+			opencode2PolicyName,
+			`{"identities":{"acme":{"type":"oidc","name":"Acme","issuer":"https://id.example.com","client_id":"x"}}}`,
+			[]string{"identities"},
+			EffectUndecided, AdviseNothing,
 		},
 		"opencode2 provider list": {
 			opencode2PolicyName, `{"enabled_providers":["openai"]}`,

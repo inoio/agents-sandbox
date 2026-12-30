@@ -115,18 +115,21 @@ analyser's unit tests only. Without the secrets' hand-over to the proxy both che
 (tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
 destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
 
-**Strict write-back journey.** `strict-config-write-back` (`test/msb/journeys/strict_writeback.go`, opencode2 only)
+**Strict write-back selection.** `strict-config-write-back` (`test/msb/journeys/strict_writeback.go`, opencode2 only)
 runs `run --learn` with `experimental.strict-config-transfer` on and a launcher snippet beside the stub provider's
-`home:` file, flips the snippet's setting in the VM's managed config from a shell, and saves all. It asserts the
-per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline covered the snippet and the `home:`
-member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
-home volume left by an earlier run cannot pass for the session's change.
+`home:` file. The session flips the snippet's compaction setting and picks a web-search provider whose baseline provider entry the
+baseline lacks, which needs consent. Save all opens the numbered selection: compaction is preselected and the provider
+choice starts under Leave out. Accept writes only compaction. The per-slug `opencode.jsonc` and the next home-volume
+start both assert the provider choice stayed out; the recorded baseline covered the snippet and the `home:` member. The edit step fails when the file does not hold the
+provisioned value, so a home volume left by an earlier run cannot pass for the session's change.
 
 **Save and restart journey (J2).** `strict-claude-save`, `strict-config-write-back`, and `strict-codex-save` cover the
-saved managed config across a replacement home volume. Each plants and verifies a sentinel in the old guest home, stops
-the project VM, runs `volume reset --rm`, starts another `run`, and checks through a shell that the sentinel is absent
-and the saved setting is present. Codex's journey saves `model_verbosity` from a fresh home. The sentinel fails the
-journey when the old home is reused; it does not detect an old volume that was replaced but left behind.
+saved managed config across a replacement home volume, each through its live save selection. The claude-code and Codex
+journeys use Review and save; OpenCode 2 uses Save all with an asked web-search provider line left out. Each plants and verifies a
+sentinel in the old guest home, stops the project VM, runs `volume reset --rm`, starts another `run`, and checks through
+a shell that the sentinel is absent and the selected setting is present. Codex's journey saves `model_verbosity` from a
+fresh home. The sentinel fails the journey when the old home is reused; it does not detect an old volume that was
+replaced but left behind.
 
 **Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
 hooks of a host `hooks.json` and `config.toml`, declines one, leaves out the MCP server of the `config.toml`, and answers codex's own startup review with "Trust all and
@@ -165,14 +168,12 @@ satisfy those checks.
 
 ## Review and save (J4)
 
-`review-and-save` drives claude-code alone through the exit prompt's per-finding review. The session changes its
-settings with `/model` and `/effort` and holds a plain-text login key, so "Review and save" offers two proposals:
-the strict settings write-back and the move of the login key into a secret. `StepAnswerReview` matches each proposal
-by its prompt marker, accepts the settings write-back and declines the login-key move, and waits for the launcher to
-exit 0. The checks assert the accepted managed settings hold the model and effort level, the per-slug secret file does
-not declare the harness credential, and the declined login-key value appears in no file under the generic-user,
-per-slug-user, or project config scope. The no-leak check reports paths only and never prints the value: a review that
-wrote both proposals, or neither, fails.
+`review-and-save` drives claude-code alone through the exit prompt's review. The session changes its settings with
+`/model` and `/effort` and holds a plain-text login key. Review and save presents the numbered settings selection and
+the login-key finding: `StepAnswerReview` accepts the preselected settings and declines the key move. The checks assert
+the managed settings hold the model and effort level, the per-slug secret file does not declare the harness credential,
+and the declined login-key value appears in no file under the generic-user, per-slug-user, or project config scope. The
+no-leak check reports paths only and never prints the value: a review that wrote both proposals, or neither, fails.
 
 ## Later, then `config learn` (J3)
 

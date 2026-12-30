@@ -45,15 +45,10 @@ func StepChooseExitReview() Step {
 	}}
 }
 
-// StepAnswerReview answers one proposal with Apply and one with Skip, then
-// waits for the launcher to exit 0. Each proposal is matched by the marker in
-// its apply prompt, so the findings' order does not matter; a missing or extra
-// proposal fails the step.
+// StepAnswerReview accepts the managed-config selection, skips the login-key
+// proposal, then waits for the launcher to exit 0.
 func StepAnswerReview(accepted, declined reviewProposal) Step {
-	decisions := []reviewDecision{
-		{proposal: accepted, answer: applyFindingKey},
-		{proposal: declined, answer: skipFindingKey},
-	}
+	decisions := []reviewDecision{{proposal: declined, answer: skipFindingKey}}
 	return Step{
 		Name: "the user accepts the proposal to " + accepted.label + " and declines the proposal to " + declined.label,
 		Run: func(c *Context) error {
@@ -61,7 +56,14 @@ func StepAnswerReview(accepted, declined reviewProposal) Step {
 			if err != nil {
 				return err
 			}
-			return answerReviewProposals(ses, decisions, scaled(driver.ExitSaveTimeout))
+			budget := scaled(driver.ExitSaveTimeout)
+			if err := answerReviewDecisions(ses, decisions, budget); err != nil {
+				return err
+			}
+			if err := answerManagedConfigSelection(ses, accepted, budget); err != nil {
+				return err
+			}
+			return waitForReviewExit(ses, budget)
 		},
 	}
 }
@@ -71,6 +73,13 @@ func StepAnswerReview(accepted, declined reviewProposal) Step {
 // so an answer is not sent before the prompt reads it, and requires the prompt
 // to show the Apply and Skip choices.
 func answerReviewProposals(ses *driver.Session, decisions []reviewDecision, budget time.Duration) error {
+	if err := answerReviewDecisions(ses, decisions, budget); err != nil {
+		return err
+	}
+	return waitForReviewExit(ses, budget)
+}
+
+func answerReviewDecisions(ses *driver.Session, decisions []reviewDecision, budget time.Duration) error {
 	pending := slices.Clone(decisions)
 	offset := 0
 	for len(pending) > 0 {
@@ -88,6 +97,26 @@ func answerReviewProposals(ses *driver.Session, decisions []reviewDecision, budg
 		offset = answeredAt
 		pending = append(pending[:index], pending[index+1:]...)
 	}
+	return nil
+}
+
+func answerManagedConfigSelection(ses *driver.Session, proposal reviewProposal, budget time.Duration) error {
+	if err := waitForSaveSelection(
+		ses,
+		1,
+		[]string{claudeSaveManagedFile, "model", "effortLevel"},
+		budget,
+	); err != nil {
+		return fmt.Errorf("no managed-config selection for %s: %w", proposal.label, err)
+	}
+	// gomutants:disable-next-line BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := ses.Write([]byte(saveSelectionAcceptKey + "\n")); err != nil {
+		return fmt.Errorf("accept the managed-config selection: %w", err)
+	}
+	return nil
+}
+
+func waitForReviewExit(ses *driver.Session, budget time.Duration) error {
 	code, err := ses.WaitExit(budget)
 	if err != nil {
 		return fmt.Errorf("the launcher did not exit after the review: %w", err)
@@ -163,11 +192,10 @@ func pendingProposalLabels(pending []reviewDecision) string {
 	return strings.Join(labels, ", ")
 }
 
-// reviewSaveJourney is J4: "Review and save" puts one proposal to the user at a
-// time. claude-code's session changes its settings and holds a plain-text login
-// key, so the review offers two findings; the user accepts the settings
-// write-back and declines the login-key move, and only the accepted settings
-// are written to the per-slug scope.
+// reviewSaveJourney is J4: "Review and save" presents the managed-config
+// selection and the login-key proposal. The user accepts the preselected
+// settings and declines the key move, so only the settings reach the per-slug
+// scope.
 var reviewSaveJourney = Journey{
 	Name:      "review-and-save",
 	Harnesses: []string{claudeCodeAgentName},

@@ -51,9 +51,23 @@ const exitDiscardKey = "d"
 // applyFindingKey answers one finding's Select with "a" (Apply), and
 // applyPromptMarker is the closing question that shows a finding was proposed.
 const (
-	applyFindingKey   = "a"
-	skipFindingKey    = "s"
-	applyPromptMarker = "Apply this change?"
+	applyFindingKey            = "a"
+	skipFindingKey             = "s"
+	applyPromptMarker          = "Apply this change?"
+	saveSelectionAcceptKey     = "a"
+	saveSelectionChangeKey     = "c"
+	saveSelectionNumbersMarker = "Numbers to switch"
+	saveSelectionPromptMarker  = "Save the session's changes to"
+	// saveSelectionLastChoiceMarker closes the selection prompt: the last
+	// choice it renders, after which output belongs to the answer.
+	saveSelectionLastChoiceMarker = "Save nothing"
+	// secretHostQuestionMarker starts the applier's question before it stores
+	// a learned secret for a host none of strict transfer's trust rules admits.
+	secretHostQuestionMarker = "Store the secret "
+	// secretHostQuestionSuffix closes the question just before its answer is read.
+	secretHostQuestionSuffix = "[y/N]:"
+	// applyPromptSuffix closes the Select prompt just before its answer is read.
+	applyPromptSuffix = "default [s]"
 )
 
 // learnArtefactStartedUnix names the seeded artefact: channel.Save keys a
@@ -117,6 +131,309 @@ func StepChooseExit(key string) Step {
 		}
 		return nil
 	}}
+}
+
+// StepChooseExitWithSaveSelection answers the learn exit prompt and accepts the
+// managed-config selection it opens. changeNumbers, when non-empty, is switched
+// before Accept; expected text pins the lines the journey means to review.
+func StepChooseExitWithSaveSelection(key, changeNumbers string, expected ...string) Step {
+	return Step{
+		Name: "the user answers the exit prompt and accepts the managed config selection",
+		Run: func(c *Context) error {
+			return chooseExitAndAcceptManagedConfigSelection(c, key, changeNumbers, expected)
+		},
+	}
+}
+
+func chooseExitAndAcceptManagedConfigSelection(
+	c *Context, exitKey, changeNumbers string, expected []string,
+) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE,CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err = writeLine(c, exitKey); err != nil {
+		return err
+	}
+	budget := scaled(driver.ExitSaveTimeout)
+	if err = waitForSaveSelection(ses, 1, expected, budget); err != nil {
+		return err
+	}
+	if changeNumbers != "" {
+		if err = switchManagedConfigSelection(c, ses, changeNumbers, expected, budget); err != nil {
+			return err
+		}
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE,CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err = writeLine(c, saveSelectionAcceptKey); err != nil {
+		return err
+	}
+	return waitForLauncherExit(ses, budget)
+}
+
+func waitForLauncherExit(ses *driver.Session, budget time.Duration) error {
+	code, err := ses.WaitExit(budget)
+	if err != nil {
+		return fmt.Errorf("the launcher did not exit after managed-config selection: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("the launcher exited %d after managed-config selection, want 0", code)
+	}
+	return nil
+}
+
+func switchManagedConfigSelection(
+	c *Context, ses *driver.Session, numbers string, expected []string, budget time.Duration,
+) error {
+	// gomutants:disable-next-line BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := writeLine(c, saveSelectionChangeKey); err != nil {
+		return err
+	}
+	if err := ses.WaitForMarker(saveSelectionNumbersMarker, budget); err != nil {
+		return fmt.Errorf("the save selection did not ask for numbers to switch: %w", err)
+	}
+	// gomutants:disable-next-line CONDITIONALS_NEGATION,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := writeLine(c, numbers); err != nil {
+		return err
+	}
+	return waitForSaveSelection(ses, 2, expected, budget)
+}
+
+func waitForSaveSelection(ses *driver.Session, occurrence int, expected []string, budget time.Duration) error {
+	var prompt string
+	if err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		if ses.HasExited() {
+			// gomutants:disable-next-line RETURN_FALSE reason="pollUntil returns a non-nil check error before consulting done"
+			return true, errors.New("the launcher exited before the managed-config selection")
+		}
+		visible := driver.MarkerText(string(ses.Output()))
+		marker := driver.MarkerText(saveSelectionPromptMarker)
+		if strings.Count(visible, marker) < occurrence {
+			return false, nil
+		}
+		prompt = visible[strings.LastIndex(visible, marker):]
+		for _, text := range expected {
+			if !strings.Contains(prompt, driver.MarkerText(text)) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}, func() error {
+		return fmt.Errorf(
+			"managed-config selection %d did not show %q; output: %s",
+			occurrence,
+			expected,
+			ses.OutputTail(),
+		)
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// StepAcceptAllProposalsWithSaveSelection answers the per-finding prompts and
+// the managed-config selection with Accept, then checks the selection showed
+// the expected settings.
+func StepAcceptAllProposalsWithSaveSelection(expected ...string) Step {
+	return Step{Name: "the user accepts the managed config selection", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := answerPromptsUntilExit(ses, scaled(driver.ExitSaveTimeout), saveSelectionPromptMarker); err != nil {
+			return err
+		}
+		// The expected texts pin the selection's lines, so they are searched
+		// only in the block of the last selection: from its heading to its
+		// last choice, because output after the accept answer is not part of
+		// the prompt.
+		visible := driver.MarkerText(string(ses.Output()))
+		heading := driver.MarkerText(saveSelectionPromptMarker)
+		block := visible[strings.LastIndex(visible, heading):]
+		lastChoice := driver.MarkerText(saveSelectionLastChoiceMarker)
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_INCREMENT reason="the block starts with the heading marker, so the choice index is -1 or past it, never 0; >=0, >0 and >=1 agree"
+		if end := strings.LastIndex(block, lastChoice); end >= 0 {
+			block = block[:end]
+		}
+		for _, text := range expected {
+			if !strings.Contains(block, driver.MarkerText(text)) {
+				return fmt.Errorf("managed-config selection did not show %q; output: %s", text, ses.OutputTail())
+			}
+		}
+		return nil
+	}}
+}
+
+// StepChooseExitAnsweringSecretHostQuestion is StepChooseExit for a journey
+// whose saved finding may ask to store a learned secret for an untrusted host:
+// before the launcher exits, it requires each question to name the stub host
+// and answers yes.
+func StepChooseExitAnsweringSecretHostQuestion(key string) Step {
+	return Step{
+		Name: "the user answers the exit prompt with " + exitChoiceLabel(key) +
+			", accepting the secret host question if asked",
+		Run: func(c *Context) error {
+			ses, sessionErr := session(c)
+			if sessionErr != nil {
+				return sessionErr
+			}
+			host, hostErr := contextStubHost(c)
+			if hostErr != nil {
+				return hostErr
+			}
+			return chooseExitAnsweringSecretHostQuestion(ses, key, scaled(driver.ExitSaveTimeout), host)
+		},
+	}
+}
+
+func chooseExitAnsweringSecretHostQuestion(
+	ses *driver.Session, key string, budget time.Duration, expectedHost string,
+) error {
+	offset := len(ses.Output())
+	if err := ses.Write([]byte(key + "\n")); err != nil {
+		return err
+	}
+	if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
+		return answerSecretHostQuestionTick(ses, &offset, expectedHost)
+	}, func() error {
+		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
+		if ses.HasExited() {
+			return nil
+		}
+		return fmt.Errorf("the launcher did not exit within %s after the exit prompt", budget)
+	}); err != nil {
+		return err
+	}
+	return waitLauncherExit(ses)
+}
+
+func answerSecretHostQuestionTick(ses *driver.Session, offset *int, expectedHost string) (bool, error) {
+	return answerPromptTick(ses, offset, expectedHost, []learnPrompt{secretHostPrompt})
+}
+
+// learnPrompt is one prompt the journey answers: marker starts it, suffix closes
+// it just before the answer is read, and a host question must name the stub host
+// before its answer is written.
+type learnPrompt struct {
+	marker       string
+	suffix       string
+	answer       []byte
+	hostQuestion bool
+}
+
+var (
+	secretHostPrompt = learnPrompt{
+		marker: secretHostQuestionMarker, suffix: secretHostQuestionSuffix,
+		answer: []byte("y\n"), hostQuestion: true,
+	}
+	applyChangePrompt = learnPrompt{
+		marker: applyPromptMarker, suffix: applyPromptSuffix,
+		answer: []byte(applyFindingKey + "\n"), hostQuestion: false,
+	}
+)
+
+// answerPromptTick answers at most one new, completely read prompt in the output
+// since offset, and advances offset past it. A prompt whose marker is read but
+// whose answer suffix is not yet shown blocks completion, so a partly read prompt
+// is never skipped over or answered early.
+func answerPromptTick(
+	ses *driver.Session, offset *int, expectedHost string, prompts []learnPrompt,
+) (bool, error) {
+	if ses.HasExited() {
+		return true, nil
+	}
+	segment := string(ses.Output()[*offset:])
+	prompt, ok := completeLearnPrompt(segment, prompts)
+	if !ok {
+		return false, nil
+	}
+	if prompt.hostQuestion {
+		if err := requireSecretHostQuestionNamesStubHost(segment, expectedHost); err != nil {
+			return false, err
+		}
+	}
+	answeredAt := len(ses.Output())
+	// gomutants:disable-next-line EXPRESSION_REMOVE,REMOVE_LOGICAL_NOT,BRANCH_IF reason="a write to a live child pty does not fail, and one racing the exit cannot be staged; both cases need a failing write"
+	if err := ses.Write(prompt.answer); err != nil && !ses.HasExited() {
+		// gomutants:disable-next-line RETURN_ERROR_NIL,ERRORF_WRAP reason="reached only by a failing write to a live child pty, which a test cannot stage"
+		return false, fmt.Errorf("answer a learn prompt: %w", err)
+	}
+	*offset = answeredAt
+	return false, nil
+}
+
+// completeLearnPrompt returns the earliest prompt in segment whose marker is
+// followed by its answer suffix, reporting false while none is complete.
+func completeLearnPrompt(segment string, prompts []learnPrompt) (learnPrompt, bool) {
+	visible := driver.MarkerText(segment)
+	chosen := learnPrompt{}
+	chosenIndex := len(visible)
+	for _, prompt := range prompts {
+		index := strings.Index(visible, driver.MarkerText(prompt.marker))
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="two distinct prompt markers cannot start at the same index, so <= selects the same first prompt"
+		if index >= 0 && index < chosenIndex {
+			chosen, chosenIndex = prompt, index
+		}
+	}
+	if chosen.marker == "" || !strings.Contains(visible[chosenIndex:], driver.MarkerText(chosen.suffix)) {
+		return learnPrompt{}, false
+	}
+	return chosen, true
+}
+
+func waitLauncherExit(ses *driver.Session) error {
+	code, err := ses.WaitExit(time.Second)
+	if err != nil {
+		return fmt.Errorf("the launcher did not exit after the exit prompt: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("the launcher exited %d, want 0", code)
+	}
+	return nil
+}
+
+// StepAssertSecretHostQuestionShown requires the session output to show at
+// least one secret host question and each question to name the stub host.
+func StepAssertSecretHostQuestionShown() Step {
+	return AsCheck(Step{Name: "the secret host question named the stub host", Run: func(c *Context) error {
+		ses, sessionErr := session(c)
+		if sessionErr != nil {
+			return sessionErr
+		}
+		host, hostErr := contextStubHost(c)
+		if hostErr != nil {
+			return hostErr
+		}
+		if err := requireSecretHostQuestionNamesStubHost(driver.MarkerText(string(ses.Output())), host); err != nil {
+			return fmt.Errorf("%w; output: %s", err, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// secretHostQuestionShown reports whether output shows the applier's secret
+// host question up to its answer suffix, so a partly read prompt is not judged.
+func secretHostQuestionShown(output string) bool {
+	_, ok := completeLearnPrompt(output, []learnPrompt{secretHostPrompt})
+	return ok
+}
+
+// requireSecretHostQuestionNamesStubHost requires at least one secret host
+// question in output and that each names the stub host.
+func requireSecretHostQuestionNamesStubHost(output, expectedHost string) error {
+	needle := driver.MarkerText(secretHostQuestionMarker)
+	parts := strings.Split(driver.MarkerText(output), needle)
+	if len(parts) < 2 {
+		return errors.New("no secret host question appeared")
+	}
+	for _, afterMarker := range parts[1:] {
+		prompt, _, _ := strings.Cut(afterMarker, "?")
+		if !strings.HasSuffix(prompt, driver.MarkerText(`for "`+expectedHost+`"`)) {
+			return fmt.Errorf("the secret host question did not name the stub host %q: %s", expectedHost, prompt)
+		}
+	}
+	return nil
 }
 
 // StepAssertLearnSessionPending asserts the project state records a learning
@@ -264,23 +581,51 @@ func StepSeedLearnSession() Step {
 // journey pins, and the post-answer wait reuses StepChooseExit's scaled budget.
 func StepAnswerApplyPrompts() Step {
 	return Step{Name: "the user applies every proposal", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
+		ses, sessionErr := session(c)
+		if sessionErr != nil {
+			return sessionErr
+		}
+		host, hostErr := contextStubHost(c)
+		if hostErr != nil {
+			return hostErr
 		}
 		budget := scaled(driver.ExitSaveTimeout)
-		return answerApplyPrompts(ses, budget)
+		return answerApplyPrompts(ses, budget, host)
 	}}
 }
 
-// answerApplyPrompts writes one Apply answer per prompt until the process exits
-// and reports its exit code. It stops on exit rather than on a fixed finding
-// count, so an extra buffered answer is harmless and a prompt it has not yet seen
-// is still answered. An answer written after the process has exited is not an
-// error; one written while it is alive and fails is. It requires the output to
-// show at least one per-finding apply prompt, so a replay that applies silently
-// is not accepted as success.
-func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
+// answerApplyPrompts answers each new, completely read apply prompt or secret
+// host question once until the process exits, and reports its exit code. It
+// requires the output to show at least one per-finding apply prompt, so a replay
+// that applies silently is not accepted as success.
+func answerApplyPrompts(ses *driver.Session, budget time.Duration, expectedHost string) error {
+	offset := 0
+	if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
+		return answerApplyPromptTick(ses, &offset, expectedHost)
+	}, func() error {
+		// The last answer can end the replay right at the deadline.
+		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
+		if ses.HasExited() {
+			return nil
+		}
+		return fmt.Errorf("the replay did not exit within %s while answering the apply prompts", budget)
+	}); err != nil {
+		return err
+	}
+	code, err := ses.WaitExit(time.Second)
+	// gomutants:disable-next-line BRANCH_IF reason="pollUntil returns only after the child is reaped, so the one-second WaitExit cannot time out"
+	if err != nil {
+		return fmt.Errorf("the replay did not exit after the apply prompts: %w", err)
+	}
+	if code != 0 {
+		return fmt.Errorf("the replay exited %d, want 0", code)
+	}
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="the output flush races the exit, so a test cannot tell a drained from an undrained output"
+	ses.DrainOutput(scaled(driver.QuitPressInterval))
+	return verifyApplyPromptsOutput(ses, expectedHost)
+}
+
+func answerPromptsUntilExit(ses *driver.Session, budget time.Duration, requiredMarker string) error {
 	answer := []byte(applyFindingKey + "\n")
 	answerUntilExit := func() (bool, error) {
 		if ses.HasExited() {
@@ -313,7 +658,28 @@ func answerApplyPrompts(ses *driver.Session, budget time.Duration) error {
 	}
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="the output flush races the exit, so a test cannot tell a drained from an undrained output"
 	ses.DrainOutput(scaled(driver.QuitPressInterval))
-	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(applyPromptMarker)) {
+	if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(requiredMarker)) {
+		return fmt.Errorf(
+			"the replay exited without showing %q; output: %s",
+			requiredMarker,
+			ses.OutputTail(),
+		)
+	}
+	return nil
+}
+
+func answerApplyPromptTick(ses *driver.Session, offset *int, expectedHost string) (bool, error) {
+	return answerPromptTick(ses, offset, expectedHost, []learnPrompt{secretHostPrompt, applyChangePrompt})
+}
+
+func verifyApplyPromptsOutput(ses *driver.Session, expectedHost string) error {
+	output := driver.MarkerText(string(ses.Output()))
+	if secretHostQuestionShown(output) {
+		if err := requireSecretHostQuestionNamesStubHost(output, expectedHost); err != nil {
+			return fmt.Errorf("%w; output: %s", err, ses.OutputTail())
+		}
+	}
+	if !strings.Contains(output, driver.MarkerText(applyPromptMarker)) {
 		return fmt.Errorf(
 			"the replay exited without showing an apply prompt; output: %s",
 			ses.OutputTail(),

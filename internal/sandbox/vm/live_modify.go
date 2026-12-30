@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -34,6 +35,12 @@ func (k LiveModifyKind) label() string {
 	}
 	return "none"
 }
+
+// ErrLiveModifyBasisChanged reports that the persisted state no longer matches
+// the planning snapshot a live env or mount modification was decided from. A
+// live begin that fails with this error propagates it directly instead of
+// falling back to a recreate.
+var ErrLiveModifyBasisChanged = errors.New("persisted state changed since planning")
 
 type liveModifyOutcome uint8
 
@@ -68,6 +75,16 @@ func applyLiveModify(
 		return liveModifyResult{}, fmt.Errorf("acquire project flock: %w", err)
 	}
 	defer release()
+
+	if creation.CheckLiveModifyBasis != nil {
+		if checkErr := creation.CheckLiveModifyBasis(); checkErr != nil {
+			return liveModifyResult{}, fmt.Errorf(
+				"live %s modify basis validation failed: %w",
+				creation.LiveModify.label(),
+				checkErr,
+			)
+		}
+	}
 
 	fresh, err := freshProjectVMHandle(ctx, creation, name)
 	if err != nil {
@@ -160,7 +177,7 @@ func applyLiveEnvModify(
 	opts, changed := buildEnvModifyOptions(liveEnv, desired)
 	token, _, err := beginLiveModify(creation, LiveModifyEnv)
 	if err != nil {
-		return liveFailure(ctx, creation, name, fmt.Errorf("record pending live env modify: %w", err))
+		return liveBeginFailure(ctx, creation, name, "env", err)
 	}
 	if changed {
 		if modifyErr := modifyEnv(ctx, fresh, opts); modifyErr != nil {
@@ -213,6 +230,28 @@ func modifyAndCheckConflicts(
 		return fmt.Errorf("modify %s conflicts: %+v", operation, plan.Conflicts)
 	}
 	return nil
+}
+
+// liveBeginFailure handles a failed pending-record write. A planning-basis
+// mismatch is propagated directly, without fallback recreation, because the
+// desired values were planned from stale state; any other failure keeps the
+// existing fallback behavior.
+func liveBeginFailure(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	kind string,
+	cause error,
+) (liveModifyResult, error) {
+	wrapped := fmt.Errorf("record pending live %s modify: %w", kind, cause)
+	if errors.Is(cause, ErrLiveModifyBasisChanged) {
+		return liveModifyResult{}, fmt.Errorf(
+			"live %s modify basis validation failed: %w",
+			creation.LiveModify.label(),
+			wrapped,
+		)
+	}
+	return liveFailure(ctx, creation, name, wrapped)
 }
 
 // beginLiveModify persists the durable pre-mutation pending record and returns
@@ -365,7 +404,7 @@ func applyLiveMounts(
 	}
 	token, resumed, err := beginLiveModify(creation, LiveModifyMounts)
 	if err != nil {
-		return liveFailure(ctx, creation, name, fmt.Errorf("record pending live mount modify: %w", err))
+		return liveBeginFailure(ctx, creation, name, "mount", err)
 	}
 	verified := fresh
 	if changed {

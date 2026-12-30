@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -583,17 +585,15 @@ func TestConfigFindingsReportsAnAmbiguousInlineName(t *testing.T) {
 	require.Equal(t, []string{"zeta.example"}, secretWriteFor(t, finding, false).Secret().Hosts)
 }
 
-// TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder
-// rule: an inline credential whose env var a project entry declares keeps that
-// entry's custom placeholder in the proposed write and in the reference text, so
-// the C1 move of the same entry (which keeps the placeholder) and this write do
-// not conflict, and the guidance names what is actually written.
-func TestConfigFindingsInlineSecretKeepsAProjectPlaceholder(t *testing.T) {
+// TestConfigFindingsReportsAnInlineSecretTheProjectYAMLSecretDefines pins C7's
+// project-declaration report: an inline credential whose env var the project
+// env.secret.yaml declares is reported, not moved, and names the project file,
+// with the key left in the config in plain text. The project move (C1) is
+// unaffected.
+func TestConfigFindingsReportsAnInlineSecretTheProjectYAMLSecretDefines(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
-	// The project entry names the env var the inline credential is classified
-	// under, so the inline move and the project move share one declaration.
 	writeSecretFile(t, f.Paths.ProjectConfigDir(),
-		"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n")
+		"CUSTOM_KEY:\n  value: sk-project\n  host: api.openai.example\n")
 	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	testutil.WriteFile(t, dir, "opencode.jsonc",
@@ -601,34 +601,268 @@ func TestConfigFindingsInlineSecretKeepsAProjectPlaceholder(t *testing.T) {
 
 	findings := ConfigFindings(f)
 
-	finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
-	require.Contains(t, finding.Evidence.Summary, "CUSTOM_KEY")
-	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, "msb-custom", secret.Secret().Placeholder)
-	reference := referenceWrite(t, finding)
-	require.Contains(t, reference.Text, "msb-custom")
-	require.NotContains(t, reference.Text, "${OPENAI_API_KEY}")
+	// C1 still moves the committed project entry.
+	move := secretWriteFor(t, findingWithSecretFor(t, findings, "CUSTOM_KEY"), true)
+	require.Equal(t, ScopeProject, move.Scope)
+	require.Equal(t, "CUSTOM_KEY", move.Secret().EnvVar)
+
+	reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Contains(t, reported.Evidence.Summary,
+		filepath.Join(f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"))
+	require.Contains(t, reported.Evidence.Summary, "the key stays in the config in plain text")
+	require.Empty(t, reported.Writes,
+		"the project declaration wins the loaded merge, so the per-slug move would be shadowed")
 }
 
-// TestConfigFindingsInlineSecretTakesThePerSlugPlaceholderOverTheProjectOne
-// pins C7's precedence: another env var's per-slug declaration does not supply
-// the placeholder (the lookup is by env var), and a per-slug entry outranks a
-// project one.
-func TestConfigFindingsInlineSecretTakesThePerSlugPlaceholderOverTheProjectOne(t *testing.T) {
+// TestConfigFindingsReportsAnInlineSecretTheProjectLegacySecretDefines pins that
+// the project declaration report covers the legacy env.secret spelling too: its
+// loaded entry outranks a per-slug env.secret.yaml entry, so the move would
+// shadow the carried value in every clone of the remote.
+func TestConfigFindingsReportsAnInlineSecretTheProjectLegacySecretDefines(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
-	writeSecretFile(t, f.Paths.UserSlugConfigDir(testSlug),
-		"GITHUB_TOKEN:\n  value: sk-user\n  host: api.github.com\n  placeholder: msb-per-slug\n")
+	require.NoError(t, os.MkdirAll(f.Paths.ProjectConfigDir(), 0o750))
+	testutil.WriteFile(t, f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName,
+		"CUSTOM_KEY=sk-project@api.openai.example\n")
 	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	testutil.WriteFile(t, dir, "opencode.jsonc",
-		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
 
 	findings := ConfigFindings(f)
 
-	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
-	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret().Placeholder,
-		"another env var's per-slug placeholder must not be borrowed")
+	reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Contains(t, reported.Evidence.Summary,
+		filepath.Join(f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName)+" declares CUSTOM_KEY")
+	require.Contains(t, reported.Evidence.Summary, "the key stays in the config in plain text")
+	require.Empty(t, reported.Writes)
+}
+
+// TestConfigFindingsNamesTheProjectYAMLDeclarationWhenBothSpellingsDefineNames
+// pins which project file a C7 report names when the name is declared in both
+// spellings: the loaded merge reads every legacy spec before any YAML spec, so
+// the YAML entry is the declaration for the name.
+func TestConfigFindingsNamesTheProjectYAMLDeclarationWhenBothSpellingsDefineNames(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	writeSecretFile(t, f.Paths.ProjectConfigDir(),
+		"CUSTOM_KEY:\n  value: sk-project\n  host: api.openai.example\n")
+	testutil.WriteFile(t, f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName,
+		"CUSTOM_KEY=sk-legacy@api.openai.example\n")
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Contains(t, reported.Evidence.Summary, configpaths.EnvSecretFileName+".yaml declares CUSTOM_KEY")
+	require.NotContains(t, reported.Evidence.Summary, configpaths.EnvSecretFileName+" declares CUSTOM_KEY")
+}
+
+// TestConfigFindingsReportsAnInlineSecretAProjectMergeKeyDeclares pins that the
+// C7 project-declaration report covers a declaration the env.secret.yaml file
+// reaches only through a merge key, with the env-var name written nowhere
+// literally: the session's YAML decode expands merge keys, so the runtime
+// entry shadows the per-slug move of the same name.
+func TestConfigFindingsReportsAnInlineSecretAProjectMergeKeyDeclares(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	writeSecretFile(t, f.Paths.ProjectConfigDir(),
+		"<<: &base\n  MERGED_KEY:\n    value: sk-project\n    host: api.openai.example\n")
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	inlineConfig := filepath.Join(dir, "opencode.jsonc")
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"env":{"MERGED_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Contains(t, reported.Evidence.Summary,
+		filepath.Join(f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml"))
+	require.Contains(t, reported.Evidence.Summary, "declares MERGED_KEY")
+	require.Contains(t, reported.Evidence.Summary, "the key stays in the config in plain text")
+	require.Empty(t, reported.Writes)
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if secret := write.Secret(); secret != nil && !secret.Remove && secret.Source == inlineConfig {
+				t.Fatalf("the merge-keyed project declaration must not let the inline config write: %+v", write)
+			}
+		}
+	}
+}
+
+// TestConfigFindingsDoesNotMoveAnInlineSecretAProjectFileCannotBeChecked pins
+// the fail-closed read: a project secret file that exists but cannot be checked
+// may declare the name, so the inline credential is reported without a move
+// instead of proposing one the file could shadow once it is readable. The YAML
+// file is checked first, then the legacy one, as the applier's project-name check
+// does.
+func TestConfigFindingsDoesNotMoveAnInlineSecretAProjectFileCannotBeChecked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare  func(t *testing.T, dir string)
+		wantFile func(dir string) string
+	}{
+		"an unparseable env.secret.yaml": {
+			prepare: func(t *testing.T, dir string) {
+				t.Helper()
+				writeSecretFile(t, dir, "BROKEN_KEY: [unterminated\n")
+			},
+			wantFile: func(dir string) string { return filepath.Join(dir, configpaths.EnvSecretFileName+".yaml") },
+		},
+		"a directory named env.secret": {
+			prepare: func(t *testing.T, dir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, configpaths.EnvSecretFileName), 0o750))
+			},
+			wantFile: func(dir string) string { return filepath.Join(dir, configpaths.EnvSecretFileName) },
+		},
+		"both project files cannot be checked": {
+			prepare: func(t *testing.T, dir string) {
+				t.Helper()
+				writeSecretFile(t, dir, "BROKEN_KEY: [unterminated\n")
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, configpaths.EnvSecretFileName), 0o750))
+			},
+			wantFile: func(dir string) string { return filepath.Join(dir, configpaths.EnvSecretFileName) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			tc.prepare(t, f.Paths.ProjectConfigDir())
+			dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			testutil.WriteFile(t, dir, "opencode.jsonc",
+				`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+			findings := ConfigFindings(f)
+
+			reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+			require.Contains(t, reported.Evidence.Summary, tc.wantFile(f.Paths.ProjectConfigDir()))
+			require.Contains(t, reported.Evidence.Summary, "cannot be checked")
+			require.Empty(t, reported.Writes)
+			for _, finding := range findings {
+				require.Empty(t, finding.Writes,
+					"a project file that cannot be checked must not lead to a shadowed write")
+			}
+		})
+	}
+}
+
+// TestConfigFindingsDoesNotBlockOnAProjectSecretFIFO pins that a named pipe in
+// the withheld project layer is refused unopened: the audit reports the inline
+// credential naming the pipe instead of hanging on it.
+func TestConfigFindingsDoesNotBlockOnAProjectSecretFIFO(t *testing.T) {
+	for _, name := range []string{configpaths.EnvSecretFileName + ".yaml", configpaths.EnvSecretFileName} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			projectDir := f.Paths.ProjectConfigDir()
+			require.NoError(t, os.MkdirAll(projectDir, 0o750))
+			require.NoError(t, syscall.Mkfifo(filepath.Join(projectDir, name), 0o600))
+			f.Paths = configpaths.WithoutProjectLayer(f.Paths)
+			f.Scopes = configpaths.ConfigScopes(f.Paths, testSlug)
+			dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			testutil.WriteFile(t, dir, "opencode.jsonc",
+				`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+			done := make(chan []Finding, 1)
+			go func() { done <- ConfigFindings(f) }()
+			var findings []Finding
+			select {
+			case findings = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("config harden blocked on a project secret FIFO")
+			}
+
+			reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+			require.Contains(t, reported.Evidence.Summary, filepath.Join(projectDir, name))
+			require.Contains(t, reported.Evidence.Summary, "cannot be checked, so the key is not moved")
+			require.Empty(t, reported.Writes)
+		})
+	}
+}
+
+// TestConfigFindingsReportsEveryInlineSecretWhenTheProjectLegacyFileCannotBeChecked
+// pins that a project secret file that cannot be checked blocks every move,
+// including a name the sibling YAML file declares: the declaration check fails
+// closed like the applier's project-name check and names the unchecked file.
+func TestConfigFindingsReportsEveryInlineSecretWhenTheProjectLegacyFileCannotBeChecked(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	writeSecretFile(t, f.Paths.ProjectConfigDir(),
+		"MERGED_KEY:\n  value: sk-project\n  host: api.openai.example\n")
+	require.NoError(t, os.MkdirAll(
+		filepath.Join(f.Paths.ProjectConfigDir(), configpaths.EnvSecretFileName), 0o750))
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{`+
+			`"openai":{"env":{"MERGED_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}},`+
+			`"zeta":{"options":{"apiKey":"sk-zeta","baseURL":"https://zeta.example/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	var inline []Finding
+	for _, finding := range findings {
+		if strings.Contains(finding.Evidence.Summary, "is inline in the managed agent config") {
+			inline = append(inline, finding)
+		}
+	}
+	require.Len(t, inline, 2)
+	for _, envVar := range []string{"MERGED_KEY", "ZETA_API_KEY"} {
+		blocked := findingWithSummaryContaining(t, inline, envVar)
+		require.Contains(
+			t,
+			blocked.Evidence.Summary,
+			filepath.Join(
+				f.Paths.ProjectConfigDir(),
+				configpaths.EnvSecretFileName,
+			)+" cannot be checked, so the key is not moved",
+		)
+		require.Empty(t, blocked.Writes, "a name the unchecked file may declare is not moved")
+	}
+}
+
+// TestConfigFindingsInlineSecretKeepsItsEnvVarDefault pins C7's placeholder: the
+// proposed declaration carries the env-var default, and a declaration any other
+// scope or env var carries is never borrowed — its token would name a secret the
+// per-slug write does not substitute.
+func TestConfigFindingsInlineSecretKeepsItsEnvVarDefault(t *testing.T) {
+	for name, declaration := range map[string]struct {
+		dir          func(f ConfigFacts) string
+		fileName     string
+		fileContents string
+	}{
+		"a generic declaration of the same env var": {
+			dir:          func(f ConfigFacts) string { return f.Paths.UserConfigDir() },
+			fileName:     configpaths.EnvSecretFileName + ".yaml",
+			fileContents: "OPENAI_API_KEY:\n  value: sk-generic\n  host: api.example\n  placeholder: msb-generic\n",
+		},
+		"a generic declaration of another env var": {
+			dir:          func(f ConfigFacts) string { return f.Paths.UserConfigDir() },
+			fileName:     configpaths.EnvSecretFileName + ".yaml",
+			fileContents: "GITHUB_TOKEN:\n  value: sk-generic\n  host: api.github.com\n  placeholder: msb-generic\n",
+		},
+		"a per-slug declaration of another env var": {
+			dir:          func(f ConfigFacts) string { return f.Paths.UserSlugConfigDir(testSlug) },
+			fileName:     configpaths.EnvSecretFileName + ".yaml",
+			fileContents: "GITHUB_TOKEN:\n  value: sk-user\n  host: api.github.com\n  placeholder: msb-per-slug\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			writeSecretFile(t, declaration.dir(f), declaration.fileContents)
+			dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			testutil.WriteFile(t, dir, "opencode.jsonc",
+				`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+			findings := ConfigFindings(f)
+
+			finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
+			secret := secretWriteFor(t, finding, false)
+			require.Equal(t, "${OPENAI_API_KEY}", secret.Secret().Placeholder,
+				"another scope's or env var's placeholder must not be borrowed")
+		})
+	}
 }
 
 // TestConfigFindingsToleratesAMalformedScopeSecret pins that resolving an inline
@@ -651,30 +885,13 @@ func TestConfigFindingsToleratesAMalformedScopeSecret(t *testing.T) {
 		"an unparseable declaration supplies no custom placeholder")
 }
 
-// TestProminentPlaceholderIgnoresAGenericDeclaration pins C7's placeholder order:
-// a generic-scope declaration's token is never borrowed, because the write
-// declares the per-slug entry the inline credential resolves against; a
-// declaration found first is authoritative, its absent placeholder included.
-func TestProminentPlaceholderIgnoresAGenericDeclaration(t *testing.T) {
-	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
-	writeSecretFile(t, f.Paths.UserConfigDir(),
-		"CUSTOM_KEY:\n  value: sk-generic\n  host: api.example\n  placeholder: msb-generic\n")
-
-	require.Equal(t, "${CUSTOM_KEY}", prominentPlaceholder(f.Scopes, "CUSTOM_KEY", f.Logger),
-		"a generic declaration must not supply a per-slug binding's placeholder")
-
-	writeSecretFile(t, f.Paths.ProjectConfigDir(), "CUSTOM_KEY:\n  value: sk-project\n  host: api.example\n")
-	require.Equal(t, "${CUSTOM_KEY}", prominentPlaceholder(f.Scopes, "CUSTOM_KEY", f.Logger),
-		"a project entry that declares the name is authoritative, even without a placeholder")
-}
-
 // TestConfigFindingsReportsAnInlineCredentialThePerSlugScopeAlreadyDeclares pins
 // that C7 does not move an inline credential whose env var the per-slug secret
 // file already declares: C7's only secret target is the per-slug scope, so the
 // write would overwrite the value and host scope the user set there.
 func TestConfigFindingsReportsAnInlineCredentialThePerSlugScopeAlreadyDeclares(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
-	dir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	testutil.WriteFile(t, dir, "opencode.jsonc",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
@@ -701,7 +918,7 @@ func TestConfigFindingsReportsAnInlineCredentialThePerSlugScopeAlreadyDeclares(t
 // override a per-slug legacy secret.
 func TestConfigFindingsReportsAnInlineCredentialTheLegacyPerSlugSecretDeclares(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
-	dir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	testutil.WriteFile(t, dir, "opencode.jsonc",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
@@ -721,10 +938,11 @@ func TestConfigFindingsReportsAnInlineCredentialTheLegacyPerSlugSecretDeclares(t
 	require.Empty(t, inline[0].Writes, "the per-slug legacy entry must not be overwritten")
 }
 
-// TestConfigFindingsInlineWithoutAPerSlugScopeMovesTheCredential pins that with
-// no per-slug scope in the projection, C7 still moves an inline credential: it
-// has no per-slug declaration to protect.
-func TestConfigFindingsInlineWithoutAPerSlugScopeMovesTheCredential(t *testing.T) {
+// TestConfigFindingsInlineWithoutAPerSlugScopeReportsASharedInlineSecret pins
+// that a user-wide inline credential is reported even when the projection has no
+// per-slug scope: the shared config's key is a user-wide secret, and the report
+// points at the hand move into the shared env.secret.yaml.
+func TestConfigFindingsInlineWithoutAPerSlugScopeReportsASharedInlineSecret(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
 	f.Scopes = []configpaths.ConfigScope{{Kind: configpaths.ScopeGenericUser, Dir: f.Paths.UserConfigDir()}}
 	dir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
@@ -734,8 +952,371 @@ func TestConfigFindingsInlineWithoutAPerSlugScopeMovesTheCredential(t *testing.T
 
 	findings := ConfigFindings(f)
 
+	finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Empty(t, finding.Writes, "a shared inline credential is reported, not moved")
+	require.Contains(t, finding.Evidence.Summary, filepath.Join(
+		f.Paths.UserConfigDir(), configpaths.EnvSecretFileName+".yaml"))
+	require.Contains(t, finding.Evidence.Summary, "leaves other repositories without the key")
+}
+
+// TestConfigFindingsReportsAnInlineSecretInASharedAgentConfig pins C7's
+// shared-config rule: an inline credential whose managed agent config reaches
+// the VM from the plain user config dir is reported with the way out named as a
+// hand move, because a per-repository secret plus a reference in the shared
+// config leaves other repositories of the same user without the key.
+func TestConfigFindingsReportsAnInlineSecretInASharedAgentConfig(t *testing.T) {
+	const inlineConfig = `{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`
+
+	t.Run("with no declaration anywhere", func(t *testing.T) {
+		f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+		dir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		testutil.WriteFile(t, dir, "opencode.jsonc", inlineConfig)
+
+		findings := ConfigFindings(f)
+
+		finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+		require.Contains(t, finding.Evidence.Summary,
+			filepath.Join(f.Paths.UserConfigDir(), configpaths.EnvSecretFileName+".yaml"))
+		require.Contains(t, finding.Evidence.Summary, "leaves other repositories without the key")
+		require.Empty(t, finding.Writes, "the shared config's inline secret is not moved to the per-slug scope")
+	})
+
+	t.Run("with a per-slug declaration of the name", func(t *testing.T) {
+		f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+		dir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		testutil.WriteFile(t, dir, "opencode.jsonc", inlineConfig)
+		writeSecretFile(t, f.Paths.UserSlugConfigDir(testSlug),
+			"OPENAI_API_KEY:\n  value: sk-repo\n  host: api.corp.example\n")
+		tightFile(t, f.Paths.UserSlugConfigDir(testSlug))
+
+		findings := ConfigFindings(f)
+
+		finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+		require.Contains(t, finding.Evidence.Summary, "leaves other repositories without the key",
+			"the shared-config reason holds even when the per-slug scope declares the name")
+		require.NotContains(t, finding.Evidence.Summary, "the per-slug scope already declares it")
+		require.Empty(t, finding.Writes)
+	})
+}
+
+// TestConfigFindingsTreatsAGroupScopeLikeASharedAgentConfig pins C7's group
+// handling: a group-scope agent config reaches the finding the way the user-wide
+// one does, so its inline credential is reported with the group env.secret.yaml
+// as the hand-move target. harden's scope chain does not include group scopes
+// yet; the test drives one directly, so a flip that adds them picks C7 up
+// already hardened.
+func TestConfigFindingsTreatsAGroupScopeLikeASharedAgentConfig(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	group := configpaths.ConfigScope{
+		Kind: configpaths.ScopeGroup,
+		Dir:  filepath.Join(f.Paths.UserConfigDir(), "group", ".agents-sandbox"),
+	}
+	f.Scopes = append(f.Scopes, group)
+	dir := filepath.Join(group.Dir, "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+	require.Contains(t, finding.Evidence.Summary, "leaves other repositories without the key")
+	require.Contains(t, finding.Evidence.Summary, group.EnvSecretYAMLFile())
+	require.Empty(t, finding.Writes)
+}
+
+// TestConfigFindingsReportsALinkedPerSlugConfigWithoutMovingIt pins C7's
+// symlink rule: a per-slug agent config reached through a symlink is reported
+// and never moved, whatever the target is; a duplicate shared-walk report is
+// fine, a user-config file no walk scans is still reported, and a hard link is
+// moved.
+func TestConfigFindingsReportsALinkedPerSlugConfigWithoutMovingIt(t *testing.T) {
+	const inlineConfig = `{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`
+	writeConfig := func(t *testing.T, dir string) string {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		testutil.WriteFile(t, dir, "opencode.jsonc", inlineConfig)
+		return filepath.Join(dir, "opencode.jsonc")
+	}
+	perSlug := func(f ConfigFacts) (string, string) {
+		dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+		return dir, filepath.Join(dir, "opencode.jsonc")
+	}
+	linkAt := func(t *testing.T, target, link string, makeDir bool) string {
+		t.Helper()
+		if makeDir {
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o750))
+		}
+		require.NoError(t, os.Symlink(target, link))
+		return link
+	}
+
+	for name, tc := range map[string]struct {
+		link       func(t *testing.T, f *ConfigFacts) string
+		wantInline int
+		wantMove   bool
+	}{
+		"a per-slug config file linked onto a shared config file": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				generic := writeConfig(t, filepath.Join(f.Paths.UserConfigDir(), "opencode2"))
+				_, linked := perSlug(*f)
+				return linkAt(t, generic, linked, true)
+			},
+			wantInline: 2,
+		},
+		"a directory between the scope dir and the file linked onto a shared config directory": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				generic := writeConfig(t, filepath.Join(f.Paths.UserConfigDir(), "opencode2"))
+				dir, linked := perSlug(*f)
+				require.NoError(t, os.MkdirAll(dir, 0o750))
+				require.NoError(t, os.Remove(dir))
+				require.NoError(t, os.Symlink(filepath.Dir(generic), dir))
+				return linked
+			},
+			wantInline: 2,
+		},
+		"the per-slug scope dir linked onto a shared config dir": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				writeConfig(t, filepath.Join(f.Paths.UserConfigDir(), "opencode2"))
+				scopeDir := f.Paths.UserSlugConfigDir(testSlug)
+				require.NoError(t, os.Remove(scopeDir))
+				return filepath.Join(linkAt(t, f.Paths.UserConfigDir(), scopeDir, false), "opencode2", "opencode.jsonc")
+			},
+			wantInline: 2,
+		},
+		"a per-slug config linked onto a group config": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				home, err := f.Paths.UserHomeDir()
+				require.NoError(t, err)
+				group := configpaths.ConfigScope{
+					Kind: configpaths.ScopeGroup,
+					Dir:  filepath.Join(home, "groups", "hub", ".agents-sandbox"),
+				}
+				target := writeConfig(t, filepath.Join(group.Dir, "opencode2"))
+				_, linked := perSlug(*f)
+				f.Scopes = append(f.Scopes, group)
+				return linkAt(t, target, linked, true)
+			},
+			wantInline: 2,
+		},
+		"a shared config that is itself a link": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				target := writeConfig(t, t.TempDir())
+				genericFile := filepath.Join(f.Paths.UserConfigDir(), "opencode2", "opencode.jsonc")
+				require.NoError(t, os.MkdirAll(filepath.Dir(genericFile), 0o750))
+				require.NoError(t, os.Symlink(target, genericFile))
+				_, linked := perSlug(*f)
+				return linkAt(t, genericFile, linked, true)
+			},
+			wantInline: 2,
+		},
+		"a per-slug config linked onto a user config file no walk scans": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				target := writeConfig(t, filepath.Join(f.Paths.UserConfigDir(), "elsewhere"))
+				_, linked := perSlug(*f)
+				return linkAt(t, target, linked, true)
+			},
+			wantInline: 1,
+		},
+		"a hard linked config file keeps its own path": {
+			link: func(t *testing.T, f *ConfigFacts) string {
+				generic := writeConfig(t, filepath.Join(f.Paths.UserConfigDir(), "opencode2"))
+				dir, linked := perSlug(*f)
+				require.NoError(t, os.MkdirAll(dir, 0o750))
+				require.NoError(t, os.Link(generic, linked))
+				return linked
+			},
+			wantInline: 2,
+			wantMove:   true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			perSlugPath := tc.link(t, &f)
+
+			findings := ConfigFindings(f)
+
+			var inline []Finding
+			for _, finding := range findings {
+				if strings.Contains(finding.Evidence.Summary, "is inline in the managed agent config") {
+					inline = append(inline, finding)
+				}
+			}
+			require.Len(t, inline, tc.wantInline)
+			if tc.wantMove {
+				var perSlugMove bool
+				for _, finding := range inline {
+					for _, write := range finding.Writes {
+						if secret := write.Secret(); secret != nil && !secret.Remove &&
+							secret.Source == perSlugPath {
+							perSlugMove = true
+						}
+					}
+				}
+				require.True(t, perSlugMove, "a hard link keeps the per-repository path")
+				return
+			}
+			report := findingWithSummaryContaining(t, inline, perSlugPath)
+			require.Empty(t, report.Writes, "a linked per-slug config is reported, not moved")
+			require.Contains(t, report.Evidence.Summary, "reached through a symlink")
+			require.Contains(t, report.Evidence.Summary, "move it by hand")
+			for _, finding := range inline {
+				require.Empty(t, finding.Writes, "no linked per-slug config is moved")
+			}
+		})
+	}
+}
+
+// TestConfigFindingsChecksAWithheldProjectLayer pins that C7 judges a project
+// declaration even when the trust gate withheld the project layer: with the
+// project scope out of the chain, the applier's project-name check still reads
+// the files, so a genuine declaration shadows the move and one that cannot be
+// read blocks it — the scan proposing anything else would let a dry run preview
+// a move a real run refuses.
+func TestConfigFindingsChecksAWithheldProjectLayer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		projectFile string
+		wantSummary string
+	}{
+		"a name the project env.secret.yaml declares": {
+			projectFile: "OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.example\n",
+			wantSummary: "declares OPENAI_API_KEY",
+		},
+		"a project env.secret.yaml that cannot be read": {
+			projectFile: "OPENAI_API_KEY: [unterminated\n",
+			wantSummary: "cannot be checked, so the key is not moved",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			writeSecretFile(t, f.Paths.ProjectConfigDir(), tc.projectFile)
+			f.Paths = configpaths.WithoutProjectLayer(f.Paths)
+			f.Scopes = configpaths.ConfigScopes(f.Paths, testSlug)
+			dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			testutil.WriteFile(t, dir, "opencode.jsonc",
+				`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+			findings := ConfigFindings(f)
+
+			reported := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
+			require.Contains(t, reported.Evidence.Summary, tc.wantSummary)
+			require.Empty(t, reported.Writes,
+				"a project secret the run would refuse must not preview as a move")
+			for _, finding := range findings {
+				for _, write := range finding.Writes {
+					if write.Secret() != nil && !write.Secret().Remove {
+						t.Fatalf("the withheld project layer must not lead to a move: %+v", write)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestConfigFindingsWalksPastALinkedEntry pins that a per-slug walk reports a
+// linked config without moving it and still classifies a later own entry.
+func TestConfigFindingsWalksPastALinkedEntry(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	target := filepath.Join(t.TempDir(), "target.jsonc")
+	testutil.WriteFile(t, filepath.Dir(target), "target.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-shared","baseURL":"https://api.openai.com/v1"}}}}`)
+	perSlugDir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(perSlugDir, 0o750))
+	linked := filepath.Join(perSlugDir, "a-linked.jsonc")
+	require.NoError(t, os.Symlink(target, linked))
+	testutil.WriteFile(t, perSlugDir, "b-own.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-own","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
+	var inline []Finding
+	for _, finding := range findings {
+		if strings.Contains(finding.Evidence.Summary, "is inline in the managed agent config") {
+			inline = append(inline, finding)
+		}
+	}
+	require.Len(t, inline, 2, "the linked report and the own file")
+	require.Empty(t, findingWithSummaryContaining(t, inline, linked).Writes)
+	require.NotEmpty(t, findingWithSummaryContaining(t, inline, filepath.Join(perSlugDir, "b-own.jsonc")).Writes)
+}
+
+// TestReachedThroughSymlinkIgnoresAPathOutsideTheScopeDir pins that a path
+// outside scopeDir is not judged: with a symlinked parent above the per-slug
+// user config dir, a regular project file's `..` relative path must not resolve
+// through the link and read as linked.
+func TestReachedThroughSymlinkIgnoresAPathOutsideTheScopeDir(t *testing.T) {
+	root := t.TempDir()
+	realUserConfigDir := filepath.Join(t.TempDir(), "real-userconfig")
+	require.NoError(t, os.MkdirAll(filepath.Join(realUserConfigDir, testSlug), 0o750))
+	userConfigDir := filepath.Join(root, "userconfig")
+	require.NoError(t, os.Symlink(realUserConfigDir, userConfigDir))
+	scopeDir := filepath.Join(userConfigDir, testSlug)
+	projectPath := filepath.Join(root, "project", ".agents-sandbox", "opencode2", "opencode.jsonc")
+	require.NoError(t, os.MkdirAll(filepath.Dir(projectPath), 0o750))
+	testutil.WriteFile(t, filepath.Dir(projectPath), "opencode.jsonc", "{}")
+
+	require.False(t, ReachedThroughSymlink(projectPath, scopeDir))
+}
+
+// TestReachedThroughSymlinkErrorsReadAsNotLinked pins that an unresolved file,
+// parent or relative path yields false instead of a guess.
+func TestReachedThroughSymlinkErrorsReadAsNotLinked(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.jsonc")
+	testutil.WriteFile(t, dir, "config.jsonc", "{}")
+	require.False(t, ReachedThroughSymlink(filepath.Join(dir, "missing"), filepath.Join(dir, "scope")))
+	require.False(t, ReachedThroughSymlink(filepath.Join(dir, "scope", "missing"), filepath.Join(dir, "scope")))
+	require.False(t, ReachedThroughSymlink(path, filepath.Join(dir, "missing", "scope")))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "relative"), 0o750))
+	t.Chdir(dir)
+	require.False(t, ReachedThroughSymlink(path, filepath.Join("relative", "scope")))
+}
+
+// TestConfigFindingsMovesARegularPerSlugConfigUnderASymlinkedParent pins that a
+// symlink above the per-slug scope dir does not make a regular config linked.
+func TestConfigFindingsMovesARegularPerSlugConfigUnderASymlinkedParent(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	userConfigDir := f.Paths.UserConfigDir()
+	realUserConfigDir := filepath.Join(filepath.Dir(userConfigDir), "real-userconfig")
+	require.NoError(t, os.Rename(userConfigDir, realUserConfigDir))
+	require.NoError(t, os.Symlink(realUserConfigDir, userConfigDir))
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
+
+	findings := ConfigFindings(f)
+
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
-	require.Len(t, finding.Writes, 2)
+	write := secretWriteFor(t, finding, false)
+	require.Equal(t, filepath.Join(dir, "opencode.jsonc"), write.Secret().Source)
+	require.Equal(t, ScopePerSlugUser, write.Scope, "a regular config under a symlinked parent is moved")
+}
+
+// TestConfigFindingsReadsAProjectLinkOntoASharedConfig pins that the linked
+// report is a per-slug walk's rule: a project agent config linked onto the
+// user-wide config is read where it lies and keeps its own finding.
+func TestConfigFindingsReadsAProjectLinkOntoASharedConfig(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	genericDir := filepath.Join(f.Paths.UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(genericDir, 0o750))
+	genericFile := filepath.Join(genericDir, "opencode.jsonc")
+	testutil.WriteFile(t, genericDir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-shared","baseURL":"https://api.openai.com/v1"}}}}`)
+	projectDir := filepath.Join(f.Paths.ProjectConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(projectDir, 0o750))
+	require.NoError(t, os.Symlink(
+		genericFile, filepath.Join(projectDir, "opencode.jsonc")))
+
+	findings := ConfigFindings(f)
+
+	projectFinding := findingWithSummaryContaining(
+		t, findings, filepath.Join(projectDir, "opencode.jsonc"))
+	require.NotEmpty(t, projectFinding.Writes,
+		"the project walk classifies the linked config where it lies")
 }
 
 // TestConfigFindingsStampEvidenceHash pins that every finding carries the
@@ -924,7 +1505,7 @@ func TestInlineConfigFindingsInScopeSkipsDirectories(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested"), 0o750))
 
-	require.Empty(t, inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil))
+	require.Empty(t, inlineConfigFindingsInScope(scope, nil, dir, nil, f.Paths))
 }
 
 // TestInlineConfigFindingRejectsAnIncompleteCredential pins that a credential
@@ -934,7 +1515,7 @@ func TestInlineConfigFindingRejectsAnIncompleteCredential(t *testing.T) {
 	f := configFacts(t, &viperconfig.Config{Network: network.Policy{Profiles: []network.Profile{network.ProfileNone}}})
 	scope := f.Scopes[len(f.Scopes)-1]
 
-	_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, nil, readback.Credential{}, nil)
+	_, ok := inlineConfigFinding(scope, readback.Credential{}, false, nil, f.Paths)
 
 	require.False(t, ok, "an empty credential cannot be moved to env.secret.yaml")
 }
@@ -1059,10 +1640,10 @@ func TestInlineConfigFindingsInScopeReturnsNothingWhenTheDirCannotBeRead(t *test
 		t,
 		inlineConfigFindingsInScope(
 			scope,
-			[]configpaths.ConfigScope{scope},
 			nil,
 			filepath.Join(t.TempDir(), "missing"),
 			nil,
+			f.Paths,
 		),
 	)
 }
@@ -1078,7 +1659,7 @@ func TestInlineConfigFindingsInScopeSkipsALoginStore(t *testing.T) {
 	testutil.WriteFile(t, dir, "auth.json",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
 
-	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil)
+	findings := inlineConfigFindingsInScope(scope, nil, dir, nil, f.Paths)
 
 	require.Empty(t, findings, "a login store is never read as a managed config")
 }
@@ -1096,7 +1677,7 @@ func TestInlineConfigFindingsInScopeProcessesEveryEntry(t *testing.T) {
 	testutil.WriteFile(t, dir, "c-opencode.jsonc",
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
 
-	findings := inlineConfigFindingsInScope(scope, []configpaths.ConfigScope{scope}, nil, dir, nil)
+	findings := inlineConfigFindingsInScope(scope, nil, dir, nil, f.Paths)
 
 	require.Len(t, findings, 1)
 	require.Contains(t, findings[0].Evidence.Summary, "OPENAI_API_KEY")
@@ -1130,7 +1711,7 @@ func TestInlineConfigFindingRequiresEachField(t *testing.T) {
 		{name: "no value", credential: without(func(c *readback.Credential) { c.Value = "" })},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, ok := inlineConfigFinding(scope, []configpaths.ConfigScope{scope}, nil, tc.credential, nil)
+			_, ok := inlineConfigFinding(scope, tc.credential, false, nil, f.Paths)
 			require.Equal(t, tc.wantOK, ok)
 		})
 	}

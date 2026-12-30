@@ -40,7 +40,7 @@ func provisionInto(t *testing.T, fs *msbtest.TestFS, cf *ConfigFiles) []string {
 	t.Helper()
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &execCalls}
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	return execCalls
@@ -119,7 +119,12 @@ func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
 	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
 	cf.BindMountTargets = []string{filepath.Dir(codexMainConfig)}
 
-	provisionInto(t, fs, cf)
+	var execCalls []string
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &execCalls}
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
 
 	if got := string(fs.Contents[codexMainConfig]); got != live {
 		t.Errorf("main config = %q, want mounted host config %q unchanged", got, live)
@@ -133,8 +138,14 @@ func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
 	if _, written := fs.Writes[codexBase]; written {
 		t.Error("the base of a mounted main config was rewritten")
 	}
-	if cf.homeProvisioned {
-		t.Error("homeProvisioned = true when the mounted main config was not reconciled")
+	if outcome.HomeProvisioned {
+		t.Error("HomeProvisioned = true when the mounted main config was not reconciled")
+	}
+	if outcome.LauncherHomeFiles != nil {
+		t.Errorf(
+			"LauncherHomeFiles = %q, want none when the mounted main config was not reconciled",
+			outcome.LauncherHomeFiles,
+		)
 	}
 }
 
@@ -219,7 +230,12 @@ func TestProvisionLeavesAMainConfigWhoseExistenceCannotBeChecked(t *testing.T) {
 	fs := existsFailingFS{newProvisionTestFS(nil)}
 
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
-	if err := Provision(context.Background(), sb, codexConfigFiles("model = \"gpt-5\"\n"), testLogger(t)); err != nil {
+	if _, err := Provision(
+		context.Background(),
+		sb,
+		codexConfigFiles("model = \"gpt-5\"\n"),
+		testLogger(t),
+	); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	delete(fs.Writes, writtenHomeFilesPath)
@@ -261,13 +277,16 @@ func TestProvisionReportsAMainConfigItCannotRemove(t *testing.T) {
 	cf := codexConfigFiles("")
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
 
 	if err == nil || !strings.Contains(err.Error(), "remove boom") {
 		t.Errorf("Provision() error = %v, want the failed removal", err)
 	}
-	if _, provisioned := cf.LauncherHomeFiles(); provisioned {
+	if outcome.HomeProvisioned {
 		t.Error("a home whose main config could not be removed counts as provisioned")
+	}
+	if outcome.LauncherHomeFiles != nil {
+		t.Errorf("LauncherHomeFiles = %q, want none", outcome.LauncherHomeFiles)
 	}
 }
 
@@ -286,7 +305,7 @@ func TestProvisionReportsABaseItCannotRemove(t *testing.T) {
 			fs := removeFailingFS{TestFS: newProvisionTestFS(tc.files), failPath: codexBase}
 			sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-			err := Provision(context.Background(), sb, codexConfigFiles(""), testLogger(t))
+			_, err := Provision(context.Background(), sb, codexConfigFiles(""), testLogger(t))
 
 			if (err != nil) != tc.wantErr {
 				t.Errorf("Provision() error = %v, want an error = %v", err, tc.wantErr)
@@ -302,7 +321,7 @@ func TestProvisionReportsABaseWriteFailure(t *testing.T) {
 		ShellCalls: &[]string{},
 	}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
 		t.Error("a failed base write was not reported")
 	}
 }
@@ -312,7 +331,7 @@ func TestProvisionWrapsAMainConfigWriteFailure(t *testing.T) {
 	fs.WriteErr = errors.New("write boom")
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	if err := Provision(
+	if _, err := Provision(
 		context.Background(),
 		sb,
 		codexConfigFiles("model = \"gpt-5\"\n"),
@@ -415,7 +434,7 @@ func TestProvisionReportsABaseChmodFailure(t *testing.T) {
 	chmodErr := errors.New("chmod boom")
 	sb := &msbtest.MockSandbox{FSValue_: newProvisionTestFS(nil), ShellCalls: &[]string{}, ExecErr: chmodErr}
 
-	if err := Provision(
+	if _, err := Provision(
 		context.Background(),
 		sb,
 		codexConfigFiles("model = \"gpt-5\"\n"),
@@ -673,7 +692,6 @@ func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
 		files.KeepLogin = map[string]bool{loginStore: true}
 		files.Provisioned = map[string][]byte{dropIn: []byte("rules"), codexMainConfig: []byte("model = \"o4\"\n")}
 		files.Mirror = map[string][]byte{mirrorFile: []byte("prompt")}
-		files.homeProvisioned = true
 		return files
 	}
 	for name, tc := range map[string]struct {
@@ -684,17 +702,23 @@ func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
 		"the drop-in without snippets": {files: withFiles(""), mainConfig: "model = \"o4\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			fs := newProvisionTestFS(nil)
+			sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+			outcome, err := Provision(context.Background(), sb, tc.files, testLogger(t))
+			if err != nil {
+				t.Fatalf("Provision: %v", err)
+			}
 			want := map[string][]byte{
 				codexMainConfig: []byte(tc.mainConfig), homeFile: []byte("note"),
 				dropIn: []byte("rules"), mirrorFile: []byte("prompt"),
 			}
-			if got, ok := tc.files.LauncherHomeFiles(); !ok || cmp.Diff(want, got) != "" {
+			if !outcome.HomeProvisioned || cmp.Diff(want, outcome.LauncherHomeFiles) != "" {
 				t.Errorf(
-					"LauncherHomeFiles() = %q, %v; want %q, true (-want +got):\n%s",
-					got,
-					ok,
+					"LauncherHomeFiles, HomeProvisioned = %q, %v; want %q, true (-want +got):\n%s",
+					outcome.LauncherHomeFiles,
+					outcome.HomeProvisioned,
 					want,
-					cmp.Diff(want, got),
+					cmp.Diff(want, outcome.LauncherHomeFiles),
 				)
 			}
 		})
@@ -703,9 +727,17 @@ func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
 
 func TestLauncherHomeFilesOmitAKeylessMainConfig(t *testing.T) {
 	files := codexConfigFiles("# only a comment\n")
-	files.homeProvisioned = true
-	if got, _ := files.LauncherHomeFiles(); len(got) != 0 {
-		t.Errorf("LauncherHomeFiles() = %q, want none for a keyless main config", got)
+	fs := newProvisionTestFS(nil)
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+	outcome, err := Provision(context.Background(), sb, files, testLogger(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !outcome.HomeProvisioned || len(outcome.LauncherHomeFiles) != 0 {
+		t.Errorf(
+			"LauncherHomeFiles, HomeProvisioned = %q, %v; want none for a keyless main config",
+			outcome.LauncherHomeFiles, outcome.HomeProvisioned,
+		)
 	}
 }
 
@@ -729,18 +761,15 @@ func TestProvisionReportsWhetherItProvisionedTheHome(t *testing.T) {
 			cf := codexConfigFiles("model = \"gpt-5\"\n")
 			sb := &msbtest.MockSandbox{FSValue_: tc.fs, ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 
-			_ = Provision(context.Background(), sb, cf, testLogger(t))
+			outcome, _ := Provision(context.Background(), sb, cf, testLogger(t))
 
-			if _, provisioned := cf.LauncherHomeFiles(); provisioned != tc.want {
-				t.Errorf("provisioned = %v, want %v", provisioned, tc.want)
+			if outcome.HomeProvisioned != tc.want {
+				t.Errorf("HomeProvisioned = %v, want %v", outcome.HomeProvisioned, tc.want)
+			}
+			if !tc.want && outcome.LauncherHomeFiles != nil {
+				t.Errorf("LauncherHomeFiles = %q, want none", outcome.LauncherHomeFiles)
 			}
 		})
-	}
-}
-
-func TestLauncherHomeFilesAreUnknownBeforeProvisioning(t *testing.T) {
-	if files, provisioned := codexConfigFiles("model = \"o3\"\n").LauncherHomeFiles(); provisioned || files != nil {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want nothing before Provision ran", files, provisioned)
 	}
 }
 
@@ -757,13 +786,16 @@ func TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver(t *testing.T) {
 		err:  errors.New("chown boom"),
 	}
 
-	err := Provision(context.Background(), sb, cf, testLogger(t))
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
 
 	if err == nil || !strings.Contains(err.Error(), "chown boom") {
 		t.Fatalf("Provision() error = %v, want the failed chown", err)
 	}
-	if _, provisioned := cf.LauncherHomeFiles(); provisioned {
+	if outcome.HomeProvisioned {
 		t.Error("a home whose files could not be handed over counts as provisioned")
+	}
+	if outcome.LauncherHomeFiles != nil {
+		t.Errorf("LauncherHomeFiles = %q, want none", outcome.LauncherHomeFiles)
 	}
 }
 
@@ -789,11 +821,19 @@ func TestSandboxConfigStoreReportsARemovalItCannotConfirm(t *testing.T) {
 }
 
 func TestLauncherHomeFilesHoldNoMainConfigWithoutItsPath(t *testing.T) {
-	cf := &ConfigFiles{HasSnippets: true, Merged: []byte(`{"a":1}`), homeProvisioned: true}
+	cf := &ConfigFiles{HasSnippets: true, Merged: []byte(`{"a":1}`)}
+	fs := newProvisionTestFS(nil)
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 
-	files, provisioned := cf.LauncherHomeFiles()
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
 
-	if !provisioned || len(files) != 0 {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want no files", files, provisioned)
+	if !outcome.HomeProvisioned || len(outcome.LauncherHomeFiles) != 0 {
+		t.Errorf(
+			"LauncherHomeFiles, HomeProvisioned = %q, %v; want no files",
+			outcome.LauncherHomeFiles, outcome.HomeProvisioned,
+		)
 	}
 }

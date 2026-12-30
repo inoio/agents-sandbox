@@ -128,7 +128,8 @@ func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
 	t.Parallel()
 	document := claudeSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/key","awsAuthRefresh":"x",
 "awsCredentialExport":"y","gcpAuthRefresh":"z",
-"otelHeadersHelper":"o","customHeadersHelper":"c","proxyAuthHelper":"p","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
+"otelHeadersHelper":"o","customHeadersHelper":"c","proxyAuthHelper":"p","processWrapper":"/opt/corp/launcher",
+"env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
 
 	entries := OmittableEntries(claudeCodeTransferPolicy(), document)
 
@@ -140,6 +141,7 @@ func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
 		{"otelHeadersHelper"},
 		{"customHeadersHelper"},
 		{"proxyAuthHelper"},
+		{"processWrapper"},
 		{"env", "ANTHROPIC_CUSTOM_HEADERS"},
 	}, entries)
 	require.Empty(t, OmittableEntries(claudeCodeTransferPolicy(), claudeSeed(t, `{"model":"x"}`).Original))
@@ -546,6 +548,7 @@ func TestClaudeCodePolicyRefusesEveryCredentialHelperWhateverTheUserAuthorizes(t
 		"otelHeadersHelper":   `{"otelHeadersHelper":"/bin/otel-headers"}`,
 		"customHeadersHelper": `{"customHeadersHelper":"/bin/gateway-headers"}`,
 		"proxyAuthHelper":     `{"proxyAuthHelper":"/bin/proxy-auth"}`,
+		"processWrapper":      `{"processWrapper":"/opt/corp/launcher --profile claude"}`,
 		"mcpServers.**":       `{"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/h"}}}`,
 	} {
 		t.Run(pattern, func(t *testing.T) {
@@ -624,6 +627,34 @@ func TestClaudeWriteBackCarriesWhatTheHarnessWritesItself(t *testing.T) {
 			`"terminalProgressBarEnabled":false`, `false`,
 			[]string{"terminalProgressBarEnabled"},
 		},
+		"/fast": {
+			`"fastMode":true`, `true`,
+			[]string{"fastMode"},
+		},
+		"prompt suggestions": {
+			`"promptSuggestionEnabled":false`, `false`,
+			[]string{"promptSuggestionEnabled"},
+		},
+		"gitignore in file picker": {
+			`"respectGitignore":false`, `false`,
+			[]string{"respectGitignore"},
+		},
+		"session recap": {
+			`"awaySummaryEnabled":false`, `false`,
+			[]string{"awaySummaryEnabled"},
+		},
+		"idle compaction": {
+			`"idleCompaction":false`, `false`,
+			[]string{"idleCompaction"},
+		},
+		"precompute compaction": {
+			`"precomputeCompactionEnabled":false`, `false`,
+			[]string{"precomputeCompactionEnabled"},
+		},
+		"local notifications": {
+			`"preferredNotifChannel":"terminal_bell"`, `"terminal_bell"`,
+			[]string{"preferredNotifChannel"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -659,6 +690,9 @@ func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *test
 		`"autoScrollEnabled":"yes"`:                "autoScrollEnabled",
 		`"showTurnDuration":{}`:                    "showTurnDuration",
 		`"editorMode":null`:                        "editorMode",
+		`"fastMode":"yes"`:                         "fastMode",
+		`"promptSuggestionEnabled":null`:           "promptSuggestionEnabled",
+		`"preferredNotifChannel":"slack"`:          "preferredNotifChannel",
 		// Turning it off removes the /rewind safety net, so it is the user's.
 		`"fileCheckpointingEnabled":false`: "fileCheckpointingEnabled",
 	} {
@@ -681,6 +715,7 @@ var claudeHelperSettings = map[string]struct{ before, after, pattern, path strin
 	"otelHeadersHelper":   claudeTopLevelHelper("otelHeadersHelper"),
 	"customHeadersHelper": claudeTopLevelHelper("customHeadersHelper"),
 	"proxyAuthHelper":     claudeTopLevelHelper("proxyAuthHelper"),
+	"processWrapper":      claudeTopLevelHelper("processWrapper"),
 	"an MCP server": {
 		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/old"}}`,
 		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/new"}}`,

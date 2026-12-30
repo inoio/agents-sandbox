@@ -67,8 +67,10 @@ var uc4Journey = Journey{
 		Then(StepWaitReady()),
 		When(StepSendPrompt(uc4Prompt)),
 		And(StepQuit()),
-		And(StepChooseExit(exitSaveAllKey)),
-		Then(StepAssertScopeWritten(uc4Scope)),
+		And(StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey)),
+		Then(OnlyOn(piAgentName, StepAssertSecretHostQuestionShown())),
+		And(OnlyOn(ohMyPiAgentName, StepAssertSecretHostQuestionShown())),
+		And(StepAssertScopeWritten(uc4Scope)),
 		And(StepAssertScopeExcludesHostLoginStore()),
 	},
 }
@@ -79,6 +81,19 @@ func ExceptOn(agentName string, step Step) Step {
 	step.Name += ", except on " + agentName
 	step.Run = func(c *Context) error {
 		if c.Agent == agentName {
+			return nil
+		}
+		return run(c)
+	}
+	return step
+}
+
+// OnlyOn runs step only in the named harness's cell.
+func OnlyOn(agentName string, step Step) Step {
+	run := step.Run
+	step.Name += ", only on " + agentName
+	step.Run = func(c *Context) error {
+		if c.Agent != agentName {
 			return nil
 		}
 		return run(c)

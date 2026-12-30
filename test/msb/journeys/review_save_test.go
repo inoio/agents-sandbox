@@ -102,9 +102,9 @@ func TestStepChooseExitReviewNeedsASession(t *testing.T) {
 func TestStepAnswerReviewAcceptsOneProposalAndDeclinesAnother(t *testing.T) {
 	script := reviewPromptScript(
 		claudeExposedKeyProposalMarker+" on the home volume.\n",
-		"read first && [ \"$first\" = s ] || exit 4; ",
-		claudeSettingsProposalMarker+"\n",
-		"read second && [ \"$second\" = a ] || exit 5; exit 0",
+		"read key && [ \"$key\" = s ] || exit 4; ",
+		"Save the session's changes to settings.json?\nSave:\nmodel\neffortLevel\n",
+		"read selection && [ \"$selection\" = a ] || exit 5; exit 0",
 	)
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	step := StepAnswerReview(
@@ -305,4 +305,39 @@ func reviewPromptScript(marker, answer, secondMarker, secondAnswer string) strin
 	return "printf '%s\\n%s' " + shellQuote(marker) + " " + shellQuote(reviewCompletePromptTail) +
 		" && " + answer + "printf '%s\\n%s' " + shellQuote(secondMarker) + " " +
 		shellQuote(reviewCompletePromptTail) + " && " + secondAnswer
+}
+
+func TestStepAnswerReviewReportsAMissingSelectionAndANonZeroExit(t *testing.T) {
+	accepted := reviewProposal{label: "save the changed settings", marker: claudeSettingsProposalMarker}
+	declined := reviewProposal{label: "move the login key into a secret", marker: claudeExposedKeyProposalMarker}
+	t.Run("missing selection", func(t *testing.T) {
+		script := reviewPromptScript(
+			claudeExposedKeyProposalMarker+" on the home volume.\n",
+			"read key && [ \"$key\" = s ] || exit 4; ",
+			"something else\n", "exit 0",
+		)
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepAnswerReview(accepted, declined).Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "no managed-config selection for save the changed settings") {
+			t.Fatalf("err = %v, want the missing-selection failure", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Error("the missing-selection error does not preserve its cause")
+		}
+	})
+	t.Run("non-zero exit", func(t *testing.T) {
+		selection := "Save the session's changes to " + claudeSaveManagedFile +
+			"?\nSave:\nmodel\neffortLevel\n"
+		script := reviewPromptScript(
+			claudeExposedKeyProposalMarker+" on the home volume.\n",
+			"read key && [ \"$key\" = s ] || exit 4; ",
+			selection,
+			"read selection && [ \"$selection\" = a ] || exit 5; exit 5",
+		)
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		err := StepAnswerReview(accepted, declined).Run(&Context{TB: t, Session: ses})
+		if err == nil || !strings.Contains(err.Error(), "exited 5 after the review") {
+			t.Fatalf("err = %v, want the non-zero exit failure", err)
+		}
+	})
 }

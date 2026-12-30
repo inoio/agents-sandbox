@@ -196,6 +196,10 @@ type ManagedConfigWrite struct {
 	// Content is the file's bytes, holding a placeholder where a static secret
 	// value stood.
 	Content []byte
+	// SelectionSettings are the fully redacted strict write-back lines, with
+	// the parts that need consent marked. Nil for heuristic writes.
+	//exhaustruct:optional
+	SelectionSettings []transfer.ImportSetting
 	// RequiresEnvVars names the env-var declarations Content references as
 	// placeholders. The applier installs the file only when a user-scope secret
 	// declares each name, so a placeholder never lands without the secret it
@@ -258,11 +262,15 @@ type SecretWrite struct {
 	// Value is the literal read at the setting a config write replaces, so it is
 	// never looked up by name. Empty elsewhere.
 	//exhaustruct:optional
-	Value        string
-	EnvVar       string
-	Provider     string
-	Hosts        []string
-	HeaderFields []string
+	Value    string
+	EnvVar   string
+	Provider string
+	Hosts    []string
+	// UntrustedHosts are hosts none of strict transfer's trust rules admits:
+	// the applier asks the user before storing the secret bound to them.
+	//exhaustruct:optional
+	UntrustedHosts []string
+	HeaderFields   []string
 	// Placeholder is the guest-visible value the rewritten declaration keeps
 	// when the finding rewrites a secret the user already declared. It is empty
 	// for a new declaration, which takes the env-var placeholder.

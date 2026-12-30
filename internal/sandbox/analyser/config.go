@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -390,9 +391,14 @@ func (f ConfigFacts) provisionHostConfigFinding() (Finding, bool) {
 }
 
 // inlineConfigFindings is C7: a static secret left inline in a managed agent
-// config is moved to env.secret.yaml, and the config keeps a reference to the
-// named env var. The value stays in memory; the finding carries the env-var name
-// and hosts the entry declares, never a guessed host.
+// config is moved to env.secret.yaml at the per-slug user scope, and the config
+// keeps a reference to the named env var. The value stays in memory; the finding
+// carries the env-var name and hosts the entry declares, never a guessed host. A
+// credential the move cannot serve — one whose source config reaches every
+// project of its scope, one reached through a symlink, or one whose env var the
+// per-slug or the project secret files declare, including a project layer the
+// trust gate withheld — is reported rather than moved; so is one whose project
+// secret file cannot be checked, which may declare the name.
 func (f ConfigFacts) inlineConfigFindings() []Finding {
 	profile, ok := agent.Lookup(f.Config.Agent)
 	if !ok {
@@ -407,7 +413,13 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 		for _, name := range names {
 			findings = append(
 				findings,
-				inlineConfigFindingsInScope(scope, f.Scopes, f.Logger, scope.AgentConfigDir(name), declared)...,
+				inlineConfigFindingsInScope(
+					scope,
+					f.Logger,
+					scope.AgentConfigDir(name),
+					declared,
+					f.Paths,
+				)...,
 			)
 		}
 	}
@@ -475,46 +487,20 @@ func secretWriteToken(secret *SecretWrite) string {
 	return secret.Placeholder
 }
 
-// prominentPlaceholder is C7's placeholder resolver: the placeholder an existing
-// declaration of envVar already carries. A per-slug declaration wins over a
-// project one, as a per-slug entry takes precedence, and a project entry counts
-// because C1 moves that entry into the per-slug scope in the same run. The first
-// declaration found is authoritative, its absent placeholder included: the write
-// re-declares the value and hosts the credential declares, so a generic
-// declaration's token would name a secret that does not actually substitute
-// here. The default env-var placeholder is used when no per-slug or project entry
-// declares the name. A declaration the parse cannot confirm yields the default
-// too, so a malformed file never aborts the audit.
-func prominentPlaceholder(scopes []configpaths.ConfigScope, envVar string, logger termio.Logger) string {
-	for _, kind := range []configpaths.ScopeKind{configpaths.ScopePerSlugUser, configpaths.ScopeProject} {
-		for _, scope := range scopes {
-			if scope.Kind != kind {
-				continue
-			}
-			if spec, declared := envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), logger)[envVar]; declared {
-				if spec.Placeholder != "" {
-					return spec.Placeholder
-				}
-				return envsecret.PlaceholderFor(envVar)
-			}
-		}
-	}
-	return envsecret.PlaceholderFor(envVar)
-}
-
 // inlineConfigFindingsInScope classifies every regular file under the scope's
 // agent config dir and returns a finding per inline static credential. A file
 // that is a login store or the dotenv (SkipsInlineCredentials) is never read as
 // a static secret — invariant 2 keeps the credential store out of the managed
 // layer — and the read goes through the project guard, so a project-scope file
-// changed since it was approved is refused. A file that names no credential
-// contributes nothing.
+// changed since it was approved is refused. A per-slug file reached through a
+// symlink is marked so its finding reports it instead of moving it. A file that
+// names no credential contributes nothing.
 func inlineConfigFindingsInScope(
 	scope configpaths.ConfigScope,
-	scopes []configpaths.ConfigScope,
 	logger termio.Logger,
 	dir string,
 	declared map[string]bool,
+	paths configpaths.ConfigPaths,
 ) []Finding {
 	entries, err := os.ReadDir(dir)
 	// gomutants:disable-next-line BRANCH_IF reason="a failed ReadDir leaves entries nil, so the loop finds no file and the fall-through contributes no finding either"
@@ -536,27 +522,53 @@ func inlineConfigFindingsInScope(
 		if err != nil {
 			continue
 		}
-		credentials := readback.InlineCredentialsIn(path, data)
-		ambiguous := ambiguousInlineEnvVars(credentials)
-		for _, credential := range credentials {
-			if ambiguous[credential.EnvVar] {
-				// The same file holds two claims on one name, and the applier's
-				// value lookup resolves by name, not by the entry the finding
-				// names while its writes keep only the last scope. Moving
-				// either could persist the other's value or endpoints, so
-				// neither is moved.
-				if logger != nil {
-					logger.Warnf(
-						"%s holds more than one value or endpoint set for %s; the inline secret is not moved",
-						path,
-						credential.EnvVar,
-					)
-				}
-				continue
+		linked := scope.Kind == configpaths.ScopePerSlugUser && ReachedThroughSymlink(path, scope.Dir)
+		findings = append(
+			findings,
+			fileCredentials(
+				scope,
+				logger,
+				path,
+				readback.InlineCredentialsIn(path, data),
+				linked,
+				declared,
+				paths,
+			)...)
+	}
+	return findings
+}
+
+// fileCredentials is one classified file's findings: the names it claims with
+// more than one value or endpoint set warn and stay, and every other credential
+// is judged for its own finding.
+func fileCredentials(
+	scope configpaths.ConfigScope,
+	logger termio.Logger,
+	path string,
+	credentials []readback.Credential,
+	linked bool,
+	declared map[string]bool,
+	paths configpaths.ConfigPaths,
+) []Finding {
+	ambiguous := ambiguousInlineEnvVars(credentials)
+	var findings []Finding
+	for _, credential := range credentials {
+		if ambiguous[credential.EnvVar] {
+			// The same file holds two claims on one name, and the applier's
+			// value lookup resolves by name, not by the entry the finding names
+			// while its writes keep only the last scope. Moving either could
+			// persist the other's value or endpoints, so neither is moved.
+			if logger != nil {
+				logger.Warnf(
+					"%s holds more than one value or endpoint set for %s; the inline secret is not moved",
+					path,
+					credential.EnvVar,
+				)
 			}
-			if finding, ok := inlineConfigFinding(scope, scopes, logger, credential, declared); ok {
-				findings = append(findings, finding)
-			}
+			continue
+		}
+		if finding, ok := inlineConfigFinding(scope, credential, linked, declared, paths); ok {
+			findings = append(findings, finding)
 		}
 	}
 	return findings
@@ -594,6 +606,32 @@ func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
 	return ambiguous
 }
 
+// ReachedThroughSymlink reports whether path, below scopeDir, is reached through
+// a symbolic link at the file itself, a directory between scopeDir and the
+// file, or scopeDir itself. A link above scopeDir (for example $HOME) is not
+// counted: resolving it belongs to the host layout, not to the config. A path
+// outside scopeDir is never reached through it and is not counted either.
+func ReachedThroughSymlink(path, scopeDir string) bool {
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(scopeDir))
+	// gomutants:disable-next-line BRANCH_IF reason="when path resolves and lies inside scopeDir, scopeDir's parent resolves too; an outside path falls through to the IsLocal refusal, so removing this early return cannot change the result"
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(scopeDir, path)
+	// gomutants:disable-next-line BRANCH_IF reason="filepath.Rel returns an empty relative path on error, which filepath.IsLocal rejects in the next guard, so falling through refuses the path either way"
+	if err != nil {
+		return false
+	}
+	if !filepath.IsLocal(relative) {
+		return false
+	}
+	return resolvedPath != filepath.Join(resolvedParent, filepath.Base(scopeDir), relative)
+}
+
 // inlineConfigFinding builds one C7 finding from a classified inline credential:
 // a secret write adding the value at the per-slug user scope, plus a
 // declarative reference write that names the env-var placeholder the config
@@ -601,13 +639,16 @@ func ambiguousInlineEnvVars(credentials []readback.Credential) map[string]bool {
 // literal value cannot be moved, so it yields no finding. The evidence names the
 // credential's Source, so two inline copies of the same secret (e.g. opencode2's
 // primary and alias dirs) hash distinctly and a decline for one does not skip
-// the other.
+// the other. A credential the move cannot serve — one whose source config
+// reaches every project of its scope, one reached through a symlink, or whose
+// env var the per-slug secret file or the project secret files declare — is
+// reported, not moved, like one whose project secret file cannot be checked.
 func inlineConfigFinding(
 	scope configpaths.ConfigScope,
-	scopes []configpaths.ConfigScope,
-	logger termio.Logger,
 	credential readback.Credential,
+	linked bool,
 	declared map[string]bool,
+	paths configpaths.ConfigPaths,
 ) (Finding, bool) {
 	hosts := sortedUnique(credential.Hosts)
 	if credential.EnvVar == "" || len(hosts) == 0 || credential.Value == "" {
@@ -621,6 +662,26 @@ func inlineConfigFinding(
 		HeaderFields: credential.HeaderFields,
 		Channel:      evidenceChannelConfig,
 	}
+	if scope.Kind == configpaths.ScopeGenericUser || scope.Kind == configpaths.ScopeGroup {
+		// The move target is the per-slug secret file, and the reference kept
+		// in the shared config would substitute the per-repository secret for
+		// this repository's clones alone: the shared scope's other projects
+		// would be left without the key. The value belongs in the scope's own
+		// env.secret.yaml, which every project of the scope loads, so the
+		// finding sends the user there by hand.
+		evidence.Summary += "; a per-repository secret plus a reference in this shared config leaves " +
+			"other repositories without the key, so move it by hand into " + scope.EnvSecretYAMLFile()
+		//exhaustruct:ignore // a reported-only finding proposes no write
+		return Finding{Evidence: evidence, Kind: KindConfig}, true
+	}
+	if linked {
+		// The linked file may belong to another scope or project, so the move
+		// cannot assume it is this repository's own config.
+		evidence.Summary += "; the per-slug agent config is reached through a symlink, " +
+			"so the linked file may belong to another scope; move it by hand"
+		//exhaustruct:ignore // a reported-only finding proposes no write
+		return Finding{Evidence: evidence, Kind: KindConfig}, true
+	}
 	if declared[credential.EnvVar] {
 		// The move target is the per-slug secret file, which already declares
 		// this env var; writing there would replace the entry the user set, so
@@ -630,14 +691,37 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
+	projectFile, err := secretbinding.ProjectDeclaration(paths, credential.EnvVar)
+	if err != nil {
+		// Such a file may already bind the name, and a written move could be
+		// shadowed or could shadow a sibling clone's own entry, so no move is
+		// proposed; harden is re-runnable once the file is readable.
+		evidence.Summary += "; " + err.Error() + ", so the key is not moved"
+		//exhaustruct:ignore // a reported-only finding proposes no write
+		return Finding{Evidence: evidence, Kind: KindConfig}, true
+	}
+	if projectFile != "" {
+		// The project scope, which outranks the per-slug one, already binds the
+		// name: a project env.secret.yaml entry wins the loaded merge for this
+		// checkout, and a legacy entry is overridden by a per-slug env.secret.yaml
+		// entry in every clone of the remote. Either way the move would shadow
+		// a declaration, so the key stays in the config in plain text.
+		evidence.Summary += "; the project secret file " +
+			filepath.Join(configpaths.WithProjectLayer(paths).ProjectConfigDir(), projectFile) +
+			" declares " + credential.EnvVar + ", so the key stays in the config in plain text"
+		//exhaustruct:ignore // a reported-only finding proposes no write
+		return Finding{Evidence: evidence, Kind: KindConfig}, true
+	}
 	//exhaustruct:ignore // an inline credential never removes; its target is set below
 	inlineSecret := &SecretWrite{
 		EnvVar:       credential.EnvVar,
 		Provider:     credential.Provider,
 		Hosts:        hosts,
 		HeaderFields: credential.HeaderFields,
-		Placeholder:  prominentPlaceholder(scopes, credential.EnvVar, logger),
-		Source:       credential.Source,
+		// The move target declares the name fresh: no per-slug or project entry
+		// declares it, so the env-var default placeholder applies.
+		Placeholder: envsecret.PlaceholderFor(credential.EnvVar),
+		Source:      credential.Source,
 	}
 	inlineSecret.Target = secretWriteToken(inlineSecret)
 	secretWrite := Write{

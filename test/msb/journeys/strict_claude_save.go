@@ -20,9 +20,8 @@ const (
 )
 
 // strictClaudeSaveJourney drives the strict config transfer's claude-code
-// write-back with what claude-code writes itself: the session picks a model and
-// an effort level with its own commands, and Save all writes both into the
-// per-slug managed settings.
+// selection with what claude-code writes itself: the session picks a model and
+// an effort level with its own commands, and Accept saves both preselected lines.
 var strictClaudeSaveJourney = Journey{
 	Name:      "strict-claude-save",
 	Harnesses: []string{claudeCodeAgentName},
@@ -42,7 +41,7 @@ var strictClaudeSaveJourney = Journey{
 		When(StepRunClaudeCommand("/model "+claudeSaveModel, `"model": "`+claudeSaveModel+`"`)),
 		And(StepRunClaudeCommand("/effort "+claudeSaveEffort, `"effortLevel": "`+claudeSaveEffort+`"`)),
 		And(StepQuit()),
-		And(StepChooseExit(exitSaveAllKey)),
+		And(StepChooseExitWithSaveSelection(exitReviewKey, "", "model", "effortLevel")),
 		Then(StepAssertClaudeSettingsSaved()),
 		And(StepPlantOldHomeSentinel()),
 		When(StepStopVM()),

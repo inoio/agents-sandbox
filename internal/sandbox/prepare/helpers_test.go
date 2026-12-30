@@ -219,6 +219,7 @@ func readAndResolveReconfigDecision(
 		volumes,
 		k,
 		opts,
+		opts.Mounts,
 		imageInfo,
 		homeVolume,
 		homeState,

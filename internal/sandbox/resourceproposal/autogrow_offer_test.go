@@ -250,34 +250,36 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, enabled, _, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         5120,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     5120,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "5120M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         5120,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     5120,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "5120M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if !persistedAny {
-		t.Error("persistedAny = false, want true for a persisted ceiling raise")
+	if !outcome.RaisePersisted {
+		t.Error("RaisePersisted = false, want true for a persisted ceiling raise")
 	}
-	if enabled {
-		t.Error("enabled = true, want no enable offer after a ceiling raise")
+	if outcome.EnableAccepted {
+		t.Error("EnableAccepted = true, want no enable offer after a ceiling raise")
 	}
 	if !infoContains(ui, "Set the auto-grow ceiling to 7G in the config in ") {
 		t.Errorf("info calls %q do not confirm the raised 7G ceiling and its config dir", ui.InfoCalls)
 	}
 	raw, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max")
 	if !ok {
-		t.Fatalf("memory-autogrow.max not written; persisted = %q", persisted)
+		t.Fatalf("memory-autogrow.max not written; outcome = %+v", outcome)
 	}
 	writtenMiB, parsed := configSizeMiB(raw)
 	if !parsed || writtenMiB <= 5120 || writtenMiB > 8192 {
@@ -286,11 +288,14 @@ func TestPresentMemoryRaiseAtExplicitCeilingRaisesTheCeiling(t *testing.T) {
 			raw, writtenMiB, parsed,
 		)
 	}
-	if persisted != "" {
-		t.Errorf("presentMemoryRaise = %q, want no memory setting for a ceiling raise", persisted)
+	if outcome.PersistedMemorySetting != "" {
+		t.Errorf(
+			"PersistedMemorySetting = %q, want no memory setting for a ceiling raise",
+			outcome.PersistedMemorySetting,
+		)
 	}
-	if !ceilingAnswered {
-		t.Error("ceilingAnswered = false, want the accepted ceiling raise to answer the hit")
+	if !outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = false, want the accepted ceiling raise to answer the hit")
 	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at an explicit ceiling; want only memory-autogrow.max", memory)
@@ -356,20 +361,22 @@ func TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceilingSetting, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 16384,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     4096,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "4G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 16384,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     4096,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "4G"},
-		configpaths.Get(),
-		ui,
 	)
 
 	if len(prompts) < 2 {
@@ -378,11 +385,17 @@ func TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory(t *testing.T) {
 	if !strings.Contains(prompts[1], "above the current 8G") {
 		t.Errorf("re-prompt %q does not reject an answer at or below the live 8G limit", prompts[1])
 	}
-	if persisted != "" || !persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want only a ceiling raise", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "" || !outcome.RaisePersisted {
+		t.Errorf(
+			"presentMemoryRaise = %+v, want only a ceiling raise",
+			outcome,
+		)
 	}
-	if ceilingSetting != "10240M" {
-		t.Errorf("ceiling setting = %q, want 10240M above the live 8G limit", ceilingSetting)
+	if outcome.PersistedCeilingSetting != "10240M" {
+		t.Errorf(
+			"ceiling setting = %q, want 10240M above the live 8G limit",
+			outcome.PersistedCeilingSetting,
+		)
 	}
 	if raw, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); !ok || raw != "10240M" {
 		t.Errorf("memory-autogrow.max = %v (found %v), want 10240M", raw, ok)
@@ -416,29 +429,32 @@ func TestPresentMemoryRaiseAtExplicitCeilingBoundToBootMax(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceilingSetting, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     4096,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "4G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     4096,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "4G"},
-		configpaths.Get(),
-		ui,
 	)
 
 	if prompted {
 		t.Error("prompted for a ceiling raise the boot maximum cannot make useful")
 	}
-	if persisted != "" || persistedAny || ceilingSetting != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write",
-			persisted, persistedAny, ceilingSetting,
+			"presentMemoryRaise = %+v, want no write",
+			outcome,
 		)
 	}
 	if !warnContains(ui, "memory-autogrow.max") || !warnContains(ui, "boot maximum 8G") {
@@ -603,26 +619,29 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     8192,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "8192M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     8192,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "8192M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = %q (persisted %v, enabled %v, ceiling %q), want no write at the boot maximum",
-			persisted, persistedAny, enabled, ceiling,
+			"presentMemoryRaise = %+v, want no write at the boot maximum",
+			outcome,
 		)
 	}
 	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
@@ -633,6 +652,9 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 	}
 	if !warnContains(ui, "no config change") {
 		t.Errorf("warnings %q do not explain that no config change can raise the limit", ui.WarnCalls)
+	}
+	if warnContains(ui, "already the host maximum") {
+		t.Errorf("warnings %q fell through to the memory offer at the boot maximum", ui.WarnCalls)
 	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at the boot-maximum ceiling", memory)
@@ -662,15 +684,20 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			},
 		}
 
-		persisted, persistedAny, _, _, _ := presentMemoryRaise(
+		outcome := presentMemoryRaise(
+			MemoryRaiseRequest{
+				Key: k,
+				Limits: MemoryLimits{
+					CurrentMiB: 8192, FallbackCurrentMiB: 8192,
+					BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
+					AutogrowEnabled: true, AutogrowMaxMiB: 8192,
+				},
+				Options: options.RunOptions{MemoryAutogrowMax: "8192M"},
+				Paths:   configpaths.Get(),
+				UI:      ui,
+			},
 			memoryHit(),
 			time.Now(),
-			MemoryLimits{
-				CurrentMiB: 8192, FallbackCurrentMiB: 8192,
-				BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
-				AutogrowEnabled: true, AutogrowMaxMiB: 8192,
-			},
-			k, options.RunOptions{MemoryAutogrowMax: "8192M"}, configpaths.Get(), ui,
 		)
 
 		if inputDefault != "10G" {
@@ -679,10 +706,10 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 				inputDefault,
 			)
 		}
-		if persisted != "10240M" || !persistedAny {
+		if outcome.PersistedMemorySetting != "10240M" || !outcome.RaisePersisted {
 			t.Errorf(
-				"presentMemoryRaise = %q (persisted %v), want the accepted 10G memory raise",
-				persisted, persistedAny,
+				"presentMemoryRaise = %+v, want the accepted 10G memory raise",
+				outcome,
 			)
 		}
 		if warnContains(ui, "no config change") {
@@ -705,21 +732,29 @@ func TestPresentMemoryRaiseSeparatesTheLiveMaximumFromTheOfferCap(t *testing.T) 
 			},
 		}
 
-		persisted, _, _, _, _ := presentMemoryRaise(
+		outcome := presentMemoryRaise(
+			MemoryRaiseRequest{
+				Key: k,
+				Limits: MemoryLimits{
+					CurrentMiB: 8192, FallbackCurrentMiB: 8192,
+					BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
+				},
+				Options: options.RunOptions{Memory: "8G"},
+				Paths:   configpaths.Get(),
+				UI:      ui,
+			},
 			memoryHit(),
 			time.Now(),
-			MemoryLimits{
-				CurrentMiB: 8192, FallbackCurrentMiB: 8192,
-				BootMaxMiB: 16384, AutogrowBootMaxMiB: 8192,
-			},
-			k, options.RunOptions{Memory: "8G"}, configpaths.Get(), ui,
 		)
 
 		if inputDefault != "10G" {
 			t.Errorf("Input default = %q, want 10G clamped at the 16G offer cap, not the 8G live maximum", inputDefault)
 		}
-		if persisted != "10240M" {
-			t.Errorf("persisted = %q, want the accepted 10G raise", persisted)
+		if outcome.PersistedMemorySetting != "10240M" {
+			t.Errorf(
+				"PersistedMemorySetting = %q, want the accepted 10G raise",
+				outcome.PersistedMemorySetting,
+			)
 		}
 	})
 }
@@ -744,23 +779,28 @@ func TestPresentMemoryRaiseBelowTheOfferCapStillSuggestsARaise(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+			},
+			Options: options.RunOptions{Memory: "8G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-		},
-		k, options.RunOptions{Memory: "8G"}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "10G" {
 		t.Errorf("Input default = %q, want the 10G recreate raise above the 8G live maximum", inputDefault)
 	}
-	if persisted != "10240M" || !persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want the accepted 10G raise", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "10240M" || !outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want the accepted 10G raise", outcome)
 	}
 	if warnContains(ui, "no config change") {
 		t.Errorf("warnings %q claim no config change can raise the limit", ui.WarnCalls)
@@ -785,21 +825,26 @@ func TestPresentMemoryRaiseAtDerivedCeilingRaisesMemory(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB: 6144, FallbackCurrentMiB: 4096, BootMaxMiB: 16384,
+				AutogrowBootMaxMiB: 16384, AutogrowEnabled: true,
+			},
+			Options: options.RunOptions{Memory: "4G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB: 6144, FallbackCurrentMiB: 4096, BootMaxMiB: 16384,
-			AutogrowBootMaxMiB: 16384, AutogrowEnabled: true,
-		},
-		k, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
 	)
 
 	if inputDefault != "8G" {
 		t.Errorf("Input default = %q, want the normal 8G memory raise", inputDefault)
 	}
-	if persisted != "8192M" || !persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want the persisted memory raise", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "8192M" || !outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want the persisted memory raise", outcome)
 	}
 	if ceiling, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, "memory-autogrow.max"); ok {
 		t.Errorf("memory-autogrow.max = %v written for a derived ceiling", ceiling)
@@ -820,27 +865,32 @@ func TestPresentMemoryRaiseAtAnExplicitCeilingAboveTheLiveLimitRaisesMemory(t *t
 		InputFn:             func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         4096,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 16384,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     8192,
+			},
+			Options: options.RunOptions{Memory: "4G", MemoryAutogrowMax: "8192M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         4096,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 16384,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     8192,
-		},
-		k,
-		options.RunOptions{Memory: "4G", MemoryAutogrowMax: "8192M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "5120M" || !persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want the 5120M memory raise", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "5120M" || !outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want the 5120M memory raise", outcome)
 	}
-	if enabled || ceiling != "" {
-		t.Errorf("enabled = %v, ceiling = %q, want no ceiling offer below the configured ceiling", enabled, ceiling)
+	if outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
+		t.Errorf(
+			"EnableAccepted = %v, PersistedCeilingSetting = %q, want no ceiling offer below the configured ceiling",
+			outcome.EnableAccepted, outcome.PersistedCeilingSetting,
+		)
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written although the live limit is below the configured ceiling")
@@ -864,25 +914,28 @@ func TestPresentMemoryRaiseAtAOneMiBBootMaximumExplains(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         1,
+				BootMaxMiB:         1,
+				AutogrowBootMaxMiB: 1,
+				AutogrowEnabled:    true,
+			},
+			Options: options.RunOptions{},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         1,
-			BootMaxMiB:         1,
-			AutogrowBootMaxMiB: 1,
-			AutogrowEnabled:    true,
-		},
-		k,
-		options.RunOptions{},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = (%q, %v, %v, %q), want no write at the one-MiB boot maximum",
-			persisted, persistedAny, enabled, ceiling,
+			"presentMemoryRaise = %+v, want no write at the one-MiB boot maximum",
+			outcome,
 		)
 	}
 	if selected {
@@ -912,24 +965,26 @@ func TestPresentMemoryRaiseAtExplicitCeilingNonInteractive(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, _, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         5120,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     5120,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "5120M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         5120,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     5120,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "5120M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want no write", outcome)
 	}
 	if prompted {
 		t.Error("prompted non-interactively")
@@ -967,27 +1022,29 @@ func TestPresentMemoryRaiseAtExplicitCeilingDeclineAnswersTheHit(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	persisted, persistedAny, _, _, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         5120,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     5120,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "5120M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         5120,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     5120,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "5120M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a decline", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want no write after a decline", outcome)
 	}
-	if !ceilingAnswered {
-		t.Error("ceilingAnswered = false, want the declined ceiling offer to answer the hit")
+	if !outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = false, want the declined ceiling offer to answer the hit")
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a decline")
@@ -1015,27 +1072,29 @@ func TestPresentMemoryRaiseAtExplicitCeilingPromptErrorLeavesHitUnanswered(t *te
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny, _, _, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         5120,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     5120,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "5120M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         5120,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     5120,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "5120M"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny {
-		t.Errorf("presentMemoryRaise = %q (persisted %v), want no write after a prompt error", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted {
+		t.Errorf("presentMemoryRaise = %+v, want no write after a prompt error", outcome)
 	}
-	if ceilingAnswered {
-		t.Error("ceilingAnswered = true, want an unanswered ceiling prompt to fall through")
+	if outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = true, want an unanswered ceiling prompt to fall through")
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written after a prompt error")
@@ -1069,30 +1128,33 @@ func TestPresentMemoryRaiseBlockedCeilingLeavesHitUnansweredWhenTheMemoryPromptF
 		},
 	}
 
-	persisted, persistedAny, _, ceilingSetting, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     4096,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "4G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     4096,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "4G"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny || ceilingSetting != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write after a memory prompt error",
-			persisted, persistedAny, ceilingSetting,
+			"presentMemoryRaise = %+v, want no write after a memory prompt error",
+			outcome,
 		)
 	}
-	if ceilingAnswered {
-		t.Error("ceilingAnswered = true, want the fallback memory path to own the unanswered hit")
+	if outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = true, want the fallback memory path to own the unanswered hit")
 	}
 	if selects != 1 {
 		t.Errorf("Select called %d times, want exactly one fallback memory prompt", selects)
@@ -1126,33 +1188,36 @@ func TestPresentMemoryRaiseUnblockedCeilingPromptErrorDoesNotOfferMemory(t *test
 		InputFn: func(_ string, defaultValue string) (string, error) { return defaultValue, nil },
 	}
 
-	persisted, persistedAny, _, ceilingSetting, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         5120,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 16384,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     5120,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "5120M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         5120,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 16384,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     5120,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "5120M"},
-		configpaths.Get(),
-		ui,
 	)
 
 	if selects != 1 {
 		t.Errorf("Select called %d times, want only the failed ceiling prompt", selects)
 	}
-	if persisted != "" || persistedAny || ceilingSetting != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write after a ceiling prompt error",
-			persisted, persistedAny, ceilingSetting,
+			"presentMemoryRaise = %+v, want no write after a ceiling prompt error",
+			outcome,
 		)
 	}
-	if ceilingAnswered {
-		t.Error("ceilingAnswered = true, want the failed ceiling prompt left unanswered")
+	if outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = true, want the failed ceiling prompt left unanswered")
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Error("memory written although raising it cannot lift the pinned ceiling")
@@ -1467,29 +1532,37 @@ func TestPresentMemoryRaiseUsesAConcurrentHigherSavedLimit(t *testing.T) {
 		},
 	}
 
-	persisted, persistedAny, _, ceiling, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         4096,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 16384,
+				AutogrowEnabled:    true,
+			},
+			Options: options.RunOptions{Memory: "4G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         4096,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 16384,
-			AutogrowEnabled:    true,
-		},
-		k,
-		options.RunOptions{Memory: "4G"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "8192M" {
-		t.Errorf("presentMemoryRaise = %q, want the concurrent effective 8192M for this run", persisted)
+	if outcome.PersistedMemorySetting != "8192M" {
+		t.Errorf(
+			"presentMemoryRaise = %+v, want the concurrent effective 8192M for this run",
+			outcome,
+		)
 	}
-	if persistedAny {
+	if outcome.RaisePersisted {
 		t.Error("presentMemoryRaise reported a new write although it skipped the concurrent higher value")
 	}
-	if ceiling != "" {
-		t.Errorf("ceiling = %q, want none for a derived-ceiling repair", ceiling)
+	if outcome.PersistedCeilingSetting != "" {
+		t.Errorf(
+			"PersistedCeilingSetting = %q, want none for a derived-ceiling repair",
+			outcome.PersistedCeilingSetting,
+		)
 	}
 	if memory, _ := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); memory != "8G" {
 		t.Errorf("memory = %v, want the concurrent 8G preserved", memory)
@@ -2140,30 +2213,38 @@ func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingFallsThroughToMemory(t *t
 		},
 	}
 
-	persisted, persistedAny, _, ceiling, _ := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         16384,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     4096,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "4096M"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		time.Now(),
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         16384,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     4096,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "4096M"},
-		configpaths.Get(),
-		ui,
 	)
 
 	if inputDefault != "10G" {
 		t.Errorf("memory raise default = %q, want 10G from the 16G host maximum", inputDefault)
 	}
-	if persisted != "10240M" || !persistedAny {
-		t.Errorf("persisted = %q (any %v), want the 10240M memory raise", persisted, persistedAny)
+	if outcome.PersistedMemorySetting != "10240M" || !outcome.RaisePersisted {
+		t.Errorf(
+			"presentMemoryRaise = %+v, want the 10240M memory raise",
+			outcome,
+		)
 	}
-	if ceiling != "" {
-		t.Errorf("ceiling = %q, want none when the explicit ceiling cannot move", ceiling)
+	if outcome.PersistedCeilingSetting != "" {
+		t.Errorf(
+			"PersistedCeilingSetting = %q, want none when the explicit ceiling cannot move",
+			outcome.PersistedCeilingSetting,
+		)
 	}
 	if _, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, autogrowMaxKey); ok {
 		t.Error("memory-autogrow.max written although the live maximum blocks a useful raise")
@@ -2191,30 +2272,33 @@ func TestPresentMemoryRaiseAtAnUnmovableExplicitCeilingAtTheHostMaximumIsTermina
 		},
 	}
 
-	persisted, persistedAny, _, ceiling, ceilingAnswered := presentMemoryRaise(
+	outcome := presentMemoryRaise(
+		MemoryRaiseRequest{
+			Key: k,
+			Limits: MemoryLimits{
+				CurrentMiB:         8192,
+				BootMaxMiB:         8192,
+				AutogrowBootMaxMiB: 8192,
+				AutogrowEnabled:    true,
+				AutogrowMaxMiB:     2048,
+			},
+			Options: options.RunOptions{MemoryAutogrowMax: "2G"},
+			Paths:   configpaths.Get(),
+			UI:      ui,
+		},
 		memoryHit(),
 		hitAt,
-		MemoryLimits{
-			CurrentMiB:         8192,
-			BootMaxMiB:         8192,
-			AutogrowBootMaxMiB: 8192,
-			AutogrowEnabled:    true,
-			AutogrowMaxMiB:     2048,
-		},
-		k,
-		options.RunOptions{MemoryAutogrowMax: "2G"},
-		configpaths.Get(),
-		ui,
 	)
 
-	if persisted != "" || persistedAny || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"presentMemoryRaise = %q (persisted %v, ceiling %q), want no write when no raise can help",
-			persisted, persistedAny, ceiling,
+			"presentMemoryRaise = %+v, want no write when no raise can help",
+			outcome,
 		)
 	}
-	if !ceilingAnswered {
-		t.Error("ceilingAnswered = false, want the terminal explanation to answer the hit")
+	if !outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = false, want the terminal explanation to answer the hit")
 	}
 	if selects != 0 {
 		t.Errorf("Select called %d times, want no prompt when no raise can help", selects)

@@ -2,6 +2,7 @@ package learn
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,8 +124,8 @@ func TestFindingsPassTheStrictSwitchToTheSecretFindings(t *testing.T) {
 	analysis := Analysis{
 		Agent: "codex", StrictTransfer: true,
 		ReadBack: readback.ReadBack{Static: []readback.Credential{{
-			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
-			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example.com"},
+			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "openai",
+			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.openai.com"},
 			Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 		}}},
 	}
@@ -819,5 +820,568 @@ func TestFindingsCarryTheHostConfigSwitchToTheManagedConfig(t *testing.T) {
 				return write.ManagedConfig() != nil
 			})
 		}), "provision-host-config=%v: %v", provision, ui.WarnCalls)
+	}
+}
+
+func TestSelectManagedConfigPartsPropagatesSelectionErrorsAndDeclines(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true},
+	} //exhaustruct:ignore // the selection reads only path and safe display fields
+	proposal := managedConfigSelectionFinding(settings)
+
+	t.Run("selection error", func(t *testing.T) {
+		ui := selectingManagedConfigUI()
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			return "", errors.New("selection closed")
+		}
+
+		got, accepted, err := selectManagedConfigParts(Analysis{}, ui, false, proposal)
+
+		require.ErrorContains(t, err, "selection closed")
+		require.False(t, accepted)
+		require.Equal(t, proposal, got)
+	})
+
+	t.Run("declined", func(t *testing.T) {
+		got, accepted, err := selectManagedConfigParts(
+			Analysis{}, selectingManagedConfigUI("n"), false, proposal,
+		)
+
+		require.NoError(t, err)
+		require.False(t, accepted)
+		require.Equal(t, proposal, got)
+	})
+
+	t.Run("save all skips without a selection", func(t *testing.T) {
+		got, accepted, err := selectManagedConfigParts(
+			Analysis{}, selectingManagedConfigUI(), true, proposal,
+		)
+
+		require.NoError(t, err)
+		require.True(t, accepted)
+		require.Equal(t, proposal, got)
+	})
+}
+
+func seedStrictClaudePerSlug(t *testing.T, save *strictSave) string {
+	t.Helper()
+	scope := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+	}
+	dir := scope.AgentConfigDir("claude")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "settings.json")
+	testutil.WriteFile(t, dir, "settings.json", `{"model":"sonnet"}`)
+	return path
+}
+
+func TestSelectManagedConfigPartsReDerivesTheSelectedFinding(t *testing.T) {
+	save := newStrictSave(t, "claude-code", `{"model":"sonnet"}`, map[string]string{
+		claudeConfig: `{"model":"opus"}`,
+	})
+	seedStrictClaudePerSlug(t, save)
+	findings := findingsOf(t, save.analysis, save.ui)
+	require.Len(t, findings, 1)
+
+	selected, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, findings[0])
+
+	require.NoError(t, err)
+	require.True(t, accepted)
+	managed := selected.Writes[len(selected.Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.JSONEq(t, `{"model":"opus"}`, string(managed.Content))
+}
+
+func TestSelectManagedConfigPartsRefusesAProposalChangedWhileDeciding(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		tamper func(*analyser.Finding)
+		want   string
+	}{
+		{name: "changed value", tamper: func(finding *analyser.Finding) {
+			managed := finding.Writes[len(finding.Writes)-1].ManagedConfig()
+			managed.SelectionSettings[0].Value = `"tampered"`
+		}, want: "changed while you were deciding; nothing was saved"},
+		{name: "different file", tamper: func(finding *analyser.Finding) {
+			finding.Writes[len(finding.Writes)-1].ManagedConfig().Name = "other.jsonc"
+		}, want: "proposal is no longer offered"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			save := newStrictSave(t, "claude-code", `{"model":"sonnet"}`, map[string]string{
+				claudeConfig: `{"model":"opus"}`,
+			})
+			seedStrictClaudePerSlug(t, save)
+			findings := findingsOf(t, save.analysis, save.ui)
+			require.Len(t, findings, 1)
+			proposal := findings[0]
+			test.tamper(&proposal)
+
+			got, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, proposal)
+
+			require.ErrorContains(t, err, test.want)
+			require.False(t, accepted)
+			require.Equal(t, proposal, got)
+		})
+	}
+}
+
+func TestSelectManagedConfigPartsReportsAReDerivationError(t *testing.T) {
+	save := newStrictSave(t, "claude-code", `{"model":"sonnet"}`, map[string]string{
+		claudeConfig: `{"model":"opus"}`,
+	})
+	path := seedStrictClaudePerSlug(t, save)
+	findings := findingsOf(t, save.analysis, save.ui)
+	require.Len(t, findings, 1)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(path, path))
+
+	got, accepted, err := selectManagedConfigParts(save.analysis, save.ui, false, findings[0])
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, "read the managed agent config")
+	require.False(t, accepted)
+	require.Equal(t, findings[0], got)
+}
+
+func TestValidateSelectedPartsReportsAReDerivationError(t *testing.T) {
+	save := newStrictSave(t, "claude-code", `{"model":"sonnet"}`, map[string]string{
+		claudeConfig: `{"model":"opus"}`,
+	})
+	path := seedStrictClaudePerSlug(t, save)
+	findings := findingsOf(t, save.analysis, save.ui)
+	require.Len(t, findings, 1)
+	managed := managedConfigSelection(findings[0])
+	require.NotNil(t, managed)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(path, path))
+
+	_, err := validateSelectedParts(save.analysis, findings[0], managed.SelectionSettings, []int{0})
+
+	require.ErrorContains(t, err, "read the managed agent config")
+}
+
+func TestManagedConfigFindingForMatchesOnlyTheProposalFile(t *testing.T) {
+	config := &analyser.ManagedConfigWrite{
+		Name: "opencode.jsonc",
+		SelectionSettings: []transfer.ImportSetting{
+			{Name: "model", Paths: [][]string{{"model"}}, Selectable: true},
+		},
+	} //exhaustruct:ignore // only the name and selection lines matter
+	proposal := analyser.Finding{Writes: []analyser.Write{
+		{Scope: analyser.ScopePerSlugUser, Action: config},
+	}} //exhaustruct:ignore // only the managed write matters
+	matching := analyser.Finding{Writes: []analyser.Write{
+		{Scope: analyser.ScopePerSlugUser, Text: "a note"}, //exhaustruct:ignore // a non-managed write
+		{Scope: analyser.ScopePerSlugUser, Action: &analyser.ManagedConfigWrite{Name: "opencode.jsonc"}},
+	}} //exhaustruct:ignore // only the managed write matters
+	other := analyser.Finding{Writes: []analyser.Write{
+		{Scope: analyser.ScopePerSlugUser, Action: &analyser.ManagedConfigWrite{Name: "other.jsonc"}},
+	}} //exhaustruct:ignore // a different managed file
+
+	got, found := managedConfigFindingFor(proposal, []analyser.Finding{other, matching})
+
+	require.True(t, found)
+	require.Equal(t, matching, got)
+	_, found = managedConfigFindingFor(proposal, []analyser.Finding{other})
+	require.False(t, found)
+	_, found = managedConfigFindingFor(analyser.Finding{}, []analyser.Finding{matching})
+	require.False(t, found, "a proposal without a managed selection matches nothing")
+}
+
+func TestSettingDisplayNameFallsBackForAnUnnamedSetting(t *testing.T) {
+	require.Equal(
+		t,
+		"setting",
+		settingDisplayName(transfer.ImportSetting{}),
+	) //exhaustruct:ignore // only the name matters
+	require.Equal(t, "model", settingDisplayName(transfer.ImportSetting{Name: "model"}))
+}
+
+func TestSettingIndexesKeepOnlySelectableOrSelectedParts(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "a", Paths: [][]string{{"a"}}, Selectable: true},
+		{Name: "hidden", Paths: [][]string{{"hidden"}}, Selectable: false},
+		{Name: "c", Paths: [][]string{{"c"}}, Selectable: true},
+	} //exhaustruct:ignore // only paths, names, and selectability matter
+	selection := &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"a"}}},
+		{Paths: [][]string{{"hidden"}}},
+		{Paths: [][]string{{"c"}}},
+		{Paths: [][]string{{"missing"}}},
+	}}
+
+	require.Equal(t, []int{0, 2}, selectableSettingIndexes(settings))
+	require.Equal(t, []int{0, 2}, selectedSettingIndexes(settings, selection))
+}
+
+func TestWithoutSettingIndexRemovesOnlyThatSetting(t *testing.T) {
+	require.Equal(t, []int{0, 2}, withoutSettingIndex([]int{0, 1, 2}, 1))
+	require.Equal(t, []int{0, 1}, withoutSettingIndex([]int{0, 1}, 2))
+}
+
+func TestSelectionChangedErrorDistinguishesTheProposalFile(t *testing.T) {
+	require.EqualError(t, selectionChangedError(false), selectionProposalGoneError().Error())
+	require.EqualError(t, selectionChangedError(true),
+		"the agent-written config changed while you were deciding; nothing was saved")
+}
+
+func TestResolveSelectedParts(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "a", Paths: [][]string{{"a"}}, Selectable: true},
+		{Name: "b", Paths: [][]string{{"b"}}, Selectable: true},
+		{Name: "c", Paths: [][]string{{"c"}}, Selectable: true},
+	} //exhaustruct:ignore // only paths and names matter
+	selection := &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{Paths: [][]string{{"a"}}}}}
+	selectedError := errors.New("selected failed")
+	fullError := errors.New("full failed")
+	for name, test := range map[string]struct {
+		validate    func([]int) (selectionValidation, error)
+		selection   *transfer.WriteBackSelection
+		wantSummary string
+		wantNote    string
+		wantErr     string
+		wantPath    []int
+	}{
+		"valid selection": {
+			validate: func([]int) (selectionValidation, error) {
+				return selectionValidation{
+					finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "selected"}},
+					found:   true, valid: true,
+				}, nil
+			},
+			wantSummary: "selected",
+		},
+		"selected validation error": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0}) {
+					return selectionValidation{}, selectedError
+				}
+				return selectionValidation{found: true}, nil
+			},
+			wantErr: selectedError.Error(),
+		},
+		"full validation error": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0}) {
+					return selectionValidation{}, nil
+				}
+				return selectionValidation{}, fullError
+			},
+			wantErr: fullError.Error(),
+		},
+		"proposal gone": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0, 0, 2}) || slices.Equal(indexes, []int{0, 0}) {
+					return selectionValidation{valid: true}, nil
+				}
+				return selectionValidation{}, nil
+			},
+			wantErr: selectionProposalGoneError().Error(),
+		},
+		"changed value": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0, 0, 2}) || slices.Equal(indexes, []int{0, 0}) {
+					return selectionValidation{found: true, valid: true}, nil
+				}
+				return selectionValidation{found: true}, nil
+			},
+			wantErr: "the agent-written config changed while you were deciding; nothing was saved",
+		},
+		"diagnose error": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0}) {
+					return selectionValidation{found: true}, nil
+				}
+				if slices.Equal(indexes, []int{0, 1, 2}) {
+					return selectionValidation{found: true, valid: true}, nil
+				}
+				return selectionValidation{}, fullError
+			},
+			wantErr: fullError.Error(),
+		},
+		"no dependency": {
+			selection: &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+				{Paths: [][]string{{"a"}}},
+				{Paths: [][]string{{"b"}}},
+			}},
+			validate: func(indexes []int) (selectionValidation, error) {
+				if len(indexes) == 1 && (indexes[0] == 0 || indexes[0] == 1) {
+					return selectionValidation{found: true, valid: true}, nil
+				}
+				if slices.Contains(indexes, 0) && slices.Contains(indexes, 1) && slices.Contains(indexes, 2) {
+					return selectionValidation{found: true, valid: true}, nil
+				}
+				return selectionValidation{found: true}, nil
+			},
+			wantErr: "the agent-written config changed while you were deciding; nothing was saved",
+		},
+		"dependency": {
+			validate: func(indexes []int) (selectionValidation, error) {
+				if slices.Contains(indexes, 1) {
+					return selectionValidation{found: true, valid: true}, nil
+				}
+				return selectionValidation{found: true}, nil
+			},
+			wantNote: "`a` cannot stay without `b`, so it is left out too.",
+			wantPath: []int{0},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chosen := selection
+			if test.selection != nil {
+				chosen = test.selection
+			}
+			got, dependency, err := resolveSelectedParts(settings, chosen, test.validate)
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+				require.Nil(t, dependency)
+				return
+			}
+			require.NoError(t, err)
+			if test.wantNote != "" {
+				require.NotNil(t, dependency)
+				require.Equal(t, test.wantNote, dependency.note)
+				require.Equal(t, test.wantPath, dependency.leaveOut)
+				return
+			}
+			require.Nil(t, dependency)
+			require.Equal(t, test.wantSummary, got.Evidence.Summary)
+		})
+	}
+}
+
+func TestResolveManagedConfigSelectionRefusesAProposalWithoutManagedConfig(t *testing.T) {
+	_, dependency, err := resolveManagedConfigSelection(
+		Analysis{}, analyser.Finding{}, &transfer.WriteBackSelection{},
+	)
+
+	require.EqualError(t, err, selectionProposalGoneError().Error())
+	require.Nil(t, dependency)
+}
+
+func TestMinimalRescueSettingsKeepsOnlyTheNeededUnselectedSettings(t *testing.T) {
+	valid := func(indexes []int) (bool, error) { return slices.Contains(indexes, 0), nil }
+
+	rescue, err := minimalRescueSettings([]int{1}, []int{0, 1, 2}, valid)
+
+	require.NoError(t, err)
+	require.Equal(t, []int{0}, rescue)
+}
+
+func TestMinimalRescueSettingsPropagatesErrors(t *testing.T) {
+	boom := errors.New("boom")
+
+	_, err := minimalRescueSettings([]int{1}, []int{0, 1}, func([]int) (bool, error) {
+		return false, boom
+	})
+
+	require.ErrorIs(t, err, boom)
+}
+
+func TestDependentSettingIndexes(t *testing.T) {
+	for name, test := range map[string]struct {
+		selected []int
+		valid    func([]int) (bool, error)
+		want     []int
+	}{
+		"skips parts that stay valid alone": {
+			selected: []int{0, 1},
+			valid: func(indexes []int) (bool, error) {
+				return slices.Equal(indexes, []int{0}) || slices.Equal(indexes, []int{0, 2}), nil
+			},
+		},
+		"names every dependent part": {
+			selected: []int{0, 1},
+			valid: func(indexes []int) (bool, error) {
+				return slices.Contains(indexes, 2) &&
+					(slices.Contains(indexes, 0) || slices.Contains(indexes, 1)), nil
+			},
+			want: []int{0, 1},
+		},
+		"ignores a part the rescue setting does not fix": {
+			selected: []int{0},
+			valid:    func([]int) (bool, error) { return false, nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := dependentSettingIndexes(test.selected, []int{2}, test.valid)
+
+			require.NoError(t, err)
+			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestDependentSettingIndexesPropagatesErrors(t *testing.T) {
+	boom := errors.New("boom")
+	for name, valid := range map[string]func([]int) (bool, error){
+		"alone check": func([]int) (bool, error) {
+			return false, boom
+		},
+		"rescue check": func(indexes []int) (bool, error) {
+			if slices.Equal(indexes, []int{0}) {
+				return false, nil
+			}
+			return false, boom
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := dependentSettingIndexes([]int{0}, []int{1}, valid)
+
+			require.ErrorIs(t, err, boom)
+		})
+	}
+}
+
+func TestDiagnoseManagedConfigDependency(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "a", Paths: [][]string{{"a"}}, Selectable: true},
+		{Name: "b", Paths: [][]string{{"b"}}, Selectable: true},
+		{Name: "c", Paths: [][]string{{"c"}}, Selectable: true},
+	} //exhaustruct:ignore // only names and paths matter
+	t.Run("propagates an error", func(t *testing.T) {
+		boom := errors.New("boom")
+
+		_, hasDependency, err := diagnoseManagedConfigDependency(
+			settings, []int{0}, []int{0, 1},
+			func([]int) (selectionValidation, error) { return selectionValidation{}, boom },
+		)
+
+		require.ErrorIs(t, err, boom)
+		require.False(t, hasDependency)
+	})
+	t.Run("propagates a dependent error", func(t *testing.T) {
+		boom := errors.New("boom")
+
+		_, hasDependency, err := diagnoseManagedConfigDependency(
+			settings, []int{0}, []int{0, 1},
+			func(indexes []int) (selectionValidation, error) {
+				if slices.Equal(indexes, []int{0}) {
+					return selectionValidation{}, boom
+				}
+				return selectionValidation{}, nil
+			},
+		)
+
+		require.ErrorIs(t, err, boom)
+		require.False(t, hasDependency)
+	})
+	t.Run("reports no dependency without a culprit", func(t *testing.T) {
+		validate := func(indexes []int) (selectionValidation, error) {
+			if len(indexes) == 1 && (indexes[0] == 0 || indexes[0] == 1) {
+				return selectionValidation{valid: true}, nil
+			}
+			if slices.Contains(indexes, 0) && slices.Contains(indexes, 1) && slices.Contains(indexes, 2) {
+				return selectionValidation{valid: true}, nil
+			}
+			return selectionValidation{}, nil
+		}
+
+		_, hasDependency, err := diagnoseManagedConfigDependency(
+			settings, []int{0, 1}, []int{0, 1, 2}, validate,
+		)
+
+		require.NoError(t, err)
+		require.False(t, hasDependency)
+	})
+	t.Run("names every culprit and rescue setting", func(t *testing.T) {
+		validate := func(indexes []int) (selectionValidation, error) {
+			return selectionValidation{
+				valid: slices.Contains(indexes, 2) &&
+					(slices.Contains(indexes, 0) || slices.Contains(indexes, 1)),
+			}, nil
+		}
+
+		dependency, hasDependency, err := diagnoseManagedConfigDependency(
+			settings, []int{0, 1}, []int{0, 1, 2}, validate,
+		)
+
+		require.NoError(t, err)
+		require.True(t, hasDependency)
+		require.Equal(t, "`a` cannot stay without `c`, so it is left out too.\n"+
+			"`b` cannot stay without `c`, so it is left out too.", dependency.note)
+		require.Equal(t, []int{0, 1}, dependency.leaveOut)
+	})
+}
+
+func TestSelectionSettingFindsAProposalPartByItsPaths(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "a", Paths: [][]string{{"a"}}},
+		{Name: "b", Paths: [][]string{{"b"}}},
+	} //exhaustruct:ignore // only paths and names matter
+
+	found, ok := selectionSetting(settings, [][]string{{"b"}})
+	require.True(t, ok)
+	require.Equal(t, "b", found.Name)
+	_, ok = selectionSetting(settings, [][]string{{"missing"}})
+	require.False(t, ok)
+}
+
+func TestSelectedSettingsMatchChecksEverySelectedPart(t *testing.T) {
+	setting := transfer.ImportSetting{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+	} //exhaustruct:ignore // only paths and display fields matter
+	withSettings := func(settings ...transfer.ImportSetting) analyser.Finding {
+		return analyser.Finding{Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{Name: "opencode.jsonc", SelectionSettings: settings},
+		}}} //exhaustruct:ignore // only the managed selection matters
+	}
+	proposal := withSettings(setting)
+	selection := &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"model"}}},
+	}}
+
+	other := transfer.ImportSetting{
+		Name: "other", Paths: [][]string{{"other"}}, Value: `"x"`, Selectable: true,
+	} //exhaustruct:ignore // only paths and display fields matter
+	var zeroSetting transfer.ImportSetting //exhaustruct:ignore // a zero setting matches an empty part path
+
+	require.True(t, selectedSettingsMatch(proposal, withSettings(setting), selection))
+	require.False(t, selectedSettingsMatch(analyser.Finding{}, withSettings(setting), selection))
+	require.False(t, selectedSettingsMatch(proposal, analyser.Finding{}, selection))
+	require.False(t, selectedSettingsMatch(proposal, withSettings(other), selection), "missing after")
+	require.False(t, selectedSettingsMatch(withSettings(other), withSettings(setting), selection), "missing before")
+	changed := setting
+	changed.Value = `"changed"`
+	require.False(t, selectedSettingsMatch(proposal, withSettings(changed), selection))
+	emptyPart := &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{}}}
+	require.False(t, selectedSettingsMatch(withSettings(other), withSettings(other), emptyPart), "missing both")
+	require.False(t, selectedSettingsMatch(withSettings(other), withSettings(zeroSetting), emptyPart), "before missing")
+	require.False(t, selectedSettingsMatch(withSettings(zeroSetting), withSettings(other), emptyPart), "after missing")
+}
+
+func TestSameSelectionSettingComparesEveryDisplayedField(t *testing.T) {
+	base := transfer.ImportSetting{
+		Name: "provider.p", Paths: [][]string{{"provider", "p"}}, Value: `{"apiKey": (hidden)}`,
+		Selectable: true, Asked: true, ConsentDescription: "adds provider p",
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "p", "a"}, Host: "a.example.com"},
+			{Path: []string{"provider", "p", "b"}, Host: "b.example.com"},
+		},
+	} //exhaustruct:ignore // only the compared fields matter
+	require.True(t, sameSelectionSetting(base, base))
+	for name, mutate := range map[string]func(*transfer.ImportSetting){
+		"name":               func(setting *transfer.ImportSetting) { setting.Name = "other" },
+		"shown":              func(setting *transfer.ImportSetting) { setting.Shown = "other" },
+		"value":              func(setting *transfer.ImportSetting) { setting.Value = `"other"` },
+		"selectable":         func(setting *transfer.ImportSetting) { setting.Selectable = false },
+		"asked":              func(setting *transfer.ImportSetting) { setting.Asked = false },
+		"large":              func(setting *transfer.ImportSetting) { setting.Large = true },
+		"too large":          func(setting *transfer.ImportSetting) { setting.TooLarge = true },
+		"consent":            func(setting *transfer.ImportSetting) { setting.ConsentDescription = "" },
+		"secret count":       func(setting *transfer.ImportSetting) { setting.Secrets = setting.Secrets[:1] },
+		"first secret host":  func(setting *transfer.ImportSetting) { setting.Secrets[0].Host = "c.example.com" },
+		"first secret path":  func(setting *transfer.ImportSetting) { setting.Secrets[0].Path = []string{"x"} },
+		"second secret host": func(setting *transfer.ImportSetting) { setting.Secrets[1].Host = "c.example.com" },
+		"second secret path": func(setting *transfer.ImportSetting) { setting.Secrets[1].Path = []string{"x"} },
+		"paths":              func(setting *transfer.ImportSetting) { setting.Paths = [][]string{{"other"}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := base
+			changed.Secrets = slices.Clone(base.Secrets)
+			mutate(&changed)
+			require.False(t, sameSelectionSetting(base, changed))
+		})
 	}
 }
