@@ -17,6 +17,13 @@ import (
 
 const catalogFileName = "catalog.db"
 
+// Seams for tests so VFS registration and sql.Open failure paths are exercised
+// without depending on process-level resource exhaustion or a bad driver.
+var (
+	newCatalogVFS  = vfs.New
+	openCatalogSQL = sql.Open
+)
+
 // Database is an open read-only catalog connection.
 type Database struct {
 	DB   *sql.DB
@@ -61,11 +68,11 @@ func OpenReadOnly(databasePath string) (*Database, error) {
 		return nil, fmt.Errorf("private catalog %s is not a regular file", databasePath)
 	}
 
-	vfsName, fsys, err := vfs.New(catalogFileSystem{databasePath: databasePath})
+	vfsName, fsys, err := newCatalogVFS(catalogFileSystem{databasePath: databasePath})
 	if err != nil {
 		return nil, fmt.Errorf("register read-only catalog VFS: %w", err)
 	}
-	database, err := sql.Open("sqlite", catalogDSN(vfsName, catalogHasLiveWAL(databasePath)))
+	database, err := openCatalogSQL("sqlite", catalogDSN(vfsName, catalogHasLiveWAL(databasePath)))
 	if err != nil {
 		_ = fsys.Close()
 		return nil, fmt.Errorf("open private catalog: %w", err)

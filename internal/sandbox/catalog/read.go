@@ -28,10 +28,14 @@ type Volume struct {
 	CreatedAt     time.Time
 }
 
+// openReadOnlyCatalog is a seam so tests can drive scan and row-iteration error
+// branches with a fake driver.
+var openReadOnlyCatalog = OpenReadOnly
+
 // ReadSandboxes lists the sandboxes in the private catalog read-only. A missing
 // catalog is an empty list; sidecar files are never created.
 func ReadSandboxes(ctx context.Context, databasePath string) ([]Sandbox, error) {
-	database, err := OpenReadOnly(databasePath)
+	database, err := openReadOnlyCatalog(databasePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -86,7 +90,7 @@ func ReadSandboxes(ctx context.Context, databasePath string) ([]Sandbox, error) 
 // ReadVolumes lists the named volumes in the private catalog read-only. A
 // missing catalog is an empty list; sidecar files are never created.
 func ReadVolumes(ctx context.Context, databasePath string) ([]Volume, error) {
-	database, err := OpenReadOnly(databasePath)
+	database, err := openReadOnlyCatalog(databasePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

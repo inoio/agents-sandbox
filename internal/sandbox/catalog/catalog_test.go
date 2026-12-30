@@ -3,19 +3,27 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+
+	"modernc.org/sqlite/vfs"
 )
 
 func fileURI(path string) string {
 	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
-func seedCatalog(t *testing.T, databasePath, reference string) {
+const seedCatalogReference = "proj-1mjusbm3wikhb0:opencode-latest"
+
+func seedCatalog(t *testing.T, databasePath string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
 		t.Fatalf("create catalog directory: %v", err)
@@ -28,7 +36,7 @@ func seedCatalog(t *testing.T, databasePath, reference string) {
 	if _, err := db.Exec(`CREATE TABLE image_ref (reference TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create image_ref table: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO image_ref (reference) VALUES (?)`, reference); err != nil {
+	if _, err := db.Exec(`INSERT INTO image_ref (reference) VALUES (?)`, seedCatalogReference); err != nil {
 		t.Fatalf("insert image ref: %v", err)
 	}
 }
@@ -38,7 +46,7 @@ func TestOpenReadOnlyReadsWithoutSidecarsAcrossPathCharacters(t *testing.T) {
 		t.Run(dirName, func(t *testing.T) {
 			parent := t.TempDir()
 			databasePath := filepath.Join(parent, dirName, "db", "msb.db")
-			seedCatalog(t, databasePath, "proj-1mjusbm3wikhb0:opencode-latest")
+			seedCatalog(t, databasePath)
 			beforeParent := listDir(t, parent)
 			beforeDB := listDir(t, filepath.Dir(databasePath))
 
@@ -57,7 +65,7 @@ func TestOpenReadOnlyReadsWithoutSidecarsAcrossPathCharacters(t *testing.T) {
 			if err := database.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
-			if reference != "proj-1mjusbm3wikhb0:opencode-latest" {
+			if reference != seedCatalogReference {
 				t.Errorf("reference = %q", reference)
 			}
 			if after := listDir(t, parent); !slices.Equal(beforeParent, after) {
@@ -196,4 +204,157 @@ func listDir(t *testing.T, dir string) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+func swapSeam[T any](t *testing.T, target *T, replacement T) {
+	t.Helper()
+	original := *target
+	*target = replacement
+	t.Cleanup(func() { *target = original })
+}
+
+func TestOpenReadOnlyVFSRegistrationFailure(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "db", "msb.db")
+	seedCatalog(t, databasePath)
+	sentinel := errors.New("vfs registration failed")
+	swapSeam(t, &newCatalogVFS, func(fs.FS) (string, *vfs.FS, error) {
+		return "", nil, sentinel
+	})
+
+	_, err := OpenReadOnly(databasePath)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("OpenReadOnly() error = %v, want wrapped %v", err, sentinel)
+	}
+}
+
+func TestOpenReadOnlySQLOpenFailure(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "db", "msb.db")
+	seedCatalog(t, databasePath)
+	sentinel := errors.New("sql open failed")
+	swapSeam(t, &openCatalogSQL, func(string, string) (*sql.DB, error) {
+		return nil, sentinel
+	})
+
+	_, err := OpenReadOnly(databasePath)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("OpenReadOnly() error = %v, want wrapped %v", err, sentinel)
+	}
+}
+
+func TestDatabaseCloseHandlesNilParts(t *testing.T) {
+	var nilDatabase *Database
+	if err := nilDatabase.Close(); err != nil {
+		t.Fatalf("nil Database.Close() error = %v", err)
+	}
+	if err := (&Database{}).Close(); err != nil {
+		t.Fatalf("empty Database.Close() error = %v", err)
+	}
+}
+
+var (
+	registerCloseErrorDriver sync.Once
+	errCatalogClose          = errors.New("database close failed")
+)
+
+const closeErrorDriverName = "catalog-close-error"
+
+func TestDatabaseClosePropagatesDBCloseError(t *testing.T) {
+	registerCloseErrorDriver.Do(func() {
+		sql.Register(closeErrorDriverName, closeErrorDriver{})
+	})
+	db, err := sql.Open(closeErrorDriverName, "")
+	if err != nil {
+		t.Fatalf("sql.Open(close error driver) error = %v", err)
+	}
+	if err := db.PingContext(context.Background()); err != nil {
+		t.Fatalf("PingContext() error = %v", err)
+	}
+	database := &Database{DB: db}
+	err = database.Close()
+	if !errors.Is(err, errCatalogClose) {
+		t.Fatalf("Database.Close() error = %v, want wrapped %v", err, errCatalogClose)
+	}
+}
+
+type closeErrorDriver struct{}
+
+func (closeErrorDriver) Open(string) (driver.Conn, error) { return closeErrorConn{}, nil }
+
+type closeErrorConn struct{}
+
+func (closeErrorConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare unsupported")
+}
+func (closeErrorConn) Close() error              { return errCatalogClose }
+func (closeErrorConn) Begin() (driver.Tx, error) { return nil, errors.New("begin unsupported") }
+
+func TestDatabaseClosePropagatesVFSCloseError(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "db", "msb.db")
+	seedCatalog(t, databasePath)
+	vfsName, fsys, err := vfs.New(catalogFileSystem{databasePath: databasePath})
+	if err != nil {
+		t.Fatalf("vfs.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = fsys.Close() })
+	db, err := sql.Open("sqlite", catalogDSN(vfsName, false))
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.PingContext(context.Background()); err != nil {
+		t.Fatalf("PingContext() error = %v", err)
+	}
+
+	// DB nil skips closing the connection so the VFS still has an open file.
+	database := &Database{fsys: fsys}
+	err = database.Close()
+	if !errors.Is(err, vfs.ErrInUse) {
+		t.Fatalf("Database.Close() error = %v, want wrapped %v", err, vfs.ErrInUse)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("sql.DB.Close() error = %v", err)
+	}
+}
+
+func TestCatalogFileSystemOpenConfinesCatalogFiles(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "db", "msb.db")
+	seedCatalog(t, databasePath)
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.WriteFile(databasePath+suffix, []byte("sidecar"+suffix), 0o600); err != nil {
+			t.Fatalf("write sidecar %s: %v", suffix, err)
+		}
+	}
+	filesystem := catalogFileSystem{databasePath: databasePath}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		file, err := filesystem.Open(catalogFileName + suffix)
+		if err != nil {
+			t.Fatalf("Open(%q) error = %v", catalogFileName+suffix, err)
+		}
+		if _, err := io.ReadAll(file); err != nil {
+			_ = file.Close()
+			t.Fatalf("ReadAll(%q) error = %v", catalogFileName+suffix, err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatalf("Close(%q) error = %v", catalogFileName+suffix, err)
+		}
+	}
+	for _, name := range []string{"other.db", "catalog.db-other", "catalog.db-mj123"} {
+		if _, err := filesystem.Open(name); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Open(%q) error = %v, want fs.ErrNotExist", name, err)
+		}
+	}
+	missing := catalogFileSystem{databasePath: filepath.Join(t.TempDir(), "missing.db")}
+	if _, err := missing.Open(catalogFileName + "-journal"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Open(missing journal) error = %v, want not-exist", err)
+	}
+}
+
+func TestCatalogHasLiveWALIgnoresNonRegularWAL(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "db", "msb.db")
+	if err := os.MkdirAll(databasePath+"-wal", 0o700); err != nil {
+		t.Fatalf("create directory at WAL path: %v", err)
+	}
+	if catalogHasLiveWAL(databasePath) {
+		t.Error("catalogHasLiveWAL() = true for a non-regular WAL path")
+	}
 }
