@@ -8,8 +8,9 @@ read_if: 'Changing runHooksInPhase / runBootPipeline / SetUpSandbox hook handlin
 `home:` entries with a `hook:` run on VM boot and when a connected VM carrying a pending live-mount
 record reruns boot-scoped setup to discharge that record (`specs/vm/lifecycle.md`). They are declared and
 provisioned through the home-provisioning path; home files themselves are written once per VM start
-(`specs/vm/lifecycle.md`, `setup-sandbox`), and a provisioning failure warns and continues rather than aborting the
-hook pipeline (`docs/configuration/home-provisioning.md`, `specs/vm/lifecycle.md`). This spec covers
+(`specs/vm/lifecycle.md`, `setup-sandbox`), and a provisioning failure on a run that executes the hooks aborts setup
+before they run so no hook opens against home files provisioning never wrote, while a run that runs no hooks keeps
+the non-fatal warning (`docs/configuration/home-provisioning.md`, `specs/vm/lifecycle.md`). This spec covers
 their declaration, ordering, and execution contract.
 
 ## Declaration and ordering

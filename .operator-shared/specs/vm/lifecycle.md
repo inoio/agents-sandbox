@@ -293,7 +293,13 @@ under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWri
 provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM cannot write the
 record in between the removal and the read and make the boot skip its home files and run its hooks against the
 attaching client's host snapshot (#1500). No home target is in `ConfigFiles.Remove`, since
-nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
+nothing would write a removed one again. A boot-scoped run also fails closed on a failed provisioning (#1634):
+`SetUpSandbox` aborts before provenance recording, the boot hooks, dockerd, and the daemon, because the hooks would
+open against home files provisioning never wrote and the record Provision skips on failure lets a following client's
+provisioning rewrite every home file, hook scripts included, so the boot hooks could execute that client's scripts.
+The failure names its cause and the recovery — run `agents-sandbox stop` and start again to run the hooks — and leaves the VM
+running untouched: its next attach re-provisions every home file from the absent record but runs no hook, and only a resumed
+pending mount record on the still-running VM reruns the hooks without that stop. An ordinary connect keeps the non-fatal warning. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
 pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
 hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
 `--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on an ordinary connect or the
@@ -305,9 +311,10 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
 setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
 a pending mount record takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early
-return; when `restart` is also requested on that connected VM the daemon start is forced only when provisioning
-succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
-running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
+return; when `restart` is also requested on that connected VM the daemon start is forced
+(`forceRestart := restart && !boot.Booted()`), while a failed boot-scoped provisioning aborts setup before the
+pipeline, so the running daemon is never discarded for config that was never written and the pending record stays
+set. `vm.SetUpSandbox` takes the launch's owned
 pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
 uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. It checks the
 persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
@@ -320,9 +327,10 @@ created mount launch is not downgraded and keeps its boot phases. Startup-phase 
 after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
 retroactively stop the hook already running. While ownership holds, the completion
 callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
-transaction only after the follow-up succeeds, provisioning succeeded, and the parent context remained active (a
-canceled ready hook returns `ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
-for the next launch, and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
+transaction only after the follow-up succeeds and the parent context remained active (a canceled ready hook returns
+`ctx.Err()` and retains the record); provisioning or setup failure leaves the record set for the next launch — a
+boot-scoped one aborts setup before the pipeline, a restart-path one skips the restart — and a state transaction
+failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
 `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`

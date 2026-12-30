@@ -398,7 +398,9 @@ func setupProjectVMLock(seams SetupSeams) func(state.Key) (func(), error) {
 // provisioning's read of the record that decides the home files, and the
 // provisioning's record write. Provisioning is idempotent, bounded, and
 // non-disruptive, so the lock is brief; it releases before provenance
-// recording, hooks, and daemon work, so no slow boot step holds it.
+// recording, hooks, and daemon work, so no slow boot step holds it. A run that
+// owes the boot hooks forgets the record first (so every home file is written)
+// and fails closed when its provisioning fails (provisionSandbox).
 func provisionWrittenHomeFiles(
 	ctx context.Context, setup *SandboxSetup, ui termio.Logger,
 ) (bool, error) {
@@ -407,12 +409,13 @@ func provisionWrittenHomeFiles(
 		return false, fmt.Errorf("acquire project flock: %w", lockErr)
 	}
 	defer release()
-	if owesBootHooks(*setup) {
+	bootScoped := owesBootHooks(*setup)
+	if bootScoped {
 		if err := reprovision.ForgetWrittenHomeFiles(ctx, setup.Sandbox); err != nil {
 			return false, err
 		}
 	}
-	return provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
+	return provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning, bootScoped)
 }
 
 // SetUpSandbox provisions a running project VM and returns the attach target.
@@ -421,9 +424,14 @@ func provisionWrittenHomeFiles(
 // that was already running must pick up) or runs the boot pipeline: startup
 // hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
 // only on a booted VM or a connected VM carrying a pending live mount record,
-// never on connect or the config-restart path. It consumes the run's
-// already-resolved agent capabilities rather than re-looking-up the agent. The
-// target is resolved from the setup's GuestCWD and Worktree.
+// never on connect or the config-restart path. A provisioning failure on a run
+// that owes the boot hooks fails the setup before provenance, hooks, dockerd,
+// and the daemon, so no hook runs against home files provisioning never wrote;
+// the error says the boot hooks did not run and to run `agents-sandbox stop`
+// and start again to run them, while on an ordinary connect it warns and
+// continues. It consumes the run's already-resolved agent
+// capabilities rather than re-looking-up the agent. The target is resolved
+// from the setup's GuestCWD and Worktree.
 func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	ui := setup.UI
 	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
@@ -468,7 +476,7 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 		return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, setup, provisioned)
+	return runBootPipeline(ctx, setup)
 }
 
 // dropSupersededPending clears a pending live record this launch no longer
@@ -496,16 +504,26 @@ func owesBootHooks(setup SandboxSetup) bool {
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
-// reports whether provisioning succeeded. A missing guest helper is fatal with
-// recreation guidance instead of the usual non-disruptive warning: the VM
-// cannot adopt the run image until it is recreated, and continuing would leave
-// its configuration incomplete.
+// reports whether provisioning succeeded. A boot-scoped run (one that owes the
+// boot hooks) fails here instead of warning: its hooks would run against home
+// files provisioning never wrote, and the record Provision skips on failure
+// lets a following client's provisioning rewrite every home file — the hook
+// scripts included — so those hooks would execute that client's scripts. The
+// failure leaves the VM running, so the next attach rewrites every home file
+// and runs no hook; the hooks run at the VM's next start, which the error asks
+// for as `agents-sandbox stop` and start again, and only a resumed pending
+// mount record reruns them without that stop. A
+// non-boot-scoped run keeps the non-disruptive warning. A missing guest helper
+// is fatal with recreation guidance in both cases: the VM cannot adopt the run
+// image until it is recreated, and continuing would leave its configuration
+// incomplete.
 func provisionSandbox(
 	ctx context.Context,
 	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
 	ui termio.Logger,
 	guardProvisioning ProvisionGuard,
+	bootScoped bool,
 ) (bool, error) {
 	provisioned := true
 	var fatalErr error
@@ -514,6 +532,13 @@ func provisionSandbox(
 			if errors.Is(provErr, guesthelper.ErrHelperMissing) {
 				fatalErr = fmt.Errorf(
 					"project VM lacks the guest helper; recreate the VM to adopt the current runner image: %w",
+					provErr,
+				)
+				return
+			}
+			if bootScoped {
+				fatalErr = fmt.Errorf(
+					"provision failed: %w; the boot hooks did not run; run `agents-sandbox stop` and start again to run them (only a resumed pending mount record reruns them without a stop)",
 					provErr,
 				)
 				return
@@ -584,9 +609,9 @@ func finishInPlaceRestart(ctx context.Context, setup SandboxSetup, provisioned b
 // runBootPipeline interleaves the boot-only hook phases with Docker and agent
 // daemon startup, then resolves the attach target. A connected VM carrying a
 // pending mount record takes the same boot-scoped path, and the pending
-// live-modify record commits only after provisioning and the whole setup
-// succeed.
-func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) (string, error) {
+// live-modify record commits only after the whole setup succeeds: a
+// boot-scoped provisioning failure aborts setup before this pipeline runs.
+func runBootPipeline(ctx context.Context, setup SandboxSetup) (string, error) {
 	ui := setup.UI
 	bootScoped := owesBootHooks(setup)
 	// A booted env launch owns its boot phases even if a later launch takes
@@ -628,7 +653,7 @@ func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) 
 	// Hooks and Docker startup can outlast the earlier check; recheck ownership
 	// before a forced restart or ready phase acts on the pending record.
 	pendingOwned, restart = pendingLiveModifyOwnedForPipeline(ui, setup.Pending, pendingOwned, restart)
-	forceRestart := restart && !setup.Boot.Booted() && provisioned
+	forceRestart := restart && !setup.Boot.Booted()
 	if forceRestart {
 		ui.Infof("%s serve restarting…", setup.Agent.Profile.Name())
 	}
@@ -647,7 +672,7 @@ func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) 
 
 	if bootScoped {
 		if err := runReadyPhaseWhenOwned(
-			ctx, setup.Sandbox, setup.ConfigFiles, ui, interactive, provisioned, setup.Pending, pendingOwned, bootOwed,
+			ctx, setup.Sandbox, setup.ConfigFiles, ui, interactive, setup.Pending, pendingOwned, bootOwed,
 		); err != nil {
 			return "", err
 		}
@@ -676,14 +701,14 @@ func pendingLiveModifyOwnedForPipeline(
 
 // runReadyPhaseWhenOwned runs the ready hooks and commits the pending record
 // only while this launch still owns the record and the run was not canceled
-// during the hooks.
+// during the hooks. Provisioning succeeded before the pipeline ran (a
+// boot-scoped failure aborts earlier), so the commit needs only ownership.
 func runReadyPhaseWhenOwned(
 	ctx context.Context,
 	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
 	ui SetUpUI,
 	interactive bool,
-	provisioned bool,
 	pending LiveModifyPending,
 	pendingOwned bool,
 	bootOwed bool,
@@ -703,7 +728,7 @@ func runReadyPhaseWhenOwned(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if provisioned && pendingOwned {
+	if pendingOwned {
 		completeLiveModifyPending(ui, pending)
 	}
 	return nil

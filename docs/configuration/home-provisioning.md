@@ -40,9 +40,12 @@ what the agent or you changed in such a file inside the VM stays. The next start
 are not merged.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach; run
-`agents-sandbox stop` and start again to apply them. If writing the files fails, the next attach tries again. A launch
-that retries the boot hooks of an interrupted mount restart writes the files again, since the hook scripts are among
-them.
+`agents-sandbox stop` and start again to apply them. If writing the files fails, the next attach tries again. When the
+failure happens while the launch boots the sandbox (created, recreated, started, or restarted for a mount change), the
+boot aborts before its startup hooks, Docker engine, and agent daemon run, and tells you that the boot hooks did not
+run: run `agents-sandbox stop` and start again to run them. A launch that retries the boot hooks of an interrupted
+mount restart writes the files again, since the hook scripts are among them, and is the only case that reruns the
+hooks without that stop.
 
 A VM started by an older launcher has no record of the files written at its start, so the first attach to it writes the
 home files once more, over what was changed in them inside the VM. Copy out edits you want to keep before you upgrade.
@@ -171,7 +174,9 @@ Docker is off unless the image declares it or `docker` config, `--docker`, or `A
 Compose request implies Docker; see [Runner Image]({% link runner-image.md %}#docker-in-docker)). With Docker off there
 is no engine to wait for, and `docker` hooks still run after a warning that the image has no Docker engine. If the
 engine fails to start, setup aborts and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup
-aborts and `ready` hooks do not run. A mount-only change stops and starts the existing VM and runs the boot hooks; if
+aborts and `ready` hooks do not run. If provisioning the home files fails during a boot, the boot aborts before any hook
+runs and tells you that they did not run: run `agents-sandbox stop` and start again to run them; the next attach retries
+the files regardless. A mount-only change stops and starts the existing VM and runs the boot hooks; if
 that boot's setup is interrupted after the VM restarted, a later launch retries the boot hooks and setup even when the
 VM is already running. By contrast, an agent-config change or a successful environment-only live change on an
 already-running sandbox restarts only the agent daemon: it does not rerun the hooks or Docker. If a live environment

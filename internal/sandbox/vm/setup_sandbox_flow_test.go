@@ -64,7 +64,9 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 }
 
 // TestSetUpSandboxContinuesWhenProvisioningFails pins that a failed config
-// write is a warning, not a setup failure: provisioning is non-disruptive.
+// write is a warning, not a setup failure, on a run that owes no boot hooks
+// (an ordinary connect): provisioning is non-disruptive there. A booted run
+// fails instead (TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails).
 func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -100,7 +102,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 			ConfigFiles:        cfs,
 			UI:                 &ui,
 			Restart:            false,
-			Boot:               VMBootStarted,
+			Boot:               VMBootConnected,
 			ImageDigest:        "",
 			GuestCWD:           mounts.WorkspaceMountPath,
 			DockerReadyTimeout: testReadinessTimeout,
@@ -645,12 +647,11 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	}
 }
 
-// TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan pins the booted arm
-// of the restart guard: a restart decided for a VM that was running when the
-// plan read it does not short-circuit a VM this run booted, even when the
-// provision write fails. The boot still runs its startup hooks, starts dockerd,
-// and takes the non-forced daemon start.
-func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
+// TestSetUpSandboxBootsDespiteARestartPlan pins the booted arm of the restart
+// guard: a restart decided for a VM that was running when the plan read it
+// does not short-circuit a VM this run booted. The boot still runs its startup
+// hooks, starts dockerd, and takes the non-forced daemon start.
+func TestSetUpSandboxBootsDespiteARestartPlan(t *testing.T) {
 	healthProbes := 0
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -666,7 +667,6 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
 	fs := newSetupTestFS(nil)
-	fs.WriteErr = errors.New("write denied")
 	var shellCalls []string
 	sb := &msbtest.MockSandbox{
 		Name_:      "vm",
@@ -701,9 +701,6 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
-		t.Errorf("expected a provision-failure warning, got %v", ui.WarnCalls)
-	}
 	if sb.ExecStreamCmd == "" {
 		t.Error("the startup hook did not run: the restart branch returned before the boot path")
 	}
@@ -1563,12 +1560,12 @@ func TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes(t 
 	}
 }
 
-// TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart pins the
-// hidden provisioning invariant: on a connected VM with a pending mount record
-// and restart requested, a failed provisioning must not force a daemon restart
-// (which would discard the healthy daemon for config that was never written) and
-// must leave the pending record set.
-func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *testing.T) {
+// TestSetUpSandboxPendingMountProvisionFailureLeavesTheRecordForTheNextLaunch
+// pins that on a connected VM with a pending mount record a failed provisioning
+// aborts setup before the boot pipeline, so no daemon restart, engine check, or
+// hook runs, and the pending record stays set: the next launch resumes it and
+// reruns the boot-scoped setup.
+func TestSetUpSandboxPendingMountProvisionFailureLeavesTheRecordForTheNextLaunch(t *testing.T) {
 	healthProbes := 0
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -1593,9 +1590,11 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 	}
 	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
+	var shellCalls []string
 	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: fs,
+		Name_:      "vm",
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -1615,7 +1614,7 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			return true, nil
 		})
 	})
-	if _, err := SetUpSandbox(
+	_, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                k,
@@ -1632,17 +1631,21 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			DaemonReadyTimeout: testReadinessTimeout,
 			Seams:              seams,
 		},
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
+	)
+	if err == nil {
+		t.Fatal("SetUpSandbox succeeded, want the boot-scoped provisioning failure")
 	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
-		t.Errorf("warnings = %v, want a provisioning-failure warning", ui.WarnCalls)
+	if !strings.Contains(err.Error(), "provision failed") || !strings.Contains(err.Error(), "write denied") {
+		t.Errorf("SetUpSandbox error = %v, want the provision cause and the boot-hooks guidance", err)
 	}
-	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
-		t.Errorf("provisioning failure still forced a daemon restart: %v", ui.InfoCalls)
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("a hook ran on the aborted boot setup (exec %q)", sb.ExecStreamCmd)
 	}
-	if healthProbes == 0 {
-		t.Error("daemon health was not pre-checked; the daemon start was forced instead of non-forced")
+	if slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd presence was checked on the aborted boot setup (shell calls %v)", shellCalls)
+	}
+	if healthProbes != 0 {
+		t.Error("daemon health was probed on the aborted boot setup; the daemon start was not skipped")
 	}
 	if completions != 0 {
 		t.Errorf("pending completion calls = %d, want none after provisioning failed", completions)
@@ -1657,6 +1660,187 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			"state pending record = %+v, want the mount record still set after provisioning failed",
 			got.PendingLiveModify,
 		)
+	}
+}
+
+// hookWriteFailingFS fails the writes of one home-target path with its own
+// injected cause and delegates the rest, so a provisioning failure in the hook
+// script's own write leaves the other writes and the record decision
+// observable, and the caller's error can be matched with errors.Is.
+type hookWriteFailingFS struct {
+	*msbtest.TestFS
+
+	failPath string
+	cause    error
+}
+
+func (f *hookWriteFailingFS) Write(ctx context.Context, path string, data []byte) error {
+	if path == f.failPath {
+		return f.cause
+	}
+	return f.TestFS.Write(ctx, path, data)
+}
+
+// TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails pins the #1634
+// flip: a run that owes the boot hooks fails when provisioning fails, instead
+// of warning and running them anyway. The failure happens before provenance,
+// hooks, dockerd, and the daemon, and it leaves the VM home without a
+// home-file record (the boot's forget removed the old record; the failed
+// provisioning skips the new one) and without a provenance write. The error
+// says the boot hooks did not run and to run `agents-sandbox stop` and start
+// again to run them; only a resumed pending mount record reruns them without
+// that stop.
+func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) {
+	const hookScript = "/home/dev/.hello.sh"
+	provisionDenied := errors.New("write denied")
+	healthProbes := 0
+	seams := SetupSeams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				healthProbes++
+				return `{"healthy":true,"version":"x"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
+	seams.HookInteractive = func() bool { return false }
+
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol"}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := &hookWriteFailingFS{
+		TestFS: newSetupTestFS(map[string][]byte{
+			writtenHomeFilesRecordPath: []byte(`{}`),
+			agentSourcePath:            []byte(state.AgentSourceUser),
+		}),
+		failPath: hookScript,
+		cause:    provisionDenied,
+	}
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		Name_:      "vm",
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Hooks:     []homeconfig.HookSpec{{Target: hookScript, Source: "x", HasShebang: true}},
+		HomeFiles: map[string][]byte{hookScript: []byte("#!/bin/sh\necho boot\n")},
+		Modes:     map[string]os.FileMode{hookScript: 0o700},
+	}
+	_, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                k,
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootStarted,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	)
+	if err == nil {
+		t.Fatal("SetUpSandbox succeeded, want a fatal provisioning failure on the booted run")
+	}
+	if !strings.Contains(err.Error(), "provision failed") ||
+		!strings.Contains(err.Error(), "write denied") ||
+		!strings.Contains(err.Error(), "the boot hooks did not run") ||
+		!strings.Contains(err.Error(), "agents-sandbox stop") {
+		t.Errorf("SetUpSandbox error = %v, want the provision cause and the stop-and-start guidance", err)
+	}
+	if !errors.Is(err, provisionDenied) {
+		t.Errorf("SetUpSandbox error %v does not wrap the failed write, want it wrapped for callers", err)
+	}
+	if _, recorded := fs.Writes[writtenHomeFilesRecordPath]; recorded {
+		t.Error("the failed provisioning wrote the written-home-files record")
+	}
+	if !slices.Contains(fs.TestFS.Removed, writtenHomeFilesRecordPath) {
+		t.Errorf(
+			"the boot did not forget the old record (removed %v): the next run would skip the home files",
+			fs.TestFS.Removed,
+		)
+	}
+	if wrote := fs.TestFS.Writes[hookScript]; len(wrote) != 0 {
+		t.Errorf("the failed hook-script write landed (content %q)", wrote)
+	}
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("the boot hooks ran despite the failed provisioning (exec %q)", sb.ExecStreamCmd)
+	}
+	if slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd was started despite the failed provisioning (shell calls %v)", shellCalls)
+	}
+	if healthProbes != 0 {
+		t.Error("the agent daemon was probed despite the failed provisioning")
+	}
+	homeState, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if homeState.AgentSource != "" || homeState.DockerSource != "" {
+		t.Errorf("recordImageProvenance recorded %q/%q before the fatal failure",
+			homeState.AgentSource, homeState.DockerSource)
+	}
+}
+
+// TestSetUpSandboxRetriesHomeFilesAndRunsNoHookOnTheNextAttach pins the run
+// after a failed boot-scoped provisioning: the left-running VM has no
+// written-home-files record, so the next attach to it (a connect) rewrites
+// every home file — the hook scripts included — and runs no boot hook.
+func TestSetUpSandboxRetriesHomeFilesAndRunsNoHookOnTheNextAttach(t *testing.T) {
+	const hookScript = "/home/dev/.hello.sh"
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	configpathstest.WithMockConfigPaths(t)
+
+	fs := newSetupTestFS(nil)
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Hooks:     []homeconfig.HookSpec{{Target: hookScript, Source: "x", HasShebang: true}},
+		HomeFiles: map[string][]byte{hookScript: []byte("#!/bin/sh\necho boot\n")},
+		Modes:     map[string]os.FileMode{hookScript: 0o700},
+	}
+	if _, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootConnected,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	); err != nil {
+		t.Fatalf("SetUpSandbox (next attach): %v", err)
+	}
+	if got := fs.Writes[hookScript]; string(got) != "#!/bin/sh\necho boot\n" {
+		t.Errorf("the next attach did not rewrite the hook script (writes %q)", got)
+	}
+	if _, ok := fs.Writes[writtenHomeFilesRecordPath]; !ok {
+		t.Errorf("the next attach left no written-home-files record (writes %v)", fs.Writes)
+	}
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("the next attach ran a boot hook (exec %q): only a booted VM runs them", sb.ExecStreamCmd)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("the retry warned without a failure (warnings %v)", ui.WarnCalls)
 	}
 }
 

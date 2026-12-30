@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -118,6 +119,26 @@ func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
 	}
 	if provisioned {
 		t.Error("provisionWrittenHomeFiles provisioning = true, want false after a refused lock")
+	}
+}
+
+// TestProvisionSandboxFailsFatalOnAMissingHelper pins that the missing guest
+// helper keeps its recreation-guidance failure in both provisioning modes: it
+// outranks the boot-scoped provision failure, so even a run that owes the boot
+// hooks is told to recreate the VM, not to wait for the next run's retry.
+func TestProvisionSandboxFailsFatalOnAMissingHelper(t *testing.T) {
+	for _, bootScoped := range []bool{false, true} {
+		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(map[string][]byte{})}
+		cfs := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}}
+		_, err := provisionSandbox(
+			context.Background(), sb, cfs, &termiotest.Mock{}, nil, bootScoped,
+		)
+		if !errors.Is(err, guesthelper.ErrHelperMissing) {
+			t.Errorf("bootScoped=%v error = %v, want the missing helper", bootScoped, err)
+		}
+		if !strings.Contains(err.Error(), "recreate the VM") {
+			t.Errorf("bootScoped=%v error = %v, want the recreation guidance", bootScoped, err)
+		}
 	}
 }
 

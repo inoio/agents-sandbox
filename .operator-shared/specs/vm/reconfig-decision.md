@@ -242,9 +242,9 @@ treated as daemonless.
 The restart applies only to a VM that was already active when the decision was read: `SetUpSandbox` takes the in-place
 restart path for `restart && !boot.Booted() && pending.Kind != LiveModifyMounts` alone. A VM this run booted or carrying
 a pending mount record runs the boot-scoped path (startup hooks, `dockerd`, and the daemon setup), and a connected VM
-carrying a pending mount record with `restart` set forces the requested daemon restart after provisioning while still
-running the boot phases — but only when provisioning succeeded; a failed provisioning leaves the daemon untouched and
-the pending record set. A newly booted VM keeps the non-forced fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
+carrying a pending mount record with `restart` set forces the requested daemon restart while still
+running the boot phases; a failed boot-scoped provisioning aborts setup before any of it, so the daemon stays
+untouched and the pending record set. A newly booted VM keeps the non-forced fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
 `ensure-vm` connects — including while the reconfig prompt waits. A *stopped* VM never yields a live agent-config change
 at all: `SandboxHandle.Connect` refuses a sandbox that is not running, and any failed live read yields no files, so
 `live.agentConfigFiles` is empty and `ChangedAgentConfigPaths` is never compared — a change is only detected when the VM
