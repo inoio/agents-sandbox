@@ -1532,6 +1532,60 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		}
 		h.assertNoWrites()
 	})
+
+	t.Run("PR queued between evaluation and trigger writes nothing", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		landingReads := 0
+		h.fake.onCall = func(args []string) {
+			if len(args) > 2 && args[0] == "api" && args[1] == "graphql" {
+				landingReads++
+				if landingReads == 2 {
+					h.fake.queued[42] = true
+				}
+			}
+		}
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+		}
+		if landingReads != 2 {
+			t.Errorf("landing reads = %d, want 2", landingReads)
+		}
+		if !strings.Contains(
+			h.stdout.String(),
+			"request-coderabbit-review: nothing - PR #42 is already landing",
+		) {
+			t.Errorf("stdout = %q, want the already-landing line", h.stdout.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("landing-state read failure before trigger exits 1 without writes", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		landingReads := 0
+		h.fake.onCall = func(args []string) {
+			if len(args) > 2 && args[0] == "api" && args[1] == "graphql" {
+				landingReads++
+				if landingReads == 2 {
+					h.fake.graphQLRaw = `{"errors":[{"message":"boom"}]}`
+				}
+			}
+		}
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stdout: %s", status, h.stdout.String())
+		}
+		if !strings.Contains(h.stderr.String(), "could not read landing state of PR #42: boom") {
+			t.Errorf("stderr = %q, want the landing-state failure", h.stderr.String())
+		}
+		h.assertNoWrites()
+	})
 }
 
 func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {

@@ -721,6 +721,18 @@ func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
 		)
 		return 0
 	}
+	landing, code := r.readLandingState(selected)
+	if code != 0 {
+		return code
+	}
+	if landing {
+		fmt.Fprintf(
+			r.stdout,
+			"request-coderabbit-review: nothing - PR #%d is already landing\n",
+			selected.number,
+		)
+		return 0
+	}
 	if selected.ready {
 		return r.commentOrPreview(selected)
 	}
