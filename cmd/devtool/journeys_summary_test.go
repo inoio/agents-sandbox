@@ -24,6 +24,7 @@ func TestJourneysSummaryArgs(t *testing.T) {
 		want journeysSummaryOptions
 	}{
 		{"empty", nil, journeysSummaryOptions{}},
+		{"help", []string{"--help"}, journeysSummaryOptions{}},
 		{"markdown", []string{"--markdown"}, journeysSummaryOptions{Markdown: true}},
 		{
 			"all options",
@@ -102,6 +103,20 @@ func TestJourneysSummaryHelpDetectsOnlyFlags(t *testing.T) {
 		if journeysSummaryHelpRequested(args) {
 			t.Errorf("%v treated an option value as a help flag", args)
 		}
+	}
+}
+
+func TestJourneysSummaryDispatch(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"journeys-summary", "--help"}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "devtool journeys-summary") {
+		t.Errorf("stdout = %q, want help text", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
 	}
 }
 

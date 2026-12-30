@@ -427,6 +427,42 @@ func TestMapTargets(t *testing.T) {
 			},
 		},
 		{
+			name:  "journeys source selects journeys-summary-test",
+			files: []string{"internal/devtool/journeys/render.go"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"journeys-summary-test",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "journeys command selects journeys-summary-test",
+			files: []string{"cmd/devtool/journeys_summary.go"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"journeys-summary-test",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "journeys command test selects journeys-summary-test",
+			files: []string{"cmd/devtool/journeys_summary_test.go"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"journeys-summary-test",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
 			name:  "pr-review-state flow test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_flow_test.go"},
 			want: []string{
