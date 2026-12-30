@@ -295,6 +295,82 @@ func TestRunMergeBaseFailures(t *testing.T) {
 	})
 }
 
+func TestRunMergeBaseNotClassifiedWhenNotExitOneOrOutputNotEmpty(t *testing.T) {
+	baseResponses := func() map[string]scriptedResponse {
+		return map[string]scriptedResponse{
+			key("rev-parse", "--git-dir"):                            {output: ".git"},
+			key("fetch", "--quiet", "origin"):                        {},
+			key("rev-parse", "--verify", "--quiet", "main^{commit}"): {output: "abcdef0123456789"},
+		}
+	}
+
+	t.Run("exit status other than one with empty stderr propagates", func(t *testing.T) {
+		responses := baseResponses()
+		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
+			err: &git.CommandError{ExitCode: 128},
+		}
+		runner := scriptedRunner(t, responses)
+		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if stdout != "" || stderr != "" {
+			t.Fatalf("stdout = %q stderr = %q, want empty", stdout, stderr)
+		}
+	})
+
+	t.Run("exit one with non-empty output propagates", func(t *testing.T) {
+		responses := baseResponses()
+		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
+			output: "partial",
+			err:    &git.CommandError{ExitCode: 1},
+		}
+		runner := scriptedRunner(t, responses)
+		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stdout != "" || stderr != "" {
+			t.Fatalf("stdout = %q stderr = %q, want empty", stdout, stderr)
+		}
+	})
+}
+
+func TestResolveMergeBaseSuccessStatus(t *testing.T) {
+	runner := scriptedRunner(t, fullResponses())
+	var stderr bytes.Buffer
+	mergeBase, status, ok := resolveMergeBase(
+		context.Background(),
+		runner,
+		Options{Base: testBase, Repo: "repo"},
+		&stderr,
+	)
+	if !ok || status != 0 || mergeBase != testMergeBase || stderr.Len() != 0 {
+		t.Fatalf(
+			"resolveMergeBase = (%q, %d, %t), stderr %q; want (%q, 0, true), empty",
+			mergeBase, status, ok, stderr.String(), testMergeBase,
+		)
+	}
+}
+
+func TestCollectReportDataSuccessStatus(t *testing.T) {
+	runner := scriptedRunner(t, fullResponses())
+	var stderr bytes.Buffer
+	data, status, ok := collectReportData(
+		context.Background(),
+		runner,
+		Options{Base: testBase, Repo: "repo"},
+		testMergeBase,
+		&stderr,
+	)
+	if !ok || status != 0 || data.mergeBase != testMergeBase || stderr.Len() != 0 {
+		t.Fatalf(
+			"collectReportData = (%q, %d, %t), stderr %q; want merge-base %q, 0, true",
+			data.mergeBase, status, ok, stderr.String(), testMergeBase,
+		)
+	}
+}
+
 func TestRunFullReport(t *testing.T) {
 	runner := scriptedRunner(t, fullResponses())
 	status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -323,6 +399,20 @@ Upstream commits touching the overlap:
 `
 	if stdout != want {
 		t.Fatalf("stdout = %q, want %q", stdout, want)
+	}
+}
+
+func TestRunSingleUpstreamCommitStillListsCommits(t *testing.T) {
+	responses := fullResponses()
+	responses[key("log", "--oneline", testMergeBase+"..main")] = scriptedResponse{output: "aaa upstream one"}
+	runner := scriptedRunner(t, responses)
+	status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
+	if status != 0 || stderr != "" {
+		t.Fatalf("status = %d stderr = %q, want 0 and empty", status, stderr)
+	}
+	want := "\nUpstream commits:\n  aaa upstream one\n"
+	if !strings.Contains(stdout, want) {
+		t.Fatalf("stdout = %q, want upstream commit section %q", stdout, want)
 	}
 }
 
@@ -563,6 +653,18 @@ func TestHelpers(t *testing.T) {
 			{name: "identical", first: []string{"a"}, second: []string{"a"}, want: []string{"a"}},
 			{name: "first exhausted earlier", first: []string{"a"}, second: []string{"b", "c"}, want: nil},
 			{name: "second exhausted earlier", first: []string{"b", "c"}, second: []string{"a"}, want: nil},
+			{
+				name:   "duplicate in second keeps one match",
+				first:  []string{"a"},
+				second: []string{"a", "a"},
+				want:   []string{"a"},
+			},
+			{
+				name:   "duplicate in first keeps one match",
+				first:  []string{"a", "a"},
+				second: []string{"a"},
+				want:   []string{"a"},
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -582,6 +684,9 @@ func TestHelpers(t *testing.T) {
 		}
 		if got := shortHash("0123456789ab"); got != "0123456789ab" {
 			t.Fatalf("shortHash exact = %q, want 0123456789ab", got)
+		}
+		if got := shortHash("0123456789abc"); got != "0123456789ab" {
+			t.Fatalf("shortHash thirteen = %q, want 0123456789ab", got)
 		}
 	})
 }

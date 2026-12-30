@@ -210,10 +210,7 @@ func sortedIntersection(first, second []string) []string {
 }
 
 func shortHash(hash string) string {
-	if len(hash) <= 12 {
-		return hash
-	}
-	return hash[:12]
+	return hash[:min(len(hash), 12)]
 }
 
 func formatSummary(base string, data reportData) string {
