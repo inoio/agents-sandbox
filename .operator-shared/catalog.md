@@ -185,8 +185,8 @@
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
 - `specs/vm/`
-  - Description: Per-VM contracts: `lifecycle.md`, `detached-jobs.md`, `host-environment-defaults.md`, `idle-timeout.md`, `live-mount-readback.md`, `reconfig-decision.md`, `session-reaper.md`, `startup-hooks.md`, `workspace-bind-permissions.md`.
-  - Read If: Any change to a run/shell/session lifecycle stage or cross-stage value (`prepare.PrepareSandbox`, `session.Run`/`Shell`, the `--dry-run*`/`--serve-only` modes); VM dockerd/agent-serve startup, readiness, or the idle timeout; the host facts defaulted into the VM env (time zone, UTF-8 locale, git identity) or a guest `date`/locale/commit-identity that differs from the host; reading a live VM's mounts or ports (an empty `cfg.Volumes`/`mounts (0)`); the reconfig decision or `ensure-vm.lock`; the reaper's `waitQuiescent`/`ReapPolicy`; a startup hook's interactivity or the `HookInteractive` seam; or the `/workspace` bind permission policy.
+  - Description: Per-VM contracts: `lifecycle.md`, `detached-jobs.md`, `host-environment-defaults.md`, `idle-timeout.md`, `live-mount-readback.md`, `reconfig-decision.md`, `session-reaper.md`, `startup-hooks.md`, `startup-keepalive.md`, `workspace-bind-permissions.md`.
+  - Read If: Any change to a run/shell/session lifecycle stage or cross-stage value (`prepare.PrepareSandbox`, `session.Run`/`Shell`, the `--dry-run*`/`--serve-only` modes); VM dockerd/agent-serve startup, readiness, or the idle timeout; a VM idling out during ensure-vm/setup/handoff or the `Touch` keeper; the host facts defaulted into the VM env (time zone, UTF-8 locale, git identity) or a guest `date`/locale/commit-identity that differs from the host; reading a live VM's mounts or ports (an empty `cfg.Volumes`/`mounts (0)`); the reconfig decision or `ensure-vm.lock`; the reaper's `waitQuiescent`/`ReapPolicy`; a startup hook's interactivity or the `HookInteractive` seam; or the `/workspace` bind permission policy.
 
 #### `specs/volumes/` - Home volume recovery/decoupling and volume commands
 

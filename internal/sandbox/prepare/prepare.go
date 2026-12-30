@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hostenv"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -51,10 +52,31 @@ type Session struct {
 	resizer               msb.SandboxResizer
 	bootMaxMemoryMiB      uint32
 	offerBootMaxMemoryMiB uint32
+	// startupKeepAlive stops the VM keeper started by ensure-vm; nil without a
+	// VM or once released.
+	startupKeepAlive func() error
 }
 
-// Cleanup releases the sandbox handle. It is safe to call on a nil session.
+// startStartupKeepAlive starts the startup VM keeper; a seam so tests can
+// observe and fail the hold.
+var startStartupKeepAlive = keepalive.Start
+
+// ReleaseStartupKeepAlive stops the startup keeper at the session handoff
+// point. The first call stops the keeper and returns its last touch error;
+// subsequent calls are no-ops.
+func (s *Session) ReleaseStartupKeepAlive() error {
+	stop := s.startupKeepAlive
+	s.startupKeepAlive = nil
+	if stop == nil {
+		return nil
+	}
+	return stop()
+}
+
+// Cleanup releases the startup keeper and detaches the sandbox handle. It is
+// safe to call on a nil session.
 func (s *Session) Cleanup() {
+	_ = s.ReleaseStartupKeepAlive()
 	if s.sb != nil {
 		_ = s.sb.Detach(context.Background())
 	}
@@ -208,24 +230,24 @@ func PrepareSandbox(
 	skipVM bool,
 	ui termio.UI,
 ) (*Session, error) {
-	client := msb.Get()
-	dclient := docker.Get()
-	paths := configpaths.Get()
+	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
 	// The identity stage may adopt a legacy identity, destroying its VM, so a
 	// secret file the home stage would refuse must stop the run first.
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
 	var (
-		session       sessionIdentity
-		version       versionDecision
-		imageInfo     image.ImageInfo
-		home          preparedHome
-		plan          reconfigPlan
-		sb            msb.Sandbox
-		boot          vm.VMBoot
-		sandboxTarget string
+		session          sessionIdentity
+		version          versionDecision
+		imageInfo        image.ImageInfo
+		home             preparedHome
+		plan             reconfigPlan
+		sb               msb.Sandbox
+		boot             vm.VMBoot
+		sandboxTarget    string
+		startupKeepAlive func() error
 	)
+	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
 			var err error
@@ -293,7 +315,9 @@ func PrepareSandbox(
 				return violation
 			}
 			var err error
-			sb, boot, err = ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
+			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
+				ctx, session, imageInfo, home, plan, skipVM, opts, ui,
+			)
 			return err
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
@@ -309,7 +333,48 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot), nil
+	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
+	prepared.startupKeepAlive, startupKeepAlive = startupKeepAlive, nil
+	return prepared, nil
+}
+
+// ensureVMStageWithKeepAlive runs ensure-vm and, when it yields a VM, starts
+// the startup keeper before setup-sandbox runs.
+func ensureVMStageWithKeepAlive(
+	ctx context.Context,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	plan reconfigPlan,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (msb.Sandbox, vm.VMBoot, func() error, error) {
+	sb, boot, err := ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="ensureVMStage returns a nil sandbox and the zero-value vm.VMBootConnected on every error (EnsureProjectVM returns both on error), so RETURN_ZERO of either is the identical value"
+		return sb, boot, nil, err
+	}
+	var stop func() error
+	if sb != nil {
+		stop, err = startStartupKeepAlive(ctx, sb, opts.IdleTimeout)
+		if err != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="PrepareSandbox's ensure-vm stage discards the returned sandbox and boot on error (lifecycle.Run aborts and PrepareSandbox returns nil, err), so RETURN_ZERO changes no observable value"
+			return sb, boot, nil, fmt.Errorf("hold project VM %q alive: %w", vm.ProjectVMName(session.key), err)
+		}
+	}
+	return sb, boot, stop, nil
+}
+
+// stopPrepareKeepAlive stops the startup keeper and reports its last touch
+// failure at Verbose.
+func stopPrepareKeepAlive(stop func() error, ui termio.UI) {
+	if stop == nil {
+		return
+	}
+	if err := stop(); err != nil {
+		ui.Verbosef("vm keepalive touch failed: %v", err)
+	}
 }
 
 // connectedImageDigest returns the runner-image digest the VM this session
@@ -384,6 +449,7 @@ func newSession(
 		resizer:               resizer,
 		bootMaxMemoryMiB:      bootMaxMemoryMiB,
 		offerBootMaxMemoryMiB: offerBootMaxMemoryMiB,
+		startupKeepAlive:      nil,
 	}
 }
 

@@ -583,6 +583,302 @@ func TestEnsureProjectVMSkipsTheLifecycleWithoutAVM(t *testing.T) {
 // existingVMName is the name a found VM carries in the existing-VM tests.
 const existingVMName = "agents-sandbox-vm-test"
 
+// recordingReconcileHandle records when reconcile reads the persisted config,
+// so a test can assert the startup keeper starts before reconciliation.
+type recordingReconcileHandle struct {
+	*msbtest.MockSandboxHandle
+
+	events *[]string
+}
+
+func (h *recordingReconcileHandle) Config() (*msb.SandboxConfig, error) {
+	*h.events = append(*h.events, "config")
+	return h.MockSandboxHandle.Config()
+}
+
+// TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops pins the startup
+// keeper's span in ensure-vm: it starts as soon as connect-or-start resolves
+// the VM, before resource reconciliation, and stops before ensure-vm returns.
+func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	var events []string
+	want := &msbtest.MockSandbox{Name_: existingVMName}
+	handle := &recordingReconcileHandle{
+		MockSandboxHandle: &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusRunning,
+			ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+				events = append(events, "connect")
+				return want, false, nil
+			},
+			Cfg:                         &msb.SandboxConfig{CPUs: 2, MaxCPUs: 8},
+			ModifyWithResizeTrackingErr: errors.New("modify failed"),
+		},
+		events: &events,
+	}
+	var gotIdleTimeout time.Duration
+	orig := startKeepAlive
+	startKeepAlive = func(_ context.Context, sb msb.SandboxActivity, idleTimeout time.Duration) (func() error, error) {
+		if sb != want {
+			t.Errorf("keepalive started for %v, want the connected VM %v", sb, want)
+		}
+		gotIdleTimeout = idleTimeout
+		events = append(events, "keepalive-start")
+		return func() error {
+			events = append(events, "keepalive-stop")
+			return nil
+		}, nil
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+	creation.Options.CPUs = 4
+	creation.Options.IdleTimeout = 7 * time.Second
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != want || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the connected VM", sb, boot)
+	}
+	if gotIdleTimeout != 7*time.Second {
+		t.Errorf("keepalive idle timeout = %v, want 7s", gotIdleTimeout)
+	}
+	wantEvents := []string{"connect", "keepalive-start", "config", "keepalive-stop"}
+	if !slices.Equal(events, wantEvents) {
+		t.Errorf("events = %v, want %v", events, wantEvents)
+	}
+}
+
+// TestResolveExistingVMLogsKeepAliveStopError pins that a keeper stop failure
+// after reconcile is reported at Verbose without failing ensure-vm.
+func TestResolveExistingVMLogsKeepAliveStopError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	stopBoom := errors.New("later touch boom")
+	want := &msbtest.MockSandbox{Name_: existingVMName}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			return want, false, nil
+		},
+	}
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		return func() error {
+			return stopBoom
+		}, nil
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != want || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the connected VM", sb, boot)
+	}
+	wantLog := "vm keepalive touch failed: " + stopBoom.Error()
+	if !verboseContains(ui.VerboseCalls, wantLog) {
+		t.Errorf("verbose output = %v, want a line containing %q", ui.VerboseCalls, wantLog)
+	}
+}
+
+// TestResolveExistingVMRetriesConnectOrStartWhenInitialTouchFails pins the
+// connect-to-hold race recovery: if the VM stops after connect-or-start
+// succeeds but before the keeper's first touch runs, a second connect-or-start
+// boots it and the run reports VMBootStarted instead of continuing on a VM that
+// expired.
+func TestResolveExistingVMRetriesConnectOrStartWhenInitialTouchFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	first := &msbtest.MockSandbox{Name_: existingVMName}
+	second := &msbtest.MockSandbox{Name_: existingVMName}
+	connectCalls := 0
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			connectCalls++
+			if connectCalls == 1 {
+				return first, false, nil
+			}
+			return second, true, nil
+		},
+	}
+	keepAliveCalls := 0
+	stopCalls := 0
+	orig := startKeepAlive
+	startKeepAlive = func(_ context.Context, sb msb.SandboxActivity, _ time.Duration) (func() error, error) {
+		keepAliveCalls++
+		if keepAliveCalls == 1 {
+			if sb != first {
+				t.Errorf("first keepalive VM = %v, want %v", sb, first)
+			}
+			return nil, errors.New("sandbox has no agent endpoint (is it running?)")
+		}
+		if sb != second {
+			t.Errorf("second keepalive VM = %v, want %v", sb, second)
+		}
+		return func() error {
+			stopCalls++
+			return nil
+		}, nil
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != second || boot != VMBootStarted {
+		t.Errorf("EnsureProjectVM = %v, %v; want the started VM", sb, boot)
+	}
+	if connectCalls != 2 {
+		t.Errorf("ConnectOrStart calls = %d, want 2", connectCalls)
+	}
+	if keepAliveCalls != 2 {
+		t.Errorf("keepalive starts = %d, want 2", keepAliveCalls)
+	}
+	if stopCalls != 1 {
+		t.Errorf("keepalive stops = %d, want 1 for the keeper that started", stopCalls)
+	}
+}
+
+// TestResolveExistingVMReportsAKeepAliveFailureAfterAStartedVM pins that a
+// keeper whose first touch fails on a VM this run just booted fails the ensure
+// with the keepalive cause instead of continuing without a held VM.
+func TestResolveExistingVMReportsAKeepAliveFailureAfterAStartedVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	boom := errors.New("first touch boom")
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusStopped,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			return &msbtest.MockSandbox{Name_: existingVMName}, true, nil
+		},
+	}
+	keepAliveCalls := 0
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		keepAliveCalls++
+		return nil, boom
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, _, err := EnsureProjectVM(context.Background(), creation)
+	if !errors.Is(err, boom) || sb != nil {
+		t.Fatalf("EnsureProjectVM = %v, %v; want the keepalive failure and no sandbox", sb, err)
+	}
+	if keepAliveCalls != 1 {
+		t.Errorf("keepalive starts = %d, want no retry after a started VM", keepAliveCalls)
+	}
+	if !strings.Contains(err.Error(), "hold project VM") {
+		t.Errorf("error = %v, want it to name the hold failure", err)
+	}
+	if len(ui.SpinnerStopErrors) != 1 || !errors.Is(ui.SpinnerStopErrors[0], boom) ||
+		!strings.Contains(ui.SpinnerStopErrors[0].Error(), "hold project VM") {
+		t.Errorf("spinner stop errors = %v, want the wrapped hold failure", ui.SpinnerStopErrors)
+	}
+}
+
+// TestResolveExistingVMReportsRepeatedInitialTouchFailure pins the bounded
+// retry: a connected VM whose first touch keeps failing retries once, then
+// returns the keepalive error without returning a sandbox.
+func TestResolveExistingVMReportsRepeatedInitialTouchFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	boom := errors.New("still no agent endpoint")
+	connectCalls := 0
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			connectCalls++
+			return &msbtest.MockSandbox{Name_: existingVMName}, false, nil
+		},
+	}
+	keepAliveCalls := 0
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		keepAliveCalls++
+		return nil, boom
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, _, err := EnsureProjectVM(context.Background(), creation)
+	if !errors.Is(err, boom) || sb != nil {
+		t.Fatalf("EnsureProjectVM = %v, %v; want the keepalive failure and no sandbox", sb, err)
+	}
+	if connectCalls != 2 || keepAliveCalls != 2 {
+		t.Errorf("ConnectOrStart calls = %d, keepalive starts = %d; want 2 each", connectCalls, keepAliveCalls)
+	}
+}
+
+// TestResolveExistingVMDoesNotRetryKeepAliveWhenContextCanceled pins that a
+// canceled run does not retry connect-or-start after its initial touch fails:
+// the VM is not held, so a canceled context returns the hold error immediately.
+func TestResolveExistingVMDoesNotRetryKeepAliveWhenContextCanceled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	boom := errors.New("first touch boom")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	connectCalls := 0
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			connectCalls++
+			cancel()
+			return &msbtest.MockSandbox{Name_: existingVMName}, false, nil
+		},
+	}
+	keepAliveCalls := 0
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		keepAliveCalls++
+		return nil, boom
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, _, err := EnsureProjectVM(ctx, creation)
+	if sb != nil || !errors.Is(err, boom) || !strings.Contains(err.Error(), "hold project VM") {
+		t.Fatalf("EnsureProjectVM = %v, %v; want no sandbox and the wrapped hold error", sb, err)
+	}
+	if connectCalls != 1 || keepAliveCalls != 1 {
+		t.Errorf(
+			"ConnectOrStart calls = %d, keepalive starts = %d; want 1 each after context cancellation",
+			connectCalls,
+			keepAliveCalls,
+		)
+	}
+	if len(ui.SpinnerStopErrors) != 1 || !errors.Is(ui.SpinnerStopErrors[0], boom) {
+		t.Errorf("spinner stop errors = %v, want the wrapped hold failure", ui.SpinnerStopErrors)
+	}
+}
+
 func runningVM(sb msb.Sandbox) *msbtest.MockSandboxHandle {
 	return &msbtest.MockSandboxHandle{Name_: existingVMName, Status_: msb.SandboxStatusRunning, ConnectSb: sb}
 }
