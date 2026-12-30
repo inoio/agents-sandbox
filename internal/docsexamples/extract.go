@@ -189,8 +189,8 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 		line := strings.TrimSuffix(lines[index], "\r")
 		lineNumber := index + 1
 		if fence == nil {
-			marker, length, info, ok := parseOpenFence(line)
-			if ok {
+			marker, length, info, ok := parseOpeningFence(line)
+			if ok && (startsAtColumnZero(line) || !isYAMLInfo(info)) {
 				fence = &openFence{
 					marker:    marker,
 					length:    length,
@@ -236,6 +236,18 @@ func appendLineViolations(violations []Violation, rel string, lineNumber int, li
 		})
 	}
 	return violations
+}
+
+func parseOpeningFence(line string) (byte, int, string, bool) {
+	content := strings.TrimLeft(line, " ")
+	if len(line)-len(content) > 3 {
+		return 0, 0, "", false
+	}
+	return parseOpenFence(content)
+}
+
+func startsAtColumnZero(line string) bool {
+	return len(line) > 0 && (line[0] == '`' || line[0] == '~')
 }
 
 func nonTopLevelYAMLFence(line string) bool {

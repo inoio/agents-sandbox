@@ -56,6 +56,20 @@ func TestCheckRejectsUnquotedPublishedPortsExample(t *testing.T) {
 	}
 }
 
+func TestCheckRejectsInvalidConfigAfterIndentedShellFence(t *testing.T) {
+	violations := checkFixture(t, map[string]string{
+		"docs/configuration/networking.md": "  ```sh\n  echo hi\n```\n" +
+			"<!-- doc-example: config -->\n```yaml\nports: [3000]\n```\n",
+	})
+	violation := requireSingleViolation(t, violations)
+	if violation.Path != "docs/configuration/networking.md" || violation.Line != 5 {
+		t.Errorf("violation location = %s:%d, want docs/configuration/networking.md:5", violation.Path, violation.Line)
+	}
+	if !strings.Contains(violation.Message, "config example:") {
+		t.Errorf("violation Message = %q, want config example prefix", violation.Message)
+	}
+}
+
 func TestCheckRejectsInvalidLauncherConfigValue(t *testing.T) {
 	violations := checkFixture(t, map[string]string{
 		"docs/file.md": "<!-- doc-example: config -->\n```yaml\nnetwork:\n  intercept-tls: sometimes\n```\n",
