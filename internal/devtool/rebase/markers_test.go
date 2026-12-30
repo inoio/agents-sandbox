@@ -1,8 +1,10 @@
 package rebase
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 )
@@ -39,6 +41,70 @@ func TestScanConflictMarkers(t *testing.T) {
 		if got[index] != want[index] {
 			t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
 		}
+	}
+}
+
+type statErrorFS struct{}
+
+func (statErrorFS) Open(string) (fs.File, error) {
+	return nil, fs.ErrNotExist
+}
+
+func (statErrorFS) Stat(string) (fs.FileInfo, error) {
+	return nil, fs.ErrPermission
+}
+
+func TestScanConflictMarkersSkipsUnreadableRoot(t *testing.T) {
+	t.Parallel()
+	if got := scanConflictMarkers(statErrorFS{}); len(got) != 0 {
+		t.Fatalf("scanConflictMarkers = %v, want empty", got)
+	}
+}
+
+type partialReadFS struct {
+	fstest.MapFS
+}
+
+func (f partialReadFS) ReadFile(name string) ([]byte, error) {
+	if name == "partial-marker.txt" {
+		return []byte("<<<<<<<\n"), fs.ErrPermission
+	}
+	return f.MapFS.ReadFile(name)
+}
+
+func TestScanConflictMarkersSkipsPartialReadError(t *testing.T) {
+	t.Parallel()
+	fsys := partialReadFS{MapFS: fstest.MapFS{
+		"partial-marker.txt": {Data: []byte("<<<<<<<\n")},
+	}}
+	if got := scanConflictMarkers(fsys); len(got) != 0 {
+		t.Fatalf("scanConflictMarkers = %v, want empty", got)
+	}
+}
+
+type reverseReadDirFS struct {
+	fstest.MapFS
+}
+
+func (f reverseReadDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := f.MapFS.ReadDir(name)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(entries)
+	return entries, nil
+}
+
+func TestScanConflictMarkersSortsUnsortedWalkOrder(t *testing.T) {
+	t.Parallel()
+	fsys := reverseReadDirFS{MapFS: fstest.MapFS{
+		"a.txt": {Data: []byte("<<<<<<<\n")},
+		"z.txt": {Data: []byte(">>>>>>>\n")},
+	}}
+	got := scanConflictMarkers(fsys)
+	want := []string{"a.txt", "z.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
 	}
 }
 

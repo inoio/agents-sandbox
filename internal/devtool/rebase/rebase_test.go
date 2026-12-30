@@ -387,7 +387,7 @@ func TestRunUnmergedPaths(t *testing.T) {
 func TestRunWorkingTreeCounts(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
-	statusOutput := "M  a.go\nA  b.go\nD  c.go\nR  old.go -> new.go\nC  d.go\n M unstaged.go\n?? new.txt\nMM both.go\n"
+	statusOutput := "\nM  a.go\nA  b.go\nD  c.go\nR  old.go -> new.go\nC  d.go\n M unstaged.go\n?? new.txt\nMM both.go\n"
 	runner := cleanRepoRunner(t, repo, "", statusOutput)
 	var stdout, stderr bytes.Buffer
 
