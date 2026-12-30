@@ -19,12 +19,20 @@ type ImportSetting struct {
 	Line int
 	// Shown is the value on the setting's line, without the values that become
 	// secrets; Value is the whole, redacted value, escaped for display. Import
-	// shows Value on request; save selection displays it inline when Selectable.
+	// shows Value on request; save selection displays it inline when Selectable,
+	// or Shown when Large.
 	Shown string
 	Value string
 	// Selectable is true for a write-back line whose complete non-secret value
 	// and setting name can be shown safely.
 	Selectable bool
+	// Large is true for a write-back value over the inline limit: its line shows
+	// its size, its whole value is shown when switched on, and saving it needs a
+	// separate confirmation.
+	Large bool
+	// TooLarge is true for a write-back value over the high bound, which is not
+	// offered.
+	TooLarge bool
 	// Asked marks a write-back part that needs explicit user consent.
 	Asked bool
 	// ConsentDescription says what an asked write-back part authorizes.
@@ -165,7 +173,8 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
-			Name: "", Line: 0, Shown: "", Value: "", Selectable: false, Asked: false, ConsentDescription: "",
+			Name: "", Line: 0, Shown: "", Value: "", Selectable: false, Large: false, TooLarge: false,
+			Asked: false, ConsentDescription: "",
 			Commands: nil, CopiesScript: false, CommandHidden: false,
 			Secrets: nil,
 			Advice:  advice, Effect: judged.effect.kind, Default: judged.effect.without,

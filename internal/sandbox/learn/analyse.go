@@ -556,9 +556,10 @@ func selectionSetting(settings []transfer.ImportSetting, paths [][]string) (tran
 }
 
 func sameSelectionSetting(first, second transfer.ImportSetting) bool {
-	if first.Name != second.Name || first.Value != second.Value || first.Selectable != second.Selectable ||
-		first.Asked != second.Asked || first.ConsentDescription != second.ConsentDescription ||
-		len(first.Secrets) != len(second.Secrets) {
+	if first.Name != second.Name || first.Shown != second.Shown || first.Value != second.Value ||
+		first.Selectable != second.Selectable || first.Large != second.Large ||
+		first.TooLarge != second.TooLarge || first.Asked != second.Asked ||
+		first.ConsentDescription != second.ConsentDescription || len(first.Secrets) != len(second.Secrets) {
 		return false
 	}
 	for index := range first.Secrets {

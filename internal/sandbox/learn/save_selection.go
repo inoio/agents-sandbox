@@ -1,7 +1,9 @@
 package learn
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -37,10 +39,8 @@ func chooseManagedConfigPartsChecked(
 		return nil, false, nil
 	}
 	settings := managed.SelectionSettings
-	hasAsked := slices.ContainsFunc(settings, func(setting transfer.ImportSetting) bool {
-		return setting.Asked
-	})
-	if acceptAll && !hasAsked {
+	needsChoice := slices.ContainsFunc(settings, settingNeedsChoice)
+	if acceptAll && !needsChoice {
 		return nil, true, nil
 	}
 
@@ -69,6 +69,10 @@ type managedConfigSelectionAnswer struct {
 	notes     []string
 }
 
+func settingNeedsChoice(setting transfer.ImportSetting) bool {
+	return setting.Asked || setting.Large
+}
+
 func newManagedConfigSelection(settings []transfer.ImportSetting) *transfer.SelectionList {
 	states := make([]transfer.SelectionState, len(settings))
 	var numbered []int
@@ -78,7 +82,7 @@ func newManagedConfigSelection(settings []transfer.ImportSetting) *transfer.Sele
 			continue
 		}
 		numbered = append(numbered, index)
-		if !setting.Asked {
+		if !settingNeedsChoice(setting) {
 			states[index] = transfer.SelectionTake
 		}
 	}
@@ -117,7 +121,11 @@ func askManagedConfigSelection(
 			return managedConfigSelectionAnswer{},
 				fmt.Errorf("read which managed config settings to switch: %w", err)
 		}
-		if !selection.Switch(numbers) {
+		switched, err := switchManagedConfigSelection(ui, settings, selection, numbers)
+		if err != nil {
+			return managedConfigSelectionAnswer{}, err
+		}
+		if !switched {
 			note := fmt.Sprintf(
 				"Nothing was switched: enter numbers from 1 to %d, such as `1 5-7`.",
 				len(selection.Numbered()),
@@ -136,6 +144,53 @@ func askManagedConfigSelection(
 			selection: nil, accepted: false, done: true, notes: nil,
 		}, nil
 	}
+}
+
+func switchManagedConfigSelection(
+	ui termio.Prompter, settings []transfer.ImportSetting, selection *transfer.SelectionList, numbers string,
+) (bool, error) {
+	numbered := selection.Numbered()
+	before := make(map[int]transfer.SelectionState, len(numbered))
+	for _, index := range numbered {
+		before[index] = selection.State(index)
+	}
+	if !selection.Switch(numbers) {
+		return false, nil
+	}
+	for _, index := range numbered {
+		if before[index] == transfer.SelectionTake || selection.State(index) != transfer.SelectionTake ||
+			!settings[index].Large {
+			continue
+		}
+		confirmed, err := confirmLargeValue(ui, settings[index])
+		if err != nil {
+			return false, err
+		}
+		if !confirmed {
+			selection.LeaveOut(index)
+		}
+	}
+	return true, nil
+}
+
+func confirmLargeValue(ui termio.Prompter, setting transfer.ImportSetting) (bool, error) {
+	if !ui.IsInteractive() {
+		return false, nil
+	}
+	ui.DiscardTypeAhead()
+	prompt := fmt.Sprintf(
+		"Save `%s` with its whole value?\n%s",
+		settingDisplayName(setting),
+		setting.Value,
+	)
+	confirmed, err := ui.Confirm(prompt, false)
+	if errors.Is(err, io.EOF) || errors.Is(err, termio.ErrConfirmationRequired) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("ask whether to save the large value of %s: %w", settingDisplayName(setting), err)
+	}
+	return confirmed, nil
 }
 
 func acceptManagedConfigSelection(
@@ -202,8 +257,15 @@ func renderManagedConfigSelection(
 	var save, leave []string
 	for position, index := range selection.Numbered() {
 		setting := settings[index]
+		shown := setting.Value
+		if setting.Large {
+			shown = setting.Shown
+			if shown == "" {
+				shown = "large value"
+			}
+		}
 		line := fmt.Sprintf("  %3d  %s: %s", position+1,
-			termio.EscapeControl(setting.Name), termio.EscapeControl(setting.Value))
+			termio.EscapeControl(setting.Name), termio.EscapeControl(shown))
 		if hosts := saveSecretHosts(setting.Secrets); len(hosts) > 0 {
 			line += "  stored as a secret for " + strings.Join(hosts, ", ")
 		}

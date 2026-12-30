@@ -634,15 +634,23 @@ without a recorded session keeps nothing for later.
 
 For a strict managed agent config, the numbered selection replaces its yes/no question. **Accept** writes only the lines
 under **Save**; **Change** switches the numbered lines, and **Save nothing** leaves the config unchanged. Lines that need
-explicit consent start under **Leave out**, including when **Save all** opens the selection; **Save all** opens it only
-when at least one changed line needs consent. Recognized credentials stay hidden, and their settings can still be
+explicit consent start under **Leave out**, including when **Save all** opens the selection; **Save all** opens it when at
+least one changed line needs consent or is too large. Recognized credentials stay hidden, and their settings can still be
 selected when the full redacted value is safe to show. Agent-written text is escaped; a setting whose full redacted value
 cannot be shown safely is not offered and is named, without its value, in a warning. A selected setting that needs another
 line left out is left out with a note naming the needed line, and the selection is shown again.
 
+A changed value over 4096 bytes is listed by its name and size, such as `permissions.deny: 150 entries`, and starts under
+**Leave out**. Switching that line on prints the whole escaped and redacted value, one entry per line, and asks a separate
+question that defaults to No. **Accept** and **Save all** do not answer that question; without a terminal or at end of
+input the value is not saved. A large value counts towards the selection only by its listed size, not its whole value. A
+value over 64 KiB is not offered; the warning says it is too large and to add it to the [per-slug
+config]({% link configuration/launcher.md %}#per-slug-configuration) by hand.
+
 The selection has the same 200-line and 16 KiB bounds as import.
 
-End of input or a prompt error ends that config's selection without writing it; findings already saved in this run keep
+End of input at a large value's confirmation leaves that value out. End of input at the selection, or a prompt
+error, ends that config's selection without writing it; findings already saved in this run keep
 their writes. Without a terminal, in preview mode, or with `--yes`, learn mode writes nothing.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
@@ -718,7 +726,8 @@ so every clone of it shares the same settings. It proposes:
   The numbered selection lists changed settings with the same redaction as the [import summary](#choosing-what-to-import);
   stored credentials are noted, with their host shown only when it passes the import summary's display checks. The credential
   value is never shown. **Accept** saves the lines currently under **Save**, including lines the user switched on, and
-  **Save all** opens the selection only when one of its lines needs consent; those lines start under **Leave out**.
+  **Save all** opens the selection when one of its lines needs consent or is too large; those lines start under
+  **Leave out**. A large value is listed by its size and confirmed separately.
   The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A

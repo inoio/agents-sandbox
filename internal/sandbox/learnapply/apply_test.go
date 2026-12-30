@@ -1341,17 +1341,20 @@ func TestApplySaveAllSelectsAskedManagedConfigButSkipsSelectionWithoutAskedParts
 	for _, test := range []struct {
 		name       string
 		asked      bool
+		large      bool
 		wantPrompt bool
 	}{
 		{name: "preselected only"},
 		{name: "asked part", asked: true, wantPrompt: true},
+		{name: "large part", large: true, wantPrompt: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			cp := configpaths.Get()
 			ui, prompts := interactiveUI()
 			setting := transfer.ImportSetting{
-				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true, Asked: test.asked,
+				Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true,
+				Asked: test.asked, Large: test.large,
 			} //exhaustruct:ignore // selection reads only path and safe display fields
 			finding := selectedManagedConfigFinding(`{"model":"opus"}`, []transfer.ImportSetting{setting}, test.asked)
 			finding.AlwaysAsk = test.asked
