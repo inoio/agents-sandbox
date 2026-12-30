@@ -161,21 +161,36 @@ func selectableWriteBackChanges(
 }
 
 // warnUnselectableSettings names each changed setting whose complete value
-// cannot be shown safely, never its value.
+// cannot be shown safely or is too large to show, never its value.
 func (f ManagedConfigFacts) warnUnselectableSettings(settings []transfer.ImportSetting) {
 	if len(settings) == 0 {
 		return
 	}
-	var names []string
+	var tooLarge, unsafe []string
 	for _, setting := range settings {
 		name := termio.EscapeControl(setting.Name)
 		if name == "" {
 			name = "setting"
 		}
-		names = append(names, "`"+name+"`")
+		quoted := "`" + name + "`"
+		if setting.TooLarge {
+			tooLarge = append(tooLarge, quoted)
+		} else {
+			unsafe = append(unsafe, quoted)
+		}
 	}
-	f.warnf("Did not save %d changed setting(s) whose complete value cannot be shown safely: %s.",
-		len(names), strings.Join(names, ", "))
+	if len(unsafe) > 0 {
+		f.warnf("Did not save %d changed setting(s) whose complete value cannot be shown safely: %s.",
+			len(unsafe), strings.Join(unsafe, ", "))
+	}
+	if len(tooLarge) > 0 {
+		pronoun := "it"
+		if len(tooLarge) > 1 {
+			pronoun = "them"
+		}
+		f.warnf("Did not save %d changed setting(s) whose value is too large to show safely: %s. "+
+			"Add %s to the per-slug config by hand.", len(tooLarge), strings.Join(tooLarge, ", "), pronoun)
+	}
 }
 
 type managedConfigSecretBinding struct {

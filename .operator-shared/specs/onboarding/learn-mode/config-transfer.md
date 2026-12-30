@@ -85,12 +85,18 @@ is never shown. A part whose complete redacted value cannot be shown safely, or 
 is not offered, and is named, without its value, in a warning. A recognized credential can still be selected inside a
 fully displayable redacted value. A selected part that needs another part left out is left out with a note naming the
 needed part, and the selection is shown again.
+A value over 4096 bytes and at most 64 KiB is a large line: its line shows only the setting name and size, such as
+`permissions.deny: 150 entries`, and starts under `Leave out`. Switching it on prints the whole escaped and redacted
+value with each container entry on its own line, then asks a separate question, default No. `Accept` and `Save all` do not
+answer it; without a terminal, at end of input, or with `--yes` the value is not saved. A large value counts towards the
+selection only by its listed size, not its whole value. A value over 64 KiB is not offered; the warning names it, says
+its value is too large, and tells the user to add it to the per-slug config by hand.
 The list uses import's 200-line and 16 KiB bounds; a selection over either limit fails without saving. `Accept` writes only the lines under `Save`; `Change` switches their numbers, and
 `Save nothing` leaves the config unchanged. Lines requiring explicit consent start under `Leave out`, including when
-`Save all` opens the selection. `Save all` opens it only when a changed line needs consent; otherwise it accepts the
-eligible changes without another question. The selection is the acceptance, with no follow-up yes/no prompt, and covers
-the per-slug effect on other clones. End of input or a prompt error writes nothing. No terminal, preview, and `--yes`
-write nothing. Unchanged settings do not prompt.
+`Save all` opens the selection, and so do large lines. `Save all` opens it when a changed line needs consent or is large;
+otherwise it accepts the eligible changes without another question. The selection is the acceptance, except that each
+large line also needs its separate confirmation, and covers the per-slug effect on other clones. End of input or a prompt
+error writes nothing. No terminal, preview, and `--yes` write nothing. Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -546,7 +552,7 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   reviewed scalar or list, otherwise the type alone. A
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
-  bytes.
+  bytes. Save selection's large lines keep the whole value up to 64 KiB and show it when switched on.
 - The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
   setting, so consent for one server does not cover another. The walk then reads that table member by member.
 

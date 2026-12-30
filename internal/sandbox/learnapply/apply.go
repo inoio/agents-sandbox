@@ -335,7 +335,7 @@ func needsManagedConfigSelection(finding analyser.Finding, opts ApplyOptions) bo
 		return true
 	}
 	return slices.ContainsFunc(managed.SelectionSettings, func(setting transfer.ImportSetting) bool {
-		return setting.Asked
+		return setting.Asked || setting.Large
 	})
 }
 

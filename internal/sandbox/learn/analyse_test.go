@@ -1363,9 +1363,12 @@ func TestSameSelectionSettingComparesEveryDisplayedField(t *testing.T) {
 	require.True(t, sameSelectionSetting(base, base))
 	for name, mutate := range map[string]func(*transfer.ImportSetting){
 		"name":               func(setting *transfer.ImportSetting) { setting.Name = "other" },
+		"shown":              func(setting *transfer.ImportSetting) { setting.Shown = "other" },
 		"value":              func(setting *transfer.ImportSetting) { setting.Value = `"other"` },
 		"selectable":         func(setting *transfer.ImportSetting) { setting.Selectable = false },
 		"asked":              func(setting *transfer.ImportSetting) { setting.Asked = false },
+		"large":              func(setting *transfer.ImportSetting) { setting.Large = true },
+		"too large":          func(setting *transfer.ImportSetting) { setting.TooLarge = true },
 		"consent":            func(setting *transfer.ImportSetting) { setting.ConsentDescription = "" },
 		"secret count":       func(setting *transfer.ImportSetting) { setting.Secrets = setting.Secrets[:1] },
 		"first secret host":  func(setting *transfer.ImportSetting) { setting.Secrets[0].Host = "c.example.com" },

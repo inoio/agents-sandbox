@@ -15,10 +15,13 @@ import (
 const (
 	// maxShownRunes bounds the value on a summary line.
 	maxShownRunes = 200
-	// maxValueBytes bounds the value shown on request.
+	// maxValueBytes bounds the value shown on request for import and inline on
+	// save selection.
 	maxValueBytes = 4096
-	hiddenValue   = "(hidden)"
-	valueTooLong  = "(too long to show)"
+	// maxWriteBackValueBytes bounds a save value shown whole when switched on.
+	maxWriteBackValueBytes = 64 << 10
+	hiddenValue            = "(hidden)"
+	valueTooLong           = "(too long to show)"
 )
 
 // lineTexts words the settings of a unit for their summary lines.
@@ -91,7 +94,8 @@ func writeBackSettingLines(
 		narrowedSetting.part = narrowed
 		line := ImportSetting{
 			File: setting.file, Paths: narrowed.paths,
-			Name: "", Line: 0, Shown: "", Value: "", Selectable: false, Asked: false, ConsentDescription: "",
+			Name: "", Line: 0, Shown: "", Value: "", Selectable: false, Large: false, TooLarge: false,
+			Asked: false, ConsentDescription: "",
 			Commands: nil, CopiesScript: false, CommandHidden: false,
 			Secrets: nil, Consent: nil, Advice: AdviseNothing, Effect: EffectUndecided,
 			Default: "", Reason: "", Warning: "", LeftOutWarning: "", MentionedBy: nil,
@@ -136,8 +140,26 @@ func (t *lineTexts) describeWriteBack(line *ImportSetting, setting unitSetting) 
 			line.Secrets[index].Host = ""
 		}
 	}
-	line.Value = t.value(setting, names)
-	line.Selectable = line.Value != valueTooLong && t.selectable(setting)
+	whole := t.wholeValue(setting, names)
+	switch {
+	case len(whole) > maxWriteBackValueBytes:
+		line.Value = valueTooLong
+		line.TooLarge = true
+		return
+	case len(whole) > maxValueBytes:
+		// Nesting indents every line, so the printed value has its own bound.
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT,INTEGER_INCREMENT reason="a safety margin against pathological nesting; its exact value is no contract"
+		if line.Value = t.expandedValue(setting, names); len(line.Value) > 2*maxWriteBackValueBytes {
+			line.Value = valueTooLong
+			line.TooLarge = true
+			return
+		}
+		line.Large = true
+		line.Shown = t.size(setting, names)
+	default:
+		line.Value = whole
+	}
+	line.Selectable = t.selectable(setting)
 }
 
 func (t *lineTexts) describeSetting(
@@ -440,8 +462,18 @@ func entries(count int) string {
 }
 
 // value is the whole value of the setting, escaped, with every recognised
-// secret hidden.
+// secret hidden, or a note when it exceeds the inline limit.
 func (t *lineTexts) value(setting unitSetting, names []string) string {
+	value := t.wholeValue(setting, names)
+	if len(value) > maxValueBytes {
+		return valueTooLong
+	}
+	return value
+}
+
+// wholeValue is the whole value of the setting on one line, escaped, with every
+// recognised secret hidden.
+func (t *lineTexts) wholeValue(setting unitSetting, names []string) string {
 	texts := make([]string, 0, len(setting.part.nodes))
 	for index, node := range setting.part.nodes {
 		var text strings.Builder
@@ -451,11 +483,96 @@ func (t *lineTexts) value(setting unitSetting, names []string) string {
 		t.write(&text, node)
 		texts = append(texts, text.String())
 	}
-	value := strings.Join(texts, "\n")
-	if len(value) > maxValueBytes {
-		return valueTooLong
+	return strings.Join(texts, "\n")
+}
+
+// expandedValue is the whole value of a large setting, escaped and redacted as
+// wholeValue is, with each container entry on its own line.
+func (t *lineTexts) expandedValue(setting unitSetting, names []string) string {
+	texts := make([]string, 0, len(setting.part.nodes))
+	for index, node := range setting.part.nodes {
+		var text strings.Builder
+		if len(setting.part.nodes) > 1 {
+			//nolint:gosec // names holds one entry per node of the part
+			text.WriteString(names[index] + " = ")
+		}
+		t.writeExpanded(&text, node, 0)
+		texts = append(texts, text.String())
 	}
-	return value
+	return strings.Join(texts, "\n")
+}
+
+func (t *lineTexts) writeExpanded(text *strings.Builder, node *configdecode.TransferValue, depth int) {
+	indent := strings.Repeat("  ", depth)
+	switch node.Kind {
+	case configdecode.TransferObject:
+		if len(node.Members) == 0 {
+			text.WriteString("{}")
+			return
+		}
+		text.WriteString("{\n")
+		for index, member := range node.Members {
+			text.WriteString(indent + "  ")
+			t.writeString(text, member.Key)
+			text.WriteString(": ")
+			t.writeExpanded(text, member.Value, depth+1)
+			if index < len(node.Members)-1 {
+				text.WriteByte(',')
+			}
+			text.WriteByte('\n')
+		}
+		text.WriteString(indent + "}")
+	case configdecode.TransferArray:
+		if len(node.Elements) == 0 {
+			text.WriteString("[]")
+			return
+		}
+		text.WriteString("[\n")
+		for index, element := range node.Elements {
+			text.WriteString(indent + "  ")
+			t.writeExpanded(text, element, depth+1)
+			if index < len(node.Elements)-1 {
+				text.WriteByte(',')
+			}
+			text.WriteByte('\n')
+		}
+		text.WriteString(indent + "]")
+	case configdecode.TransferString:
+		t.writeString(text, node.Scalar)
+	case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+		if t.hides(node.Scalar) {
+			text.WriteString(hiddenValue)
+			return
+		}
+		text.WriteString(node.Scalar)
+	}
+}
+
+// size names the size of a large value for its selection line without showing
+// any of it.
+func (t *lineTexts) size(setting unitSetting, names []string) string {
+	sizes := make([]string, 0, len(setting.part.nodes))
+	for index, node := range setting.part.nodes {
+		size := valueSize(node)
+		if len(setting.part.nodes) > 1 {
+			size = names[index] + " = " + size
+		}
+		sizes = append(sizes, size)
+	}
+	return strings.Join(sizes, ", ")
+}
+
+func valueSize(node *configdecode.TransferValue) string {
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return entries(len(node.Members))
+	case configdecode.TransferArray:
+		return entries(len(node.Elements))
+	case configdecode.TransferString:
+		return strconv.Itoa(len(node.Scalar)) + " bytes"
+	case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+	}
+	return describeType(node)
 }
 
 func (t *lineTexts) write(text *strings.Builder, node *configdecode.TransferValue) {

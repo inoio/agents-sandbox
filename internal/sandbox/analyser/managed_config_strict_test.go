@@ -564,7 +564,23 @@ func TestWarnUnselectableSettingsFallsBackForUnnamedSettings(t *testing.T) {
 	require.Contains(t, ui.WarnCalls[0], "`setting`")
 }
 
-func TestStrictWriteBackWarnsForAChangedSettingThatCannotBeShownWhole(t *testing.T) {
+func TestWarnUnselectableSettingsUsesThePluralPronounForTooLargeValues(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+
+	facts.warnUnselectableSettings([]transfer.ImportSetting{
+		{Name: "first", TooLarge: true},  //exhaustruct:ignore // only the name and size matter
+		{Name: "second", TooLarge: true}, //exhaustruct:ignore // only the name and size matter
+	})
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "2 changed setting(s)")
+	require.Contains(t, ui.WarnCalls[0], "`first`")
+	require.Contains(t, ui.WarnCalls[0], "`second`")
+	require.Contains(t, ui.WarnCalls[0], "Add them to the per-slug config by hand.")
+}
+
+func TestStrictWriteBackOffersALargeChangedSettingByItsSize(t *testing.T) {
 	rules := make([]string, 0, 151)
 	for index := range 150 {
 		rules = append(rules, fmt.Sprintf(`"Read(/very/long/path/number-%03d/do-not-leak.txt)"`, index))
@@ -575,12 +591,58 @@ func TestStrictWriteBackWarnsForAChangedSettingThatCannotBeShownWhole(t *testing
 		",",
 	) + `]}}`
 	facts, ui := claudeStrictFacts(t, baseline, candidate)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug), baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "permissions.deny", settings[0].Name)
+	require.True(t, settings[0].Large)
+	require.False(t, settings[0].TooLarge)
+	require.True(t, settings[0].Selectable)
+	require.False(t, settings[0].Asked, "a large line is not preselected")
+	require.Equal(t, "151 entries", settings[0].Shown)
+	require.Contains(t, settings[0].Value, "\n  \"Read(/new/do-not-leak-secret.txt)\"\n]")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackWarnsForAValueOverTheHighBound(t *testing.T) {
+	rules := make([]string, 0, 800)
+	for index := range 800 {
+		rules = append(rules, fmt.Sprintf(
+			`"Read(/very/long/path/number-%03d/%sdo-not-leak.txt)"`, index, strings.Repeat("segment/", 10)))
+	}
+	baseline := `{"permissions":{"deny":[]}}`
+	candidate := `{"permissions":{"deny":[` + strings.Join(rules, ",") + `]}}`
+	facts, ui := claudeStrictFacts(t, baseline, candidate)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug), baseline)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "too large")
+	require.Contains(t, ui.WarnCalls[0], "per-slug config by hand")
 	require.Contains(t, ui.WarnCalls[0], "permissions.deny")
 	require.NotContains(t, ui.WarnCalls[0], "Read(")
 	require.NotContains(t, ui.WarnCalls[0], "do-not-leak")
+}
+
+func TestWarnUnselectableSettingsSeparatesTooLargeValuesFromUnsafeOnes(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+
+	facts.warnUnselectableSettings([]transfer.ImportSetting{
+		{Name: "big"},                     //exhaustruct:ignore // only the name is read
+		{Name: "too-big", TooLarge: true}, //exhaustruct:ignore // only the name and size matter
+	})
+
+	require.Len(t, ui.WarnCalls, 2)
+	require.Contains(t, ui.WarnCalls[0], "cannot be shown safely")
+	require.Contains(t, ui.WarnCalls[0], "`big`")
+	require.Contains(t, ui.WarnCalls[1], "value is too large")
+	require.Contains(t, ui.WarnCalls[1], "`too-big`")
+	require.Contains(t, ui.WarnCalls[1], "Add it to the per-slug config by hand.")
 }
 
 func TestManagedConfigProposalDigestCoversSecretNamesHostsAndHeadersButNotValues(t *testing.T) {
