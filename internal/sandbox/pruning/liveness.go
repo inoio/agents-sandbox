@@ -116,8 +116,8 @@ func (pruneState PruneState) keeping(leftInPlace map[state.Key]msb.SandboxHandle
 // project VM counts as kept. It is for a pass that removes no VM, where a stale
 // VM outlives the pass and keeps referencing its image, so retiring its key
 // would reclaim an image the VM still names. RetainKeys is left alone: the
-// invocation retains what it is about to use, and the native image-data prune
-// still runs when it retains nothing. The sets are copied, so the snapshot this
+// invocation retains what it is about to use, and this state does not by itself
+// defer the native image-data prune. The sets are copied, so the snapshot this
 // was derived from is unchanged.
 func (pruneState PruneState) WithoutVMRetirement() PruneState {
 	result := pruneState
@@ -143,9 +143,8 @@ func (pruneState PruneState) keepsVolume(key state.Key) bool {
 // allowsNativeImagePrune reports whether the runtime's native image-data prune
 // may run. It reclaims cached image data that no sandbox references and cannot
 // honor RetainKeys, so it would discard the very image a retaining invocation
-// (a `run`/`shell`, pre-loading) is about to use. It is deferred to a prune that
-// retains nothing — an explicit `prune`, or a run whose identity could not be
-// resolved.
+// (a `run`/`shell`, pre-loading) is about to use. Retaining nothing is necessary,
+// not sufficient: nativePruneSpares has to allow the sweep too.
 func (pruneState PruneState) allowsNativeImagePrune() bool {
 	return len(pruneState.RetainKeys) == 0
 }

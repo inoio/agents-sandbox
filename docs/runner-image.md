@@ -155,12 +155,11 @@ of its project-and-agent key from the launcher's removal: nothing rules an image
 
 After its own removals the launcher runs microsandbox's native image-data prune, which reclaims cached image data no
 sandbox or snapshot holds, including the manifests and layers that become unreachable after a runner-image refresh.
-That sweep has no age term: `--older-than` does not reach it, and it can reclaim a within-age variant that no VM boots
-from. Because it cannot be told which keys to keep, it runs only when the invocation retains none — an explicit `prune`
-that leaves nothing in place, an `image prune` (which retires no key), or a `run` whose identity did not resolve — while
-a `run`/`shell`'s startup auto-prune passes its own key and defers it, keeping the image it is about to load. A batch
-`prune` that leaves a stale VM in place likewise retains that key and defers the sweep; a kept VM it never targeted
-leaves the retain set empty, so the sweep runs. See [Commands]({% link commands.md %})
+That sweep takes no age term or keep list, so it runs only when every runner-image ref the launcher kept is one a
+project VM holds, or points at the same image as one that does. A held reference reloaded under the same name after
+its VM was created is the exception: the sweep can still remove that reference, while the image the VM pinned stays. A `run`/`shell`'s startup auto-prune passes its own
+key and always defers it, keeping the image it is about to load, as does a batch `prune` that leaves a stale VM in
+place. See [Commands]({% link commands.md %})
 for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
@@ -434,9 +433,11 @@ architecture, so a custom base needs no extra library to run the tool-installed 
 
 Of the [built-in agents]({% link configuration/agent.md %}#built-in-agents), only `pi` needs node: its published package is an npm-installed `#!/usr/bin/env node` bundle, so it installs
 through `npm install -g --prefix /opt/agents-sandbox @earendil-works/pi-coding-agent@$PI_VERSION`. The others ship
-self-contained native binaries or provision their own runtime — `opencode` and `opencode2` via their upstream
-installers `https://opencode.ai/install` and `https://opencode.ai/v2/install`, `claude-code` via
-`https://claude.ai/install.sh`, copying the binary into `/opt/agents-sandbox/bin`, and `codex` from the static
+self-contained native binaries or provision their own runtime — `opencode2` via its upstream installer
+`https://opencode.ai/v2/install` and `claude-code` via `https://claude.ai/install.sh`, copying the binary into
+`/opt/agents-sandbox/bin`, `opencode` from the `opencode-linux-<arch>` tarball of its `anomalyco/opencode` GitHub
+release (the `x64-baseline` build on an x86-64 CPU without AVX2; releases before 1.0.93 publish no tarball), and
+`codex` from the static
 `codex-package-<arch>-unknown-linux-musl` asset of its `openai/codex` GitHub release, unpacked into
 `/opt/agents-sandbox/codex` (codex runs commands through helpers in that package) and linked into
 `/opt/agents-sandbox/bin`, and `oh-my-pi` from the standalone `omp-linux-<arch>` binary of its `can1357/oh-my-pi`

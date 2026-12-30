@@ -98,7 +98,8 @@ func buildKitSessionDialer(dclient docker.Client) func(context.Context, string, 
 // is indistinguishable from the classic path's. The classic build args travel
 // as frontend build-arg attributes, and the daemon's streamed solve status is
 // forwarded to line. A solve failure is returned as-is — the launcher never
-// retries with the classic builder.
+// retries with the classic builder — except that a failed fetch of an imported
+// cache blob runs the solve once more without the import.
 func buildImageBuildKit(
 	ctx context.Context,
 	dclient docker.Client,
@@ -125,6 +126,27 @@ func buildImageBuildKit(
 	}
 	opt.Session = newBuildKitSession()
 
+	tail, solveErr := solveBuildKit(ctx, solver, opt, line)
+	if solveErr != nil && ctx.Err() == nil && len(opt.CacheImports) > 0 && isCacheBlobFailure(solveErr) {
+		// The imported cache is an optimization: a blob it names that cannot be
+		// fetched (the registry session lapsed during a long uncached step) must
+		// not fail a build that needs no cache. The same builder runs once more,
+		// without the import; this is no downgrade to another builder.
+		line("building again without the imported cache after: " + solveErr.Error())
+		opt.CacheImports = nil
+		tail, solveErr = solveBuildKit(ctx, solver, opt, line)
+	}
+	if solveErr != nil {
+		return buildFailureError(solveErr, tail)
+	}
+	return nil
+}
+
+// solveBuildKit runs one solve, forwarding its status to line, and returns the
+// tail of the build output it produced.
+func solveBuildKit(
+	ctx context.Context, solver buildKitSolver, opt buildkitclient.SolveOpt, line func(string),
+) (string, error) {
 	tail := new(buildOutputTail)
 	statusCh := make(chan *buildkitclient.SolveStatus)
 	var pump sync.WaitGroup
@@ -140,10 +162,14 @@ func buildImageBuildKit(
 	// by the pump and read only after pump.Wait.
 	_, solveErr := solver.Solve(ctx, nil, opt, statusCh)
 	pump.Wait()
-	if solveErr != nil {
-		return buildFailureError(solveErr, tail.String())
-	}
-	return nil
+	return tail.String(), solveErr
+}
+
+// isCacheBlobFailure reports whether a solve failed fetching a blob of the
+// imported registry cache over its lapsed session, which the daemon words as a
+// failed copy through httpReadSeeker.
+func isCacheBlobFailure(err error) bool {
+	return strings.Contains(err.Error(), "failed to copy: httpReadSeeker")
 }
 
 // streamSolveStatus forwards each solve status's vertex names and log data to
