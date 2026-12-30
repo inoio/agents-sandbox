@@ -32,6 +32,41 @@ func TestProjectDeclarationFindsBothSecretFormats(t *testing.T) {
 	}
 }
 
+// TestProjectDeclarationReadsAMergeKeyedDeclaration pins that the project-declaration
+// check reads the names the loaded merge reaches: a key the project env.secret.yaml
+// declares through a merge key (with its own name written nowhere literally) is a
+// declaration, since the session's YAML decode expands merge keys.
+func TestProjectDeclarationReadsAMergeKeyedDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(t, filepath.Join(paths.ProjectConfigDir(), "env.secret.yaml"),
+		"<<: &base\n  KEY:\n    value: project-value\n    host: api.example\n")
+
+	projectFile, err := ProjectDeclaration(paths, "KEY")
+
+	require.NoError(t, err)
+	require.Equal(t, configpaths.EnvSecretFileName+".yaml", projectFile)
+}
+
+// TestProjectDeclarationRefusesAMergeKeyThatCannotDecode pins that a merge key
+// whose value is not a mapping or sequence of mappings fails the declaration
+// check the way an unparsable file does, since the session's decode refuses it.
+func TestProjectDeclarationRefusesAMergeKeyThatCannotDecode(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeFile(
+		t,
+		filepath.Join(paths.ProjectConfigDir(), "env.secret.yaml"),
+		"MERGED_KEY:\n  <<: scalar-not-a-mapping\n",
+	)
+
+	_, err := ProjectDeclaration(paths, "MERGED_KEY")
+
+	var readError *projectSecretError
+	require.ErrorAs(t, err, &readError)
+	require.NotContains(t, err.Error(), "scalar-not-a-mapping")
+}
+
 func TestProjectDeclarationChecksAWithheldLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()

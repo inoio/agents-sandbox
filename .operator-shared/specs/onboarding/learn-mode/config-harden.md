@@ -1,6 +1,6 @@
 ---
 description: 'Contract for `config harden`, the session-free analyser and applier over the effective configuration - its settled finding set C1–C7, the owner-scope write rule, the file-mode write, the generic-scope skip, the activation guard, and the deferred session-evidenced network reduction.'
-read_if: 'Working on `config harden`, its finding set C1–C7 (a project-scope static secret move, an over-broad secret scope, an over-broad egress profile, a wildcard egress entry, an `env.secret.yaml` file mode, host-config provisioning, an inline managed-agent-config secret), the key-owner write rule (`viperconfig.LayerSettingOwner`), the generic-scope C5 skip, or the activation guard for a custom secret placeholder; or wondering why harden does not derive an allow set from session evidence.'
+read_if: 'Working on `config harden`, its finding set C1–C7 (a project-scope static secret move, an over-broad secret scope, an over-broad egress profile, a wildcard egress entry, an `env.secret.yaml` file mode, host-config provisioning, an inline managed-agent-config secret with its report-only cases), the key-owner write rule (`viperconfig.LayerSettingOwner`), the generic-scope C5 skip, or the activation guard for a custom secret placeholder; or wondering why harden does not derive an allow set from session evidence.'
 ---
 
 # `config harden`
@@ -48,15 +48,39 @@ git history — harden says so and points at rotating the credential.
   moved to `env.secret.yaml`, using the read-back classification ([home
   read-back](home-read-back.md) fact 2): the provider, hosts, and env-var name come from the entry that holds the key,
   never a guessed host. The value is read in memory only to re-write it. The move target is the per-slug user scope, so
-  an inline credential whose env var the per-slug `env.secret.yaml` already declares is reported without reference
-  guidance, not moved: the write would replace the value and host scope the user set there (the same reason C2 reports a
-  generic-scope dangerous secret, whose only target is likewise the per-slug scope). A scope secret file the parser
-  cannot read supplies no placeholder and never aborts the audit. The proposed declaration keeps the placeholder the
-  first existing declaration of the env var carries — per-slug before project, the project entry counting because C1
-  moves it in the same run — and defaults to `${ENVVAR}` when that declaration carries none or none exists. A
-  generic-scope declaration's token is never borrowed: the write declares the per-slug entry, which would not substitute
-  it. A project entry moved by C1 therefore stays compatible with the inline copy, and the guidance names the
-  placeholder that is actually written.
+  the proposed declaration carries the env-var default placeholder, `${ENVVAR}`: a move is proposed only when no
+  per-slug or project entry declares the name, so there is no token in place to keep (a generic-scope declaration's
+  token is likewise never borrowed, since the per-slug write would not substitute it). The move is **reported, not
+  written**, when a declaration in place would shadow it:
+  - the **per-slug** `env.secret.yaml` (or legacy `env.secret`) already declares the env var: the write would
+    replace the value and host scope the user set there (the same reason C2 reports a generic-scope dangerous
+    secret, whose only write target is likewise the per-slug scope);
+  - the **project** `env.secret.yaml` or legacy `env.secret` declares it; the finding names the project file and
+    says the key stays in the config in plain text. A project YAML entry wins the loaded merge for this checkout,
+    and a legacy entry is silenced by a per-slug YAML entry in every clone of the remote — either way one
+    declaration shadows the other, so the inline copy never borrows a project entry's token (C1's move carries that
+    entry's whole binding and decides it alone). A name counts as declared whatever key reaches the session's
+    YAML decode: the top-level read expands merge keys (`<<`, through aliases, lists of mappings, and a merge
+    source's own merge key), so a file whose declaration exists only behind a merge key is read the same way the
+    loaded merge reads it. A file the decode refuses — a merge value of the wrong kind, a key defined twice — is
+    read as one that cannot be checked;
+  - a **project secret file exists but cannot be checked** (non-regular, unreadable, unparseable, refused by the
+    project guard); the finding names the file from the error and proposes nothing until it is readable, because such
+    a file may declare the name — the audit fails closed through `secretbinding.ProjectDeclaration`, the same
+    declaration check the applier uses, so an unchecked file blocks every inline move, not only a name the sibling
+    spelling leaves undeclared. The check reads the project layer whether the trust gate has it in effect or withheld
+    it, the way the applier's project-name check re-reads a withheld layer at plan time, so a dry run previews the
+    reported state a real run refuses instead of a move it would skip;
+  - the **source config is shared**: the user-wide (generic) agent config today, and a group's once group scopes
+    reach the harden chain (#1555) — the finding judges the scope kind, so the flip picks it up already hardened. A
+    per-repository secret plus a reference in the shared config leaves other repositories without the key, so the
+    report sends the user to move it by hand into that scope's own `env.secret.yaml`, which every project loads.
+    The shared-config reason holds even when the per-slug scope declares the name, displacing that report.
+  - the **per-slug config is reached through a symlink**: the file, a directory between the scope dir and the file,
+    or the scope dir itself, whatever the target is. The secret is reported, never moved, and sent to a hand move
+    because the linked file may belong to another scope; a duplicate shared-walk report is fine. A hard link keeps
+    its path and moves, as does a regular file under a symlinked parent (e.g. `$HOME`): the check compares the
+    resolved file path with the resolved parent of the scope dir joined with its base and the relative path.
 
 **A write targets the key's owner.** A launcher-config key is written at the project scope when the project layer
 owns it — `viperconfig.LayerSettingOwner` names the highest-precedence file layer that sets a key — and at the
@@ -65,26 +89,33 @@ shadowed, so the owner rule is what makes the change take effect. A project-scop
 and is reported, never forced when refused.
 
 **C7's reference write is declarative for now.** C7 emits the secret write (the move to `env.secret.yaml`) plus a
-text-only write naming the reference the config should keep: the placeholder the binding is confirmed or written with
-(the existing declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative
-write edits no config. The step prints also when the move is a zero-plan reuse: the matching declaration needs no write,
-but the inline literal stays until the user replaces it by hand. The step is a `Reference` action carrying its env var, so the applier renders it for the binding it
+text-only write naming the reference the config should keep: `${ENVVAR}`, the placeholder the fresh declaration is
+written with, since the finding is harness-agnostic and the declarative write edits no config. The step prints also
+when the move is a zero-plan reuse: the matching declaration needs no write, but the inline literal stays until the
+user replaces it by hand. The step is a `Reference` action carrying its env var, so the applier renders it for the binding it
 actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
 re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
 keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand
 `${VAR}` (kimi) — is a property of the write-back, not the finding. The actual agent-config edit lands with the S10
 managed-config write-back; the finding shape is shared, but the edit and the native form are S10's.
 
-**Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — an in-place
-narrowing, or an inline credential borrowing its env var's existing custom token — is refused whole when an
-agent config reaching the VM (every scope's agent config dirs, Markdown skipped, regular files only) already references
-that token or its `${ENVVAR}` macro, because the shared per-slug scope would substitute the secret for that reference.
-The binding check exempts a name a user scope already declares, so it does not cover this; the guard runs on each
-resolved per-slug write instead, before anything is written, and names the referencing file and the way out. Two writes
-introduce no token and are exempt: one whose placeholder is the env-var default, and a project move's addition, whose
-finding removes the same env var from the project scope — in this checkout a reference to the entry's token already
-substitutes the same value on the same hosts, and resolves against the per-slug copy afterwards. Other clones of the
-remote share the per-slug scope, so a reference there starts receiving the secret, on its declared hosts only.
+**The applier refuses a C7 move the project defines or a linked config.** C7's inline move reaches the applier's
+learned-binding decision, so the learned paths' project-name admission covers it: a project entry read at plan time —
+the recomputed plan after the prompt included — refuses the move whole, and a project secret file the applier cannot
+check does too, naming the file and the way out. The same recomputed plan refuses a move whose source config is
+reached through a symlink, leaving it for a hand move. Together with the scan report this is the guarantee that a
+secret the project defines is moved only by C1, which removes the project entry in the same acceptance.
+
+**Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — C2's
+in-place narrowing — is refused whole when an agent config reaching the VM (every scope's agent config dirs,
+Markdown skipped, regular files only) already references that token or its `${ENVVAR}` macro, because the shared
+per-slug scope would substitute the secret for that reference. The binding check exempts a name a user scope already
+declares, so it does not cover this; the guard runs on each resolved per-slug write instead, before anything is
+written, and names the referencing file and the way out. Two writes introduce no token and are exempt: one whose
+placeholder is the env-var default (C7's move among them, whose declaration is fresh), and a project move's addition,
+whose finding removes the same env var from the project scope — in this checkout a reference to the entry's token
+already substitutes the same value on the same hosts, and resolves against the per-slug copy afterwards. Other clones
+of the remote share the per-slug scope, so a reference there starts receiving the secret, on its declared hosts only.
 
 **The generic user scope is not a file-mode target (R8).** C5 skips `ScopeGenericUser`: the applier's file-mode target
 is only the per-slug user or project scope, and a file mode cannot be shadowed, so a generic-scope finding would
