@@ -1,14 +1,17 @@
 package scripts
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestUpstreamDrift ports every case of the bash harness scripts/test-upstream-drift.sh,
 // asserting the same exit codes and output substrings. The bash harness's
-// git-isolation head is dropped: the fixture is go-git and RunScript strips the
-// ambient git settings from the script's environment itself.
+// git-isolation head is dropped: the fixture is go-git and RunDevtool strips the
+// ambient git settings from devtool's environment itself.
 func TestUpstreamDrift(t *testing.T) {
 	t.Parallel()
 	t.Run("counts, overlap, and names", func(t *testing.T) {
@@ -58,11 +61,11 @@ func TestUpstreamDrift(t *testing.T) {
 	t.Run("usage", func(t *testing.T) {
 		t.Parallel()
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "upstream-drift.sh"),
+			"upstream-drift",
 			"--repo",
 			missing,
 			"--no-fetch",
@@ -72,6 +75,69 @@ func TestUpstreamDrift(t *testing.T) {
 
 		if result := runDrift(t, t.TempDir(), "--help"); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
+		}
+	})
+
+	t.Run("missing option values and unknown argument", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			args    []string
+			wantErr string
+		}{
+			{
+				name:    "missing base value",
+				args:    []string{"upstream-drift", "--base"},
+				wantErr: "upstream-drift: --base needs a ref\n",
+			},
+			{
+				name:    "missing repo value",
+				args:    []string{"upstream-drift", "--repo"},
+				wantErr: "upstream-drift: --repo needs a directory\n",
+			},
+			{
+				name:    "unknown argument",
+				args:    []string{"upstream-drift", "--bogus"},
+				wantErr: "upstream-drift: unknown argument: --bogus\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result := RunDevtool(t, t.TempDir(), nil, tc.args...)
+				assertStatus(t, result, 2)
+				if result.Stderr != tc.wantErr {
+					t.Fatalf("stderr = %q, want %q", result.Stderr, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("unexpected git failure propagates stderr and status", func(t *testing.T) {
+		t.Parallel()
+		binDir := t.TempDir()
+		testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    --git-dir|--verify) exit 0 ;;
+    merge-base)
+      printf '0123456789abcdef0123\n'
+      exit 0
+      ;;
+  esac
+done
+printf 'fatal: simulated git failure\n' >&2
+exit 42
+`))
+		repo := t.TempDir()
+
+		result := RunDevtool(t, repo, map[string]string{
+			"PATH": binDir + string(os.PathListSeparator) + envOption("PATH"),
+		}, "upstream-drift", "--repo", repo, "--base", "main", "--no-fetch")
+
+		assertStatus(t, result, 42)
+		if result.Stderr != "fatal: simulated git failure\n" {
+			t.Fatalf("stderr = %q, want the captured git stderr forwarded", result.Stderr)
 		}
 	})
 }
@@ -100,10 +166,10 @@ func seedDriftRepo(tb testing.TB) *Repo {
 	return repo
 }
 
-// runDrift runs scripts/upstream-drift.sh with repoDir as both its working
+// runDrift runs devtool upstream-drift with repoDir as both its working
 // directory and its --repo target.
 func runDrift(t *testing.T, repoDir string, args ...string) ScriptResult {
 	t.Helper()
 	full := append([]string{"--repo", repoDir}, args...)
-	return RunScript(t, repoDir, nil, repositoryScript(t, "upstream-drift.sh"), full...)
+	return RunDevtool(t, repoDir, nil, append([]string{"upstream-drift"}, full...)...)
 }
