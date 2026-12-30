@@ -10,8 +10,8 @@ import (
 
 // TestUpstreamDrift ports every case of the bash harness scripts/test-upstream-drift.sh,
 // asserting the same exit codes and output substrings. The bash harness's
-// git-isolation head is dropped: the fixture is go-git and RunScript strips the
-// ambient git settings from the script's environment itself.
+// git-isolation head is dropped: the fixture is go-git and RunDevtool strips the
+// ambient git settings from devtool's environment itself.
 func TestUpstreamDrift(t *testing.T) {
 	t.Parallel()
 	t.Run("counts, overlap, and names", func(t *testing.T) {

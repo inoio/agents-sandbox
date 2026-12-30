@@ -2,6 +2,7 @@ package drift
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -163,8 +164,11 @@ func writeCommitSections(
 }
 
 func isNoMergeBase(err error, output string) bool {
-	return git.ExitStatus(err) == 1 &&
-		strings.TrimSpace(git.Stderr(err)) == "" &&
+	commandErr, ok := errors.AsType[*git.CommandError](err)
+	return ok &&
+		!git.IsSignaledCommandError(err) &&
+		commandErr.ExitCode == 1 &&
+		strings.TrimSpace(commandErr.Stderr) == "" &&
 		output == ""
 }
 

@@ -598,7 +598,7 @@ func TestDefaultRunnerPreservesSignaledFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("err = %v (%T), want unwrap to *CommandError", err, err)
 	}
-	if commandErr.ExitCode != 1 || !isSignaledCommandError(err) {
+	if commandErr.ExitCode != 1 || !IsSignaledCommandError(err) {
 		t.Fatalf("err = %+v, want signaled status 1", commandErr)
 	}
 	if got := err.Error(); got != "git exited with status 1" {

@@ -293,6 +293,20 @@ func TestRunMergeBaseFailures(t *testing.T) {
 			t.Fatalf("stderr = %q, want captured stderr", stderr)
 		}
 	})
+	t.Run("plain runner error propagates", func(t *testing.T) {
+		responses := baseResponses()
+		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
+			err: errors.New("exec: git: not found"),
+		}
+		runner := scriptedRunner(t, responses)
+		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stdout != "" || stderr != "" {
+			t.Fatalf("stdout = %q stderr = %q, want empty", stdout, stderr)
+		}
+	})
 }
 
 func TestRunMergeBaseNotClassifiedWhenNotExitOneOrOutputNotEmpty(t *testing.T) {
@@ -476,7 +490,7 @@ No file changed on both sides in the final trees - likely a clean rebase.
 	}
 	for _, call := range runner.calls {
 		if len(call.args) > 1 && call.args[0] == "log" && call.args[1] == "--oneline" {
-			if len(call.args) > 4 && call.args[4] == "--" {
+			if len(call.args) > 3 && call.args[3] == "--" {
 				t.Fatalf("overlap log ran with no overlap: %v", commandLines(runner))
 			}
 		}
