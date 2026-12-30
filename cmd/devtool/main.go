@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
@@ -63,6 +64,10 @@ var (
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run
 	runChangelogFragment = changelog.Run
+
+	cleanupBuildPlan   = cleanup.BuildPlan
+	cleanupExecute     = cleanup.Execute
+	cleanupDefaultDeps = cleanup.DefaultDeps
 
 	workingDirectory = os.Getwd
 )

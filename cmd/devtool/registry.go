@@ -283,6 +283,20 @@ var commands = []command{
 			return runClassifyChanges(execution.args, execution.stdout, execution.stderr)
 		},
 	},
+	{
+		name:              "cleanup-merged-branches",
+		helpLine:          "  cleanup-merged-branches   Prune merged branches and their worktrees, then report what is left.",
+		cancellationAware: false,
+		run: func(execution commandContext) int {
+			return runCleanupMergedBranches(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+			)
+		},
+	},
 }
 
 const (

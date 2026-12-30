@@ -444,7 +444,12 @@ func (p *planner) build() (Plan, int, bool) {
 	if !ok {
 		return Plan{}, status, false
 	}
-	return Plan{Worktrees: worktrees, Local: local, Remote: remote}, 0, true
+	return Plan{
+		Targets:   slices.Clone(p.targets),
+		Worktrees: worktrees,
+		Local:     local,
+		Remote:    remote,
+	}, 0, true
 }
 
 func (p *planner) planWorktrees() ([]Entry, map[string]bool) {
@@ -525,7 +530,8 @@ func (p *planner) planMergedWorktree(
 			kindWorktree, item.path, ref, item.branch, reasonYoungerOlderThan, age,
 		)
 	}
-	if p.worktreeDirty(item.path) && !p.options.Force {
+	dirty := p.worktreeDirty(item.path)
+	if dirty && !p.options.Force {
 		return p.entry(
 			kindWorktree, item.path, ref, item.branch, reasonDirtyMerged, age,
 		)
@@ -535,7 +541,9 @@ func (p *planner) planMergedWorktree(
 			kindWorktree, item.path, ref, item.branch, reasonMergedRemoteOnly, age,
 		)
 	}
-	return p.removedEntry(kindWorktree, item.path, ref, item.branch, age)
+	entry := p.removedEntry(kindWorktree, item.path, ref, item.branch, age)
+	entry.Force = dirty
+	return entry
 }
 
 func (p *planner) worktreeAge(item worktree) time.Duration {
@@ -595,7 +603,11 @@ func (p *planner) planLocalBranch(
 	gone := strings.TrimSpace(upstream) == "[gone]"
 	reason, remove := p.localDecision(branch, method, age, checkedOut)
 	if remove {
-		return p.removedEntry(kindLocal, branch, branch, branch, age), 0, true
+		entry := p.removedEntry(kindLocal, branch, branch, branch, age)
+		entry.ShortSHA = strings.TrimSpace(
+			p.runIgnoringErrors(p.repo, "rev-parse", "--short", branch),
+		)
+		return entry, 0, true
 	}
 	if gone {
 		if reason != "" {
@@ -667,7 +679,9 @@ func (p *planner) planRemoteBranches() ([]Entry, int, bool) {
 		method := p.localMergeMethod(short, name)
 		reason, remove := p.remoteDecision(name, short, method, age)
 		if remove {
-			entries = append(entries, p.removedEntry(kindRemote, short, short, name, age))
+			entry := p.removedEntry(kindRemote, short, short, name, age)
+			entry.SHA = p.revParseIn(p.repo, ref)
+			entries = append(entries, entry)
 			continue
 		}
 		entries = append(entries, p.entry(kindRemote, short, short, name, reason, age))
@@ -916,15 +930,18 @@ func (p *planner) entry(
 	age time.Duration,
 ) Entry {
 	return Entry{
-		Kind:   kind,
-		Path:   path,
-		Ref:    ref,
-		Branch: branch,
-		Reason: reason,
-		Remove: false,
-		Stale:  age >= p.options.StaleAfter,
-		Fresh:  reason == reasonFreshSession,
-		Age:    age,
+		Kind:     kind,
+		Path:     path,
+		Ref:      ref,
+		Branch:   branch,
+		Reason:   reason,
+		Remove:   false,
+		Stale:    age >= p.options.StaleAfter,
+		Fresh:    reason == reasonFreshSession,
+		Age:      age,
+		Force:    false,
+		ShortSHA: "",
+		SHA:      "",
 	}
 }
 

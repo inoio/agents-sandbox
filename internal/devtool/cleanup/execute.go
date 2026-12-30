@@ -1,0 +1,147 @@
+package cleanup
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
+)
+
+// Execute confirms and applies plan's removals, then renders the text or JSON
+// result and returns the command's exit status.
+func Execute(
+	ctx context.Context,
+	plan Plan,
+	options Options,
+	deps Deps,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deps = deps.withDefaults()
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	worktrees := removedEntries(plan.Worktrees)
+	local := removedEntries(plan.Local)
+	remote := removedEntries(plan.Remote)
+	isJSON := options.Format == "json"
+
+	if !isJSON {
+		fmt.Fprint(stdout, renderPlan(plan))
+	}
+
+	actionCount := len(worktrees) + len(local) + len(remote)
+	if !options.DryRun && !options.AssumeYes && actionCount > 0 {
+		if !deps.IsTerminal() {
+			fmt.Fprintln(
+				stderr,
+				"error: refusing to delete without a terminal; re-run with --yes to confirm",
+			)
+			return 1
+		}
+		fmt.Fprintf(
+			stdout,
+			"About to remove %d worktree(s), delete %d local and %d origin branch(es). Continue? [y/N] ",
+			len(worktrees),
+			len(local),
+			len(remote),
+		)
+		reply, _ := bufio.NewReader(stdin).ReadString('\n')
+		reply = strings.TrimSuffix(reply, "\n")
+		if !strings.EqualFold(reply, "y") && !strings.EqualFold(reply, "yes") {
+			fmt.Fprintln(stderr, "error: aborted")
+			return 1
+		}
+	}
+
+	result := removalResult{
+		Worktrees: nil,
+		Local:     nil,
+		Remote:    nil,
+		Failures:  0,
+	}
+	if options.DryRun {
+		result.Worktrees = worktrees
+		result.Local = local
+		result.Remote = remote
+	} else {
+		applyRemovals(ctx, worktrees, local, remote, deps, &result, stderr)
+	}
+
+	if isJSON {
+		output, err := renderJSONReport(plan, options, result)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: could not render json: %v\n", err)
+			return 1
+		}
+		_, _ = stdout.Write(output)
+	} else {
+		fmt.Fprint(stdout, renderTextReport(plan, options, result))
+	}
+	if result.Failures > 0 {
+		fmt.Fprintf(stderr, "%d action(s) failed\n", result.Failures)
+		return 1
+	}
+	return 0
+}
+
+func applyRemovals(
+	ctx context.Context,
+	worktrees, local, remote []Entry,
+	deps Deps,
+	result *removalResult,
+	stderr io.Writer,
+) {
+	for _, entry := range worktrees {
+		args := []string{"worktree", "remove"}
+		if entry.Force {
+			args = append(args, "--force")
+		}
+		args = append(args, entry.Path)
+		if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
+			writeFailureStderr(stderr, err)
+			fmt.Fprintf(stderr, "error: could not remove worktree %s\n", entry.Path)
+			result.Failures++
+			continue
+		}
+		result.Worktrees = append(result.Worktrees, entry)
+	}
+	for _, entry := range local {
+		if _, err := deps.Git.Run(ctx, ".", "branch", "-D", entry.Branch); err != nil {
+			writeFailureStderr(stderr, err)
+			fmt.Fprintf(stderr, "error: could not delete local branch %s\n", entry.Branch)
+			result.Failures++
+			continue
+		}
+		result.Local = append(result.Local, entry)
+	}
+	for _, entry := range remote {
+		args := []string{
+			"push",
+			"--quiet",
+			"origin",
+			"--delete",
+			"--force-with-lease=refs/heads/" + entry.Branch + ":" + entry.SHA,
+			entry.Branch,
+		}
+		if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
+			writeFailureStderr(stderr, err)
+			fmt.Fprintf(stderr, "error: could not delete origin/%s\n", entry.Branch)
+			result.Failures++
+			continue
+		}
+		result.Remote = append(result.Remote, entry)
+	}
+}
+
+func writeFailureStderr(stderr io.Writer, err error) {
+	if text := proc.Stderr(err); text != "" {
+		fmt.Fprint(stderr, text)
+	}
+}

@@ -14,10 +14,19 @@ type Entry struct {
 	Stale  bool
 	Fresh  bool
 	Age    time.Duration
+
+	// Force marks a dirty worktree whose removal needs "git worktree remove --force".
+	Force bool
+	// ShortSHA is the abbreviated commit a planned local-branch deletion reports.
+	ShortSHA string
+	// SHA is the expected remote tip a planned origin-branch deletion leases.
+	SHA string
 }
 
-// Plan groups a cleanup run's worktree, local-branch, and origin-branch entries.
+// Plan groups a cleanup run's targets and worktree, local-branch, and
+// origin-branch entries.
 type Plan struct {
+	Targets   []string
 	Worktrees []Entry
 	Local     []Entry
 	Remote    []Entry
