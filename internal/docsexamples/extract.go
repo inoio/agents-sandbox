@@ -70,6 +70,29 @@ type openFence struct {
 	body      []string
 }
 
+type skippedFence struct {
+	marker byte
+	length int
+}
+
+func (f *skippedFence) closes(line string) bool {
+	rest, _ := stripContainerPrefixes(line)
+	return isClosingFence(rest, f.marker, f.length)
+}
+
+func skippedFenceFor(line string) *skippedFence {
+	rest := line
+	containerPrefixed := containerPrefixedFence(line)
+	if containerPrefixed {
+		rest, _ = stripContainerPrefixes(line)
+	}
+	marker, length, _, ok := parseOpenFence(strings.TrimLeft(rest, " \t"))
+	if !ok || (!containerPrefixed && !nonTopLevelYAMLFence(line)) {
+		return nil
+	}
+	return &skippedFence{marker: marker, length: length}
+}
+
 var listMarkerPattern = regexp.MustCompile(`^(?:[-+*]|[0-9]+[.)])[ \t]+`)
 
 // Extract scans root-level Markdown files and Markdown files under docs/,
@@ -184,24 +207,24 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 	var examples []Example
 	var violations []Violation
 	var fence *openFence
+	var skippedFence *skippedFence
 
 	for index := range lines {
 		line := strings.TrimSuffix(lines[index], "\r")
 		lineNumber := index + 1
 		if fence == nil {
-			marker, length, info, ok := parseOpeningFence(line)
-			if ok && (startsAtColumnZero(line) || !isYAMLInfo(info)) {
-				fence = &openFence{
-					marker:    marker,
-					length:    length,
-					yaml:      isYAMLInfo(info),
-					line:      lineNumber,
-					openIndex: index,
-					body:      nil,
+			if skippedFence != nil {
+				if skippedFence.closes(line) {
+					skippedFence = nil
 				}
 				continue
 			}
+			fence = openLineFence(line, lineNumber, index)
+			if fence != nil {
+				continue
+			}
 			violations = appendLineViolations(violations, rel, lineNumber, line)
+			skippedFence = skippedFenceFor(line)
 			continue
 		}
 		if isClosingFence(line, fence.marker, fence.length) {
@@ -243,6 +266,22 @@ func appendLineViolations(violations []Violation, rel string, lineNumber int, li
 		})
 	}
 	return violations
+}
+
+func openLineFence(line string, lineNumber, openIndex int) *openFence {
+	marker, length, info, ok := parseOpeningFence(line)
+	yaml := isYAMLInfo(info)
+	if !ok || (yaml && !startsAtColumnZero(line)) {
+		return nil
+	}
+	return &openFence{
+		marker:    marker,
+		length:    length,
+		yaml:      yaml,
+		line:      lineNumber,
+		openIndex: openIndex,
+		body:      nil,
+	}
 }
 
 func parseOpeningFence(line string) (byte, int, string, bool) {
@@ -322,13 +361,23 @@ func skipInlineCodeSpan(rest string) string {
 	for run < len(rest) && rest[run] == '`' {
 		run++
 	}
-	delimiter := rest[:run]
-	rest = rest[run:]
-	end := strings.Index(rest, delimiter)
-	if end < 0 {
-		return rest
+	after := rest[run:]
+	for offset := 0; offset < len(after); {
+		index := strings.IndexByte(after[offset:], '`')
+		if index < 0 {
+			return after
+		}
+		position := offset + index
+		closingRun := 0
+		for position+closingRun < len(after) && after[position+closingRun] == '`' {
+			closingRun++
+		}
+		if closingRun == run {
+			return after[position+closingRun:]
+		}
+		offset = position + closingRun
 	}
-	return rest[end+run:]
+	return after
 }
 
 func appendUnterminatedYAML(violations []Violation, rel string, fence *openFence) []Violation {

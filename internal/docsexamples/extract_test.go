@@ -451,7 +451,9 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 			})
 		}
 	})
+}
 
+func TestExtractRejectsUnsupportedPrefixesAndInlineCode(t *testing.T) {
 	t.Run("container-prefixed non-YAML fence is rejected", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, "docs/page.md",
@@ -513,6 +515,58 @@ func TestExtractRejectsUnsupportedMarkdown(t *testing.T) {
 		}
 		if violations[0].Line != 1 || violations[0].Message != "HTML comments must open and close on the same line" {
 			t.Errorf("violation = %+v, want single-line HTML comment requirement at line 1", violations[0])
+		}
+	})
+
+	t.Run("mismatched backtick runs do not hide comment opener", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"``a ``` <!-- `\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		_, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 1 || violations[0].Message != "HTML comments must open and close on the same line" {
+			t.Errorf("violation = %+v, want single-line HTML comment requirement at line 1", violations[0])
+		}
+	})
+
+	t.Run("rejected indented YAML fence does not hide later examples", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"  ```yaml\n"+
+				"  key: value\n"+
+				"  ```\n"+
+				"\n"+
+				"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 1 || violations[0].Line != 1 {
+			t.Fatalf("Extract() violations = %v, want top-level rejection at line 1", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   6,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - 3000\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
 		}
 	})
 
