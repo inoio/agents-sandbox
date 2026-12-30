@@ -135,6 +135,22 @@ func TestRunClassifyChangesLargeList(t *testing.T) {
 	}
 }
 
+func TestRunDispatchesClassifyChanges(t *testing.T) {
+	path := writeClassifyList(t, "docs/guide.md\n")
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"classify-changes", path}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	want := "code=false\nexec=true\nharness=false\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
 func TestRunClassifyChangesWriteFailure(t *testing.T) {
 	path := writeClassifyList(t, "internal/thing.go\n")
 	var stderr bytes.Buffer

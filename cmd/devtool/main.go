@@ -433,6 +433,7 @@ func dispatchStandaloneSubcommand(
 	case "open-backport-pr":
 		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
 	default:
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller ignores the status when handled is false"
 		return 0, false
 	}
 }

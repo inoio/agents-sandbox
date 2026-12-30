@@ -610,6 +610,9 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: "internal/devtool/rebase/rebase.go", want: true},
 		{path: "cmd/devtool/rebase_status.go", want: true},
 		{path: "cmd/devtool/rebase_status_test.go", want: true},
+		{path: "internal/devtool/classify/rules.go", want: true},
+		{path: "cmd/devtool/classify_changes.go", want: true},
+		{path: "cmd/devtool/classify_changes_test.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {

@@ -3,6 +3,7 @@ package classify
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,7 @@ func TestLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := Lines(tc.content)
-			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			if (got == nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
 				t.Fatalf("Lines(%q) = %#v, want %#v", tc.content, got, tc.want)
 			}
 		})

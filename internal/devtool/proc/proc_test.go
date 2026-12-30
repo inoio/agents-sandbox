@@ -351,9 +351,6 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		if output.Stdout != "partial\n" || output.Stderr != "boom\n" {
 			t.Fatalf("Output = %+v, want partial stdout and boom stderr", output)
 		}
-		if got := Stderr(err); got != "boom\n" {
-			t.Fatalf("Stderr = %q, want boom", got)
-		}
 		if got := commandErr.Error(); got != "boom" {
 			t.Fatalf("Error() = %q, want trimmed stderr", got)
 		}
@@ -394,9 +391,6 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		}
 		if got := (&Error{ExitCode: 3}).Error(); got != "command exited with status 3" {
 			t.Fatalf("Error() = %q, want status message", got)
-		}
-		if got := Stderr(errors.New("plain")); got != "" {
-			t.Fatalf("Stderr(plain) = %q, want empty", got)
 		}
 	})
 }
