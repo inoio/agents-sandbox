@@ -747,6 +747,8 @@ Scenario: strict-new-provider
   And the strict config transfer is on
   And the launcher is configured with the harness's stub settings
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the session configures a new provider with its key and model
