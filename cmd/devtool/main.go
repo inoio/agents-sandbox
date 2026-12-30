@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
@@ -60,8 +61,9 @@ var (
 	waitForGreptile = prreview.WaitGreptile
 	enqueuePR       = enqueue.Run
 
-	rebaseStatus  = rebase.Run
-	upstreamDrift = drift.Run
+	rebaseStatus         = rebase.Run
+	upstreamDrift        = drift.Run
+	runChangelogFragment = changelog.Run
 
 	workingDirectory = os.Getwd
 )
@@ -211,6 +213,7 @@ Subcommands:
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
+  new-changelog-fragment    Create a changelog fragment under changelog.d/.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -352,61 +355,73 @@ func runContext(
 	if len(args) == 0 {
 		return writeMissingSubcommand(stderr)
 	}
-	switch args[0] {
+	return dispatchSubcommand(ctx, args[0], args[1:], stdout, stderr, getenv)
+}
+
+func dispatchSubcommand(
+	ctx context.Context,
+	command string,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
+	switch command {
 	case helpShort, helpLong:
 		fmt.Fprint(stdout, rootHelp)
 		return 0
 	case "changed-files":
-		return runChangedFiles(args[1:], stdout, stderr)
+		return runChangedFiles(args, stdout, stderr)
 	case "changed-packages":
-		return runChangedPackages(args[1:], stdout, stderr)
+		return runChangedPackages(args, stdout, stderr)
 	case "changed-targets":
-		return runChangedTargets(args[1:], stdout, stderr, getenv)
+		return runChangedTargets(args, stdout, stderr, getenv)
 	case "release-branch":
-		return runReleaseBranch(args[1:], stdout, stderr)
+		return runReleaseBranch(args, stdout, stderr)
 	case "backport-audit":
-		return runBackportAudit(ctx, args[1:], stdout, stderr, getenv)
+		return runBackportAudit(ctx, args, stdout, stderr, getenv)
 	case "open-backport-pr":
-		return runOpenBackportPR(ctx, args[1:], stdout, stderr, getenv)
+		return runOpenBackportPR(ctx, args, stdout, stderr, getenv)
 	case "pr-review-state":
-		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
+		return runPrReviewState(ctx, args, stdout, stderr, getenv)
 	case "pr-review-record":
-		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
+		return runPrReviewRecord(ctx, args, stdout, stderr)
 	case "pr-review-resolve":
-		return runPrReviewResolve(ctx, args[1:], stdout, stderr)
+		return runPrReviewResolve(ctx, args, stdout, stderr)
 	case "pr-review-gate":
-		return runPrReviewGate(ctx, args[1:], stdout, stderr, getenv)
+		return runPrReviewGate(ctx, args, stdout, stderr, getenv)
 	case "coderabbit-allowance":
-		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
+		return runCoderabbitAllowance(ctx, args, stdout, stderr)
 	case "request-coderabbit":
-		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+		return runRequestCoderabbit(ctx, args, stdout, stderr)
 	case "request-coderabbit-review":
-		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
+		return runRequestCoderabbitReview(ctx, args, stdout, stderr, getenv)
 	case "wait-for-checks":
-		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForChecks(ctx, args, stdout, stderr, getenv)
 	case "wait-for-review":
-		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForReview(ctx, args, stdout, stderr, getenv)
 	case "wait-for-greptile":
-		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
+		return runWaitForGreptile(ctx, args, stdout, stderr, getenv)
 	case "enqueue-pr":
-		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
+		return runEnqueuePr(ctx, args, stdout, stderr, getenv)
 	case "journeys-summary":
-		return runJourneysSummary(args[1:], os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
+		return runJourneysSummary(args, os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
 	case "brain-check":
-		return runBrainCheck(args[1:], stdout, stderr, getenv, workingDirectory)
+		return runBrainCheck(args, stdout, stderr, getenv, workingDirectory)
 	case "rebase-status":
-		return runRebaseStatus(args[1:], stdout, stderr)
+		return runRebaseStatus(args, stdout, stderr)
 	case "upstream-drift":
-		return runUpstreamDrift(args[1:], stdout, stderr)
+		return runUpstreamDrift(args, stdout, stderr)
+	case "new-changelog-fragment":
+		return runNewChangelogFragment(args, stdout, stderr)
 	default:
-		return writeUnknownSubcommand(stderr, args[0])
+		return writeUnknownSubcommand(stderr, command)
 	}
 }
 
 func writeMissingSubcommand(stderr io.Writer) int {
 	fmt.Fprintln(
 		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift",
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment",
 	)
 	return 2
 }

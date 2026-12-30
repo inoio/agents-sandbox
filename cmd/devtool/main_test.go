@@ -197,7 +197,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1279,7 +1279,7 @@ func TestRunRootHelp(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("%s status = %d, want 0", arg, status)
 		}
-		for _, want := range []string{"backport-audit", "open-backport-pr", "journeys-summary", "brain-check", "rebase-status", "upstream-drift", "exit"} {
+		for _, want := range []string{"backport-audit", "open-backport-pr", "journeys-summary", "brain-check", "rebase-status", "upstream-drift", "new-changelog-fragment", "exit"} {
 			if !strings.Contains(stdout.String(), want) {
 				t.Errorf("%s stdout = %q, want %q", arg, stdout.String(), want)
 			}
@@ -1619,6 +1619,7 @@ func TestCommandHonorsCancellation(t *testing.T) {
 		{"brain-check"},
 		{"rebase-status"},
 		{"upstream-drift"},
+		{"new-changelog-fragment"},
 		{"unknown"},
 	} {
 		if commandHonorsCancellation(args) {
