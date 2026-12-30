@@ -308,6 +308,7 @@ agent's pattern exists, it wins over the host config for the merged config path.
 
 To turn the drop-in copy on (config **and** credentials), set `provision-host-config: true` in the launcher config:
 
+<!-- doc-example: config -->
 ```yaml
 provision-host-config: true
 ```
@@ -401,6 +402,7 @@ The default `public` network profile already lets Codex reach OpenAI. With `prof
 `network.egress-allow` (see [Networking]({% link configuration/networking.md %})); the network policy applies when the
 VM is created, so restart the sandbox afterwards:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   egress-allow:
@@ -449,6 +451,7 @@ with a provider table that has no `name`, so delete the leftover `[model_provide
 point a provider snippet at it with `api_key_env`. Kimi reads the variable on every request, and the VM only sees its
 placeholder, which the network proxy replaces on requests to that host:
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 MOONSHOT_API_KEY:
@@ -482,6 +485,7 @@ name it as the model's `envKey` in a settings snippet. Qwen reads the key from t
 section of `settings.json`, so the VM only sees the placeholder, which the network proxy replaces on requests to that
 host. Do not put the key into a snippet's `env` section: snippets are written into the VM as plain files.
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 DASHSCOPE_API_KEY:

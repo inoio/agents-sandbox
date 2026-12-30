@@ -58,6 +58,7 @@ the next run, an attach included:
 
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 
+<!-- doc-example: config -->
 ```yaml
 home:
   # Relative source resolves against .agents-sandbox/
@@ -73,6 +74,7 @@ home:
 In addition to the plain string form, a value may be a mapping that provisions the file and optionally runs it as a hook
 when the sandbox starts:
 
+<!-- doc-example: config -->
 ```yaml
 home:
   # provision AND run at startup, as root
@@ -138,6 +140,7 @@ Rules:
 Example: bring up a VPN with a VPN client (installed via your `.agents-sandbox/Dockerfile`), with its config (host, port,
 username, trusted cert) provisioned as a plain entry and its client run as a detached hook:
 
+<!-- doc-example: config -->
 ```yaml
 home:
   .vpn/connect.sh:
@@ -186,6 +189,7 @@ It is an ordinary foreground script:
 docker pull registry.example.com/team/image:latest
 ```
 
+<!-- doc-example: config -->
 ```yaml
 home:
   .local/bin/docker-preload.sh:

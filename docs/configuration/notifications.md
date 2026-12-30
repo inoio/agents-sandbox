@@ -178,6 +178,7 @@ skip it. A later transition for the same session notifies again.
 
 Note: deduplication is best-effort. If a client's event stream drops and reconnects across a session's busy→done transition, it may retain a stale claim and that one transition may not notify; it self-corrects on the next transition for that session.
 
+<!-- doc-example: config -->
 ```yaml
 notify:
   desktop: true                      # notify-send (Linux) / osascript (macOS)

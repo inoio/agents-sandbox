@@ -12,6 +12,7 @@ The `mounts` map exposes additional host directories inside the sandbox. Each ke
 value is either the host source directory or a mapping with `source` and optional `readonly`. Sources may be absolute or
 start with `~/`. Mounts are writable by default; set `readonly: true` when the sandbox must not modify the host directory.
 
+<!-- doc-example: config -->
 ```yaml
 mounts:
   /home/dev/.m2: ~/.m2

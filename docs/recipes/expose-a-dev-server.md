@@ -17,6 +17,7 @@ the full reference.
 
 Publish the server's guest port, here Vite's default 5173 under the same host port:
 
+<!-- doc-example: config -->
 ```yaml
 ports:
   - "5173"
@@ -42,6 +43,7 @@ Open `http://127.0.0.1:5173` on the host; hot reload works as if the server ran 
 Run the database in the sandbox's Docker engine and publish its port under a different host port (PostgreSQL's
 5432 as host 15432 here, keeping 5432 free on the host):
 
+<!-- doc-example: config -->
 ```yaml
 ports:
   - "15432:5432"

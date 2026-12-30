@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -134,6 +135,16 @@ func TestDocsExamples(t *testing.T) {
 		result := runDocsExamples(t, root, nil)
 		requireDocsExamplesClean(t, result)
 	})
+}
+
+// TestDocsExamplesRealDocs keeps every fenced YAML example in the checked docs
+// corpus marked and valid against its production loader.
+func TestDocsExamplesRealDocs(t *testing.T) {
+	result := RunDevtool(t, repositoryRoot(t), nil, "docs-examples")
+	assertStatus(t, result, 0)
+	if !strings.Contains(result.Stdout, "docs-examples: ok") {
+		t.Fatalf("stdout = %q, want docs-examples: ok", result.Stdout)
+	}
 }
 
 // newDocsExamplesFixture builds a valid documentation tree with a root README
