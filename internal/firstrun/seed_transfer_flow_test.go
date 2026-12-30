@@ -849,6 +849,42 @@ func TestSeedFindsASplitProviderPastAnUncopiedMemberAndOtherKeys(t *testing.T) {
 	require.ErrorContains(t, err, "opencode.jsonc`")
 }
 
+func TestSeedLeavesTheSecretFileEditInPlaceWhenASecretWriteConflicts(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	const competing = "OPERATOR:\n  value: user-secret-value\n  hosts: [mine.example]\n"
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		secretFile := filepath.Join(dir, "env.secret.yaml")
+		require.NoError(t, os.WriteFile(secretFile, []byte(competing), 0o600))
+		return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, secretFile, envsecret.ErrSecretFileChanged)
+	}
+
+	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{
+		{
+			"opencode.json",
+			`{"mcp":{"srv":{"type":"local"}},"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1",` +
+				`"apiKey":"sk-x-AAAAAAAA"}}}}`,
+		},
+	}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.Error(t, err)
+	require.Zero(t, result.Secrets)
+	secretFile := filepath.Join(slugDir, "env.secret.yaml")
+	content, readErr := os.ReadFile(secretFile)
+	require.NoError(t, readErr)
+	require.Equal(t, competing, string(content), "the competing edit must survive")
+	_, ok := managedOpencode2(slugDir, "opencode.json")
+	require.False(t, ok, "no managed copy is installed")
+	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns,
+		"no accepted pattern is installed")
+	require.ErrorContains(t, err, secretFile)
+	require.ErrorContains(t, err, "conflict")
+	require.NotContains(t, err.Error(), "the install wrote")
+	require.NotContains(t, err.Error(), "sk-x-AAAAAAAA")
+	require.NotContains(t, err.Error(), "user-secret-value")
+}
+
 func TestSeedInstallsNoCopyWhenAnAdmittedSecretCannotBeWritten(t *testing.T) {
 	restore := writeTransferSecret
 	t.Cleanup(func() { writeTransferSecret = restore })

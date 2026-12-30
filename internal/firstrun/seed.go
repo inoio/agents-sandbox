@@ -689,6 +689,9 @@ type seedSkips struct {
 	// changedSecretFile is the secret file a failed install left as it is,
 	// because someone else changed it.
 	changedSecretFile string
+	// secretWriteConflict is true when changedSecretFile was left because a
+	// secret write conflicted with a competing edit.
+	secretWriteConflict bool
 	// removedSecretFile is the secret file that was removed during a failed
 	// install and left removed.
 	removedSecretFile string
@@ -722,6 +725,7 @@ func (s *seedSkips) addInstall(outcome installOutcome) {
 	s.preservedCopies = outcome.preservedCopies
 	s.unrestoredSecretFile = outcome.unrestoredSecretFile
 	s.changedSecretFile = outcome.changedSecretFile
+	s.secretWriteConflict = outcome.secretWriteConflict
 	s.removedSecretFile = outcome.removedSecretFile
 	s.writtenSecrets = outcome.writtenSecrets
 	s.unconfirmedWrites = outcome.unconfirmed
@@ -781,8 +785,17 @@ func (s seedSkips) err() error {
 			"restore or reconcile it before you retry", s.unrestoredSecretFile, declared))
 	}
 	if s.changedSecretFile != "" {
-		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install. "+
-			"Note that %s, so reconcile it before you retry", s.changedSecretFile, declared))
+		reason := "because it changed during a failed install"
+		if s.secretWriteConflict {
+			reason += ": a secret write conflicted with another writer's edit"
+		}
+		clause := fmt.Sprintf("left %s as it is, %s", s.changedSecretFile, reason)
+		if len(s.writtenSecrets) > 0 {
+			clause += fmt.Sprintf(". Note that %s, so reconcile it before you retry", declared)
+		} else {
+			clause += "; reconcile it before you retry"
+		}
+		clauses = append(clauses, clause)
 	}
 	if s.removedSecretFile != "" {
 		clauses = append(clauses, fmt.Sprintf("%s was removed during a failed install and was not restored, so "+

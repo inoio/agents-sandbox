@@ -149,6 +149,10 @@ type installOutcome struct {
 	// changedSecretFile is the secret file the rollback left as it is, because
 	// someone else changed it.
 	changedSecretFile string
+	// secretWriteConflict is true when changedSecretFile was left because a
+	// secret write conflicted with a competing edit, not only a later write's
+	// rollback.
+	secretWriteConflict bool
 	// removedSecretFile is the secret file someone else removed, which the
 	// rollback did not restore.
 	removedSecretFile string
@@ -244,6 +248,10 @@ func (run seedRun) installTransferred(
 			// One secret per write, so a write already in place never stops
 			// the next one.
 			edit, err := writeTransferSecret(run.scopeDir, credential)
+			if errors.Is(err, envsecret.ErrSecretFileChanged) {
+				secrets.conflict = true
+				return rollBack(err)
+			}
 			if !outcome.installed(secrets.path, err) {
 				return rollBack(err)
 			}
@@ -321,7 +329,13 @@ func (run seedRun) rollBack(written []managedCopy, secrets *fileSnapshot) instal
 	}
 	// A file the seed never wrote needs no restore.
 	switch {
-	case secrets == nil || !secrets.wrote:
+	case secrets == nil:
+	case secrets.conflict:
+		// A competing edit won the write, so the snapshot must not replace it;
+		// names is empty when the conflict hit the install's first write.
+		outcome.changedSecretFile, outcome.secretWriteConflict = secrets.path, true
+		outcome.writtenSecrets = secrets.names
+	case !secrets.wrote:
 	case secrets.removedByOthers():
 		outcome.removedSecretFile, outcome.writtenSecrets = secrets.path, secrets.names
 	case secrets.changedByOthers():
@@ -368,6 +382,9 @@ type fileSnapshot struct {
 	// overwroteForeign is true once a write of the seed's read a file that was
 	// not as the seed had left it.
 	overwroteForeign bool
+	// conflict is true when the install's secret write aborted because the file
+	// changed after it was parsed, so rollback leaves the competing edit alone.
+	conflict bool
 	// names are the secrets the seed wrote.
 	names []string
 }
@@ -378,7 +395,7 @@ func snapshotFile(path string) (*fileSnapshot, error) {
 		return &fileSnapshot{
 			// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="restore removes a file that did not exist, so its mode is never read"
 			path: path, existed: false, data: nil, mode: 0,
-			wrote: false, lastWritten: nil, overwroteForeign: false, names: nil,
+			wrote: false, lastWritten: nil, overwroteForeign: false, conflict: false, names: nil,
 		}, nil
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a path stat cannot read, the read cannot open either, and it fails with the same error"
@@ -391,7 +408,7 @@ func snapshotFile(path string) (*fileSnapshot, error) {
 	}
 	return &fileSnapshot{
 		path: path, existed: true, data: data, mode: info.Mode().Perm(),
-		wrote: false, lastWritten: nil, overwroteForeign: false, names: nil,
+		wrote: false, lastWritten: nil, overwroteForeign: false, conflict: false, names: nil,
 	}, nil
 }
 
