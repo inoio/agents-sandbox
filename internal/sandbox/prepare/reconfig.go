@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
@@ -165,6 +166,7 @@ func readAgentConfigFiles(
 // decision plans from one computation.
 func buildReconfigPlan(
 	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
 	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
@@ -177,11 +179,11 @@ func buildReconfigPlan(
 		changedAgentConfig = reprovision.ChangedAgentConfigPaths(cfs, live.agentConfigFiles)
 	}
 
-	desired := desiredFingerprints(opts, env)
+	desired := desiredFingerprints(opts, env, configuredMounts)
 	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
 	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
 	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
-	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
+	mountsChanged := state.MountsChanged(hs.MountState, configuredMounts)
 	pendingEnv := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyEnv
 	pendingMount := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyMount
 	plan := reconfig.PlanReconfig(
@@ -227,6 +229,7 @@ func resolveReconfigDecision(
 	volumes *volume.Manager,
 	k state.Key,
 	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
 	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
@@ -237,7 +240,7 @@ func resolveReconfigDecision(
 	// Detect whether the project's image digest changed since the last run. The
 	// home-volume prompt is deferred until the rebuild decision below confirms
 	// we are actually switching to the new image.
-	plan, imageChanged := buildReconfigPlan(opts, imageInfo, homeVol, hs, cfs, env, live)
+	plan, imageChanged := buildReconfigPlan(opts, configuredMounts, imageInfo, homeVol, hs, cfs, env, live)
 	if imageChanged {
 		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}

@@ -238,12 +238,8 @@ func PrepareSandbox(
 	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
-			session, err = resolveIdentityStage(ctx, opts)
-			if err != nil {
-				return err
-			}
-			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
-			return nil
+			session, err = resolveIdentityStage(ctx, opts, ui)
+			return err
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			version, err = resolveVersionStage(ctx, dclient, session, skipVM, opts, ui)
@@ -273,8 +269,8 @@ func PrepareSandbox(
 			)
 		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
-			plan, opts, err = planReconfigForRun(
-				ctx, paths, session, decision.RunInfo, home, assessment, skipVM, opts, ui,
+			plan, err = planReconfigFromAssessment(
+				ctx, paths, session, decision.RunInfo, home, assessment, skipVM, ui,
 			)
 			return err
 		}},
@@ -305,7 +301,7 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		decision.RunInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
+	prepared := newSession(sb, session, sandboxTarget, imageDigest, plan, boot)
 	prepared.ProvisioningGeneration = generation
 	prepared.StartupKeepAlive = startupKeepAlive
 	startupKeepAlive = nil
@@ -420,7 +416,6 @@ func newSession(
 	sb msb.Sandbox,
 	session sessionIdentity,
 	sandboxTarget, imageDigest string,
-	opts options.RunOptions,
 	plan reconfigPlan,
 	boot vm.VMBoot,
 ) *Session {
@@ -450,7 +445,7 @@ func newSession(
 		Sandbox:               sb,
 		Target:                sandboxTarget,
 		GuestCWD:              session.guestCWD,
-		ServeHostPort:         opts.ServeHostPort,
+		ServeHostPort:         plan.serveHostPort,
 		ServePortDeferred:     plan.decision.ServePortDeferred,
 		Key:                   session.key,
 		HomeVolume:            plan.homeVolume,
@@ -486,12 +481,17 @@ type sessionIdentity struct {
 	agent    agent.Resolved
 	identity git.Identity
 	key      state.Key
+	// mounts are the configured mounts plus the shared git dir bind an outside
+	// worktree needs, computed once and passed explicitly to later stages.
+	mounts mounts.Mounts
 }
 
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
-func resolveIdentityStage(ctx context.Context, opts options.RunOptions) (sessionIdentity, error) {
+func resolveIdentityStage(
+	ctx context.Context, opts options.RunOptions, ui termio.Logger,
+) (sessionIdentity, error) {
 	if opts.ResolvedAgent.Profile == nil {
 		return sessionIdentity{}, fmt.Errorf("unknown agent %q", opts.Agent)
 	}
@@ -513,6 +513,7 @@ func resolveIdentityStage(ctx context.Context, opts options.RunOptions) (session
 		agent:    opts.ResolvedAgent,
 		identity: identity,
 		key:      key,
+		mounts:   withSharedGitDirMount(opts.Mounts, identity, ui),
 	}, nil
 }
 
@@ -900,9 +901,11 @@ func ensureHomeForRun(
 	ui homeUI,
 ) (preparedHome, error) {
 	if skipVM {
-		return ensureHomeStage(ctx, client, dclient, session.key, decision.RunInfo, skipVM, opts, ui)
+		return ensureHomeStage(
+			ctx, client, dclient, session.key, session.mounts, decision.RunInfo, skipVM, opts, ui,
+		)
 	}
-	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, session.mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -993,12 +996,13 @@ func ensureHomeStage(
 	client msb.Client,
 	dclient docker.Client,
 	k state.Key,
+	mounts mounts.Mounts,
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	opts options.RunOptions,
 	ui homeUI,
 ) (preparedHome, error) {
-	env, fingerprints, freshState, err := loadHomeInputs(k, opts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(k, opts, mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1034,9 +1038,9 @@ func ensureHomeStage(
 // loadHomeInputs loads the host env/secret files once and reports whether the
 // key's home state is absent or unreadable for this run.
 func loadHomeInputs(
-	k state.Key, opts options.RunOptions, ui termio.Logger,
+	k state.Key, opts options.RunOptions, configuredMounts mounts.Mounts, ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	env, fingerprints, err := loadEnvFingerprints(opts, configuredMounts, ui)
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
 	}
@@ -1061,7 +1065,11 @@ type reconfigPlan struct {
 	// this run keeps it.
 	connectedImageRef string
 	decision          reconfigDecision
-	homeVolume        string
+	// serveHostPort is the published host port the agent server is reachable at
+	// in serve-only mode after resolving a free probe for a new VM (0 when not
+	// serving).
+	serveHostPort int
+	homeVolume    string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -1099,16 +1107,6 @@ func plannedLimitsOf(opts options.RunOptions) plannedLimits {
 	}
 }
 
-func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
-	opts.Memory = l.memory
-	opts.DiskSize = l.diskSize
-	opts.WorkspaceQuota = l.workspaceQuota
-	opts.TmpSize = l.tmpSize
-	opts.MemoryAutogrowEnabled = l.autogrowEnabled
-	opts.MemoryAutogrowMax = l.autogrowMax
-	return opts
-}
-
 // reconfigAssessment is the reconfiguration work shared by eligibility and the
 // final decision: the loaded config files, the live VM facts, and the run
 // options after accepted memory/disk raise offers. It is computed once so the
@@ -1141,7 +1139,7 @@ func assessReconfig(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
-	bindMountTargets := mounts.MountTargets(opts.Mounts)
+	bindMountTargets := mounts.MountTargets(session.mounts)
 	configFiles.BindMountTargets = bindMountTargets
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, bindMountTargets, opts.ProvisionsHostConfig(), ui,
@@ -1494,39 +1492,9 @@ func imageDecisionHasCurrent(decision imageDecision) bool {
 	return decision.Plan.HasCurrent || !reflect.ValueOf(decision.RunInfo).IsZero()
 }
 
-// planReconfigForRun runs the plan-reconfig stage and resolves the serve-only
-// host port into the returned options.
-func planReconfigForRun(
-	ctx context.Context,
-	paths configpaths.ConfigPaths,
-	session sessionIdentity,
-	imageInfo image.ImageInfo,
-	home preparedHome,
-	assessment reconfigAssessment,
-	skipVM bool,
-	opts options.RunOptions,
-	ui homeUI,
-) (reconfigPlan, options.RunOptions, error) {
-	plan, err := planReconfigFromAssessment(
-		ctx, paths, session, imageInfo, home, assessment, skipVM, ui,
-	)
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
-		return reconfigPlan{}, opts, err
-	}
-	opts.Recreate = plan.decision.Recreate
-	serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
-		return reconfigPlan{}, opts, err
-	}
-	opts.ServeHostPort = serveHostPort
-	return plan, opts, nil
-}
-
 // planReconfigFromAssessment is the plan-reconfig stage: it resolves the final
-// recreate/restart decision against the assessed live VM and applies the
-// resulting home-volume action.
+// recreate/restart decision against the assessed live VM, applies the resulting
+// home-volume action, and resolves the serve-only host port.
 func planReconfigFromAssessment(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
@@ -1539,7 +1507,7 @@ func planReconfigFromAssessment(
 ) (reconfigPlan, error) {
 	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
-		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume,
+		ctx, home.volumes, session.key, opts, session.mounts, imageInfo, home.homeVolume,
 		home.homeState, assessment.configFiles, home.env, assessment.live,
 		homeVolumePolicy(paths, opts, session.key, skipVM), ui,
 	)
@@ -1554,6 +1522,10 @@ func planReconfigFromAssessment(
 		return reconfigPlan{}, err
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
+	serveHostPort, err := resolveServeHostPort(opts, decision.ServeHostPort)
+	if err != nil {
+		return reconfigPlan{}, err
+	}
 	connectedImageRef := ""
 	if assessment.live.config != nil {
 		connectedImageRef = assessment.live.config.Image
@@ -1563,6 +1535,7 @@ func planReconfigFromAssessment(
 		existingVM:        assessment.live.handle,
 		connectedImageRef: connectedImageRef,
 		decision:          decision,
+		serveHostPort:     serveHostPort,
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
 		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
@@ -1605,8 +1578,6 @@ func projectVMCreationFor(
 	opts options.RunOptions,
 	ui vm.LifecycleUI,
 ) vm.ProjectVMCreation {
-	// The plan's limits include raises accepted while planning.
-	opts = plan.limits.applyTo(opts)
 	return vm.ProjectVMCreation{
 		Client:       home.client,
 		DockerClient: home.dclient,
@@ -1620,20 +1591,20 @@ func projectVMCreationFor(
 		Env:          home.env,
 		UI:           ui,
 		Config: vm.ProjectVMConfig{
-			Recreate:       opts.Recreate,
+			Recreate:       plan.decision.Recreate,
 			Network:        opts.Network,
-			Memory:         opts.Memory,
-			TmpSize:        opts.TmpSize,
-			DiskSize:       opts.DiskSize,
-			WorkspaceQuota: opts.WorkspaceQuota,
+			Memory:         plan.limits.memory,
+			TmpSize:        plan.limits.tmpSize,
+			DiskSize:       plan.limits.diskSize,
+			WorkspaceQuota: plan.limits.workspaceQuota,
 			CPUs:           opts.CPUs,
 			NestedVirt:     opts.NestedVirt,
 			IdleTimeout:    opts.IdleTimeout,
 			MaxLifetime:    opts.MaxLifetime,
 			Ports:          opts.Ports,
-			Mounts:         opts.Mounts,
+			Mounts:         session.mounts,
 			ServeOnly:      opts.ServeOnly,
-			ServeHostPort:  opts.ServeHostPort,
+			ServeHostPort:  plan.serveHostPort,
 		},
 		Seams: vm.CreationSeams{
 			ProjectVMLock:      opts.Seams.ProjectVMLock,
@@ -1938,11 +1909,11 @@ func reportActivePorts(opts options.RunOptions, plan reconfigPlan, ui termio.Log
 
 // resolveServeHostPort returns the host port to publish in serve-only mode: the
 // reconfig plan's port when it produced one (an existing VM reuses its
-// published port), else a free probe, so the VM-creation binding (read from
-// opts.ServeHostPort) and the serve message (read from the Session) agree on
-// the very first run. It errors when no free host port remains in the probe
-// range: publishing the agent server is then impossible, and a silent fallback
-// would hand out a port that is already taken.
+// published port), else a free probe, so the VM-creation binding and the serve
+// message (both read from the plan) agree on the very first run. It errors when
+// no free host port remains in the probe range: publishing the agent server is
+// then impossible, and a silent fallback would hand out a port that is already
+// taken.
 func resolveServeHostPort(opts options.RunOptions, planned int) (int, error) {
 	if !opts.ServeOnly || planned != 0 {
 		return planned, nil
@@ -2092,6 +2063,7 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
 	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
 	paths := configpaths.Get()
@@ -2103,7 +2075,7 @@ func loadEnvFingerprints(
 	// Host defaults still read the group-free scopes: only envsecret consumes
 	// group scopes in this slice.
 	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(configpaths.ConfigScopes(paths, opts.ConfigSlug)))
-	return env, desiredFingerprints(opts, env), nil
+	return env, desiredFingerprints(opts, env, configuredMounts), nil
 }
 
 // desiredFingerprints builds the VM-config fingerprints for the current run:
@@ -2112,12 +2084,14 @@ func loadEnvFingerprints(
 // after a VM is created. Building it once keeps the two in lock-step; the env
 // and secrets are the caller's single load, so the host files are not re-read
 // (nor re-warned about) per consumer.
-func desiredFingerprints(opts options.RunOptions, env envsecret.EnvSecrets) state.Fingerprints {
+func desiredFingerprints(
+	opts options.RunOptions, env envsecret.EnvSecrets, configuredMounts mounts.Mounts,
+) state.Fingerprints {
 	return state.Fingerprints{
 		Env:     state.BuildEnvState(env.Vars),
 		Secret:  state.BuildSecretState(env.Secrets),
 		Network: state.BuildNetworkState(opts.Network),
-		Mount:   state.BuildMountState(opts.Mounts),
+		Mount:   state.BuildMountState(configuredMounts),
 	}
 }
 
