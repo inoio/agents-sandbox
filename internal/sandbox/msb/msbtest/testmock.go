@@ -56,8 +56,15 @@ func (m *MockJob) Inspect(ctx context.Context) (*msb.JobInfo, error) {
 	if m.InspectFn != nil {
 		return m.InspectFn(ctx)
 	}
+	if m.DidKill && m.Info == nil && m.InfoErr == nil {
+		exitCode := killedExitCode
+		return &msb.JobInfo{ExitCode: &exitCode}, nil
+	}
 	return m.Info, m.InfoErr
 }
+
+// killedExitCode is the exit code a killed MockJob reports.
+const killedExitCode = 137
 
 func (m *MockJob) Kill(context.Context) error {
 	m.DidKill = true
