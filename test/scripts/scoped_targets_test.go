@@ -281,7 +281,10 @@ printf 'coverage-patch %s\n' "$*" >> "$RECORD"
 case "$*" in
   *--check-clean*) exit "${CHECK_CLEAN_STATUS:-0}" ;;
   *--resolve-base*)
-    if [[ "${RESOLVE_BASE_STATUS:-0}" -ne 0 ]]; then exit "$RESOLVE_BASE_STATUS"; fi
+    if [[ "${RESOLVE_BASE_STATUS:-0}" -ne 0 ]]; then
+      printf 'coverage-patch: cannot resolve base ref\n' >&2
+      exit "$RESOLVE_BASE_STATUS"
+    fi
     printf '%s\n' "${RESOLVED_BASE:-}"
     exit 0
     ;;
@@ -387,23 +390,45 @@ exit 0
 		}
 	})
 
-	t.Run("unresolvable base falls back to the whole module", func(t *testing.T) {
+	t.Run("selection fallback runs the full module with the pinned base", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, map[string]string{
+			"CHANGED_PACKAGES": "./...",
+		}, "coverage-patch-changed", "BASE=main")
+
+		assertStatus(t, result, 0)
+		for _, want := range []string{
+			"-coverprofile=coverage.out ./...",
+			"go tool cover -func=coverage.out",
+			"coverage-patch --profile coverage.out --base " + pinnedBase,
+		} {
+			if !strings.Contains(record, want) {
+				t.Errorf("record missing %q:\n%s", want, record)
+			}
+		}
+	})
+
+	t.Run("unresolvable base fails before running the suite", func(t *testing.T) {
 		t.Parallel()
 		result, record := run(t, map[string]string{
 			"RESOLVE_BASE_STATUS": "2",
 			"CHANGED_PACKAGES":    "./internal/foo",
 		}, "coverage-patch-changed", "BASE=main")
 
-		assertStatus(t, result, 0)
+		if result.Status == 0 {
+			t.Fatalf("coverage-patch-changed succeeded despite base resolution failure:\n%s%s", result.Stdout, result.Stderr)
+		}
+		assertContains(t, "stderr", result.Stderr, "coverage-patch: cannot resolve base ref")
+		assertContains(t, "stderr", result.Stderr, "base resolution failed")
 		if strings.Contains(record, "devtool") {
 			t.Errorf("unresolvable base still ran package selection:\n%s", record)
 		}
-		for _, want := range []string{
-			"-coverprofile=coverage.out ./...",
-			"coverage-patch --profile coverage.out --base main",
-		} {
-			if !strings.Contains(record, want) {
-				t.Errorf("record missing %q:\n%s", want, record)
+		if !strings.Contains(record, "coverage-patch --resolve-base --base main") {
+			t.Errorf("record missing base resolution:\n%s", record)
+		}
+		for _, notWant := range []string{"quiet-run", "--profile", "go tool"} {
+			if strings.Contains(record, notWant) {
+				t.Errorf("record unexpectedly ran %q:\n%s", notWant, record)
 			}
 		}
 	})
@@ -449,15 +474,17 @@ exit 0
 		}
 	})
 
-	t.Run("fallback base passes shell metacharacters as data", func(t *testing.T) {
+	t.Run("base passes shell metacharacters as data", func(t *testing.T) {
 		t.Parallel()
 		marker := filepath.Join(t.TempDir(), "injected")
 		base := "main;touch>" + marker
 		result, record := run(t, map[string]string{"RESOLVE_BASE_STATUS": "2"},
 			"coverage-patch-changed", "BASE="+base)
 
-		assertStatus(t, result, 0)
-		if !strings.Contains(record, "coverage-patch --profile coverage.out --base "+base) {
+		if result.Status == 0 {
+			t.Fatalf("coverage-patch-changed succeeded despite base resolution failure:\n%s%s", result.Stdout, result.Stderr)
+		}
+		if !strings.Contains(record, "coverage-patch --resolve-base --base "+base) {
 			t.Errorf("record did not pass the base literally:\n%s", record)
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {

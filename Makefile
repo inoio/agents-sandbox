@@ -504,22 +504,21 @@ coverage-patch:
 # coverage-patch remains the final-checkout proof; this target skips the suite
 # entirely when the diff changes no Go package. Resolve and fetch the base once
 # and pass the pinned commit to both package selection and the coverage check.
-# A changed module input or an unresolvable base falls back to the full ./...
-# selection, matching changed-packages.
+# A changed module input falls back to the full ./... selection, matching
+# changed-packages; an unresolvable base fails before running the suite.
 coverage-patch-changed:
 	@./scripts/coverage-patch.sh --check-clean
-	@fallback_base=$(call shell_quote,$(base_arg)); \
-	base="$$(./scripts/coverage-patch.sh --resolve-base --base "$$fallback_base" 2>/dev/null)" || base=""; \
-	if [ -n "$$base" ]; then \
-		packages="$$(./scripts/devtool.sh changed-packages --base "$$base" --tags '$(NO_EMBEDDED_FFI_TAG)' branch)" || exit $$?; \
-	else \
-		packages="./..."; \
-	fi; \
+	@base="$$(./scripts/coverage-patch.sh --resolve-base --base $(call shell_quote,$(base_arg)))" || { \
+		status=$$?; \
+		echo "coverage-patch-changed: base resolution failed" >&2; \
+		exit $$status; \
+	}; \
+	packages="$$(./scripts/devtool.sh changed-packages --base "$$base" --tags '$(NO_EMBEDDED_FFI_TAG)' branch)" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "coverage-patch-changed: no changed Go packages"; exit 0; fi; \
 	echo "coverage-patch-changed:" $$packages; \
 	./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $$packages || exit $$?; \
 	go tool cover -func=coverage.out | tail -1 || exit $$?; \
-	./scripts/coverage-patch.sh --profile coverage.out --base "$${base:-$$fallback_base}"
+	./scripts/coverage-patch.sh --profile coverage.out --base "$$base"
 
 # Test the quiet-run wrapper and its recipe wiring (fixtures only).
 quiet-run-test:

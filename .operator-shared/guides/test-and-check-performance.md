@@ -256,13 +256,14 @@ The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compil
 `test-integration`) use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
 building a separate path- or tag-dependent one. `test-integration` also accepts `TEST=<run-regexp>`, mirroring the
 `test-msb*` family. The automatic changed-package targets inspect the diff and select `./...` when it changes `go.mod`,
-`go.sum`, or `.golangci.yml`, or when the base cannot be resolved; a `PKGS` override does not inspect the diff and stays
-scoped, so `make test PKGS=./internal/foo` still runs only `./internal/foo` after a `go.mod` change. The
-changed-package targets also drop a directory whose Go files are all disabled by that target's build tags, matching
-how Go expands `./...` instead of failing an explicit package with no enabled files. `coverage-patch-changed` is an
-automatic changed-package target: it normally runs only the changed Go packages, falling back to `./...` on a
-module-input change or an unresolvable base; this matches patch coverage because Go's per-package profile measures each
-package's own tests (`specs/testing/test-coverage.md`).
+`go.sum`, or `.golangci.yml`; an unresolvable base also selects `./...` for `changed-packages`, while
+`coverage-patch-changed` resolves the base first and fails before running the suite when it cannot. A `PKGS` override
+does not inspect the diff and stays scoped, so `make test PKGS=./internal/foo` still runs only `./internal/foo` after a
+`go.mod` change. The changed-package targets also drop a directory whose Go files are all disabled by that target's
+build tags, matching how Go expands `./...` instead of failing an explicit package with no enabled files.
+`coverage-patch-changed` is an automatic changed-package target: it normally runs only the changed Go packages,
+falling back to `./...` on a module-input change and failing on an unresolvable base; this matches patch coverage
+because Go's per-package profile measures each package's own tests (`specs/testing/test-coverage.md`).
 
 Inside `make check` that leaves two necessary variants: the unit set (A) and the tagged lint/compile set (B). They share every package whose file set the extra tags do not change. `-race` and `-cover` add their own variants on top, which is why `test-race`/`coverage` are not in `check`.
 

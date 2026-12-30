@@ -142,8 +142,9 @@ Common development commands (run from the Go module root):
   `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
 - `make coverage-patch`/`make coverage-patch-changed` — check patch coverage against `BASE` (default `origin/main`);
   use `coverage-patch-changed` while iterating (it always diffs the branch against `BASE` in branch mode, runs only the
-  changed Go packages, falling back to `./...` for `go.mod`/`go.sum`/`.golangci.yml` changes or an unresolvable base,
-  and exits immediately when none changed) and full `coverage-patch` once at the final head. Both reject uncommitted
+  changed Go packages, falling back to `./...` for `go.mod`/`go.sum`/`.golangci.yml` changes, failing before running
+  the suite when `BASE` cannot be resolved, and exiting immediately when none changed) and full `coverage-patch` once
+  at the final head. Both reject uncommitted
   Go/.codecov.yml/go.mod changes.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` (same `MODE=local`
