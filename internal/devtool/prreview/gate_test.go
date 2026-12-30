@@ -1805,15 +1805,19 @@ func TestParseReviewRecordMarker(t *testing.T) {
 func TestGateEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	t.Run("classify uses the repository classifier when no seam is injected", func(t *testing.T) {
+	t.Run("classify uses the in-process classifier when no seam is injected", func(t *testing.T) {
 		t.Parallel()
 		run := &gateRun{
 			ctx:  context.Background(),
-			deps: Deps{RepoRoot: t.TempDir(), Classifier: nil},
+			deps: Deps{RepoRoot: "", Classifier: nil},
 		}
-		if _, err := run.classify([]string{"x.go"}); err == nil ||
-			!strings.Contains(err.Error(), "classify-changes.sh") {
-			t.Fatalf("classify err = %v, want classifier location failure", err)
+		hasCode, err := run.classify([]string{"internal/thing.go"})
+		if err != nil || !hasCode {
+			t.Fatalf("classify code = %t, %v; want true, nil", hasCode, err)
+		}
+		hasCode, err = run.classify([]string{"docs/guide.md"})
+		if err != nil || hasCode {
+			t.Fatalf("classify docs = %t, %v; want false, nil", hasCode, err)
 		}
 	})
 
