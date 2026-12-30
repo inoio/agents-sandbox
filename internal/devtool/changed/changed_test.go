@@ -956,6 +956,17 @@ func TestHasGoFile(t *testing.T) {
 		}
 	})
 
+	t.Run("dangling symlink before Go file does not stop the scan", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink("missing", filepath.Join(dir, "a-broken.go")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		write(t, dir, "z.go", "package z\n")
+		if !hasGoFile(dir, nil) {
+			t.Fatal("hasGoFile stopped at a dangling symlink before the Go file")
+		}
+	})
+
 	t.Run("Go file beside non-Go files", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")
@@ -973,6 +984,14 @@ func TestHasGoFile(t *testing.T) {
 		}
 		if !hasGoFile(dir, []string{"integration"}) {
 			t.Fatal("hasGoFile missed a Go file enabled by the build tags")
+		}
+	})
+
+	t.Run("unreadable Go file is skipped by build tags", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "bad.go", "package bad\n\x00")
+		if hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile counted a Go file MatchFile failed to read")
 		}
 	})
 }
