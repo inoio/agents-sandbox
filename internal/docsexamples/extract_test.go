@@ -393,6 +393,112 @@ func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Extract() error = %v", err)
 		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %#v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 || violations[0].Message != "unterminated YAML example" {
+			t.Errorf("violation = %+v, want unterminated YAML example at line 2", violations[0])
+		}
+	})
+
+	t.Run("blockquote fence ends before later config block", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> ```sh\n"+
+				"> echo hi\n"+
+				"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   4,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - 3000\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("list fence ends before later config block", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- ```sh\n"+
+				"  echo hi\n"+
+				"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   4,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - 3000\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("unterminated YAML list fence reports violation", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- <!-- doc-example: yaml -->\n"+
+				"  ```yaml\n"+
+				"  key: value\n"+
+				"outside\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %#v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 || violations[0].Message != "unterminated YAML example" {
+			t.Errorf("violation = %+v, want unterminated YAML example at line 2", violations[0])
+		}
+	})
+
+	t.Run("blank line continues list fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- <!-- doc-example: yaml -->\n"+
+				"  ```yaml\n"+
+				"  key: value\n"+
+				"\n"+
+				"  other: value\n"+
+				"  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
 		if len(violations) != 0 {
 			t.Fatalf("Extract() violations = %v, want none", violations)
 		}
@@ -400,7 +506,38 @@ func TestExtractPreservesYAMLBodyLinesBeginningWithGreaterThan(t *testing.T) {
 			Path:   "docs/page.md",
 			Line:   2,
 			Schema: SchemaYAML,
-			Body:   "key: value\nlazy continuation\n",
+			Body:   "key: value\n\nother: value\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("four-space indented fence is ignored", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"    ```sh\n"+
+				"    echo hi\n"+
+				"    ```\n"+
+				"\n"+
+				"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   6,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - 3000\n",
 		}}
 		if !reflect.DeepEqual(examples, want) {
 			t.Errorf("Extract() examples = %#v, want %#v", examples, want)

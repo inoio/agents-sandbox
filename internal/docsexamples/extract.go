@@ -199,28 +199,18 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 	var fence *openFence
 	var previousContainers []fenceContainer
 
-	for index, rawLine := range lines {
+	for index := 0; index < len(lines); index++ {
+		rawLine := lines[index]
 		lineNumber := index + 1
 		line := strings.TrimSuffix(rawLine, "\r")
 		if fence == nil {
-			recognition, containers := parseContainerPrefix(line)
-			containers = extendListContainers(line, containers, previousContainers)
-			marker, length, info, ok := parseOpenFence(recognition)
-			if !ok {
-				if strings.TrimSpace(recognition) != "" {
-					previousContainers = containers
-				}
-				continue
-			}
-			fence = &openFence{
-				marker:     marker,
-				length:     length,
-				yaml:       isYAMLInfo(info),
-				containers: containers,
-				line:       lineNumber,
-				openIndex:  index,
-				body:       nil,
-			}
+			fence, previousContainers = openFenceForLine(line, lineNumber, index, previousContainers)
+			continue
+		}
+		if !lineContinuesContainers(line, fence.containers) {
+			violations = appendUnterminatedYAML(violations, rel, fence)
+			fence = nil
+			index--
 			continue
 		}
 		if isClosingFence(stripContainers(line, fence.containers), fence.marker, fence.length) {
@@ -235,14 +225,44 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 		}
 	}
 
-	if fence != nil && fence.yaml {
-		violations = append(violations, Violation{
-			Path:    rel,
-			Line:    fence.line,
-			Message: "unterminated YAML example",
-		})
-	}
+	violations = appendUnterminatedYAML(violations, rel, fence)
 	return examples, violations
+}
+
+func openFenceForLine(
+	line string,
+	lineNumber, openIndex int,
+	previous []fenceContainer,
+) (*openFence, []fenceContainer) {
+	recognition, containers := parseContainerPrefix(line)
+	containers = extendListContainers(line, containers, previous)
+	marker, length, info, ok := parseOpenFence(recognition)
+	if !ok || leadingIndent(stripContainers(line, containers)) > 3 {
+		if strings.TrimSpace(recognition) == "" {
+			return nil, previous
+		}
+		return nil, containers
+	}
+	return &openFence{
+		marker:     marker,
+		length:     length,
+		yaml:       isYAMLInfo(info),
+		containers: containers,
+		line:       lineNumber,
+		openIndex:  openIndex,
+		body:       nil,
+	}, previous
+}
+
+func appendUnterminatedYAML(violations []Violation, rel string, fence *openFence) []Violation {
+	if fence == nil || !fence.yaml {
+		return violations
+	}
+	return append(violations, Violation{
+		Path:    rel,
+		Line:    fence.line,
+		Message: "unterminated YAML example",
+	})
 }
 
 func closeYAMLExample(
@@ -305,6 +325,43 @@ func parseContainerPrefix(line string) (string, []fenceContainer) {
 	}
 }
 
+// lineContinuesContainers reports whether line still belongs to the Markdown
+// containers that opened a fence. Blank lines continue list items, not a
+// blockquote's lazy continuation.
+func lineContinuesContainers(line string, containers []fenceContainer) bool {
+	if len(containers) == 0 {
+		return true
+	}
+	if strings.TrimSpace(line) == "" {
+		for _, container := range containers {
+			if container.kind == blockquoteContainer {
+				return false
+			}
+		}
+		return true
+	}
+	rest := line
+	for _, container := range containers {
+		if container.kind == blockquoteContainer {
+			trimmed := strings.TrimLeft(rest, " \t")
+			if !strings.HasPrefix(trimmed, ">") {
+				return false
+			}
+			rest = strings.TrimPrefix(strings.TrimPrefix(trimmed, ">"), " ")
+			continue
+		}
+		removed := 0
+		for removed < container.width && removed < len(rest) && (rest[removed] == ' ' || rest[removed] == '\t') {
+			removed++
+		}
+		if removed < container.width {
+			return false
+		}
+		rest = rest[removed:]
+	}
+	return true
+}
+
 // stripContainers removes the prefixes of the containers that opened a fence
 // from a body line, preserving indentation and blockquote markers that belong
 // to the line's content.
@@ -360,10 +417,7 @@ func leadingIndent(line string) int {
 
 func stripBlockquoteMarker(line string) string {
 	trimmed := strings.TrimLeft(line, " \t")
-	if !strings.HasPrefix(trimmed, ">") {
-		return line
-	}
-	return strings.TrimPrefix(trimmed[1:], " ")
+	return strings.TrimPrefix(strings.TrimPrefix(trimmed, ">"), " ")
 }
 
 func stripListIndent(line string, width int) string {
