@@ -73,6 +73,53 @@ func devtoolBinary(tb testing.TB) string {
 	return testDevtoolBinary
 }
 
+// TestWaitHarnessesBuildDevtoolOnConstruction pins that both wait harnesses
+// build devtool before returning, so the one-time build never lands inside a
+// deadline subtest's elapsed measurement. It is serial: no parallel test runs
+// concurrently with a top-level non-parallel test, so resetting the shared
+// build state is safe, and the original state is restored afterwards.
+func TestWaitHarnessesBuildDevtoolOnConstruction(t *testing.T) {
+	savedBinary, savedDir, savedErr := testDevtoolBinary, testDevtoolDir, errDevtoolBuild
+	removeNewDir := func() {
+		if testDevtoolDir != "" && testDevtoolDir != savedDir {
+			_ = os.RemoveAll(testDevtoolDir)
+		}
+	}
+	t.Cleanup(func() {
+		removeNewDir()
+		testDevtoolBinary = savedBinary
+		testDevtoolDir = savedDir
+		errDevtoolBuild = savedErr
+		testDevtoolOnce = sync.Once{}
+		if savedBinary != "" {
+			testDevtoolOnce.Do(func() {})
+		}
+	})
+
+	cases := []struct {
+		name      string
+		construct func(*testing.T)
+	}{
+		{"wait-for-checks", func(t *testing.T) { newWaitForChecksHarness(t) }},
+		{"wait-for-review", func(t *testing.T) { newWaitForReviewHarness(t) }},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			removeNewDir()
+			testDevtoolOnce = sync.Once{}
+			testDevtoolBinary = ""
+			testDevtoolDir = ""
+			errDevtoolBuild = nil
+
+			testCase.construct(t)
+
+			if testDevtoolBinary == "" {
+				t.Fatalf("constructor returned without building devtool")
+			}
+		})
+	}
+}
+
 // TestTrackScriptInputs makes every tracked shell script and the Makefile part
 // of this package's test-cache key. The harnesses run their scripts as
 // subprocesses, whose file opens the test process cannot observe (RunScript
