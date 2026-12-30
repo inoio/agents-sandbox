@@ -731,6 +731,58 @@ func TestSecretSpecNames(t *testing.T) {
 	require.Error(t, err, "an unparsable file is an error, not an empty set")
 }
 
+// TestSecretSpecNamesFollowsMergeKeys pins that the declared-name lookup reads
+// the names the session loader's YAML decode reaches, so a key only a merge key
+// reaches — through an alias, a list of mappings, or a merge source's own merge
+// key — counts as declared, and a file the decode refuses (a merge value of the
+// wrong kind, or a key defined twice) is an error like an unparsable one.
+func TestSecretSpecNamesFollowsMergeKeys(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file    string
+		want    map[string]bool
+		wantErr bool
+	}{
+		"a root merge key holding its mapping inline": {
+			file: "<<: &base\n  MERGED_KEY:\n    value: sk-project\n    host: api.example\n",
+			want: map[string]bool{"MERGED_KEY": true},
+		},
+		"a root merge key naming another mapping": {
+			file: "BASE: &base\n  MERGED_KEY:\n    value: sk-project\n    host: api.example\n<<: *base\n",
+			want: map[string]bool{"BASE": true, "MERGED_KEY": true},
+		},
+		"a root merge key naming a list of mappings": {
+			file: "FIRST: &first\n  FIRST_KEY:\n    value: sk\n    host: a.example\nSECOND: &second\n  SECOND_KEY:\n    value: sk\n    host: b.example\n<<: [*first, *second]\n",
+			want: map[string]bool{"FIRST": true, "FIRST_KEY": true, "SECOND": true, "SECOND_KEY": true},
+		},
+		"a merge source holding its own merge key": {
+			file: "NESTED: &base\n  NESTED_KEY:\n    value: sk\n    host: a.example\n  <<: &inner\n    INNER_KEY:\n      value: sk\n      host: b.example\nROOT_KEY:\n  value: sk\n  host: c.example\n<<: *base\n",
+			want: map[string]bool{"NESTED": true, "NESTED_KEY": true, "INNER_KEY": true, "ROOT_KEY": true},
+		},
+		"a merge value of the wrong kind": {
+			file:    "MERGED_KEY:\n  value: sk\n  host: a.example\nBROKEN:\n  <<: scalar-not-a-mapping\n",
+			wantErr: true,
+		},
+		"a key defined twice": {
+			file:    "TWICE_KEY:\n  value: sk\n  host: a.example\nTWICE_KEY:\n  value: sk\n  host: b.example\n",
+			wantErr: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte(tc.file), 0o600))
+
+			names, err := SecretSpecNames(dir)
+
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, names)
+		})
+	}
+}
+
 // TestLegacySecretSpecNames pins the legacy name lookup: an absent file defines
 // nothing, a NAME=value@host line defines NAME, and a comment, a line without a
 // host, or one without a name defines nothing, as the loader reads them.

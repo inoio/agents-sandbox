@@ -3,11 +3,9 @@
 package image
 
 import (
-	"context"
 	"testing"
 
 	"github.com/moby/moby/api/types/build"
-	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -27,11 +25,8 @@ func TestBuildImageBuildKitRealDocker(t *testing.T) {
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
 
-	ctx := context.Background()
-	ping, err := docker.Get().Ping(ctx, client.PingOptions{})
-	if err != nil {
-		t.Skipf("docker daemon not available: %v", err)
-	}
+	ctx := imageBuildContext(t)
+	ping := requireDockerDaemon(t, ctx)
 	if ping.BuilderVersion != build.BuilderBuildKit {
 		t.Skipf("engine does not advertise BuildKit (Builder-Version=%q)", ping.BuilderVersion)
 	}
@@ -42,7 +37,7 @@ func TestBuildImageBuildKitRealDocker(t *testing.T) {
 	}
 
 	tag := "agents-sandbox/it-buildkit"
-	t.Cleanup(func() { removeTestImage(tag) })
+	t.Cleanup(func() { removeTestImage(t, tag) })
 
 	var lines []string
 	req := testBuildRequest([]byte("FROM scratch\nCOPY Dockerfile /Dockerfile\n"), "", "", "", imageIdentity{})

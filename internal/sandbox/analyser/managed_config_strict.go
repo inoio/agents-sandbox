@@ -3,6 +3,7 @@ package analyser
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -74,7 +75,9 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		return nil, nil
 	}
 	others := otherMembers(policy, files)
-	changes := withoutLayerOwned(f, layers.project, result.Changes)
+	changes, unselectable := selectableWriteBackChanges(result.Settings, result.Changes)
+	f.warnUnselectableSettings(unselectable)
+	changes = withoutLayerOwned(f, layers.project, changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
 	missing := missingMembers(f.BaselineMembers, files)
 	changes = withoutMissingMemberSettings(f, missing, changes)
@@ -113,17 +116,119 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
 	// memory is keyed by the content it writes, which holds only placeholders.
-	contentDigest := sha256.Sum256([]byte(write.content))
-	finding.Evidence.Digest = hex.EncodeToString(contentDigest[:])
+	finding.Evidence.Digest = managedConfigProposalDigest(write.content, secrets)
 	finding.Writes[0].ManagedConfig().IntegrationProvisioning = provisioning
 	consents := result.ConsentsFor(write.changes)
 	if len(consents) > 0 {
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
-	finding.Evidence.Summary = changedSettingsSummary(finding.Evidence.Summary, result.SettingsFor(write.changes))
+	selectionSettings := result.SettingsFor(write.changes)
+	for index := range selectionSettings {
+		consents := result.ConsentsFor(selectionSettings[index].Paths)
+		selectionSettings[index].Asked = len(consents) > 0
+		selectionSettings[index].ConsentDescription = describeConsents(consents)
+	}
+	slices.SortStableFunc(selectionSettings, compareSettingPaths)
+	finding.Writes[0].ManagedConfig().SelectionSettings = selectionSettings
+	finding.Evidence.Summary = changedSettingsSummary(finding.Evidence.Summary, selectionSettings)
 	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
+}
+
+func selectableWriteBackChanges(
+	settings []transfer.ImportSetting, changes [][]string,
+) ([][]string, []transfer.ImportSetting) {
+	containsChange := func(setting transfer.ImportSetting, change []string) bool {
+		return slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
+			return transfer.PathWithin(change, partPath)
+		})
+	}
+	kept := slices.DeleteFunc(slices.Clone(changes), func(change []string) bool {
+		return !slices.ContainsFunc(settings, func(setting transfer.ImportSetting) bool {
+			return setting.Selectable && containsChange(setting, change)
+		})
+	})
+	var unselectable []transfer.ImportSetting
+	for _, setting := range settings {
+		if setting.Selectable ||
+			!slices.ContainsFunc(changes, func(change []string) bool { return containsChange(setting, change) }) {
+			continue
+		}
+		unselectable = append(unselectable, setting)
+	}
+	return kept, unselectable
+}
+
+// warnUnselectableSettings names each changed setting whose complete value
+// cannot be shown safely or is too large to show, never its value.
+func (f ManagedConfigFacts) warnUnselectableSettings(settings []transfer.ImportSetting) {
+	if len(settings) == 0 {
+		return
+	}
+	var tooLarge, unsafe []string
+	for _, setting := range settings {
+		name := termio.EscapeControl(setting.Name)
+		if name == "" {
+			name = "setting"
+		}
+		quoted := "`" + name + "`"
+		if setting.TooLarge {
+			tooLarge = append(tooLarge, quoted)
+		} else {
+			unsafe = append(unsafe, quoted)
+		}
+	}
+	if len(unsafe) > 0 {
+		f.warnf("Did not save %d changed setting(s) whose complete value cannot be shown safely: %s.",
+			len(unsafe), strings.Join(unsafe, ", "))
+	}
+	if len(tooLarge) > 0 {
+		pronoun := "it"
+		if len(tooLarge) > 1 {
+			pronoun = "them"
+		}
+		f.warnf("Did not save %d changed setting(s) whose value is too large to show safely: %s. "+
+			"Add %s to the per-slug config by hand.", len(tooLarge), strings.Join(tooLarge, ", "), pronoun)
+	}
+}
+
+type managedConfigSecretBinding struct {
+	Name         string   `json:"name"`
+	Hosts        []string `json:"hosts"`
+	HeaderFields []string `json:"headerFields"`
+}
+
+func managedConfigProposalDigest(content string, writes []Write) string {
+	bindings := make([]managedConfigSecretBinding, 0, len(writes))
+	for _, write := range writes {
+		secret := write.Secret()
+		if secret == nil || secret.Remove {
+			continue
+		}
+		hosts := slices.Clone(secret.Hosts)
+		slices.Sort(hosts)
+		headerFields := slices.Clone(secret.HeaderFields)
+		slices.Sort(headerFields)
+		bindings = append(bindings, managedConfigSecretBinding{
+			Name: secret.EnvVar, Hosts: hosts, HeaderFields: headerFields,
+		})
+	}
+	slices.SortFunc(bindings, func(first, second managedConfigSecretBinding) int {
+		if order := strings.Compare(first.Name, second.Name); order != 0 {
+			return order
+		}
+		if order := slices.Compare(first.Hosts, second.Hosts); order != 0 {
+			return order
+		}
+		return slices.Compare(first.HeaderFields, second.HeaderFields)
+	})
+	proposal, _ := json.Marshal(struct {
+		Content string                       `json:"content"`
+		Secrets []managedConfigSecretBinding `json:"secrets"`
+	}{Content: content, Secrets: bindings})
+	digest := sha256.Sum256(proposal)
+	return hex.EncodeToString(digest[:])
 }
 
 func changedSettingsSummary(summary string, settings []transfer.ImportSetting) string {

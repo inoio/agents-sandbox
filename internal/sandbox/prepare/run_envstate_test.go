@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -164,7 +165,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 				t.Fatalf("seedHomeState: %v", err)
 			}
 
-			token, resumed, err := beginPendingLiveModify(k, kind)
+			basis := liveModifyBasisOf(seeded)
+			token, resumed, err := beginPendingLiveModify(k, kind, basis)
 			if err != nil {
 				t.Fatalf("beginPendingLiveModify(%s): %v", kind, err)
 			}
@@ -181,7 +183,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 				t.Errorf("state after begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 
-			token2, resumed, err := beginPendingLiveModify(k, kind)
+			nextBasis := liveModifyBasisOf(*got)
+			token2, resumed, err := beginPendingLiveModify(k, kind, nextBasis)
 			if err != nil {
 				t.Fatalf("second beginPendingLiveModify(%s): %v", kind, err)
 			}
@@ -228,7 +231,8 @@ func TestBeginPendingLiveModifyRejectsOppositeKind(t *testing.T) {
 				t.Fatalf("seedHomeState: %v", err)
 			}
 
-			token, resumed, err := beginPendingLiveModify(k, tc.requested)
+			basis := liveModifyBasisOf(seeded)
+			token, resumed, err := beginPendingLiveModify(k, tc.requested, basis)
 			if err == nil {
 				t.Fatalf("beginPendingLiveModify(%s) succeeded with pending %s, want an error",
 					tc.requested, tc.existing)
@@ -258,8 +262,20 @@ func TestBeginPendingLiveModifyRejectsOppositeKind(t *testing.T) {
 func TestBeginPendingLiveModifyFailsClosedWithoutState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	missing := state.Key{Slug: "missing-live", Agent: "opencode2"}
-	if _, _, err := beginPendingLiveModify(missing, state.PendingLiveModifyEnv); err == nil {
-		t.Fatal("beginPendingLiveModify(missing) succeeded, want an error")
+	if _, _, err := beginPendingLiveModify(
+		missing,
+		state.PendingLiveModifyEnv,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
+		!errors.Is(err, state.ErrStateNotFound) ||
+		!strings.Contains(err.Error(), "re-run to plan the live modification") {
+		t.Fatalf(
+			"beginPendingLiveModify(missing) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateNotFound with re-run guidance",
+			err,
+		)
 	}
 	if _, err := state.ReadState(missing); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState(missing) error = %v, want ErrStateNotFound (no state created)", err)
@@ -271,8 +287,42 @@ func TestBeginPendingLiveModifyFailsClosedWithoutState(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupted: yaml: [")
-	if _, _, err := beginPendingLiveModify(corrupt, state.PendingLiveModifyMount); err == nil {
-		t.Fatal("beginPendingLiveModify(corrupt) succeeded, want an error")
+	if _, _, err := beginPendingLiveModify(
+		corrupt,
+		state.PendingLiveModifyMount,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
+		!errors.Is(err, state.ErrStateUnparsable) ||
+		!strings.Contains(err.Error(), "re-run to plan the live modification") {
+		t.Fatalf(
+			"beginPendingLiveModify(corrupt) error = %v, want ErrLiveModifyBasisChanged wrapping ErrStateUnparsable with re-run guidance",
+			err,
+		)
+	}
+
+	// Any other read error also fails closed as a basis change, not just the
+	// sentinel missing/unparsable errors.
+	unreadable := state.Key{Slug: "unreadable-live", Agent: "opencode2"}
+	unreadableDir := filepath.Join(configpaths.Get().UserStateDir(), unreadable.Slug, unreadable.Agent)
+	if err := os.MkdirAll(filepath.Join(unreadableDir, "state.yaml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := beginPendingLiveModify(
+		unreadable,
+		state.PendingLiveModifyEnv,
+		liveModifyBasis{},
+	); !errors.Is(
+		err,
+		vm.ErrLiveModifyBasisChanged,
+	) ||
+		!strings.Contains(err.Error(), "re-run to plan the live modification") {
+		t.Fatalf(
+			"beginPendingLiveModify(unreadable) error = %v, want ErrLiveModifyBasisChanged wrapping the read error with re-run guidance",
+			err,
+		)
 	}
 }
 
@@ -485,5 +535,161 @@ func TestOwnsPendingLiveModifyChecksKindAndToken(t *testing.T) {
 	missing := state.Key{Slug: "owns-missing", Agent: "opencode2"}
 	if owned, err := ownsPendingLiveModify(missing, state.PendingLiveModifyEnv, "token"); err == nil || owned {
 		t.Errorf("owns missing state = (%v, %v), want (false, error)", owned, err)
+	}
+}
+
+// TestLiveModifyBasisMatchesPersistedState pins the planning-time snapshot
+// comparison: equal env/mount fingerprints and pending record match, and any
+// env, mount or pending-record change since planning is rejected.
+func TestLiveModifyBasisMatchesPersistedState(t *testing.T) {
+	base := state.HomeState{
+		EnvState:   state.EnvState{Hash: "env-1", Entries: []string{"A", "B"}},
+		MountState: state.MountState{Hash: "mount-1", Entries: []string{"/data"}},
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "token-a",
+		},
+	}
+	basis := liveModifyBasisOf(base)
+	if !basis.matches(base) {
+		t.Fatal("basis does not match the state it was taken from")
+	}
+	for name, mutate := range map[string]func(*state.HomeState){
+		"env hash":        func(hs *state.HomeState) { hs.EnvState.Hash = "env-2" },
+		"env entries":     func(hs *state.HomeState) { hs.EnvState.Entries = []string{"A", "C"} },
+		"mount hash":      func(hs *state.HomeState) { hs.MountState.Hash = "mount-2" },
+		"mount entries":   func(hs *state.HomeState) { hs.MountState.Entries = []string{"/other"} },
+		"pending cleared": func(hs *state.HomeState) { hs.PendingLiveModify = nil },
+		"pending token":   func(hs *state.HomeState) { hs.PendingLiveModify.Token = "token-b" },
+		"pending kind":    func(hs *state.HomeState) { hs.PendingLiveModify.Kind = state.PendingLiveModifyMount },
+	} {
+		changed := base
+		pending := *base.PendingLiveModify
+		changed.PendingLiveModify = &pending
+		mutate(&changed)
+		if basis.matches(changed) {
+			t.Errorf("basis matched state after %s changed", name)
+		}
+	}
+	withoutPending := base
+	withoutPending.PendingLiveModify = nil
+	noPendingBasis := liveModifyBasisOf(withoutPending)
+	if !noPendingBasis.matches(withoutPending) {
+		t.Error("basis without a pending record does not match the same state")
+	}
+	if noPendingBasis.matches(base) {
+		t.Error("basis without a pending record matched a state with a pending record")
+	}
+}
+
+// TestCheckLiveModifyBasisFailsClosedOnChangedOrMissingState pins the lock-time
+// re-read: unchanged state passes, a newer env commit or missing state fails
+// closed with an error naming the stale planning state.
+func TestCheckLiveModifyBasisFailsClosedOnChangedOrMissingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "live-basis", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume: "vol",
+		EnvState:   state.EnvState{Hash: "env-1", Entries: []string{"A"}},
+		MountState: state.MountState{Hash: "mount-1", Entries: []string{"/data"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	basis := liveModifyBasisOf(seeded)
+	if err := checkLiveModifyBasis(k, basis); err != nil {
+		t.Errorf("checkLiveModifyBasis on unchanged state = %v, want nil", err)
+	}
+	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.EnvState = state.EnvState{Hash: "env-2", Entries: []string{"A", "B"}}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("WithHomeState: %v", err)
+	}
+	if err := checkLiveModifyBasis(k, basis); err == nil ||
+		!strings.Contains(err.Error(), "changed since planning") {
+		t.Errorf("checkLiveModifyBasis after state change = %v, want a changed-since-planning error", err)
+	}
+	missing := state.Key{Slug: "live-basis-missing", Agent: "opencode2"}
+	if err := checkLiveModifyBasis(missing, basis); !errors.Is(err, state.ErrStateNotFound) ||
+		!strings.Contains(err.Error(), "re-run to plan the live modification") {
+		t.Errorf("checkLiveModifyBasis on missing state = %v, want ErrStateNotFound with re-run guidance", err)
+	}
+
+	corrupt := state.Key{Slug: "live-basis-corrupt", Agent: "opencode2"}
+	corruptDir := filepath.Join(configpaths.Get().UserStateDir(), corrupt.Slug, corrupt.Agent)
+	if err := os.MkdirAll(corruptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, corruptDir, "state.yaml", "{ corrupted: yaml: [")
+	if err := checkLiveModifyBasis(corrupt, basis); err == nil ||
+		!strings.Contains(err.Error(), "re-run to plan the live modification") {
+		t.Errorf("checkLiveModifyBasis on corrupt state = %v, want a read error with re-run guidance", err)
+	}
+}
+
+// TestBeginPendingLiveModifyRejectsCompletionBetweenCheckAndWrite pins the
+// atomic basis check: another launch that completes its pending record between
+// the early lock-time check and the pending-record write must not have its
+// committed fingerprint overwritten by this launch's stale planning basis.
+func TestBeginPendingLiveModifyRejectsCompletionBetweenCheckAndWrite(t *testing.T) {
+	for _, kind := range []state.PendingLiveModifyKind{state.PendingLiveModifyEnv, state.PendingLiveModifyMount} {
+		t.Run(string(kind), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "race-" + string(kind), Agent: "opencode2"}
+			seeded := state.HomeState{
+				HomeVolume:  "vol",
+				ImageDigest: "sha256:img",
+				EnvState:    state.EnvState{Hash: "env-old", Entries: []string{"OLD"}},
+				MountState:  state.MountState{Hash: "mount-old", Entries: []string{"/old"}},
+				PendingLiveModify: &state.PendingLiveModifyState{
+					Kind: kind, Token: "other-launch",
+				},
+			}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			basis := liveModifyBasisOf(seeded)
+			if err := checkLiveModifyBasis(k, basis); err != nil {
+				t.Fatalf("early checkLiveModifyBasis: %v", err)
+			}
+			committed := state.Fingerprints{
+				Env:   state.EnvState{Hash: "env-new", Entries: []string{"NEW"}},
+				Mount: state.MountState{Hash: "mount-new", Entries: []string{"/new"}},
+			}
+			if err := completePendingLiveModify(k, kind, "other-launch", committed); err != nil {
+				t.Fatalf("completePendingLiveModify by other launch: %v", err)
+			}
+			afterCompletion, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if afterCompletion.PendingLiveModify != nil {
+				t.Fatalf("PendingLiveModify after completion = %+v, want nil", *afterCompletion.PendingLiveModify)
+			}
+
+			token, resumed, err := beginPendingLiveModify(k, kind, basis)
+			if !errors.Is(err, vm.ErrLiveModifyBasisChanged) {
+				t.Fatalf("beginPendingLiveModify after concurrent completion = %v, want ErrLiveModifyBasisChanged", err)
+			}
+			if token != "" || resumed {
+				t.Errorf("begin after concurrent completion = (%q, resumed=%v), want zero result", token, resumed)
+			}
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if diff := cmp.Diff(*afterCompletion, *got); diff != "" {
+				t.Errorf("state after rejected begin (-want +got):\n%s", diff)
+			}
+			if kind == state.PendingLiveModifyEnv && got.EnvState.Hash != "env-new" {
+				t.Errorf("EnvState.Hash = %q, want the concurrently committed env-new", got.EnvState.Hash)
+			}
+			if kind == state.PendingLiveModifyMount && got.MountState.Hash != "mount-new" {
+				t.Errorf("MountState.Hash = %q, want the concurrently committed mount-new", got.MountState.Hash)
+			}
+		})
 	}
 }

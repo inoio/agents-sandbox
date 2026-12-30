@@ -7,6 +7,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -48,7 +49,9 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, configpaths.ConfigPaths, msb.Client, CopyDirection, string, string, string,
 	) (CopyResult, error)](CopyProjectFile)
-	assertAssignable[func(context.Context, SandboxSetup) (string, error)](SetUpSandbox)
+	assertAssignable[func(
+		context.Context, SandboxSetup,
+	) (string, reprovision.ProvisionOutcome, error)](SetUpSandbox)
 	assertAssignable[func(
 		context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, LifecycleUI, string,
 	) error](KillProjectVM)

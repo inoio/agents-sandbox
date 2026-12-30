@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -149,6 +150,160 @@ func TestSaveAllDoesNotWarnOfADeclinedSecret(t *testing.T) {
 
 	require.Equal(t, OutcomeDeclined, results[0].Outcome)
 	require.Empty(t, ui.WarnCalls)
+}
+
+func TestManagedConfigSelectionCarriesTheSavedSecretWarningOnItsLine(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	paths := configpaths.Get()
+	writeSlugConfig(t, paths, interceptOffConfig)
+	secretSetting := transfer.ImportSetting{
+		Name:       "provider.openai",
+		Paths:      [][]string{{"provider", "openai"}},
+		Value:      `{"apiKey": (hidden)}`,
+		Selectable: true,
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "openai", "options", "apiKey"}, Host: "api.openai.com"},
+		},
+	}
+	plainSetting := transfer.ImportSetting{
+		Name: "model", Paths: [][]string{{"model"}}, Value: `"gpt"`, Selectable: true,
+	} //exhaustruct:ignore // the selection reads only the safe display fields
+	otherWrite := &analyser.ManagedConfigWrite{
+		Name: "other.jsonc", SelectionSettings: []transfer.ImportSetting{secretSetting},
+	} //exhaustruct:ignore // only the selection lines matter
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{Scope: analyser.ScopePerSlugUser, Text: "a note"}, //exhaustruct:ignore // a non-managed write
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{
+				Name:              "opencode.jsonc",
+				SelectionSettings: []transfer.ImportSetting{secretSetting, plainSetting},
+			},
+		},
+		{Scope: analyser.ScopePerSlugUser, Action: otherWrite},
+	}} //exhaustruct:ignore // only the writes are read
+	options := learnedSecretOptions(paths, &termiotest.Mock{IsInteractiveResult: true})
+	options.SelectManagedConfig = func(analyser.Finding) (analyser.Finding, bool, error) {
+		return analyser.Finding{}, false, nil
+	}
+
+	shown := withManagedConfigSelectionWarning(finding, options)
+
+	managed := shown.Writes[1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Contains(t, managed.SelectionSettings[0].Warning, "If selected: "+interceptWarningText)
+	require.NotContains(t, managed.SelectionSettings[0].Warning, "sk-learned")
+	require.Empty(t, managed.SelectionSettings[1].Warning)
+	require.Empty(t, finding.Writes[1].ManagedConfig().SelectionSettings[0].Warning,
+		"the original finding is not mutated")
+	require.Empty(t, shown.Writes[2].ManagedConfig().SelectionSettings[0].Warning,
+		"only the first managed write is annotated")
+}
+
+func TestSelectManagedConfigPassesTheSavedSecretWarningToTheSelection(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	paths := configpaths.Get()
+	writeSlugConfig(t, paths, interceptOffConfig)
+	setting := transfer.ImportSetting{
+		Name:       "provider.openai",
+		Paths:      [][]string{{"provider", "openai"}},
+		Value:      `{"apiKey": (hidden)}`,
+		Selectable: true,
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "openai", "options", "apiKey"}, Host: "api.openai.com"},
+		},
+	} //exhaustruct:ignore // only the selection fields matter
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{
+				Name:              "opencode.jsonc",
+				SelectionSettings: []transfer.ImportSetting{setting},
+			},
+		},
+	}} //exhaustruct:ignore // only the managed write matters
+	options := learnedSecretOptions(paths, &termiotest.Mock{IsInteractiveResult: true})
+	var shown analyser.Finding
+	options.SelectManagedConfig = func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+		shown = proposal
+		return proposal, true, nil
+	}
+
+	result := newApplyResult(finding, "", "")
+	_, accepted := selectManagedConfigForApply(finding, options, &result)
+
+	require.True(t, accepted)
+	managed := shown.Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Contains(t, managed.SelectionSettings[0].Warning, "If selected: "+interceptWarningText)
+}
+
+func TestManagedConfigSelectionWarningIsSkippedWithoutACallback(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	paths := configpaths.Get()
+	writeSlugConfig(t, paths, interceptOffConfig)
+	setting := transfer.ImportSetting{
+		Name:       "provider.openai",
+		Paths:      [][]string{{"provider", "openai"}},
+		Value:      `{"apiKey": (hidden)}`,
+		Selectable: true,
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "openai", "options", "apiKey"}, Host: "api.openai.com"},
+		},
+	} //exhaustruct:ignore // only the selection fields matter
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{
+				Name:              "opencode.jsonc",
+				SelectionSettings: []transfer.ImportSetting{setting},
+			},
+		},
+	}} //exhaustruct:ignore // only the managed write matters
+	options := learnedSecretOptions(paths, &termiotest.Mock{IsInteractiveResult: true})
+
+	shown := withManagedConfigSelectionWarning(finding, options)
+
+	require.Equal(t, finding, shown)
+}
+
+func TestManagedConfigSelectionWarningIsSkippedWithoutInterceptConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withNetworkEnvUnset(t)
+	paths := configpaths.Get()
+	writeSlugConfig(t, paths, interceptOffConfig)
+	setting := transfer.ImportSetting{
+		Name:       "provider.openai",
+		Paths:      [][]string{{"provider", "openai"}},
+		Value:      `{"apiKey": (hidden)}`,
+		Selectable: true,
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "openai", "options", "apiKey"}, Host: "api.openai.com"},
+		},
+	} //exhaustruct:ignore // only the selection fields matter
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{
+				Name:              "opencode.jsonc",
+				SelectionSettings: []transfer.ImportSetting{setting},
+			},
+		},
+	}} //exhaustruct:ignore // only the managed write matters
+	options := learnedSecretOptions(paths, &termiotest.Mock{IsInteractiveResult: true})
+	options.SelectManagedConfig = func(analyser.Finding) (analyser.Finding, bool, error) {
+		return analyser.Finding{}, false, nil
+	}
+	options.Agent = ""
+
+	shown := withManagedConfigSelectionWarning(finding, options)
+
+	managed := shown.Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Empty(t, managed.SelectionSettings[0].Warning)
 }
 
 // TestWithSavedSecretWarningIgnoresARemoval pins that taking a secret away is no

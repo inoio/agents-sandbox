@@ -14,11 +14,12 @@ import (
 // opencode2's compaction on; the session turns it off in the managed config the
 // agent reads, which is the one change the write-back may save.
 const (
-	strictWriteBackSnippet     = "opencode-strict-writeback.json"
-	strictWriteBackSnippetBody = `{"compaction":{"auto":true}}`
-	strictWriteBackGuestConfig = guestHome + "/.config/opencode/opencode.jsonc"
-	strictWriteBackManagedFile = "opencode2/opencode.jsonc"
-	compactionOffPattern       = `("auto"[[:space:]]*:[[:space:]]*)false`
+	strictWriteBackSnippet       = "opencode-strict-writeback.json"
+	strictWriteBackSnippetBody   = `{"compaction":{"auto":true}}`
+	strictWriteBackAskedProvider = "anthropic"
+	strictWriteBackGuestConfig   = guestHome + "/.config/opencode/opencode.jsonc"
+	strictWriteBackManagedFile   = "opencode2/opencode.jsonc"
+	compactionOffPattern         = `("auto"[[:space:]]*:[[:space:]]*)false`
 )
 
 // strictWriteBackWant is the per-slug managed config the write-back must
@@ -27,12 +28,10 @@ const (
 // snippet's unchanged settings stay out.
 var strictWriteBackWant = map[string]any{"compaction": map[string]any{"auto": false}}
 
-// strictWriteBackJourney drives the strict config transfer's write-back
-// (#1151): with experimental.strict-config-transfer on, a `run --learn`
-// records the unit the launcher provisioned before the agent attaches, the
-// session changes one setting in the managed config, and Save all writes that
-// setting, and only it, into the per-slug managed config. It has its own
-// project because the VM must boot under this journey's snippet.
+// strictWriteBackJourney drives selection on Save all: the session changes a
+// preselected setting and adds an asked provider entry, which remains out when
+// the user accepts the default selection. It has its own project because the VM
+// boots under this journey's snippet.
 var strictWriteBackJourney = Journey{
 	Name:      "strict-config-write-back",
 	Harnesses: []string{opencode2AgentName},
@@ -47,9 +46,11 @@ var strictWriteBackJourney = Journey{
 		When(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
-		When(StepTurnOffCompactionInGuest()),
+		When(StepTurnOffCompactionAndAddAskedProviderInGuest()),
 		And(StepQuit()),
-		And(StepChooseExit(exitSaveAllKey)),
+		And(StepChooseExitWithSaveSelection(
+			exitSaveAllKey, "", "Leave out:", "websearch.provider", "compaction.auto",
+		)),
 		Then(StepAssertStrictWriteBack()),
 		And(StepPlantOldHomeSentinel()),
 		When(StepStopVM()),
@@ -70,17 +71,18 @@ func StepEnableStrictConfigTransfer() Step {
 	}}
 }
 
-// StepTurnOffCompactionInGuest changes the snippet's compaction setting in the
-// managed config inside the VM, from a shell beside the running agent. It
-// fails when the file does not hold the provisioned value, so a home volume
-// that kept an earlier run's edit cannot pass for this session's change.
-func StepTurnOffCompactionInGuest() Step {
-	return stepTurnOffCompactionWithRunner(runInShellAside)
+// StepTurnOffCompactionAndAddAskedProviderInGuest changes the snippet's
+// compaction setting and picks a web-search provider whose entry the baseline
+// lacks, which needs consent, in the managed config inside the VM. It fails
+// when the file does not hold the provisioned value, so a reused home cannot
+// pass for this session's change.
+func StepTurnOffCompactionAndAddAskedProviderInGuest() Step {
+	return stepTurnOffCompactionAndAddAskedProviderWithRunner(runInShellAside)
 }
 
-func stepTurnOffCompactionWithRunner(runShell worktreeShellRunner) Step {
-	return Step{Name: "the user turns compaction off in the agent's config", Run: func(c *Context) error {
-		return changeGuestConfig(c, runShell, turnOffCompactionCommand)
+func stepTurnOffCompactionAndAddAskedProviderWithRunner(runShell worktreeShellRunner) Step {
+	return Step{Name: "the user turns compaction off and adds an asked provider", Run: func(c *Context) error {
+		return changeGuestConfig(c, runShell, turnOffCompactionAndAddAskedProviderCommand)
 	}}
 }
 
@@ -88,6 +90,11 @@ const compactionOnPattern = `("auto"[[:space:]]*:[[:space:]]*)true`
 
 const turnOffCompactionCommand = "grep -Eq '" + compactionOnPattern + "' " + strictWriteBackGuestConfig +
 	" && sed -i -E 's/" + compactionOnPattern + "/\\1false/' " + strictWriteBackGuestConfig
+
+const addAskedProviderCommand = "sed -i '1s#{#{\"websearch\":{\"provider\":\"" +
+	strictWriteBackAskedProvider + "\"},#' " + strictWriteBackGuestConfig
+
+const turnOffCompactionAndAddAskedProviderCommand = addAskedProviderCommand + " && " + turnOffCompactionCommand
 
 // changeGuestConfig runs command, which changes the managed config inside the
 // VM, from a shell beside the running agent.
@@ -133,9 +140,10 @@ func stepAssertStrictWriteBackInNewHomeWithRunner(runShell worktreeShellRunner) 
 		Run: func(c *Context) error {
 			configPath := shellQuote(strictWriteBackGuestConfig)
 			command := "test ! -e " + shellQuote(oldHomeSentinelPath) +
-				" && test -f " + configPath + " && grep -Eq " + shellQuote(compactionOffPattern) + " " + configPath
+				" && test -f " + configPath + " && grep -Eq " + shellQuote(compactionOffPattern) + " " + configPath +
+				" && ! grep -Fq " + shellQuote("websearch") + " " + configPath
 			return requireShellSuccess(c, runShell, command,
-				"checking the new home for no old-home sentinel and the saved compaction setting")
+				"checking the new home for no old-home sentinel, the saved compaction setting, and no asked provider")
 		},
 	})
 }

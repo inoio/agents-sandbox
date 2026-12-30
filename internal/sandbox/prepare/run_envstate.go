@@ -3,9 +3,12 @@ package prepare
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 )
 
 // newPendingLiveModifyToken returns the ownership token stamped on a pending
@@ -36,16 +39,29 @@ func persistFingerprints(k state.Key, fingerprints state.Fingerprints) error {
 // beginPendingLiveModify writes the durable pre-mutation record for kind with a
 // fresh ownership token, leaving the fingerprints untouched. It returns the
 // token written and whether a pending record of the same kind was already
-// present. An unfinished record of the opposite kind is rejected fail-closed
-// without changing state, and missing or unreadable state fails closed so no
-// live mutation can start without a durable obligation.
-func beginPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind) (string, bool, error) {
+// present. The planning basis is compared against the persisted state inside
+// the same home-state transaction before writing, so a completion from another
+// launch between the early check and this write cannot be overwritten by stale
+// desired values. An unfinished record of the opposite kind is rejected
+// fail-closed without changing state, and missing or unreadable state fails
+// closed so no live mutation can start without a durable obligation.
+func beginPendingLiveModify(
+	k state.Key,
+	kind state.PendingLiveModifyKind,
+	planned liveModifyBasis,
+) (string, bool, error) {
 	token := newPendingLiveModifyToken()
 	resumed := false
 	wrote := false
 	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
+		}
+		if !planned.matches(*cur) {
+			return false, fmt.Errorf(
+				"%w; re-run to plan the live modification against the current state",
+				vm.ErrLiveModifyBasisChanged,
+			)
 		}
 		if cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind != kind {
 			return false, fmt.Errorf(
@@ -60,10 +76,23 @@ func beginPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind) (stri
 		return true, nil
 	})
 	if err != nil {
+		if errors.Is(err, state.ErrHomeStateRead) {
+			return "", false, fmt.Errorf(
+				"pending live %s modify: %w: %w; re-run to plan the live modification against the current state",
+				kind,
+				vm.ErrLiveModifyBasisChanged,
+				err,
+			)
+		}
 		return "", false, err
 	}
 	if !wrote {
-		return "", false, fmt.Errorf("pending live %s modify: %w", kind, state.ErrStateNotFound)
+		return "", false, fmt.Errorf(
+			"pending live %s modify: %w: %w; re-run to plan the live modification against the current state",
+			kind,
+			vm.ErrLiveModifyBasisChanged,
+			state.ErrStateNotFound,
+		)
 	}
 	return token, resumed, nil
 }
@@ -107,4 +136,65 @@ func ownsPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind, token 
 	return cur.PendingLiveModify != nil &&
 		cur.PendingLiveModify.Kind == kind &&
 		cur.PendingLiveModify.Token == token, nil
+}
+
+// liveModifyBasis is the planning-time snapshot of the persisted state a live
+// env or mount modification is decided from: the env and mount fingerprints
+// and the pending live-modify record. Planning captures it from the home state
+// it reads, and the live apply compares it again under the exclusive project
+// lock so a newer state commit from another launch cannot be overwritten by
+// stale desired values.
+type liveModifyBasis struct {
+	env     state.EnvState
+	mount   state.MountState
+	pending *state.PendingLiveModifyState
+}
+
+// liveModifyBasisOf takes the snapshot of the live-modify-relevant fields from
+// a home state.
+func liveModifyBasisOf(hs state.HomeState) liveModifyBasis {
+	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState, pending: nil}
+	if hs.PendingLiveModify != nil {
+		pending := *hs.PendingLiveModify
+		basis.pending = &pending
+	}
+	return basis
+}
+
+// matches reports whether hs still carries the snapshotted env and mount
+// fingerprints and the same pending live-modify record.
+func (basis liveModifyBasis) matches(hs state.HomeState) bool {
+	current := liveModifyBasisOf(hs)
+	if basis.env.Hash != current.env.Hash ||
+		!slices.Equal(basis.env.Entries, current.env.Entries) ||
+		basis.mount.Hash != current.mount.Hash ||
+		!slices.Equal(basis.mount.Entries, current.mount.Entries) {
+		return false
+	}
+	if basis.pending == nil || current.pending == nil {
+		return basis.pending == nil && current.pending == nil
+	}
+	return *basis.pending == *current.pending
+}
+
+// checkLiveModifyBasis re-reads the persisted state under the live-apply lock
+// and fails closed when it no longer matches the planning snapshot. A newer
+// commit from another launch, or a pending record it owns, means this launch's
+// desired env or mounts were planned from stale state: the run must re-plan
+// against the current state instead of minting a token over the newer commit.
+func checkLiveModifyBasis(k state.Key, planned liveModifyBasis) error {
+	cur, err := state.ReadState(k)
+	if err != nil {
+		return fmt.Errorf(
+			"re-read state before live modify: %w; re-run to plan the live modification against the current state",
+			err,
+		)
+	}
+	if !planned.matches(*cur) {
+		return fmt.Errorf(
+			"%w; re-run to plan the live modification against the current state",
+			vm.ErrLiveModifyBasisChanged,
+		)
+	}
+	return nil
 }

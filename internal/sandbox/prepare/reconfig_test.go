@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -196,6 +197,7 @@ func TestResolveReconfigDecisionNeedsNoVMAccess(t *testing.T) {
 		volume.NewManager(docker.Get()),
 		testVMKey(),
 		options.RunOptions{Agent: "opencode2"},
+		nil,
 		image.ImageInfo{Digest: "sha256:same"},
 		"vol",
 		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
@@ -604,6 +606,7 @@ func TestResolveReconfigDecisionResolvesRecordedFingerprintDifferences(t *testin
 				volume.NewManager(docker.Get()),
 				k,
 				options.RunOptions{Agent: "opencode2", Network: policy},
+				nil,
 				image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:samedigest"},
 				"vol",
 				tc.recorded(),
@@ -783,6 +786,7 @@ func TestResolveReconfigDecisionCarriesLiveModifyActions(t *testing.T) {
 				f.volumes,
 				k,
 				tc.opts,
+				tc.opts.Mounts,
 				image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: tc.recorded.ImageDigest},
 				f.homeVol,
 				tc.recorded,
@@ -924,6 +928,7 @@ func TestResolveReconfigDecisionAgentConfigDrivesRestart(t *testing.T) {
 				volume.NewManager(docker.Get()),
 				testVMKey(),
 				options.RunOptions{Agent: "opencode2"},
+				nil,
 				image.ImageInfo{Ref: "img:tag", Digest: persisted.ImageDigest},
 				"vol",
 				persisted,
@@ -968,6 +973,7 @@ func TestResolveReconfigDecisionDaemonlessAgentConfigRestartsNothing(t *testing.
 		volume.NewManager(docker.Get()),
 		testVMKey(),
 		options.RunOptions{Agent: "codex", ResolvedAgent: agent.Resolve(codex)},
+		nil,
 		image.ImageInfo{Ref: "img:tag", Digest: persisted.ImageDigest},
 		"vol",
 		persisted,
@@ -1841,6 +1847,7 @@ func TestResolveReconfigDecisionRecreateDoesNotDeferServePort(t *testing.T) {
 		volume.NewManager(docker.Get()),
 		testVMKey(),
 		options.RunOptions{Agent: "opencode2", ServeOnly: true},
+		nil,
 		image.ImageInfo{Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -2210,7 +2217,7 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 		InputFn: func(string, string) (string, error) { return "8G", nil },
 	}
 
-	_, enabled, _ := detectAndOfferMemoryRaise(
+	outcome := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
 		options.RunOptions{}, pressureHomeState(t, k), configpaths.Get(), ui,
 	)
@@ -2218,7 +2225,7 @@ func TestDetectAndOfferMemoryRaiseNewerOOMOffersAndPersists(t *testing.T) {
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want 1", selects)
 	}
-	if enabled {
+	if outcome.EnableAccepted {
 		t.Error("enabled = true; want false when no enable offer was accepted")
 	}
 	marker := readPressureMarker(t, k)
@@ -2280,15 +2287,15 @@ func TestDetectAndOfferMemoryRaiseReturnsEnableAcceptance(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	raised, enabled, _ := detectAndOfferMemoryRaise(
+	outcome := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{handle: handle, config: cfg}, k,
 		options.RunOptions{Memory: "4G"}, pressureHomeState(t, k), configpaths.Get(), ui,
 	)
 
-	if raised != "" {
-		t.Errorf("raised = %q, want no memory raise after declining", raised)
+	if outcome.PersistedMemorySetting != "" {
+		t.Errorf("PersistedMemorySetting = %q, want no memory raise after declining", outcome.PersistedMemorySetting)
 	}
-	if !enabled {
+	if !outcome.EnableAccepted {
 		t.Error("enabled = false, want the accepted enable offer reported")
 	}
 	if value, ok := viperconfig.SettingValue(
@@ -2706,16 +2713,14 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 func TestDetectAndOfferMemoryRaiseSkipsWithoutVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	raised, enabled, ceiling := detectAndOfferMemoryRaise(
+	outcome := detectAndOfferMemoryRaise(
 		context.Background(), liveProjectVM{}, testVMKey(), options.RunOptions{},
 		state.HomeState{}, configpaths.Get(), &ui,
 	)
-	if raised != "" || enabled || ceiling != "" {
+	if outcome != (resourceproposal.MemoryRaiseOutcome{}) {
 		t.Errorf(
-			"detectAndOfferMemoryRaise without a VM = (%q, %v, %q); want (\"\", false, \"\")",
-			raised,
-			enabled,
-			ceiling,
+			"detectAndOfferMemoryRaise without a VM = %+v; want zero outcome",
+			outcome,
 		)
 	}
 }
@@ -2889,6 +2894,7 @@ func TestResolveReconfigDecisionPendingEnvRecordTriggersLiveEnv(t *testing.T) {
 				volume.NewManager(docker.Get()),
 				testVMKey(),
 				tc.opts,
+				tc.opts.Mounts,
 				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
 				"vol",
 				tc.recorded,
@@ -2948,6 +2954,7 @@ func TestResolveReconfigDecisionPendingMountRecordTriggersLiveMount(t *testing.T
 			Network:       policy,
 			Mounts:        desiredMounts,
 		},
+		desiredMounts,
 		image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
 		"vol",
 		recorded,
@@ -3053,6 +3060,7 @@ func TestResolveReconfigDecisionPendingRecordHonorsKeep(t *testing.T) {
 				volume.NewManager(docker.Get()),
 				testVMKey(),
 				tc.opts,
+				tc.opts.Mounts,
 				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
 				"vol",
 				tc.recorded,

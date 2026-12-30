@@ -39,6 +39,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -106,7 +107,7 @@ func TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets(t *testing.T) {
 	)
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
 	require.NoError(t, err)
 
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
@@ -145,7 +146,7 @@ func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testin
 	t.Cleanup(restore)
 
 	ui := termiotest.NewTestMock(t)
-	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
 	require.NoError(t, err)
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
 	require.NotContains(t, env.Vars, "PROJECT_ONLY")
@@ -467,21 +468,68 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 	}
 }
 
-// TestPlannedLimitsApplyToTheRun pins that ensure-vm uses the limits the plan
-// carries, which include raises accepted while planning.
-func TestPlannedLimitsApplyToTheRun(t *testing.T) {
-	limits := plannedLimits{
+// TestPlannedLimitsOfPinsTheRunsLimits checks that the plan's limits are taken
+// from the run's configured values before accepted raises.
+func TestPlannedLimitsOfPinsTheRunsLimits(t *testing.T) {
+	opts := options.RunOptions{
+		Agent: "opencode2", Memory: "8192M", DiskSize: "6144M", WorkspaceQuota: "24576M",
+		TmpSize: "3072M", MemoryAutogrowEnabled: true, MemoryAutogrowMax: "12288M",
+	}
+	want := plannedLimits{
 		memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M",
 		autogrowEnabled: true, autogrowMax: "12288M",
 	}
-	opts := limits.applyTo(options.RunOptions{Agent: "opencode2", Memory: "4G", TmpSize: "2G"})
-	if opts.Memory != "8192M" || opts.DiskSize != "6144M" || opts.WorkspaceQuota != "24576M" ||
-		opts.TmpSize != "3072M" || opts.Agent != "opencode2" ||
-		!opts.MemoryAutogrowEnabled || opts.MemoryAutogrowMax != "12288M" {
-		t.Errorf("applyTo = %+v, want the planned limits and the rest kept", opts)
+	if got := plannedLimitsOf(opts); got != want {
+		t.Errorf("plannedLimitsOf = %+v, want %+v", got, want)
 	}
-	if got := plannedLimitsOf(opts); got != limits {
-		t.Errorf("plannedLimitsOf = %+v, want %+v", got, limits)
+}
+
+// TestProjectVMCreationForReadsThePlansValues pins that VM creation takes the
+// recreate decision, serve port, applied limits, and mounts from the plan and
+// resolved session rather than the run options.
+func TestProjectVMCreationForReadsThePlansValues(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	identity := sessionIdentity{
+		key:      testVMKey(),
+		identity: git.Identity{BindRoot: "/repo", RepoSlug: "repo-slug"},
+		mounts:   mounts.Mounts{"/workspace-git": {Source: "/srv/repo/.git"}},
+	}
+	plan := reconfigPlan{
+		homeVolume:    "home-vol",
+		serveHostPort: 4096,
+		decision:      reconfigDecision{Recreate: true},
+		limits: plannedLimits{
+			memory: "8G", diskSize: "40G", workspaceQuota: "2G", tmpSize: "1G",
+		},
+	}
+	opts := options.RunOptions{
+		Recreate:       false,
+		Memory:         "4G",
+		DiskSize:       "20G",
+		WorkspaceQuota: "1G",
+		TmpSize:        "512M",
+		Mounts:         mounts.Mounts{"/other": {Source: "/host/other"}},
+		ServeHostPort:  1234,
+	}
+
+	got := projectVMCreationFor(identity, image.ImageInfo{}, preparedHome{}, &plan, true, opts, &ui)
+
+	if !got.Config.Recreate {
+		t.Error("Config.Recreate = false, want the plan's recreate decision")
+	}
+	if got.Config.Memory != "8G" || got.Config.DiskSize != "40G" ||
+		got.Config.WorkspaceQuota != "2G" || got.Config.TmpSize != "1G" {
+		t.Errorf(
+			"Config limits = memory %q disk %q workspace %q tmp %q, want the plan's limits",
+			got.Config.Memory, got.Config.DiskSize, got.Config.WorkspaceQuota, got.Config.TmpSize,
+		)
+	}
+	if got.Config.ServeHostPort != 4096 {
+		t.Errorf("Config.ServeHostPort = %d, want the plan's resolved 4096", got.Config.ServeHostPort)
+	}
+	if diff := cmp.Diff(identity.mounts, got.Config.Mounts); diff != "" {
+		t.Errorf("Config.Mounts = %+v, want the session's mounts %+v (-want +got):\n%s",
+			got.Config.Mounts, identity.mounts, diff)
 	}
 }
 
@@ -568,8 +616,9 @@ func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
 		decision: reconfigDecision{
 			ModifyEnv:        true,
 			Restart:          true,
@@ -678,9 +727,10 @@ func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
-		decision:   reconfigDecision{ModifyMounts: true},
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
+		decision:        reconfigDecision{ModifyMounts: true},
 	}
 	home := preparedHome{
 		client:       client,
@@ -689,7 +739,7 @@ func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 
 	sb, boot, err := ensureVMStage(
 		context.Background(),
-		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		sessionIdentity{key: k, agent: opencodeResolved(t), mounts: desiredMounts},
 		image.ImageInfo{},
 		home,
 		&plan,
@@ -764,8 +814,9 @@ func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testi
 	}}
 	ui := termiotest.NewTestMock(t)
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "vol",
+		existingVM:      existing,
+		homeVolume:      "vol",
+		liveModifyBasis: liveModifyBasisOf(seeded),
 		decision: reconfigDecision{
 			ModifyEnv: true,
 			Restart:   true,
@@ -920,9 +971,10 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				decision := tc.decision
 				decision.FallbackRecreate = fallback
 				plan := reconfigPlan{
-					existingVM: existing,
-					homeVolume: "vol",
-					decision:   decision,
+					existingVM:      existing,
+					homeVolume:      "vol",
+					liveModifyBasis: liveModifyBasisOf(seeded),
+					decision:        decision,
 				}
 
 				sb, boot, err := ensureVMStage(
@@ -1068,9 +1120,10 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				},
 			}
 			plan := reconfigPlan{
-				configFiles: &reprovision.ConfigFiles{},
-				existingVM:  existing,
-				homeVolume:  "vol",
+				configFiles:     &reprovision.ConfigFiles{},
+				existingVM:      existing,
+				homeVolume:      "vol",
+				liveModifyBasis: liveModifyBasisOf(seeded),
 				decision: reconfigDecision{
 					ModifyEnv: true,
 					Restart:   true,
@@ -1102,10 +1155,12 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				t.Fatalf("simulate later launch: %v", err)
 			}
 
-			if _, _, err := setupSandboxStage(
+			if _, _, outcome, err := setupSandboxStage(
 				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
 			); err != nil {
 				t.Fatalf("setupSandboxStage: %v", err)
+			} else if !outcome.HomeProvisioned {
+				t.Error("setupSandboxStage did not return the provisioning outcome")
 			}
 			if len(*daemonCalls) != 0 {
 				t.Errorf(
@@ -1200,7 +1255,11 @@ func TestPendingLiveModifyKindMapping(t *testing.T) {
 // path: a cwd whose git dir cannot be resolved aborts before any VM work.
 func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	t.Chdir(unresolvableIdentityDir(t))
-	_, err := resolveIdentityStage(context.Background(), options.RunOptions{ResolvedAgent: opencodeResolved(t)})
+	_, err := resolveIdentityStage(
+		context.Background(),
+		options.RunOptions{ResolvedAgent: opencodeResolved(t)},
+		&termiotest.Mock{},
+	)
 	if err == nil {
 		t.Fatal("resolveIdentityStage succeeded with an unresolvable identity, want an error")
 	}
@@ -2146,8 +2205,10 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 		},
 	}
 	plan := reconfigPlan{
-		existingVM: existing,
-		homeVolume: "home-vol",
+		existingVM:    existing,
+		homeVolume:    "home-vol",
+		serveHostPort: 4096,
+		decision:      reconfigDecision{Recreate: true},
 		limits: plannedLimits{
 			memory:          "8G",
 			diskSize:        "40G",
@@ -2161,6 +2222,7 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	identity := sessionIdentity{
 		key:      key,
 		identity: git.Identity{BindRoot: "/repo", RepoSlug: "repo-slug"},
+		mounts:   opts.Mounts,
 	}
 
 	got := projectVMCreationFor(
@@ -2237,7 +2299,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		},
 	}
 	guardCalled := false
-	guard := vm.ProvisionGuard(func(provision func()) {
+	guard := vm.ProvisionGuard(func(provision func() reprovision.ProvisionOutcome) {
 		guardCalled = true
 		provision()
 	})
@@ -2255,7 +2317,9 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	if setup.GuardProvisioning == nil {
 		t.Fatal("GuardProvisioning is nil")
 	}
-	setup.GuardProvisioning(func() {})
+	setup.GuardProvisioning(func() reprovision.ProvisionOutcome {
+		return reprovision.ProvisionOutcome{}
+	})
 	if !guardCalled {
 		t.Error("GuardProvisioning did not call the stage guard")
 	}
@@ -2338,9 +2402,9 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if kept.Resizer == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
@@ -2361,9 +2425,9 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
+		reprovision.ProvisionOutcome{},
 	)
 	if got, want := recreated.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
@@ -2377,9 +2441,9 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if got, want := fallback.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
@@ -2390,9 +2454,9 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if got := plain.Resizer; got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
@@ -2402,24 +2466,25 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
 	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}}
-	newWith := func(configFiles *reprovision.ConfigFiles) *Session {
-		return newSession(&msbtest.MockSandbox{Name_: "vm"}, identity, "/target", "", options.RunOptions{},
-			reconfigPlan{configFiles: configFiles}, vm.VMBootConnected)
+	newWith := func(outcome reprovision.ProvisionOutcome) *Session {
+		return newSession(&msbtest.MockSandbox{Name_: "vm"}, identity, "/target", "",
+			reconfigPlan{}, vm.VMBootConnected, outcome)
 	}
 	//exhaustruct:ignore // only the provisioned files matter here
 	configFiles := &reprovision.ConfigFiles{
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
 		HasSnippets: true,
 	}
-	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
+	if provisioned := newWith(reprovision.ProvisionOutcome{}).HomeProvisioned; provisioned {
 		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
 	sb := &msbtest.MockSandbox{FSValue_: newPrepareTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
-	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
+	outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{})
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	provisionedSession := newWith(configFiles)
+	provisionedSession := newWith(outcome)
 	files, provisioned := provisionedSession.LauncherHomeFiles, provisionedSession.HomeProvisioned
 
 	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
@@ -2432,15 +2497,16 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	attached := &msbtest.MockSandbox{
 		FSValue_: newPrepareTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")}),
 	}
-	if err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{}); err != nil {
+	changedOutcome, err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{})
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if got := newWith(changed).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
+	if got := newWith(changedOutcome).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
 		t.Errorf("UnappliedHomeFiles = %q, want the file the VM does not hold", got)
 	}
-	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
+	if empty := newWith(reprovision.ProvisionOutcome{}); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
 		t.Errorf(
-			"LauncherHomeFiles = %q, %v without config files, want none",
+			"LauncherHomeFiles = %q, %v with a zero outcome, want none",
 			empty.LauncherHomeFiles,
 			empty.HomeProvisioned,
 		)
@@ -2459,9 +2525,9 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}},
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
+		reprovision.ProvisionOutcome{},
 	)
 	if got := session.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
@@ -2499,23 +2565,22 @@ func TestSessionGuestCWD(t *testing.T) {
 // AppliedLimits, and the two differ after a same-run raise.
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
-	opts := options.RunOptions{
-		Agent: "opencode2", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
-		ServeHostPort: 4096,
+	plan := reconfigPlan{
+		serveHostPort: 4096,
+		limits: plannedLimits{
+			memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
+			autogrowEnabled: true,
+		},
 	}
-	plan := reconfigPlan{limits: plannedLimits{
-		memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
-		autogrowEnabled: true,
-	}}
 
 	s := newSession(
 		nil,
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}},
 		"/target",
 		"sha256:runner",
-		opts,
 		plan,
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 
 	want := AppliedLimits{
@@ -2526,6 +2591,9 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	}
 	if got := s.ImageDigest; got != "sha256:runner" {
 		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
+	}
+	if got := s.ServeHostPort; got != 4096 {
+		t.Errorf("ServeHostPort() = %d, want the plan's resolved 4096", got)
 	}
 }
 
@@ -2871,6 +2939,64 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}
 }
 
+func TestSetupSandboxStageSkipVMReturnsZeroProvisionOutcome(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+
+	target, generation, outcome, err := setupSandboxStage(
+		context.Background(),
+		sessionIdentity{guestCWD: "/workspace"},
+		nil,
+		vm.VMBootConnected,
+		reconfigPlan{},
+		image.ImageInfo{},
+		options.RunOptions{},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("setupSandboxStage: %v", err)
+	}
+	if target != "/workspace" || generation != 0 {
+		t.Errorf("target, generation = %q, %d; want %q, 0", target, generation, "/workspace")
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome", outcome)
+	}
+}
+
+func TestSetupSandboxStageReturnsZeroResultsOnSetupError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	lockErr := errors.New("lock held elsewhere")
+	opts := options.RunOptions{
+		Seams: options.Seams{
+			ProjectVMLock: func(options.ProjectVMKey) (func(), error) { return nil, lockErr },
+		},
+	}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)}
+	session := sessionIdentity{key: state.Key{Slug: "proj", Agent: "opencode"}, agent: opencodeResolved(t)}
+
+	target, generation, outcome, err := setupSandboxStage(
+		context.Background(),
+		session,
+		sb,
+		vm.VMBootConnected,
+		reconfigPlan{configFiles: &reprovision.ConfigFiles{}},
+		image.ImageInfo{},
+		opts,
+		&ui,
+	)
+
+	if !errors.Is(err, lockErr) {
+		t.Fatalf("setupSandboxStage error = %v, want the lock failure", err)
+	}
+	if target != "" || generation != 0 {
+		t.Errorf("target, generation = %q, %d; want empty and 0", target, generation)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome", outcome)
+	}
+}
+
 func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
@@ -2882,7 +3008,10 @@ func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 
 	provisioned := false
 
-	guardWriteBackBaseline(k, nil, func() { provisioned = true }, &ui)
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		provisioned = true
+		return reprovision.ProvisionOutcome{}
+	}, &ui)
 
 	if !provisioned {
 		t.Error("the home was not provisioned without the baseline lock")
@@ -2922,19 +3051,18 @@ func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
 			fs.WriteErr = tc.writeErr
 			ui := termiotest.NewTestMock(t)
 
-			guardWriteBackBaseline(k, configFiles, func() {
+			guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
 				sb := &msbtest.MockSandbox{FSValue_: fs}
-				if err := reprovision.Provision(
+				outcome, err := reprovision.Provision(
 					context.Background(),
 					sb,
 					configFiles,
 					&ui,
-				); !errors.Is(
-					err,
-					tc.writeErr,
-				) {
+				)
+				if !errors.Is(err, tc.writeErr) {
 					t.Fatalf("Provision error = %v, want %v", err, tc.writeErr)
 				}
+				return outcome
 			}, &ui)
 
 			if _, err := learn.ReadManagedBaseline(k); (err == nil) != tc.kept {
@@ -2968,10 +3096,12 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 			})}
 			ui := termiotest.NewTestMock(t)
 
-			guardWriteBackBaseline(k, configFiles, func() {
-				if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+			guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+				outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+				if err != nil {
 					t.Fatalf("Provision: %v", err)
 				}
+				return outcome
 			}, &ui)
 
 			if _, err := learn.ReadManagedBaseline(k); (err == nil) != kept {
@@ -2981,13 +3111,51 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 	}
 }
 
+// A unit file removed on the host leaves the VM holding its old content, which
+// a baseline without the file would report as the session's change, so the
+// baseline is dropped like a changed unit file's.
+func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T) {
+	const member = "/home/dev/.config/opencode/opencode.json"
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+		return nil, true
+	})
+	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+	// The VM started holding the unit file; the host removed its home: entry.
+	configFiles := &reprovision.ConfigFiles{}
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(map[string][]byte{
+		guest.HelperPath:                      []byte("helper"),
+		"/tmp/agents-sandbox-home-files.json": []byte(`{"` + member + `":"written"}`),
+	})}
+	ui := termiotest.NewTestMock(t)
+
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+		if err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		return outcome
+	}, &ui)
+
+	if _, err := learn.ReadManagedBaseline(k); err == nil {
+		t.Error("ReadManagedBaseline = nil, want the baseline dropped over a removed unit file")
+	}
+}
+
 func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
 	provisioned := false
 
-	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"}, nil,
-		func() { provisioned = true }, &ui)
+	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"},
+		func() reprovision.ProvisionOutcome {
+			provisioned = true
+			return reprovision.ProvisionOutcome{}
+		}, &ui)
 
 	if !provisioned || generation != 0 {
 		t.Errorf("provisioned = %v, generation = %d; want provisioned at generation 0", provisioned, generation)
@@ -4323,7 +4491,12 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 	t.Run("missing state is fresh", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(state.Key{Slug: "missing", Agent: "opencode2"}, options.RunOptions{}, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			state.Key{Slug: "missing", Agent: "opencode2"},
+			options.RunOptions{},
+			nil,
+			&ui,
+		)
 		if err != nil || !fresh {
 			t.Errorf("loadHomeInputs(missing) = (fresh %v, err %v), want (true, nil)", fresh, err)
 		}
@@ -4339,7 +4512,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
 		if err != nil || !fresh {
 			t.Errorf("loadHomeInputs(unparsable) = (fresh %v, err %v), want (true, nil)", fresh, err)
 		}
@@ -4351,7 +4524,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(existing) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4363,7 +4536,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, &ui)
+		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(unreadable) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4374,7 +4547,7 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		testutil.WritePath(t, secretFile, "API_KEY: [\n")
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
-			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{}, &ui,
+			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{}, nil, &ui,
 		)
 		if err == nil {
 			t.Fatal("loadHomeInputs error = nil, want secret load failure")
@@ -4838,7 +5011,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(context.Context, options.RunOptions, bool, UI) (*Session, error)](PrepareSandbox)
 	assertAssignable[func(
 		context.Context, sessionIdentity, msb.Sandbox, vm.VMBoot, reconfigPlan, image.ImageInfo, options.RunOptions, vm.SetUpUI,
-	) (string, uint64, error)](setupSandboxStage)
+	) (string, uint64, reprovision.ProvisionOutcome, error)](setupSandboxStage)
 	assertAssignable[func(
 		context.Context, docker.Client, sessionIdentity, bool, options.RunOptions, promptUI,
 	) (versionDecision, error)](resolveVersionStage)
@@ -4846,7 +5019,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		context.Context, sessionIdentity, image.ImageInfo, preparedHome, *reconfigPlan, bool, options.RunOptions, opsUI,
 	) (msb.Sandbox, vm.VMBoot, func() error, error)](ensureVMStageWithKeepAlive)
 	assertAssignable[func(
-		context.Context, msb.Client, docker.Client, state.Key, image.ImageInfo, bool, options.RunOptions, homeUI,
+		context.Context, msb.Client, docker.Client, state.Key, mounts.Mounts, image.ImageInfo, bool, options.RunOptions, homeUI,
 	) (preparedHome, error)](ensureHomeStage)
 	assertAssignable[func(
 		context.Context, configpaths.ConfigPaths, docker.Client, sessionIdentity, versionDecision, *imageDecision, preparedHome, bool, options.RunOptions, homeUI,
@@ -4859,12 +5032,12 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		func(context.Context, msb.Client, runtimemigration.UI) error,
 	) (*volume.Manager, string, state.HomeState, error)](prepareHomeVolume)
 	assertAssignable[func(
-		context.Context, *volume.Manager, state.Key, options.RunOptions, image.ImageInfo, string, state.HomeState,
+		context.Context, *volume.Manager, state.Key, options.RunOptions, mounts.Mounts, image.ImageInfo, string, state.HomeState,
 		*reprovision.ConfigFiles, envsecret.EnvSecrets, liveProjectVM, volume.ImageChangePolicy, promptUI,
 	) (reconfigDecision, error)](resolveReconfigDecision)
 	assertAssignable[func(
 		context.Context, liveProjectVM, state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
-	) (string, bool, string)](detectAndOfferMemoryRaise)
+	) resourceproposal.MemoryRaiseOutcome](detectAndOfferMemoryRaise)
 	assertAssignable[func(
 		context.Context, msb.Client, *volume.Manager, state.Key, string, image.ImageInfo, bool, reconfigDecision, opsUI,
 	) (string, error)](applyReconfigHomeAction)

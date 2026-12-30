@@ -3,11 +3,13 @@ package learnapply
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -22,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -42,11 +45,14 @@ const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal;
 var acquireApplyLock = state.AcquireSlugLock
 
 // ApplyUI is the role set the applier needs to decide and ask whether to apply
-// a finding: terminal interactivity, per-finding selection, and the
-// non-interactive notice.
+// a finding: terminal interactivity, per-finding selection, the host
+// confirmation question with its stale-input discard, and the non-interactive
+// notice.
 type ApplyUI interface {
 	IsInteractive() bool
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Confirm(prompt string, defaultYes bool) (bool, error)
+	DiscardTypeAhead()
 	Acknowledge(message string) error
 }
 
@@ -79,6 +85,9 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// SelectManagedConfig chooses parts of a strict agent-config write-back.
+	// The selection dialog itself is the user's acceptance of those parts.
+	SelectManagedConfig func(analyser.Finding) (analyser.Finding, bool, error)
 	// RememberDeclinesOnlyIfAccepted records the declines only when a finding
 	// was applied, so a review that is kept to be repeated asks them again.
 	RememberDeclinesOnlyIfAccepted bool
@@ -102,7 +111,7 @@ var ErrComparisonChanged = errors.New("the agent config the launcher provisions 
 // none: if the project removal fails, the per-slug addition does not run.
 func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 	if opts.Mode.Previews() {
-		return allSkipped(findings, previewNote)
+		return allSkipped(findings, opts, previewNote)
 	}
 	if opts.UI == nil || !opts.UI.IsInteractive() {
 		if opts.UI != nil {
@@ -110,7 +119,7 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 			// non-interactive terminal, returns without waiting.
 			_ = opts.UI.Acknowledge(nonInteractiveNotice)
 		}
-		return allSkipped(findings, nonInteractiveNote)
+		return allSkipped(findings, opts, nonInteractiveNote)
 	}
 	batch := newApplyBatch(findings)
 	results := make([]ApplyResult, 0, len(findings))
@@ -170,24 +179,30 @@ func (batch applyBatch) planning(finding analyser.Finding) applyBatch {
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
-// writing.
-func allSkipped(findings []analyser.Finding, note string) []ApplyResult {
+// writing. A finding with an untrusted secret host gets the reason it could not
+// be stored instead, and the warning to declare the secret by hand.
+func allSkipped(findings []analyser.Finding, opts ApplyOptions, note string) []ApplyResult {
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
-		results = append(results, newApplyResult(finding, OutcomeSkipped, note, ""))
+		findingNote := note
+		for _, secret := range untrustedSecretHosts(finding) {
+			warnUntrustedSecretHost(opts, secret)
+			findingNote = untrustedSecretHostNote
+		}
+		results = append(results, newApplyResult(finding, OutcomeSkipped, findingNote))
 	}
 	return results
 }
 
 // newApplyResult builds a result with every field set, so a partial literal
 // never reaches the linter's exhaustiveness check.
-func newApplyResult(finding analyser.Finding, outcome Outcome, note, errText string) ApplyResult {
+func newApplyResult(finding analyser.Finding, outcome Outcome, note string) ApplyResult {
 	return ApplyResult{
 		Finding:   finding,
 		Outcome:   outcome,
 		WroteDirs: nil,
 		Note:      note,
-		Err:       errText,
+		Err:       "",
 	}
 }
 
@@ -197,6 +212,10 @@ const (
 	declinedNote       = "declined for this evidence"
 	previewNote        = "preview: the run makes no changes"
 	nonInteractiveNote = "no interactive terminal"
+	// untrustedSecretHostNote explains a finding whose secret is bound to a host
+	// none of strict transfer's trust rules admits and was not confirmed: the
+	// question was answered No or ended, or could not be asked.
+	untrustedSecretHostNote = "the secret's host was not confirmed"
 )
 
 // SkipStatedElsewhere reports whether a skip note states a reason the user
@@ -213,7 +232,7 @@ func SkipStatedElsewhere(note string) bool {
 // so the plan the user accepts is the one written: a cooperating launcher of
 // the same remote waits for the answer instead of changing what the plan read.
 func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch) ApplyResult {
-	result := newApplyResult(finding, "", "", "")
+	result := newApplyResult(finding, "", "")
 
 	if finding.EvidenceHash != "" {
 		declined, err := learnDeclined(opts.Slug, finding.EvidenceHash)
@@ -236,6 +255,11 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 	defer release()
+	finding, selectedByDialog := selectManagedConfigForApply(finding, opts, &result)
+	if result.Outcome != "" {
+		return result
+	}
+	result.Finding = finding
 	plans, refusal, err := planWrites(finding, opts, batch)
 	if stopped, ok := stopPlanning(result, refusal, err); ok {
 		return stopped
@@ -249,21 +273,183 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 
-	shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
-	accepted, err := askApplyOrAcceptAll(opts, shown)
+	confirmed, err := confirmUntrustedSecretHosts(finding, opts)
 	if err != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = err.Error()
 		return result
 	}
+	if !confirmed {
+		result.Outcome = OutcomeSkipped
+		result.Note = untrustedSecretHostNote
+		return result
+	}
+	if !selectedByDialog {
+		shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
+		accepted, err := askApplyOrAcceptAll(opts, shown)
+		if err != nil {
+			result.Outcome = OutcomeFailed
+			result.Err = err.Error()
+			return result
+		}
+		if !accepted {
+			result.Outcome = OutcomeDeclined
+			if !opts.RememberDeclinesOnlyIfAccepted {
+				rememberDecline(&result, opts.Slug)
+			}
+			return result
+		}
+	}
+	return writeAcceptedFinding(finding, plans, opts, batch, result)
+}
+
+func selectManagedConfigForApply(
+	finding analyser.Finding, opts ApplyOptions, result *ApplyResult,
+) (analyser.Finding, bool) {
+	if !needsManagedConfigSelection(finding, opts) {
+		return finding, false
+	}
+	finding = withManagedConfigSelectionWarning(finding, opts)
+	selected, accepted, err := opts.SelectManagedConfig(finding)
+	if err != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = err.Error()
+		return finding, false
+	}
 	if !accepted {
 		result.Outcome = OutcomeDeclined
 		if !opts.RememberDeclinesOnlyIfAccepted {
-			rememberDecline(&result, opts.Slug)
+			rememberDecline(result, opts.Slug)
 		}
-		return result
+		return finding, false
 	}
-	return writeAcceptedFinding(finding, plans, opts, batch, result)
+	return selected, true
+}
+
+func needsManagedConfigSelection(finding analyser.Finding, opts ApplyOptions) bool {
+	if !hasManagedConfigSelection(finding, opts) {
+		return false
+	}
+	managed := managedConfigWrite(finding)
+	if !opts.AcceptAll {
+		return true
+	}
+	return slices.ContainsFunc(managed.SelectionSettings, func(setting transfer.ImportSetting) bool {
+		return setting.Asked || setting.Large
+	})
+}
+
+func hasManagedConfigSelection(finding analyser.Finding, opts ApplyOptions) bool {
+	if opts.SelectManagedConfig == nil {
+		return false
+	}
+	managed := managedConfigWrite(finding)
+	return managed != nil && len(managed.SelectionSettings) > 0
+}
+
+func managedConfigWrite(finding analyser.Finding) *analyser.ManagedConfigWrite {
+	for _, write := range finding.Writes {
+		if managed := write.ManagedConfig(); managed != nil {
+			return managed
+		}
+	}
+	return nil
+}
+
+// untrustedSecretHosts returns each non-removal secret write of finding that
+// names a host none of strict transfer's trust rules admits.
+func untrustedSecretHosts(finding analyser.Finding) []*analyser.SecretWrite {
+	var secrets []*analyser.SecretWrite
+	for _, write := range finding.Writes {
+		secret := write.Secret()
+		if secret == nil || secret.Remove || len(secret.UntrustedHosts) == 0 {
+			continue
+		}
+		secrets = append(secrets, secret)
+	}
+	return secrets
+}
+
+// confirmUntrustedSecretHosts asks once per secret of finding that names an
+// untrusted host, before the finding is written. AcceptAll does not answer
+// this question. No or end of input skips the finding without recording a
+// decline and logs the instruction to declare the secret by hand; a read error
+// fails it.
+func confirmUntrustedSecretHosts(finding analyser.Finding, opts ApplyOptions) (bool, error) {
+	for _, secret := range untrustedSecretHosts(finding) {
+		opts.UI.DiscardTypeAhead()
+		confirmed, err := opts.UI.Confirm(secretHostQuestion(secret), false)
+		if errors.Is(err, io.EOF) {
+			confirmed, err = false, nil
+		}
+		if err != nil {
+			// gomutants:disable-next-line RETURN_TRUE,ERRORF_WRAP reason="the caller checks the error first, and ApplyResult.Err keeps only the rendered text, where %w and %v are the same"
+			return false, fmt.Errorf("ask whether to store the secret %q for its host: %w", secret.EnvVar, err)
+		}
+		if !confirmed {
+			warnUntrustedSecretHost(opts, secret)
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// secretHostQuestion asks whether to store secret bound to its untrusted
+// hosts, naming the variable and each host but never the value.
+func secretHostQuestion(secret *analyser.SecretWrite) string {
+	hosts := displayedHosts(secret.UntrustedHosts)
+	return fmt.Sprintf(
+		"Store the secret %s for %s? That host is neither the catalogue host of its provider nor an endpoint "+
+			"the session was started with.",
+		strconv.QuoteToASCII(secret.EnvVar), hosts,
+	)
+}
+
+// warnUntrustedSecretHost tells the user how to declare a secret whose
+// untrusted host question was declined, naming the variable and hosts but never
+// the value.
+func warnUntrustedSecretHost(opts ApplyOptions, secret *analyser.SecretWrite) {
+	logger := opts.Logger
+	if logger == nil {
+		if loggingUI, ok := opts.UI.(termio.Logger); ok {
+			logger = loggingUI
+		}
+	}
+	if logger == nil {
+		return
+	}
+	logger.Warn(secretHostRefusal(secret))
+}
+
+// secretHostRefusal is the instruction after refusing a secret for a host none
+// of strict transfer's trust rules admits.
+func secretHostRefusal(secret *analyser.SecretWrite) string {
+	return fmt.Sprintf(
+		"Did not store the secret %s or any config that uses it: %s is neither the catalogue host of its "+
+			"provider nor an endpoint the session was started with. To keep it on the host, declare it for "+
+			"that host in env.secret.yaml yourself.",
+		strconv.QuoteToASCII(secret.EnvVar), quotedHostSlice(secret.UntrustedHosts),
+	)
+}
+
+// displayedHosts renders hosts for the terminal, quoting each so control and
+// non-ASCII characters are escaped.
+func displayedHosts(hosts []string) string {
+	displayed := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		displayed = append(displayed, strconv.QuoteToASCII(host))
+	}
+	return strings.Join(displayed, ", ")
+}
+
+// quotedHostSlice renders hosts as the bracketed list the refusal message has
+// always shown.
+func quotedHostSlice(hosts []string) string {
+	displayed := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		displayed = append(displayed, strconv.QuoteToASCII(host))
+	}
+	return "[" + strings.Join(displayed, " ") + "]"
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write
@@ -1077,6 +1263,21 @@ func planLearnedSecret(
 	}
 	if !isLearnedAddition(finding, plan) {
 		return []plannedWrite{plan}, nil
+	}
+	if finding.Kind == analyser.KindConfig {
+		// A config finding reaching here is C7's inline move, the only config
+		// secret write decided like a learned addition: the project-name
+		// admission covers it, and a config reached through a symlink is left
+		// for a hand move, so the finding is not written.
+		if refusal := refuseProjectDefinedSecrets(finding, opts); refusal != nil {
+			return nil, refusal
+		}
+		if analyser.ReachedThroughSymlink(write.Secret().Source, opts.Paths.UserSlugConfigDir(opts.Slug)) {
+			return nil, &refusal{ //exhaustruct:ignore // a symlinked config is not a planning error
+				note: fmt.Sprintf(
+					"secret %s is inline in %s, which is reached through a symlink; it is not moved — move it by hand",
+					write.Secret().EnvVar, write.Secret().Source)}
+		}
 	}
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:            opts.Paths,

@@ -74,6 +74,8 @@ and other `settings` keys (such as `resourceName` or `region`) are unreviewed: y
 [import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
+`identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
+identity holds a client secret.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -96,11 +98,15 @@ credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcp
 `extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
 telemetry, in a profile too, and a profile provider's `auth` command. Those profile-scoped Codex settings refuse the
 whole save. Other credential helpers are never saved: a changed one is named while the other settings are saved, unless
-one of your saved patterns covers it, in which case the whole save is refused. What Claude Code saves itself is
+one of your saved patterns covers it, in which case the whole save is refused. `processWrapper` runs a program and is
+treated the same way: never offered or saved, with the `runs a program` effect. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
-`modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
+`modelSettings`, `preferredNotifChannel`, and the on/off preferences such as `fastMode`, `autoCompactEnabled`,
+`promptSuggestionEnabled`, `respectGitignore`, `awaySummaryEnabled`, `idleCompaction`, `precomputeCompactionEnabled` or
+`spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358.
+[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358 (the mutable
+settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358 schema snapshot is published).
 
 ### Choosing what to import
 
@@ -620,8 +626,8 @@ offers four choices:
 
 | Choice | What it does |
 | --- | --- |
-| Review and save (the default) | Ask about each proposed change in turn |
-| Save all | Save proposals; keys whose host was learned from the session and config changes that need explicit consent still ask |
+| Review and save (the default) | Choose which changed strict agent-config lines to save; review other proposals one by one |
+| Save all | Save proposals; learned key scopes and strict agent-config lines that need explicit consent still require a choice |
 | Later | Write nothing and keep the session for [`config learn`](#review-a-session-later) |
 | Discard | Write nothing and forget the session; the sandbox home stays as it is |
 
@@ -631,6 +637,27 @@ With a recorded session, if you choose **Review and save** or **Save all** and a
 otherwise unresolved proposal keeps the session for `config learn`. A finding skipped only because its unchanged decline
 was saved earlier does not keep the session by itself. A failed write also keeps the session so you can retry it. A run
 without a recorded session keeps nothing for later.
+
+For a strict managed agent config, the numbered selection replaces its yes/no question. **Accept** writes only the lines
+under **Save**; **Change** switches the numbered lines, and **Save nothing** leaves the config unchanged. Lines that need
+explicit consent start under **Leave out**, including when **Save all** opens the selection; **Save all** opens it when at
+least one changed line needs consent or is too large. Recognized credentials stay hidden, and their settings can still be
+selected when the full redacted value is safe to show. Agent-written text is escaped; a setting whose full redacted value
+cannot be shown safely is not offered and is named, without its value, in a warning. A selected setting that needs another
+line left out is left out with a note naming the needed line, and the selection is shown again.
+
+A changed value over 4096 bytes is listed by its name and size, such as `permissions.deny: 150 entries`, and starts under
+**Leave out**. Switching that line on prints the whole escaped and redacted value, one entry per line, and asks a separate
+question that defaults to No. **Accept** and **Save all** do not answer that question; without a terminal or at end of
+input the value is not saved. A large value counts towards the selection only by its listed size, not its whole value. A
+value over 64 KiB is not offered; the warning says it is too large and to add it to the [per-slug
+config]({% link configuration/launcher.md %}#per-slug-configuration) by hand.
+
+The selection has the same 200-line and 16 KiB bounds as import.
+
+End of input at a large value's confirmation leaves that value out. End of input at the selection, or a prompt
+error, ends that config's selection without writing it; findings already saved in this run keep
+their writes. Without a terminal, in preview mode, or with `--yes`, learn mode writes nothing.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
@@ -702,10 +729,11 @@ so every clone of it shares the same settings. It proposes:
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
   deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
-  When the question appears, it lists the changed settings with the same redaction as the [import summary](#choosing-what-to-import);
+  The numbered selection lists changed settings with the same redaction as the [import summary](#choosing-what-to-import);
   stored credentials are noted, with their host shown only when it passes the import summary's display checks. The credential
-  value is never shown. It remains one Apply/Skip choice for the whole candidate.
-  Under **Save all**, the question appears when a change needs consent, names those additions, and defaults to **Skip**.
+  value is never shown. **Accept** saves the lines currently under **Save**, including lines the user switched on, and
+  **Save all** opens the selection when one of its lines needs consent or is too large; those lines start under
+  **Leave out**. A large value is listed by its size and confirmed separately.
   The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
@@ -721,8 +749,8 @@ so every clone of it shares the same settings. It proposes:
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
-  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
-  of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so their selection lines
+  start under **Leave out** until you switch them on; a rule added to `ask` or `deny` and the `plan` mode need no choice. Nothing is saved if the
   session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table, including
   a base URL whose path import leaves for you to choose.
 
@@ -732,9 +760,8 @@ so every clone of it shares the same settings. It proposes:
   session to change it. For Codex, a model or review model also stays out when its `model_provider` or configured provider
   entry no longer matches the launch baseline.
 
-  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the setting
-  that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
-  no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
+  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the selected setting
+  that holds it: the selection line covers both, and a refused config or a line left out stores no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
@@ -826,6 +853,14 @@ learn mode reports the key but doesn't move it when:
 - The session didn't use it, or the key changed during the session. `agents-sandbox config learn` also replays a
   session without the values the host learning needs. Start a learning run that uses the key instead.
 - The key's name is already claimed differently, for example by a secret you declared for another host.
+
+With `experimental.strict-config-transfer` on, learn mode stores a key without asking only for its provider's models.dev
+host, for an endpoint in the config agents-sandbox provisioned when the session started (opencode2, Claude Code and
+codex), and for opencode2 also for the reviewed Context7 and GitHub MCP servers. For any other host learn mode asks
+whether to store the key for that host, naming the variable and host but never the value; the default is No. Yes
+stores the key bound to that host. No, end of input, or a non-interactive run stores nothing, and the warning names the
+variable and host and tells you to declare the secret for that host in
+[`env.secret.yaml`]({% link configuration/secrets.md %}) yourself. **Save all** does not answer this question.
 
 ## Review a session later
 

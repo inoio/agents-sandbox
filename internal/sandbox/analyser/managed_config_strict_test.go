@@ -495,6 +495,266 @@ func TestStrictWriteBackWithNoSelectedPartsWritesNothing(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestStrictWriteBackSelectionLinesMarkOnlyConsentedPartsAsked(t *testing.T) {
+	const secret = "sk-ant-unique-never-display-123456"
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+
+		`"}}},"compaction":{"buffer":"2%"}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	require.NotEmpty(t, findings[0].Evidence.Digest)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 2)
+	require.Equal(t, "compaction.buffer", settings[0].Name)
+	require.Equal(t, "provider.anthropic", settings[1].Name)
+	var asked, preselected *transfer.ImportSetting
+	for index := range settings {
+		switch settings[index].Name {
+		case "provider.anthropic":
+			asked = &settings[index]
+		case "compaction.buffer":
+			preselected = &settings[index]
+		}
+	}
+	require.NotNil(t, asked)
+	require.NotNil(t, preselected)
+	require.True(t, asked.Asked)
+	require.NotEmpty(t, asked.ConsentDescription)
+	require.False(t, preselected.Asked)
+	require.True(t, asked.Selectable)
+	require.NotContains(t, asked.Value, secret)
+}
+
+func TestStrictWriteBackSelectionMarksASingleConsentAsked(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.True(t, settings[0].Asked)
+	require.Contains(t, settings[0].ConsentDescription, "@fro.bot/opencode-plugin@0.1.0")
+}
+
+func TestSelectableWriteBackChangesLeaveOutPartsThatCannotBeShownWhole(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "model", Paths: [][]string{{"model"}}, Selectable: true},
+		{Name: "provider.p", Paths: [][]string{{"provider", "p"}}, Selectable: false},
+		{Name: "unchanged", Paths: [][]string{{"other"}}, Selectable: false},
+	} //exhaustruct:ignore // only the paths and selectability decide
+	changes := [][]string{{"model"}, {"provider", "p", "options", "apiKey"}}
+
+	got, unselectable := selectableWriteBackChanges(settings, changes)
+
+	require.Equal(t, [][]string{{"model"}}, got)
+	require.Len(t, unselectable, 1)
+	require.Equal(t, "provider.p", unselectable[0].Name)
+}
+
+func TestWarnUnselectableSettingsFallsBackForUnnamedSettings(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+
+	facts.warnUnselectableSettings([]transfer.ImportSetting{{Name: ""}}) //exhaustruct:ignore // only the name is read
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`setting`")
+}
+
+func TestWarnUnselectableSettingsUsesThePluralPronounForTooLargeValues(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+
+	facts.warnUnselectableSettings([]transfer.ImportSetting{
+		{Name: "first", TooLarge: true},  //exhaustruct:ignore // only the name and size matter
+		{Name: "second", TooLarge: true}, //exhaustruct:ignore // only the name and size matter
+	})
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "2 changed setting(s)")
+	require.Contains(t, ui.WarnCalls[0], "`first`")
+	require.Contains(t, ui.WarnCalls[0], "`second`")
+	require.Contains(t, ui.WarnCalls[0], "Add them to the per-slug config by hand.")
+}
+
+func TestStrictWriteBackOffersALargeChangedSettingByItsSize(t *testing.T) {
+	rules := make([]string, 0, 151)
+	for index := range 150 {
+		rules = append(rules, fmt.Sprintf(`"Read(/very/long/path/number-%03d/do-not-leak.txt)"`, index))
+	}
+	baseline := `{"permissions":{"deny":[` + strings.Join(rules, ",") + `]}}`
+	candidate := `{"permissions":{"deny":[` + strings.Join(
+		append(rules, `"Read(/new/do-not-leak-secret.txt)"`),
+		",",
+	) + `]}}`
+	facts, ui := claudeStrictFacts(t, baseline, candidate)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug), baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "permissions.deny", settings[0].Name)
+	require.True(t, settings[0].Large)
+	require.False(t, settings[0].TooLarge)
+	require.True(t, settings[0].Selectable)
+	require.False(t, settings[0].Asked, "a large line is not preselected")
+	require.Equal(t, "151 entries", settings[0].Shown)
+	require.Contains(t, settings[0].Value, "\n  \"Read(/new/do-not-leak-secret.txt)\"\n]")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackWarnsForAValueOverTheHighBound(t *testing.T) {
+	rules := make([]string, 0, 800)
+	for index := range 800 {
+		rules = append(rules, fmt.Sprintf(
+			`"Read(/very/long/path/number-%03d/%sdo-not-leak.txt)"`, index, strings.Repeat("segment/", 10)))
+	}
+	baseline := `{"permissions":{"deny":[]}}`
+	candidate := `{"permissions":{"deny":[` + strings.Join(rules, ",") + `]}}`
+	facts, ui := claudeStrictFacts(t, baseline, candidate)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug), baseline)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "too large")
+	require.Contains(t, ui.WarnCalls[0], "per-slug config by hand")
+	require.Contains(t, ui.WarnCalls[0], "permissions.deny")
+	require.NotContains(t, ui.WarnCalls[0], "Read(")
+	require.NotContains(t, ui.WarnCalls[0], "do-not-leak")
+}
+
+func TestWarnUnselectableSettingsSeparatesTooLargeValuesFromUnsafeOnes(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+
+	facts.warnUnselectableSettings([]transfer.ImportSetting{
+		{Name: "big"},                     //exhaustruct:ignore // only the name is read
+		{Name: "too-big", TooLarge: true}, //exhaustruct:ignore // only the name and size matter
+	})
+
+	require.Len(t, ui.WarnCalls, 2)
+	require.Contains(t, ui.WarnCalls[0], "cannot be shown safely")
+	require.Contains(t, ui.WarnCalls[0], "`big`")
+	require.Contains(t, ui.WarnCalls[1], "value is too large")
+	require.Contains(t, ui.WarnCalls[1], "`too-big`")
+	require.Contains(t, ui.WarnCalls[1], "Add it to the per-slug config by hand.")
+}
+
+func TestManagedConfigProposalDigestCoversSecretNamesHostsAndHeadersButNotValues(t *testing.T) {
+	secret := func(name, value string, hosts, headers []string) Write {
+		return Write{Action: &SecretWrite{EnvVar: name, Value: value, Hosts: hosts, HeaderFields: headers}}
+	}
+	base := managedConfigProposalDigest("managed config", []Write{
+		secret(
+			"TOKEN",
+			"first secret value",
+			[]string{"api.example.com", "auth.example.com"},
+			[]string{"authorization"},
+		),
+	})
+
+	require.Equal(t, base, managedConfigProposalDigest("managed config", []Write{
+		secret(
+			"TOKEN",
+			"rotated secret value",
+			[]string{"auth.example.com", "api.example.com"},
+			[]string{"authorization"},
+		),
+	}), "a secret value is never part of the decline key")
+	require.NotEqual(t, base, managedConfigProposalDigest("managed config", []Write{
+		secret(
+			"OTHER_TOKEN",
+			"first secret value",
+			[]string{"api.example.com", "auth.example.com"},
+			[]string{"authorization"},
+		),
+	}))
+	require.NotEqual(t, base, managedConfigProposalDigest("managed config", []Write{
+		secret("TOKEN", "first secret value", []string{"other.example.com"}, []string{"authorization"}),
+	}))
+	require.NotEqual(t, base, managedConfigProposalDigest("managed config", []Write{
+		secret("TOKEN", "first secret value", []string{"api.example.com", "auth.example.com"}, []string{"x-api-key"}),
+	}))
+	require.Equal(t, base, managedConfigProposalDigest("managed config", []Write{
+		{Text: "not a secret"}, //exhaustruct:ignore // a non-secret write carries no binding
+		{Action: &SecretWrite{EnvVar: "REMOVED", Remove: true}}, //exhaustruct:ignore // only the removal matters
+		secret(
+			"TOKEN",
+			"first secret value",
+			[]string{"api.example.com", "auth.example.com"},
+			[]string{"authorization"},
+		),
+	}), "non-secret and removal writes do not contribute a binding")
+	firstBinding := secret(
+		"TOKEN",
+		"first secret value",
+		[]string{"api.example.com", "auth.example.com"},
+		[]string{"authorization", "x-api-key"},
+	)
+	secondBinding := secret(
+		"OTHER",
+		"another value",
+		[]string{"other.example.com"},
+		[]string{"authorization"},
+	)
+	require.Equal(t,
+		managedConfigProposalDigest("managed config", []Write{firstBinding, secondBinding}),
+		managedConfigProposalDigest("managed config", []Write{
+			secret(
+				"OTHER",
+				"another value",
+				[]string{"other.example.com"},
+				[]string{"authorization"},
+			),
+			secret(
+				"TOKEN",
+				"first secret value",
+				[]string{"auth.example.com", "api.example.com"},
+				[]string{"x-api-key", "authorization"},
+			),
+		}),
+		"header-field and binding order are canonicalized",
+	)
+	sameScope := []string{"api.example.com"}
+	sameNameDifferentHosts := []Write{
+		secret("TOKEN", "first", []string{"a.example.com"}, []string{"authorization"}),
+		secret("TOKEN", "second", []string{"b.example.com"}, []string{"authorization"}),
+	}
+	require.Equal(t,
+		managedConfigProposalDigest("managed config", sameNameDifferentHosts),
+		managedConfigProposalDigest("managed config", []Write{sameNameDifferentHosts[1], sameNameDifferentHosts[0]}),
+		"bindings with the same name are ordered by host",
+	)
+	sameNameDifferentHeaders := []Write{
+		secret("TOKEN", "first", sameScope, []string{"authorization"}),
+		secret("TOKEN", "second", sameScope, []string{"x-api-key"}),
+	}
+	require.Equal(t,
+		managedConfigProposalDigest("managed config", sameNameDifferentHeaders),
+		managedConfigProposalDigest("managed config", []Write{
+			sameNameDifferentHeaders[1], sameNameDifferentHeaders[0],
+		}),
+		"bindings with the same name and hosts are ordered by header field",
+	)
+	sameHeaders := []string{"authorization"}
+	require.Equal(t,
+		managedConfigProposalDigest("managed config", []Write{
+			secret("AAA", "first", sameScope, sameHeaders),
+			secret("BBB", "second", sameScope, sameHeaders),
+		}),
+		managedConfigProposalDigest("managed config", []Write{
+			secret("BBB", "second", sameScope, sameHeaders),
+			secret("AAA", "first", sameScope, sameHeaders),
+		}),
+		"bindings with the same scope are ordered by name",
+	)
+}
+
 func TestChangedSettingsSummaryRedactsAndDeduplicatesSecretHosts(t *testing.T) {
 	t.Parallel()
 	credentialSetting := transfer.ImportSetting{

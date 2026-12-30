@@ -176,7 +176,7 @@ func (w piFamilyWalk) record(site credentialSite, value string) {
 	*w.found = append(*w.found, Credential{
 		Kind:         CredentialStatic,
 		Source:       w.source,
-		Provider:     secretshape.NormalizeToken(site.provider),
+		Provider:     site.provider,
 		EnvVar:       site.envVar,
 		Field:        site.field,
 		HeaderFields: site.headerFields,
