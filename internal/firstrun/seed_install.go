@@ -147,8 +147,8 @@ type installOutcome struct {
 	// unrestoredSecretFile is the secret file the rollback could not restore,
 	// empty when it was restored or never written.
 	unrestoredSecretFile string
-	// changedSecretFile is the secret file the rollback left as it is, because
-	// someone else changed it.
+	// changedSecretFile is the secret file a failed install left as it is,
+	// because someone else changed it.
 	changedSecretFile string
 	// secretWriteConflict is true when changedSecretFile was left because a
 	// secret write conflicted with a competing edit, not only a later write's
@@ -157,8 +157,8 @@ type installOutcome struct {
 	// removedSecretFile is the secret file someone else removed, which the
 	// rollback did not restore.
 	removedSecretFile string
-	// writtenSecrets names the secrets written to a secret file the rollback
-	// did not put back.
+	// writtenSecrets names the secrets the failed install wrote and did not
+	// undo.
 	writtenSecrets []string
 	// unconfirmed are the files an install wrote whose durability could not be
 	// confirmed: each is in place, so it is reported, never rolled back.
