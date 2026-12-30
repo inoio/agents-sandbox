@@ -43,7 +43,6 @@ Environment:
   ENQUEUE_PR_ADMIT_POLLS     Polls to wait for GitHub to admit an accepted merge before reporting an admission timeout, in positive whole polls (default: 10). Exhausting the budget is a timeout, not a drop.
   ENQUEUE_PR_SETTLE_SECONDS  How long a failed check watch waits before re-reading the PR's head, in whole seconds (default: 20).
   ENQUEUE_PR_API_VERSION     REST API version for the async merge (default: 2026-03-10).
-  DEVTOOL_REPO_ROOT          Checkout holding the trusted ci/classify-changes.sh classifier the in-process review gate runs.
 
 Exit status: 0 when every PR is merged or was enqueued (with --stack or --native-stack: merged); 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED review decision (or one that cannot be read), does not carry a review of its current content (or the review gate cannot read it), its head moved after its watch, or the enqueue request failed; 2 on a usage error.
 `
@@ -186,9 +185,7 @@ func buildEnqueuePrOptions(
 	if version := getenv("ENQUEUE_PR_API_VERSION"); version != "" {
 		options.APIVersion = version
 	}
-	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
-	options.GateDeps = deps
+	options.GateDeps = prreview.DefaultDeps()
 	return options, true
 }
 

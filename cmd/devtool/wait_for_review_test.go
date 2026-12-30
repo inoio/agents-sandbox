@@ -137,7 +137,6 @@ func TestRunWaitForReviewHelp(t *testing.T) {
 			"TIMEOUT_SECONDS",
 			"not a strict upper bound",
 			"WAIT_FOR_REVIEW_POLL_SECONDS",
-			"DEVTOOL_REPO_ROOT",
 			"Exit status:",
 			"0 a review at the head",
 			"1 timeout",
@@ -164,7 +163,7 @@ func TestRunWaitForReviewOptions(t *testing.T) {
 			[]string{"wait-for-review", "42", waitForReviewTestHead},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 3 {
 			t.Fatalf("status = %d, want 3", status)
@@ -183,9 +182,6 @@ func TestRunWaitForReviewOptions(t *testing.T) {
 		}
 		if capture.gate == nil {
 			t.Error("gate evaluator = nil, want prreview.Gate")
-		}
-		if capture.deps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
 		}
 		if capture.deps.GH == nil || capture.deps.Git == nil || capture.deps.Clock == nil ||
 			capture.deps.Sleeper == nil {
@@ -217,9 +213,6 @@ func TestRunWaitForReviewOptions(t *testing.T) {
 		}
 		if capture.options != want {
 			t.Errorf("options = %+v, want %+v", capture.options, want)
-		}
-		if capture.deps.RepoRoot != "" {
-			t.Errorf("deps.RepoRoot = %q, want empty when DEVTOOL_REPO_ROOT is unset", capture.deps.RepoRoot)
 		}
 	})
 

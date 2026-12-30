@@ -69,7 +69,6 @@ func runWaitForGreptile(
 	case prReviewParseOK:
 	}
 	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return waitForGreptile(ctx, options, prreview.Record, deps, stdout, stderr)
 }
 

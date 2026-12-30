@@ -83,11 +83,6 @@ may fetch the reviewed commit or the base branch into the local object
 database. It is a preflight, not a merge-queue guarantee: a state change after
 the read is not covered.
 
-Environment:
-  DEVTOOL_REPO_ROOT  Checkout holding the trusted ci/classify-changes.sh
-                     classifier (exported by scripts/devtool.sh). A missing root
-                     fails the gate as review-read-failed naming it.
-
 Exit status: 0 pass, 1 fail (including a read failure), 2 on a usage error.
 `
 
@@ -95,7 +90,6 @@ func runPrReviewGate(
 	ctx context.Context,
 	args []string,
 	stdout, stderr io.Writer,
-	getenv func(string) string,
 ) int {
 	options, outcome, message := parsePrReviewGateArgs(args)
 	switch outcome {
@@ -109,7 +103,6 @@ func runPrReviewGate(
 	case prReviewParseOK:
 	}
 	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return prReviewGate(ctx, options, deps, stdout, stderr)
 }
 

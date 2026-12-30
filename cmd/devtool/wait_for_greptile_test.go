@@ -90,7 +90,7 @@ func TestRunWaitForGreptileOptions(t *testing.T) {
 			[]string{"wait-for-greptile", "42", waitForGreptileTestHead},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
@@ -111,9 +111,6 @@ func TestRunWaitForGreptileOptions(t *testing.T) {
 		}
 		if capture.record == nil {
 			t.Error("record evaluator = nil, want prreview.Record")
-		}
-		if capture.deps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
 		}
 		if capture.deps.GH == nil || capture.deps.Git == nil || capture.deps.Clock == nil ||
 			capture.deps.Sleeper == nil {

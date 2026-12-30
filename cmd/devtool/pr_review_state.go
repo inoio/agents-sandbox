@@ -52,7 +52,6 @@ func runPrReviewState(
 	ctx context.Context,
 	args []string,
 	stdout, stderr io.Writer,
-	getenv func(string) string,
 ) int {
 	options, outcome, message := parsePrReviewStateArgs(args)
 	switch outcome {
@@ -68,7 +67,6 @@ func runPrReviewState(
 	case prReviewParseOK:
 	}
 	deps := prreview.DefaultDeps()
-	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	return prReviewState(ctx, options, deps, stdout, stderr)
 }
 
