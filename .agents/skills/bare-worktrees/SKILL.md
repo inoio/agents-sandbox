@@ -1,6 +1,6 @@
 ---
 name: bare-worktrees
-description: Use when working in or setting up a bare checkout whose `.git` is a bare directory with worktree subdirectories (such as this repository's `/workspace` layout), or when creating, moving, choosing, or removing a worktree in one — including `git worktree add` and paths outside the checkout such as `/tmp/opencode`.
+description: Use when working in or setting up a bare checkout whose `.git` is a bare directory with worktree subdirectories, or when creating, moving, choosing, or removing a worktree in one — including `git worktree add` and paths outside the checkout such as `/tmp/opencode`.
 ---
 
 # Bare Checkout with Worktrees Inside
