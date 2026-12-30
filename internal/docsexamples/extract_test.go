@@ -728,6 +728,171 @@ func TestExtractKeepsIndentedBackticksInYAMLBody(t *testing.T) {
 	}
 }
 
+func TestExtractFenceContainerAndIndentEdgeCases(t *testing.T) {
+	t.Run("fence-like text inside HTML comment is ignored", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<!--\n"+
+				"```sh\n"+
+				"-->\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"bad: [\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   6,
+			Schema: SchemaYAML,
+			Body:   "bad: [\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("opening fence indentation is removed from body lines", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<!-- doc-example: yaml -->\n"+
+				"  ```yaml\n"+
+				"  key: value\n"+
+				"other: value\n"+
+				"  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaYAML,
+			Body:   "key: value\nother: value\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("lazy list paragraph keeps list context", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- item\n"+
+				"lazy\n"+
+				"\n"+
+				"    ```yaml\n"+
+				"    bad: [\n"+
+				"    ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %#v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 4 {
+			t.Errorf("violation Line = %d, want 4", violations[0].Line)
+		}
+		if !strings.Contains(violations[0].Message, "needs a <!-- doc-example: config|secret|yaml --> marker") {
+			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
+		}
+	})
+
+	t.Run("fence opener retains list container for later fences", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"10. ```sh\n"+
+				"    echo hi\n"+
+				"    ```\n"+
+				"\n"+
+				"    <!-- doc-example: config -->\n"+
+				"    ```yaml\n"+
+				"    ports:\n"+
+				"      - 3000\n"+
+				"    ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   6,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - 3000\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("lazy continuation rejects changed container prefix", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- - item\n"+
+				"- item\n"+
+				"- - item\n"+
+				"> quote\n"+
+				"- > item\n"+
+				"- item\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 || len(violations) != 0 {
+			t.Errorf("Extract() = (%#v, %#v), want no examples or violations", examples, violations)
+		}
+	})
+
+	t.Run("blank quoted list remainder continues fence", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> - <!-- doc-example: yaml -->\n"+
+				">   ```yaml\n"+
+				">   key: value\n"+
+				">\n"+
+				">   other: value\n"+
+				">   ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaYAML,
+			Body:   "key: value\n\nother: value\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+}
+
 func TestExtractRejectsMarkerInDifferentContainer(t *testing.T) {
 	t.Run("quoted marker before top-level fence", func(t *testing.T) {
 		root := t.TempDir()
