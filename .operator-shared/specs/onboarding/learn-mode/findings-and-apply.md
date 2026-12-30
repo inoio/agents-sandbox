@@ -227,7 +227,12 @@ finding.
   allows ([why](#why-attribution-does-not-add-hosts)). Those values are never persisted, so `config learn`
   does not use credential attribution. One write carries one host list and one header list, so hosts that received the
   value in different headers are not combined. Whenever attribution does not apply, the write falls back to the endpoint
-  and header hint of the same config entry (the read-back `Credential.Hosts`). It is proposed once per env-var name, and
+  and header hint of the same config entry (the read-back `Credential.Hosts`). Under strict transfer only, when that
+  yields no host and no source names an endpoint at all (an entry with an endpoint value that yields no host stays
+  hostless, as does every hostless key when a dotenv file in the home names an endpoint variable ending in `BASE_URL`
+  or `API_BASE`), the write takes the catalogue host and listed key headers (`Catalogue.ListedKeyHeadersFor`) of the
+  provider ID every named source agrees on as spelled (`Catalogue.OwnHost`); a credential with any configured endpoint
+  never gets the catalogue host. It is proposed once per env-var name, and
   only when every source that names it agrees on the value and the host/header scope: a name two sources claim with a
   different value or scope is **ambiguous**, reported and never migrated — never unioned, and never resolved to the
   first or last source. When no source yields a host the secret is not migrated either — no finding is emitted, and the

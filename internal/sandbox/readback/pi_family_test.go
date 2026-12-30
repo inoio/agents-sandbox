@@ -57,6 +57,49 @@ func TestPiModelsHeadersAreScopedToTheirEndpoint(t *testing.T) {
 	}, classify(".pi/agent/models.json", document))
 }
 
+func TestPiProviderMarksAHostlessEndpoint(t *testing.T) {
+	credentials := InlineCredentialsIn(".pi/agent/models.json", []byte(`{
+		"providers": {
+			"acme": {
+				"baseUrl": "https://api.acme.example/v1",
+				"apiKey": "sk-valid-provider-1234",
+				"models": [
+					{"id": "a", "baseUrl": "not a url", "apiKey": "sk-model-1234"}
+				]
+			}
+		}
+	}`))
+
+	byValue := map[string]Credential{}
+	for _, credential := range credentials {
+		byValue[credential.Value] = credential
+	}
+	require.Len(t, byValue, 2)
+	require.False(t, byValue["sk-valid-provider-1234"].EndpointWithoutHost)
+	require.Equal(t, []string{"api.acme.example"}, byValue["sk-valid-provider-1234"].Hosts)
+	require.True(t, byValue["sk-model-1234"].EndpointWithoutHost, "the model credential carries the hostless flag")
+	require.Empty(t, byValue["sk-model-1234"].Hosts)
+}
+
+func TestPiMCPCredentialsMarkAHostlessEndpoint(t *testing.T) {
+	credentials := InlineCredentialsIn(".pi/agent/mcp.json", []byte(`{"mcpServers": {
+		"valid": {"url": "https://mcp.example.com/mcp", "headers": {"X-Valid": "`+harmlessHeaderToken+`"}},
+		"invalid": {"url": "not a url", "headers": {"X-Invalid": "`+harmlessHeaderToken+`"}},
+		"local": {"command": "server", "env": {"GREETING": "`+harmlessHeaderToken+`"}}
+	}}`))
+
+	byEnvVar := map[string]Credential{}
+	for _, credential := range credentials {
+		byEnvVar[credential.EnvVar] = credential
+	}
+	require.Len(t, byEnvVar, 3)
+	require.False(t, byEnvVar["MCP_VALID_X_VALID"].EndpointWithoutHost)
+	require.Equal(t, []string{"mcp.example.com"}, byEnvVar["MCP_VALID_X_VALID"].Hosts)
+	require.True(t, byEnvVar["MCP_INVALID_X_INVALID"].EndpointWithoutHost)
+	require.Empty(t, byEnvVar["MCP_INVALID_X_INVALID"].Hosts)
+	require.False(t, byEnvVar["GREETING"].EndpointWithoutHost)
+}
+
 func TestPiMCPCredentialsAreScopedToTheServer(t *testing.T) {
 	document := `{"mcpServers": {
   "remote": {

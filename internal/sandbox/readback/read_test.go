@@ -777,6 +777,93 @@ func TestReadFillsCredentialHosts(t *testing.T) {
 		"the endpoint host, with scheme, port, and path dropped")
 }
 
+func TestReadDotenvKeyMarksAHostlessEndpoint(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".hermes/.env", "OPENAI_API_KEY=sk-secret\n")
+	writeFile(t, home, ".hermes/config.yaml",
+		"model:\n  provider: openai\n  base_url: not a url\n")
+
+	rb, err := Read(home, "hermes", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Empty(t, rb.Static[0].Hosts)
+	require.True(t, rb.Static[0].EndpointWithoutHost)
+}
+
+func TestReadDotenvEndpointVariableMarksHostlessKeys(t *testing.T) {
+	for name, test := range map[string]struct {
+		dotenv   string
+		hostless bool
+	}{
+		"base url":                     {"OPENAI_API_KEY=sk-secret\nOPENAI_BASE_URL=https://gateway.example/v1\n", true},
+		"api base":                     {"OPENAI_API_KEY=sk-secret\nOPENAI_API_BASE=https://gateway.example/v1\n", true},
+		"lowercase":                    {"OPENAI_API_KEY=sk-secret\nopenai_base_url=https://gateway.example/v1\n", true},
+		"commented":                    {"OPENAI_API_KEY=sk-secret\n  # OPENAI_BASE_URL=https://gateway.example/v1\n", false},
+		"comment then endpoint":        {"# OPENAI_API_BASE=https://gateway.example/v1\nOPENAI_API_KEY=sk-secret\nOPENAI_BASE_URL=https://gateway.example/v1\n", true},
+		"without equals":               {"OPENAI_BASE_URL\nOPENAI_API_KEY=sk-secret\n", false},
+		"without equals then endpoint": {"OPENAI_API_BASE\nOPENAI_API_KEY=sk-secret\nOPENAI_BASE_URL=https://gateway.example/v1\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			writeFile(t, home, ".hermes/.env", test.dotenv)
+			writeFile(t, home, ".hermes/config.yaml", "model:\n  provider: openai\n")
+
+			rb, err := Read(home, "hermes", Manifest{})
+
+			require.NoError(t, err)
+			require.Len(t, rb.Static, 1)
+			require.Empty(t, rb.Static[0].Hosts)
+			require.Equal(t, test.hostless, rb.Static[0].EndpointWithoutHost)
+		})
+	}
+}
+
+func TestReadDotenvKeyBesideAValidEndpointIsNotMarkedHostless(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".config/opencode/.env", "OPENAI_API_KEY=sk-secret\n")
+	writeFile(t, home, ".config/opencode/opencode.json",
+		`{"provider":{"openai":{"options":{"baseURL":"https://api.example/v1"}}}}`)
+	writeFile(t, home, ".config/opencode/opencode.jsonc",
+		`{"provider":{"openai":{"options":{"baseURL":"not a url"}}}}`)
+
+	rb, err := Read(home, "opencode2", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Equal(t, []string{"api.example"}, rb.Static[0].Hosts)
+	require.False(t, rb.Static[0].EndpointWithoutHost)
+}
+
+func TestReadKeepsAHostlessInlineEndpointBesideAnotherEntry(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".config/opencode/opencode.json",
+		`{"provider":{"openai":{"options":{"baseURL":"https://api.example/v1"}}}}`)
+	writeFile(t, home, ".config/opencode/opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-secret","baseURL":"not a url"}}}}`)
+
+	rb, err := Read(home, "opencode2", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, rb.Static, 1)
+	require.Empty(t, rb.Static[0].Hosts)
+	require.True(t, rb.Static[0].EndpointWithoutHost)
+}
+
+func TestInlineCredentialsInMarksAHostlessEndpoint(t *testing.T) {
+	invalid := InlineCredentialsIn(".config/opencode/opencode.jsonc",
+		[]byte(`{"provider":{"openai":{"options":{"apiKey":"sk-secret","baseURL":"not a url"}}}}`))
+	require.Len(t, invalid, 1)
+	require.Empty(t, invalid[0].Hosts)
+	require.True(t, invalid[0].EndpointWithoutHost)
+
+	noEndpoint := InlineCredentialsIn(".config/opencode/opencode.jsonc",
+		[]byte(`{"provider":{"openai":{"options":{"apiKey":"sk-secret"}}}}`))
+	require.Len(t, noEndpoint, 1)
+	require.Empty(t, noEndpoint[0].Hosts)
+	require.False(t, noEndpoint[0].EndpointWithoutHost)
+}
+
 // TestReadCredentialHostsEmptyWithoutAnEndpoint: an entry that names the
 // provider but declares no endpoint yields no hosts, never a guess.
 func TestReadCredentialHostsEmptyWithoutAnEndpoint(t *testing.T) {
@@ -789,6 +876,7 @@ func TestReadCredentialHostsEmptyWithoutAnEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rb.Static, 1)
 	require.Empty(t, rb.Static[0].Hosts)
+	require.False(t, rb.Static[0].EndpointWithoutHost)
 }
 
 // TestReadCredentialHostsEmptyWhenTheEndpointNamesAnotherProvider: an endpoint
@@ -915,10 +1003,10 @@ func TestReadCappedFileBoundary(t *testing.T) {
 	require.False(t, ok, "a file over the cap is refused")
 }
 
-// TestConfigEndpointHostsSkipsEntriesItCannotRead: an entry with an unknown
+// TestConfigProviderEndpointsSkipsEntriesItCannotRead: an entry with an unknown
 // extension, no hash (an opaque over-cap file), or content that cannot be read
 // contributes no endpoint: an unrecognised shape yields no host, never a guess.
-func TestConfigEndpointHostsSkipsEntriesItCannotRead(t *testing.T) {
+func TestConfigProviderEndpointsSkipsEntriesItCannotRead(t *testing.T) {
 	home := t.TempDir()
 	manifest := Manifest{Entries: []ManifestEntry{
 		{Key: ".hermes/notes.txt", Size: 1, Hash: "abc"},   // unknown extension
@@ -928,23 +1016,64 @@ func TestConfigEndpointHostsSkipsEntriesItCannotRead(t *testing.T) {
 		{Key: ".hermes/.env", Size: 1, Hash: "abc"},        // the dotenv carries no endpoint
 	}}
 
-	hostsByProvider := configEndpointHosts(home, manifest)
+	endpointsByProvider := configProviderEndpoints(home, manifest)
 
-	require.Empty(t, hostsByProvider)
+	require.Empty(t, endpointsByProvider)
 }
 
-// TestCollectEndpointHostsWalksSequences: an endpoint declared inside a
+func TestConfigProviderEndpointsRecordsAHostlessEndpoint(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".hermes/config.yaml",
+		"model:\n  provider: openai\n  base_url: not a url\n")
+
+	endpoints := configProviderEndpoints(home, Manifest{Entries: []ManifestEntry{
+		configEntry(".hermes/config.yaml"),
+	}})
+
+	require.Len(t, endpoints, 1)
+	require.Empty(t, endpoints["openai"].hosts)
+	require.True(t, endpoints["openai"].endpointWithoutHost)
+}
+
+func TestConfigProviderEndpointsSkipsAnEntryWithoutAnEndpoint(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".hermes/config.yaml", "model:\n  provider: openai\n")
+
+	endpoints := configProviderEndpoints(home, Manifest{Entries: []ManifestEntry{
+		configEntry(".hermes/config.yaml"),
+	}})
+
+	require.Empty(t, endpoints)
+}
+
+func TestEntryHasEndpointChecksTheEntryAndItsOptions(t *testing.T) {
+	for name, test := range map[string]struct {
+		entry map[string]any
+		want  bool
+	}{
+		"direct endpoint":          {map[string]any{"baseURL": "https://api.example"}, true},
+		"options endpoint":         {map[string]any{"options": map[string]any{"base_url": "not a url"}}, true},
+		"settings endpoint":        {map[string]any{"settings": map[string]any{"url": 123}}, true},
+		"options without endpoint": {map[string]any{"options": map[string]any{"timeout": 1}}, false},
+		"options not an object":    {map[string]any{"options": "x"}, false},
+		"no endpoint":              {map[string]any{"name": "x"}, false},
+	} {
+		require.Equal(t, test.want, entryHasEndpoint(test.entry), name)
+	}
+}
+
+// TestCollectProviderEndpointsWalksSequences: an endpoint declared inside a
 // sequence node is still found, so a provider entry expressed as a list item
 // yields its host.
-func TestCollectEndpointHostsWalksSequences(t *testing.T) {
-	hostsByProvider := map[string][]string{}
+func TestCollectProviderEndpointsWalksSequences(t *testing.T) {
+	endpointsByProvider := map[string]providerEndpoints{}
 
-	collectEndpointHosts(
+	collectProviderEndpoints(
 		[]any{map[string]any{"provider": "openai", "base_url": "https://api.example/v1"}},
-		hostsByProvider,
+		endpointsByProvider,
 	)
 
-	require.Equal(t, []string{"api.example"}, hostsByProvider["openai"])
+	require.Equal(t, []string{"api.example"}, endpointsByProvider["openai"].hosts)
 }
 
 // TestEndpointHostsIgnoresNonStringValues: an endpoint key whose value is not a
@@ -1355,7 +1484,7 @@ func TestReadInlineSecretSkipsALoginStore(t *testing.T) {
 }
 
 // TestReadInlineSecretKeepsDotenvHostFill: a dotenv credential, whose file
-// names no host, still gets its host from the configEndpointHosts fill.
+// names no host, still gets its host from the configured endpoint fill.
 func TestReadInlineSecretKeepsDotenvHostFill(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".hermes/.env", "OPENAI_API_KEY=sk-secret\n")
@@ -1463,27 +1592,27 @@ func configEntry(key string) ManifestEntry {
 	return ManifestEntry{Key: key, Size: 1, ModTime: time.Now(), Hash: "abc"}
 }
 
-// TestConfigEndpointHostsFiltersProbeAndOpaqueEntries pins that a probe entry
-// and an opaque (hashless) entry contribute no endpoint even when a readable
-// provider config stands behind them: only a real, hashed config file is
-// considered.
-func TestConfigEndpointHostsFiltersProbeAndOpaqueEntries(t *testing.T) {
+// TestConfigProviderEndpointsFiltersProbeAndOpaqueEntries pins that a probe
+// entry and an opaque (hashless) entry contribute no endpoint even when a
+// readable provider config stands behind them: only a real, hashed config file
+// is considered.
+func TestConfigProviderEndpointsFiltersProbeAndOpaqueEntries(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".hermes/config.yaml", "model:\n  provider: openai\n  base_url: https://api.example/v1\n")
 
 	probe := Manifest{Entries: []ManifestEntry{{Key: ".hermes/config.yaml", Hash: "abc"}}}
-	require.Empty(t, configEndpointHosts(home, probe), "a probe entry is not a config file")
+	require.Empty(t, configProviderEndpoints(home, probe), "a probe entry is not a config file")
 
 	opaque := Manifest{Entries: []ManifestEntry{{Key: ".hermes/config.yaml", Size: 1, Hash: ""}}}
-	require.Empty(t, configEndpointHosts(home, opaque), "an opaque entry carries no endpoint")
+	require.Empty(t, configProviderEndpoints(home, opaque), "an opaque entry carries no endpoint")
 }
 
-// TestConfigEndpointHostsProcessesEntriesAfterSkippedOnes pins that an entry
+// TestConfigProviderEndpointsProcessesEntriesAfterSkippedOnes pins that an entry
 // skipped for an unknown extension, an undecodable file, or a parse error does
 // not stop the scan: a later readable provider config still supplies its host.
 // The undecodable file is crafted to leave a partial, host-bearing map behind
 // its error, so the parse error must discard it rather than trusting it.
-func TestConfigEndpointHostsProcessesEntriesAfterSkippedOnes(t *testing.T) {
+func TestConfigProviderEndpointsProcessesEntriesAfterSkippedOnes(t *testing.T) {
 	home := t.TempDir()
 	// The error is a sibling of the provider entry, so the decoder leaves the
 	// provider entry populated in the partial map its error returns.
@@ -1500,16 +1629,16 @@ func TestConfigEndpointHostsProcessesEntriesAfterSkippedOnes(t *testing.T) {
 		configEntry(".hermes/config.yaml"),
 	}}
 
-	hosts := configEndpointHosts(home, manifest)
+	endpointsByProvider := configProviderEndpoints(home, manifest)
 
-	require.Equal(t, []string{"api.example"}, hosts["openai"])
-	require.Len(t, hosts, 1, "only the readable, parseable provider config contributes")
+	require.Equal(t, []string{"api.example"}, endpointsByProvider["openai"].hosts)
+	require.Len(t, endpointsByProvider, 1, "only the readable, parseable provider config contributes")
 }
 
-// TestConfigEndpointHostsCompactsEveryProvider pins that every provider's hosts
-// are sorted and de-duplicated, so adding an endpoint in another config file
-// does not leave an unsorted or duplicated host list.
-func TestConfigEndpointHostsCompactsEveryProvider(t *testing.T) {
+// TestConfigProviderEndpointsCompactsEveryProvider pins that every provider's
+// hosts are sorted and de-duplicated, so adding an endpoint in another config
+// file does not leave an unsorted or duplicated host list.
+func TestConfigProviderEndpointsCompactsEveryProvider(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".hermes/config.yaml", strings.Join([]string{
 		"first:",
@@ -1530,22 +1659,13 @@ func TestConfigEndpointHostsCompactsEveryProvider(t *testing.T) {
 		"",
 	}, "\n"))
 
-	hosts := configEndpointHosts(home, Manifest{Entries: []ManifestEntry{configEntry(".hermes/config.yaml")}})
+	endpointsByProvider := configProviderEndpoints(
+		home, Manifest{Entries: []ManifestEntry{configEntry(".hermes/config.yaml")}},
+	)
 
-	require.Equal(t, []string{"a.example", "b.example"}, hosts["openai"])
-	require.Equal(t, []string{"c.example", "d.example"}, hosts["anthropic"])
-}
-
-// TestConfigEndpointHostsHasNoEntryWithoutAnEndpoint pins that a provider entry
-// with no endpoint contributes no map entry at all: the hosts map must not
-// carry empty provider keys.
-func TestConfigEndpointHostsHasNoEntryWithoutAnEndpoint(t *testing.T) {
-	home := t.TempDir()
-	writeFile(t, home, ".hermes/config.yaml", "model:\n  provider: openai\n")
-
-	hosts := configEndpointHosts(home, Manifest{Entries: []ManifestEntry{configEntry(".hermes/config.yaml")}})
-
-	require.Empty(t, hosts)
+	require.Equal(t, []string{"a.example", "b.example"}, endpointsByProvider["openai"].hosts)
+	require.False(t, endpointsByProvider["openai"].endpointWithoutHost)
+	require.Equal(t, []string{"c.example", "d.example"}, endpointsByProvider["anthropic"].hosts)
 }
 
 // TestProviderNamedByEntryNeedsAProvider pins that only an explicit non-empty

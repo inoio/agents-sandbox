@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -2185,4 +2186,147 @@ func TestSecretFindingsKeepTheFirstProviderWithoutStrictTransfer(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Equal(t, "openai", findings[0].Writes[0].Secret().Provider)
+}
+
+func TestSecretFindingsFillTheCatalogueHostOnlyUnderStrictTransfer(t *testing.T) {
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, Provider: "openai", EnvVar: "OPENAI_API_KEY", Value: "sk-real",
+	}
+	strict := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+		Static: []readback.Credential{credential},
+	}}
+
+	findings := strict.secretFindings(nil)
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"api.openai.com"}, findings[0].Writes[0].Secret().Hosts)
+	require.Equal(t, modelsdev.KeyHeaders(), findings[0].Writes[0].Secret().HeaderFields)
+	require.Equal(t, modelsdev.KeyHeaders(), findings[0].Evidence.HeaderFields)
+
+	strict.StrictTransfer = false
+	require.Empty(t, strict.secretFindings(nil))
+}
+
+func TestSecretFindingsMatchTheCatalogueProviderOnlyAsSpelled(t *testing.T) {
+	for _, provider := range []string{"OpenAI", "open-ai", "azure", "custom", ""} {
+		facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+			Static: []readback.Credential{{
+				Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+			}},
+		}}
+
+		require.Empty(t, facts.secretFindings(nil), provider)
+	}
+}
+
+func TestSecretFindingsNeverAddTheCatalogueHostBesideAConfiguredEndpoint(t *testing.T) {
+	facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+		Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Provider: "openai", EnvVar: "OPENAI_API_KEY", Value: "sk-real",
+			Hosts: []string{"gateway.example"},
+		}},
+	}}
+
+	findings := facts.secretFindings(nil)
+	require.Len(t, findings, 1)
+	require.Equal(t, []string{"gateway.example"}, findings[0].Writes[0].Secret().Hosts)
+}
+
+func TestSecretFindingsNameNoProviderWhenSourcesDisagreeOnHostlessProvider(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+		}
+	}
+	for _, order := range [][2]string{{"openai", "open-ai"}, {"open-ai", "openai"}} {
+		facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+			Static: []readback.Credential{credential(order[0]), credential(order[1])},
+		}}
+
+		require.Empty(t, facts.secretFindings(nil), order)
+	}
+}
+
+func TestSecretFindingsKeepTheProviderBesideANamelessSourceInAnyOrder(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+		}
+	}
+	for _, order := range [][2]string{{"openai", ""}, {"", "openai"}} {
+		facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+			Static: []readback.Credential{credential(order[0]), credential(order[1])},
+		}}
+
+		findings := facts.secretFindings(nil)
+		require.Len(t, findings, 1, order)
+		require.Equal(t, "openai", findings[0].Writes[0].Secret().Provider, order)
+		require.Equal(t, []string{"api.openai.com"}, findings[0].Writes[0].Secret().Hosts, order)
+	}
+}
+
+func TestSecretFindingsNameNoProviderAfterASourceReturnsDisagreement(t *testing.T) {
+	credential := func(provider string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Provider: provider, EnvVar: "X_API_KEY", Value: "sk-real",
+		}
+	}
+	for _, providers := range [][3]string{
+		{"openai", "open-ai", "openai"},
+		{"open-ai", "openai", "open-ai"},
+	} {
+		facts := SessionFacts{Agent: "opencode2", StrictTransfer: true, ReadBack: readback.ReadBack{
+			Static: []readback.Credential{
+				credential(providers[0]), credential(providers[1]), credential(providers[2]),
+			},
+		}}
+
+		require.Empty(t, facts.secretFindings(nil), providers)
+	}
+}
+
+func TestMergedSecretAddKeepsAccumulatedProperties(t *testing.T) {
+	//exhaustruct:ignore // the accumulator starts at its zero values
+	secret := mergedSecret{}
+	secret.add(readback.Credential{
+		Provider: "openai", EnvVar: "X_API_KEY", Value: "sk-real", EndpointWithoutHost: true,
+	}, nil, nil, true, true)
+	secret.add(readback.Credential{
+		Provider: "openai", EnvVar: "X_API_KEY", Value: "sk-real",
+	}, nil, nil, false, true)
+
+	require.True(t, secret.attributed)
+	require.True(t, secret.endpointWithoutHost)
+}
+
+func TestSecretFindingsKeepAnEntryWithAHostlessEndpointHostless(t *testing.T) {
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/opencode"), 0o750))
+	testutil.WriteFile(t, home, ".config/opencode/opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-real","baseURL":"not a url"}}}}`)
+	readBack, err := readback.Read(home, "opencode2", readback.Manifest{})
+	require.NoError(t, err)
+	require.Len(t, readBack.Static, 1)
+
+	findings := SessionFacts{
+		Agent: "opencode2", StrictTransfer: true, Home: home, ReadBack: readBack,
+	}.secretFindings(nil)
+
+	require.Empty(t, findings)
+}
+
+func TestSecretFindingsKeepADotenvEndpointHostless(t *testing.T) {
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/opencode"), 0o750))
+	testutil.WriteFile(t, home, ".config/opencode/opencode.json",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-real"}}}}`)
+	testutil.WriteFile(t, home, ".config/opencode/.env", "OPENAI_BASE_URL=https://gateway.example/v1\n")
+	readBack, err := readback.Read(home, "opencode2", readback.Manifest{})
+	require.NoError(t, err)
+	require.Len(t, readBack.Static, 1)
+
+	findings := SessionFacts{
+		Agent: "opencode2", StrictTransfer: true, Home: home, ReadBack: readBack,
+	}.secretFindings(nil)
+
+	require.Empty(t, findings)
 }

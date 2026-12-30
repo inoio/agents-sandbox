@@ -25,7 +25,10 @@ only channel that works when the launcher-owned proxy
      by provider id: `provider.<id>`, `providers.<id>`, codex's `model_providers.<id>`, or `models.providers.<id>`.
      Its provider and host come from that same entry (the endpoint walk below); the
      entry the walk reads includes its nested `options` object, where opencode keeps a provider's `apiKey` beside its
-     `baseURL`. A value
+     `baseURL`. An entry that declares an endpoint field whose value yields no host marks the credential hostless
+     (`Credential.EndpointWithoutHost`), so it never falls back to a catalogue host; a dotenv file in the home naming
+     an endpoint variable (a key ending in `BASE_URL` or `API_BASE`) likewise leaves every hostless key hostless,
+     since the scan cannot tell which provider reads it. A value
      that is a reference rather than a literal — a `${…}` placeholder, a leading-`!` command reference, or a bare
      environment-variable identifier — is not a secret, and a provider that names its key indirectly
      (`api_key_env`) is not reported as one.

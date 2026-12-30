@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -553,10 +554,12 @@ func usedRequestCount(destinations []channel.Destination) int {
 // because merging would scope one value to the other's hosts or header scope, or
 // pick one value for both. An empty value is not a secret, so a source with an
 // empty value contributes no finding and no hosts. A credential with no env-var
-// name cannot be scoped, and a name with no host after the merge is not
-// migrated: neither yields a finding. conflicted names the env-var names the
-// static sources claim with conflicting identities, computed once by the caller
-// so the same set governs this and the exposed-key findings.
+// name cannot be scoped. Under strict transfer, a secret whose sources agree on
+// one provider and name no endpoint takes that provider's catalogue host and
+// its listed key headers; otherwise a name with no host is not migrated.
+// conflicted names the env-var names the static sources claim with conflicting
+// identities, computed once by the caller so the same set governs this and the
+// exposed-key findings.
 func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	var names []string
 	merged := map[string]mergedSecret{}
@@ -572,19 +575,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			secret.headerNames = sortedUnique(headerNames)
 			names = append(names, credential.EnvVar)
 		}
-		// Under strict transfer, sources that name different providers name none,
-		// whatever their order, so no catalogue host is claimed. Without it, the
-		// provider only matches a declared binding, which the first one does.
-		if s.StrictTransfer && credential.Provider != "" && credential.Provider != secret.provider {
-			secret.provider = ""
-		}
-		// Limits that differ leave the secret unlimited: either one alone could
-		// break a login, and their union limits the unlimited one.
-		if !slices.Equal(secret.headerNames, sortedUnique(headerNames)) {
-			secret.headerNames = nil
-		}
-		secret.hosts = append(secret.hosts, hosts...)
-		secret.attributed = secret.attributed || attributed
+		secret.add(credential, hosts, headerNames, attributed, s.StrictTransfer)
 		merged[credential.EnvVar] = secret
 	}
 
@@ -595,7 +586,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			findings = append(findings, conflictingSecretFinding(name))
 			continue
 		}
-		hosts := sortedUnique(secret.hosts)
+		hosts, headerNames := s.secretScope(secret)
 		if len(hosts) == 0 {
 			continue
 		}
@@ -603,7 +594,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			name,
 			secret.provider,
 			hosts,
-			secret.headerNames,
+			headerNames,
 			secret.attributed,
 		)
 		if s.needsManualEnvIndirection(name) {
@@ -719,10 +710,64 @@ func staticEnvVars(credentials []readback.Credential) map[string]bool {
 // mergedSecret accumulates what every static credential sharing one env-var name
 // contributes to that name's single finding.
 type mergedSecret struct {
-	provider    string
-	hosts       []string
-	headerNames []string
-	attributed  bool
+	provider            string
+	providerDisagreed   bool
+	endpointWithoutHost bool
+	hosts               []string
+	headerNames         []string
+	attributed          bool
+}
+
+// add merges one source's contribution into the secret.
+func (m *mergedSecret) add(
+	credential readback.Credential, hosts, headerNames []string, attributed, strict bool,
+) {
+	// Under strict transfer, sources that name different providers name none,
+	// whatever their order, so no catalogue host is claimed. A source that names
+	// none leaves the provider another names.
+	if strict {
+		m.mergeProvider(credential.Provider)
+	}
+	// Limits that differ leave the secret unlimited: either one alone could
+	// break a login, and their union limits the unlimited one.
+	if !slices.Equal(m.headerNames, sortedUnique(headerNames)) {
+		m.headerNames = nil
+	}
+	m.hosts = append(m.hosts, hosts...)
+	m.attributed = m.attributed || attributed
+	m.endpointWithoutHost = m.endpointWithoutHost || credential.EndpointWithoutHost
+}
+
+// mergeProvider keeps the provider every named source agrees on under strict
+// transfer; a source that names none leaves it, and two different providers
+// leave none.
+func (m *mergedSecret) mergeProvider(provider string) {
+	if m.providerDisagreed || provider == "" {
+		return
+	}
+	switch {
+	case m.provider == "":
+		m.provider = provider
+	case m.provider != provider:
+		m.provider = ""
+		m.providerDisagreed = true
+	}
+}
+
+// secretScope returns the hosts and headers of a merged secret: its attributed
+// or configured scope, else under strict transfer the catalogue host and listed
+// key headers of its provider when no source names an endpoint.
+func (s SessionFacts) secretScope(secret mergedSecret) ([]string, []string) {
+	hosts := sortedUnique(secret.hosts)
+	if len(hosts) > 0 || !s.StrictTransfer || secret.endpointWithoutHost {
+		return hosts, secret.headerNames
+	}
+	ownHost, _ := modelsdev.Pin().OwnHost(secret.provider)
+	if ownHost == "" {
+		return nil, nil
+	}
+	hosts = []string{ownHost}
+	return hosts, modelsdev.Pin().ListedKeyHeadersFor(secret.provider, hosts)
 }
 
 // conflictedEnvVars returns the env-var names two sources claim with a different

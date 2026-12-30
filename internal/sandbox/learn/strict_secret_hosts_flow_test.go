@@ -110,6 +110,16 @@ func TestStrictSaveStoresTheKeyOfAHyphenatedCatalogueProviderWithoutABaseURL(t *
 		"%v", save.ui.WarnCalls)
 }
 
+func TestStrictSaveStoresTheUnchangedKeyOfACatalogueProviderWithoutABaseURL(t *testing.T) {
+	config := `{"provider":{"openai":{"options":{"apiKey":"` + savedKey + `"}}}}`
+	save := newStrictSave(t, "opencode2", config, map[string]string{openCodeJSONC: config})
+
+	save.apply(t, true)
+
+	require.Equal(t, []string{"api.openai.com"}, save.secrets()["OPENAI_API_KEY"].Hosts,
+		"%v", save.ui.WarnCalls)
+}
+
 func TestStrictSaveStoresTheKeyOfAnUnchangedBaselineEndpoint(t *testing.T) {
 	withKey := `{"provider":{"custom":{"options":{"baseURL":"` + gatewayBaseURL + `","apiKey":"` + savedKey +
 		`"}}}}`

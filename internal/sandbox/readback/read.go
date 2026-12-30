@@ -53,7 +53,11 @@ type Credential struct {
 	// to, empty for any.
 	HeaderFields []string
 	Hosts        []string // endpoints named for the entry, optional
-	Value        string   // static only; never in a Manifest
+	// EndpointWithoutHost reports that a credential stays hostless: its entry
+	// names an endpoint whose value yields no host, or a session dotenv names an
+	// endpoint variable the scan cannot tie to a provider.
+	EndpointWithoutHost bool
+	Value               string // static only; never in a Manifest
 	// Path is the decoded key path from the document root to the classified
 	// value, so a sanitizer can replace it in place. It is empty for a
 	// credential that does not come from a config document (a dotenv, a login
@@ -101,6 +105,7 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 		Unreadable:  nil,
 		Exposed:     exposedKeys(home, agentName),
 	}
+	dotenvEndpoint := false
 	for _, entry := range collection.manifest.Entries {
 		if isProbe(entry) {
 			// A credential probe's entry carries no path: its outcome supplies
@@ -115,6 +120,9 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 		}
 		if filepath.Base(entry.Key) == dotenvFileName {
 			if content, ok := ReadHomeFile(home, entry.Key, MaxHashedBytes); ok {
+				if dotenvNamesEndpoint(content) {
+					dotenvEndpoint = true
+				}
 				readBack.Static = append(readBack.Static, staticCredentials(entry.Key, content)...)
 			}
 			continue
@@ -130,7 +138,7 @@ func Read(home, agentName string, baseline Manifest) (ReadBack, error) {
 		}
 	}
 	readBack.Static = append(readBack.Static, configInlineCredentials(home, collection.manifest)...)
-	readBack.fillStaticCredentialHosts(home, collection.manifest)
+	readBack.fillStaticCredentialHosts(home, collection.manifest, dotenvEndpoint)
 	// The manifest entries are already sorted by key, so appending the
 	// config paths in this loop is order-preserving.
 	//
@@ -167,23 +175,35 @@ const dotenvFileName = ".env"
 // "endpoint in the same config entry" attribution fallback for a session the
 // observation channel did not see. A credential that already carries hosts (an
 // inline credential takes its own entry's) keeps them; a credential whose
-// provider no entry names keeps empty Hosts.
-func (r *ReadBack) fillStaticCredentialHosts(home string, manifest Manifest) {
-	hostsByProvider := configEndpointHosts(home, manifest)
+// provider no entry names keeps empty Hosts, and stays hostless when
+// dotenvEndpoint reports a session dotenv naming an endpoint variable.
+func (r *ReadBack) fillStaticCredentialHosts(home string, manifest Manifest, dotenvEndpoint bool) {
+	endpointsByProvider := configProviderEndpoints(home, manifest)
 	for i := range r.Static {
-		if len(r.Static[i].Hosts) > 0 {
+		if len(r.Static[i].Hosts) > 0 || r.Static[i].EndpointWithoutHost {
 			continue
 		}
-		r.Static[i].Hosts = hostsByProvider[secretshape.NormalizeToken(r.Static[i].Provider)]
+		endpoints := endpointsByProvider[secretshape.NormalizeToken(r.Static[i].Provider)]
+		r.Static[i].Hosts = endpoints.hosts
+		r.Static[i].EndpointWithoutHost = len(endpoints.hosts) == 0 &&
+			(endpoints.endpointWithoutHost || dotenvEndpoint)
 	}
 }
 
-// configEndpointHosts reads the agent's declared config files and maps each
-// provider they name to the endpoint host its entry declares. A probe entry and
-// the dotenv carry no endpoint; an opaque (over-cap) or unparsable file is
-// skipped, never guessed at.
-func configEndpointHosts(home string, manifest Manifest) map[string][]string {
-	hostsByProvider := map[string][]string{}
+// providerEndpoints is the endpoint host set and hostless-endpoint presence
+// one provider entry or node declares.
+type providerEndpoints struct {
+	hosts               []string
+	endpointWithoutHost bool
+}
+
+// configProviderEndpoints reads the agent's declared config files and maps each
+// provider they name to the endpoint hosts its entries declare, and whether an
+// entry names an endpoint whose value yields no host. A probe entry and the
+// dotenv carry no endpoint; an opaque (over-cap) or unparsable file is skipped,
+// never guessed at.
+func configProviderEndpoints(home string, manifest Manifest) map[string]providerEndpoints {
+	endpointsByProvider := map[string]providerEndpoints{}
 	for _, entry := range manifest.Entries {
 		if isProbe(entry) || entry.Hash == "" {
 			continue
@@ -199,12 +219,13 @@ func configEndpointHosts(home string, manifest Manifest) map[string][]string {
 		if err != nil {
 			continue
 		}
-		collectEndpointHosts(document, hostsByProvider)
+		collectProviderEndpoints(document, endpointsByProvider)
 	}
-	for provider, hosts := range hostsByProvider {
-		hostsByProvider[provider] = slices.Compact(slices.Sorted(slices.Values(hosts)))
+	for provider, endpoints := range endpointsByProvider {
+		endpoints.hosts = slices.Compact(slices.Sorted(slices.Values(endpoints.hosts)))
+		endpointsByProvider[provider] = endpoints
 	}
-	return hostsByProvider
+	return endpointsByProvider
 }
 
 // walkProviderEntries calls visit for every node the document positively
@@ -280,18 +301,23 @@ func appendPathSegment(path []string, segment string) []string {
 	return result
 }
 
-// collectEndpointHosts records, per provider a decoded config document names,
-// the endpoint host that provider's entry declares. An entry that names a
-// provider but declares no endpoint adds nothing: the hosts map never carries an
-// empty provider key.
-func collectEndpointHosts(node any, hostsByProvider map[string][]string) {
+// collectProviderEndpoints records, per provider a decoded config document
+// names, the endpoint hosts its entries declare and any endpoint field whose
+// value yields no host. An entry that names a provider but declares no endpoint
+// adds nothing.
+func collectProviderEndpoints(node any, endpointsByProvider map[string]providerEndpoints) {
 	walkProviderEntries(node, func(entry map[string]any, provider string, _ []string) {
-		hosts := entryEndpointHosts(entry)
-		if len(hosts) == 0 {
+		if !entryHasEndpoint(entry) {
 			return
 		}
+		hosts := entryEndpointHosts(entry)
 		normalized := secretshape.NormalizeToken(provider)
-		hostsByProvider[normalized] = append(hostsByProvider[normalized], hosts...)
+		endpoints := endpointsByProvider[normalized]
+		endpoints.hosts = append(endpoints.hosts, hosts...)
+		if len(hosts) == 0 {
+			endpoints.endpointWithoutHost = true
+		}
+		endpointsByProvider[normalized] = endpoints
 	})
 }
 
@@ -355,6 +381,31 @@ func entryEndpointHosts(entry map[string]any) []string {
 		}
 	}
 	return hosts
+}
+
+// entryHasEndpoint reports whether a provider entry names an endpoint field
+// directly or in its options object, whatever the value holds.
+func entryHasEndpoint(entry map[string]any) bool {
+	if nodeHasEndpoint(entry) {
+		return true
+	}
+	for _, key := range providerOptionKeys {
+		options, _ := entry[key].(map[string]any)
+		if nodeHasEndpoint(options) {
+			return true
+		}
+	}
+	return false
+}
+
+// nodeHasEndpoint reports whether any key of node names an endpoint URL.
+func nodeHasEndpoint(node map[string]any) bool {
+	for key := range node {
+		if isEndpointKey(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // providerOptionKeys name the object of a provider entry that holds its key and
@@ -868,12 +919,13 @@ func configInlineCredentials(home string, manifest Manifest) []Credential {
 // each credential extends by its own key, options.<key>, or env.<key>.
 func entryCredentials(entry map[string]any, provider string, path []string, source string) []Credential {
 	hosts := entryEndpointHosts(entry)
-	credentials := inlineKeyCredentials(entry, provider, path, source, hosts)
+	endpoints := providerEndpoints{hosts: hosts, endpointWithoutHost: len(hosts) == 0 && entryHasEndpoint(entry)}
+	credentials := inlineKeyCredentials(entry, provider, path, source, endpoints)
 	for _, key := range providerOptionKeys {
 		if options, ok := entry[key].(map[string]any); ok {
 			optionsPath := appendPathSegment(path, key)
 			credentials = append(credentials,
-				inlineKeyCredentials(options, provider, optionsPath, source, hosts)...)
+				inlineKeyCredentials(options, provider, optionsPath, source, endpoints)...)
 		}
 	}
 	env, _ := entry["env"].(map[string]any)
@@ -886,7 +938,7 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 			// key headers.
 			var headerFields []string
 			if key == DerivedEnvVarName(provider) {
-				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider, hosts)
+				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider, endpoints.hosts)
 			}
 			credentials = append(credentials, Credential{
 				Kind:     CredentialStatic,
@@ -894,11 +946,12 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 				Provider: provider,
 				// A key the entry declares is the env-var name it scopes by,
 				// and it wins over the derived one.
-				EnvVar:       key,
-				HeaderFields: headerFields,
-				Hosts:        hosts,
-				Value:        value,
-				Path:         appendPathSegment(appendPathSegment(path, "env"), key),
+				EnvVar:              key,
+				HeaderFields:        headerFields,
+				Hosts:               endpoints.hosts,
+				EndpointWithoutHost: endpoints.endpointWithoutHost,
+				Value:               value,
+				Path:                appendPathSegment(appendPathSegment(path, "env"), key),
 			})
 		}
 	}
@@ -914,7 +967,7 @@ func inlineKeyCredentials(
 	provider string,
 	path []string,
 	source string,
-	hosts []string,
+	endpoints providerEndpoints,
 ) []Credential {
 	var credentials []Credential
 	for _, key := range slices.Sorted(maps.Keys(node)) {
@@ -923,14 +976,15 @@ func inlineKeyCredentials(
 		}
 		if value, ok := inlineCredentialValue(node[key]); ok {
 			credentials = append(credentials, Credential{
-				Kind:         CredentialStatic,
-				Source:       source,
-				Provider:     provider,
-				EnvVar:       DerivedEnvVarName(provider),
-				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
-				Hosts:        hosts,
-				Value:        value,
-				Path:         appendPathSegment(path, key),
+				Kind:                CredentialStatic,
+				Source:              source,
+				Provider:            provider,
+				EnvVar:              DerivedEnvVarName(provider),
+				HeaderFields:        modelsdev.Pin().ListedKeyHeadersFor(provider, endpoints.hosts),
+				Hosts:               endpoints.hosts,
+				EndpointWithoutHost: endpoints.endpointWithoutHost,
+				Value:               value,
+				Path:                appendPathSegment(path, key),
 			})
 		}
 	}
@@ -1026,6 +1080,27 @@ func staticCredentialProviderField(key string) (string, string) {
 		}
 	}
 	return "", ""
+}
+
+// dotenvNamesEndpoint reports whether a dotenv file names an endpoint variable:
+// any key ending in BASE_URL or API_BASE. The scan cannot tell which provider
+// reads it, so a hostless key in the session gets no catalogue host.
+func dotenvNamesEndpoint(content []byte) bool {
+	for line := range strings.SplitSeq(string(content), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		if strings.HasSuffix(upper, "BASE_URL") || strings.HasSuffix(upper, "API_BASE") {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadCappedFile reads path's contents, bounded by maxBytes. ok is false when

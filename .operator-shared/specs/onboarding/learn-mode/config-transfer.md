@@ -247,7 +247,12 @@ structural and secrecy checks.
   its fixed provider leaves a literal `experimental_bearer_token` to the independent observation proposal, with the
   `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
   write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
-  path), and every credential without a usable baseline, remain the observation scan's.
+  path), and every credential without a usable baseline, remain the observation scan's. Under the strict switch, the
+  scan fills the catalogue host and listed key headers (`Catalogue.ListedKeyHeadersFor`) of the provider ID as spelled
+  for a hostless secret whose sources name one provider and no source names an endpoint (an entry with an endpoint
+  value that yields no host stays hostless, as does every hostless key when a dotenv file in the home names an
+  endpoint variable ending in `BASE_URL` or `API_BASE`); a credential with any configured endpoint never gets the
+  catalogue host.
   Under the strict switch, every learned secret of every harness passes one gate (`analyser.SecretHostGate`): each
   of its hosts is the catalogue host of its provider ID as spelled, the host of an endpoint the home holds exactly as
   the baseline does (only agents with a write-back have such a baseline), or, for opencode2, the host of a reviewed

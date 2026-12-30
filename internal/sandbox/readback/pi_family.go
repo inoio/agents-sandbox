@@ -134,9 +134,9 @@ type credentialSite struct {
 	envVar   string
 	field    string
 	// name is the key or header the value stands under.
-	name  string
-	hosts []string
-	path  []string
+	name      string
+	endpoints providerEndpoints
+	path      []string
 	// headerFields are the headers a listed provider's own key is sent in.
 	headerFields []string
 }
@@ -174,15 +174,16 @@ func (w piFamilyWalk) isInterpolated(literal string) bool {
 // record appends value as a credential of site.
 func (w piFamilyWalk) record(site credentialSite, value string) {
 	*w.found = append(*w.found, Credential{
-		Kind:         CredentialStatic,
-		Source:       w.source,
-		Provider:     site.provider,
-		EnvVar:       site.envVar,
-		Field:        site.field,
-		HeaderFields: site.headerFields,
-		Hosts:        site.hosts,
-		Value:        value,
-		Path:         site.path,
+		Kind:                CredentialStatic,
+		Source:              w.source,
+		Provider:            site.provider,
+		EnvVar:              site.envVar,
+		Field:               site.field,
+		HeaderFields:        site.headerFields,
+		Hosts:               site.endpoints.hosts,
+		EndpointWithoutHost: site.endpoints.endpointWithoutHost,
+		Value:               value,
+		Path:                site.path,
 	})
 }
 
@@ -286,40 +287,47 @@ func looksSecret(owner, name, value string) bool {
 func (w piFamilyWalk) providers(document map[string]any) {
 	providers := secretshape.StringKeyedEntries(document["providers"])
 	for _, id := range slices.Sorted(maps.Keys(providers)) {
-		w.providerNode(id, providers[id], nil, []string{"providers", id})
+		w.providerNode(
+			id,
+			providers[id],
+			providerEndpoints{hosts: nil, endpointWithoutHost: false},
+			[]string{"providers", id},
+		)
 	}
 }
 
 // providerNode classifies the apiKey and headers of a provider entry and of
 // everything below it (models and the override maps). A node with its own
 // baseUrl scopes its credentials and those below to it; others inherit.
-func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []string) {
+func (w piFamilyWalk) providerNode(provider string, node any, endpoints providerEndpoints, path []string) {
 	if list, ok := node.([]any); ok {
 		for index, child := range list {
-			w.providerNode(provider, child, hosts, appendPathSegment(path, strconv.Itoa(index)))
+			w.providerNode(provider, child, endpoints, appendPathSegment(path, strconv.Itoa(index)))
 		}
 		return
 	}
 	entry := secretshape.StringKeyedEntries(node)
-	if slices.ContainsFunc(slices.Collect(maps.Keys(entry)), isEndpointKey) {
-		hosts = endpointHosts(entry)
+	if nodeHasEndpoint(entry) {
+		hosts := endpointHosts(entry)
+		endpoints = providerEndpoints{hosts: hosts, endpointWithoutHost: len(hosts) == 0}
 	}
 	for _, key := range slices.Sorted(maps.Keys(entry)) {
 		childPath := appendPathSegment(path, key)
 		if key == "headers" {
-			w.headers(provider, provider, hosts, secretshape.StringKeyedEntries(entry[key]), childPath)
+			w.headers(provider, provider, endpoints, secretshape.StringKeyedEntries(entry[key]), childPath)
 			continue
 		}
 		value, isString := entry[key].(string)
 		if !isString {
-			w.providerNode(provider, entry[key], hosts, childPath)
+			w.providerNode(provider, entry[key], endpoints, childPath)
 			continue
 		}
 		if slices.Contains(inlineCredentialKeys, secretshape.NormalizeToken(key)) &&
 			looksSecret(provider, "", value) {
 			w.add(credentialSite{
 				provider: provider, envVar: DerivedEnvVarName(provider), field: "", name: key,
-				hosts: hosts, path: childPath, headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
+				endpoints: endpoints, path: childPath,
+				headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, endpoints.hosts),
 			}, value)
 		}
 	}
@@ -335,7 +343,9 @@ var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 
 // headers classifies a header table: every literal is a credential unless the
 // header is known to carry none and the value has no secret's shape.
-func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[string]any, path []string) {
+func (w piFamilyWalk) headers(
+	provider, owner string, endpoints providerEndpoints, table map[string]any, path []string,
+) {
 	for _, name := range slices.Sorted(maps.Keys(table)) {
 		// A value that is no string reads as "", which add ignores.
 		value, _ := table[name].(string)
@@ -345,7 +355,7 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 			continue
 		}
 		site := credentialSite{
-			provider: provider, envVar: "", field: "", name: name, hosts: hosts,
+			provider: provider, envVar: "", field: "", name: name, endpoints: endpoints,
 			path: appendPathSegment(path, name), headerFields: nil,
 		}
 		if headerName.MatchString(name) {
@@ -367,13 +377,19 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		server := secretshape.StringKeyedEntries(servers[name])
 		hosts := endpointHosts(server)
+		endpoints := providerEndpoints{hosts: hosts, endpointWithoutHost: len(hosts) == 0 && nodeHasEndpoint(server)}
 		provider, owner := "mcp-"+name, "MCP_"+name
 		path := []string{"mcpServers", name}
-		w.headers(provider, owner, hosts, secretshape.StringKeyedEntries(server["headers"]),
+		w.headers(provider, owner, endpoints, secretshape.StringKeyedEntries(server["headers"]),
 			appendPathSegment(path, "headers"))
 
-		w.env(provider, name, hosts, secretshape.StringKeyedEntries(server[secretshape.EnvTableKey]),
-			appendPathSegment(path, secretshape.EnvTableKey))
+		w.env(
+			provider,
+			name,
+			endpoints,
+			secretshape.StringKeyedEntries(server[secretshape.EnvTableKey]),
+			appendPathSegment(path, secretshape.EnvTableKey),
+		)
 
 		oauth := secretshape.StringKeyedEntries(server["oauth"])
 		if secret, ok := oauth["clientSecret"].(string); ok {
@@ -381,8 +397,16 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 			// so no host is known for it: without an env-var name it only refuses
 			// copies.
 			w.add(credentialSite{
-				provider: provider, envVar: "", field: "", name: "clientSecret", hosts: hosts,
-				path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"), headerFields: nil,
+				provider:  provider,
+				envVar:    "",
+				field:     "",
+				name:      "clientSecret",
+				endpoints: endpoints,
+				path: appendPathSegment(
+					appendPathSegment(path, "oauth"),
+					"clientSecret",
+				),
+				headerFields: nil,
 			}, secret)
 		}
 	}
@@ -391,12 +415,14 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 // env classifies an MCP server's env table by the env-table rule. A value read
 // as configuration can still splice a token beside a reference, so its
 // fragments are judged by the rule on their own.
-func (w piFamilyWalk) env(provider, owner string, hosts []string, table map[string]any, path []string) {
+func (w piFamilyWalk) env(
+	provider, owner string, endpoints providerEndpoints, table map[string]any, path []string,
+) {
 	for _, key := range slices.Sorted(maps.Keys(table)) {
 		value, _ := table[key].(string)
 		literal := w.literalPart(value)
 		site := credentialSite{
-			provider: provider, envVar: "", field: "", name: key, hosts: hosts,
+			provider: provider, envVar: "", field: "", name: key, endpoints: endpoints,
 			path: appendPathSegment(path, key), headerFields: nil,
 		}
 		if envVarName.MatchString(key) {
