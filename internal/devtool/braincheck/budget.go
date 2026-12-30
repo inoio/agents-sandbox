@@ -75,7 +75,7 @@ func checkCatalogEntryBudget(brain string) []string {
 	return violations
 }
 
-func catalogEntryField(line string) (key string, maximum int, indent, value string) {
+func catalogEntryField(line string) (string, int, string, string) {
 	if match := descriptionFieldPattern.FindStringSubmatch(line); match != nil {
 		return "Description", maxDescriptionBytes, match[1], match[2]
 	}

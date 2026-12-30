@@ -24,10 +24,16 @@ func newFixtureBrain(t *testing.T) string {
 	}
 	writeFixtureFile(t, filepath.Join(root, ".operator-shared", "operator.md"), "# Operator\n")
 	writeFixtureFile(t, filepath.Join(root, ".operator-shared", "catalog.md"), fixtureCatalog())
-	writeFixtureFile(t, brainPath(root, "index/index.md"),
-		"---\ndescription: 'Demo index.'\nread_if: 'Navigating the demo.'\n---\n\n# Shared Project Index\n\n- `README.md` — Ditto.\n")
-	writeFixtureFile(t, brainPath(root, "specs/demo/contract.md"),
-		"---\ndescription: 'Demo contract.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n\n- See the guide at [`../../guides/demo.md`](../../guides/demo.md).\n")
+	writeFixtureFile(
+		t,
+		brainPath(root, "index/index.md"),
+		"---\ndescription: 'Demo index.'\nread_if: 'Navigating the demo.'\n---\n\n# Shared Project Index\n\n- `README.md` — Ditto.\n",
+	)
+	writeFixtureFile(
+		t,
+		brainPath(root, "specs/demo/contract.md"),
+		"---\ndescription: 'Demo contract.'\nread_if: 'Working on the demo.'\n---\n\n# Demo\n\n- See the guide at [`../../guides/demo.md`](../../guides/demo.md).\n",
+	)
 	writeFixtureFile(t, brainPath(root, "guides/demo.md"), "# Demo guide\n")
 	writeFixtureFile(t, brainPath(root, "plans/demo-plan.md"), "# Demo plan\n")
 	writeFixtureFile(t, filepath.Join(root, "README.md"), "# Repo\n")

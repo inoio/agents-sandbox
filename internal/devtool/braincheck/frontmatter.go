@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const frontmatterDelimiter = "---"
+
 var singleQuotedFrontmatterPattern = regexp.MustCompile(`^'([^']|'')*'$`)
 
 func splitContentLines(content string) []string {
@@ -18,12 +20,12 @@ func splitContentLines(content string) []string {
 // inside frontmatter, with leading spaces and tabs trimmed.
 func frontmatterValue(content, key string) string {
 	lines := splitContentLines(content)
-	if len(lines) == 0 || lines[0] != "---" {
+	if len(lines) == 0 || lines[0] != frontmatterDelimiter {
 		return ""
 	}
 	prefix := key + ":"
 	for _, line := range lines[1:] {
-		if line == "---" {
+		if line == frontmatterDelimiter {
 			return ""
 		}
 		if strings.HasPrefix(line, prefix) {
@@ -37,14 +39,14 @@ func frontmatterValue(content, key string) string {
 // that is not a non-empty single-quoted scalar on its key line.
 func frontmatterKeyProblems(content string) []string {
 	lines := splitContentLines(content)
-	if len(lines) == 0 || lines[0] != "---" {
+	if len(lines) == 0 || lines[0] != frontmatterDelimiter {
 		return nil
 	}
 	var problems []string
 	activeKey := ""
 	active := false
 	for _, line := range lines[1:] {
-		if line == "---" {
+		if line == frontmatterDelimiter {
 			break
 		}
 		if key, matched := frontmatterKeyLine(line); matched {

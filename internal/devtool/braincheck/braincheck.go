@@ -87,28 +87,39 @@ func checkLinks(brain string) []string {
 			continue
 		}
 		relative := relativeToBrain(brain, file)
-		for _, line := range splitContentLines(content) {
-			for _, match := range markdownLinkPattern.FindAllString(line, -1) {
-				target := match[2 : len(match)-1]
-				target = strings.TrimPrefix(target, "<")
-				target = strings.TrimSuffix(target, ">")
-				if fragmentStart := strings.Index(target, "#"); fragmentStart >= 0 {
-					target = target[:fragmentStart]
-				}
-				if target == "" ||
-					strings.HasPrefix(target, "http://") ||
-					strings.HasPrefix(target, "https://") ||
-					strings.HasPrefix(target, "mailto:") {
-					continue
-				}
-				resolved := filepath.Dir(file) + "/" + target
-				if !pathExists(resolved) {
-					violations = append(violations, relative+": broken link "+target)
-				}
+		for _, target := range linkTargets(content) {
+			if isExternalLink(target) {
+				continue
+			}
+			if !pathExists(filepath.Dir(file) + "/" + target) {
+				violations = append(violations, relative+": broken link "+target)
 			}
 		}
 	}
 	return violations
+}
+
+func linkTargets(content string) []string {
+	var targets []string
+	for _, line := range splitContentLines(content) {
+		for _, match := range markdownLinkPattern.FindAllString(line, -1) {
+			target := match[2 : len(match)-1]
+			target = strings.TrimPrefix(target, "<")
+			target = strings.TrimSuffix(target, ">")
+			if fragmentStart := strings.Index(target, "#"); fragmentStart >= 0 {
+				target = target[:fragmentStart]
+			}
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+func isExternalLink(target string) bool {
+	return target == "" ||
+		strings.HasPrefix(target, "http://") ||
+		strings.HasPrefix(target, "https://") ||
+		strings.HasPrefix(target, "mailto:")
 }
 
 func checkBrainReferences(root, brain string) []string {
@@ -122,38 +133,50 @@ func checkBrainReferences(root, brain string) []string {
 		if !ok {
 			continue
 		}
-		var tokens []string
-		for _, line := range splitContentLines(content) {
-			for _, match := range backtickReferencePattern.FindAllString(line, -1) {
-				tokens = append(tokens, strings.ReplaceAll(match, "`", ""))
-			}
-		}
-		sort.Strings(tokens)
-		previous := ""
-		for index, token := range tokens {
-			if index > 0 && token == previous {
-				continue
-			}
-			previous = token
-			target := token
-			if fragmentStart := strings.Index(target, "#"); fragmentStart >= 0 {
-				target = target[:fragmentStart]
-			}
-			if strings.ContainsAny(target, "<* ") {
-				continue
-			}
-			if !hasBrainReferencePrefix(target) || !strings.HasSuffix(target, ".md") {
-				continue
-			}
-			if pathExists(filepath.Dir(file)+"/"+target) ||
-				pathExists(brain+"/"+target) ||
-				pathExists(root+"/"+target) {
+		for _, target := range brainReferenceTargets(content) {
+			if !isCheckableBrainReference(target) || brainReferenceExists(root, brain, file, target) {
 				continue
 			}
 			violations = append(violations, relative+": missing reference "+target)
 		}
 	}
 	return violations
+}
+
+func brainReferenceTargets(content string) []string {
+	var tokens []string
+	for _, line := range splitContentLines(content) {
+		for _, match := range backtickReferencePattern.FindAllString(line, -1) {
+			tokens = append(tokens, strings.ReplaceAll(match, "`", ""))
+		}
+	}
+	sort.Strings(tokens)
+	var targets []string
+	for index, token := range tokens {
+		if index > 0 && token == tokens[index-1] {
+			continue
+		}
+		if fragmentStart := strings.Index(token, "#"); fragmentStart >= 0 {
+			token = token[:fragmentStart]
+		}
+		targets = append(targets, token)
+	}
+	return targets
+}
+
+func isCheckableBrainReference(target string) bool {
+	return !strings.ContainsAny(target, "<* ") &&
+		hasBrainReferencePrefix(target) &&
+		strings.HasSuffix(target, ".md")
+}
+
+func brainReferenceExists(root, brain, file, target string) bool {
+	for _, base := range []string{filepath.Dir(file), brain, root} {
+		if pathExists(base + "/" + target) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasBrainReferencePrefix(target string) bool {
@@ -171,20 +194,10 @@ func checkCatalog(brain string) []string {
 	var violations []string
 	content, _ := readFile(filepath.Join(brain, "catalog.md"))
 	catalogued := map[string]struct{}{}
-	for _, line := range splitContentLines(content) {
-		for _, match := range catalogPathPattern.FindAllString(line, -1) {
-			entry := strings.ReplaceAll(match, "`", "")
-			if strings.ContainsAny(entry, "<>*") {
-				continue
-			}
-			catalogued[entry] = struct{}{}
-			if strings.HasSuffix(entry, "/") {
-				if !isDirectory(brain + "/" + entry) {
-					violations = append(violations, "catalog.md: "+entry+": no such directory")
-				}
-			} else if !pathExists(brain + "/" + entry) {
-				violations = append(violations, "catalog.md: "+entry+": no such file")
-			}
+	for _, entry := range catalogEntries(content) {
+		catalogued[entry] = struct{}{}
+		if problem := catalogEntryProblem(brain, entry); problem != "" {
+			violations = append(violations, "catalog.md: "+entry+": "+problem)
 		}
 	}
 	for _, file := range markdownFiles(filepath.Join(brain, "guides"), filepath.Join(brain, "plans")) {
@@ -193,26 +206,58 @@ func checkCatalog(brain string) []string {
 			violations = append(violations, "catalog.md: "+relative+": no catalog entry")
 		}
 	}
-	specsDirectory := filepath.Join(brain, "specs")
-	entries, err := os.ReadDir(specsDirectory)
-	if err == nil {
-		var subsystems []string
-		for _, entry := range entries {
-			if entry.IsDir() {
-				subsystems = append(
-					subsystems,
-					relativeToBrain(brain, filepath.Join(specsDirectory, entry.Name()))+"/",
-				)
-			}
-		}
-		sort.Strings(subsystems)
-		for _, subsystem := range subsystems {
-			if _, ok := catalogued[subsystem]; !ok {
-				violations = append(violations, "catalog.md: "+subsystem+": no catalog entry")
-			}
+	for _, subsystem := range catalogSubsystems(brain) {
+		if _, ok := catalogued[subsystem]; !ok {
+			violations = append(violations, "catalog.md: "+subsystem+": no catalog entry")
 		}
 	}
 	return violations
+}
+
+func catalogEntries(content string) []string {
+	var entries []string
+	for _, line := range splitContentLines(content) {
+		for _, match := range catalogPathPattern.FindAllString(line, -1) {
+			entry := strings.ReplaceAll(match, "`", "")
+			if strings.ContainsAny(entry, "<>*") {
+				continue
+			}
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+func catalogEntryProblem(brain, entry string) string {
+	if strings.HasSuffix(entry, "/") {
+		if !isDirectory(brain + "/" + entry) {
+			return "no such directory"
+		}
+		return ""
+	}
+	if !pathExists(brain + "/" + entry) {
+		return "no such file"
+	}
+	return ""
+}
+
+func catalogSubsystems(brain string) []string {
+	specsDirectory := filepath.Join(brain, "specs")
+	entries, err := os.ReadDir(specsDirectory)
+	if err != nil {
+		return nil
+	}
+	var subsystems []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			subsystems = append(
+				subsystems,
+				relativeToBrain(brain, filepath.Join(specsDirectory, entry.Name()))+"/",
+			)
+		}
+	}
+	sort.Strings(subsystems)
+	return subsystems
 }
 
 func checkPlanCitations(brain string) []string {
@@ -285,8 +330,14 @@ func regularFiles(roots ...string) []string {
 func walkRegularFiles(roots []string, include func(string) bool) []string {
 	var files []string
 	for _, root := range roots {
+		if _, err := os.Stat(root); err != nil {
+			continue
+		}
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil || entry == nil || entry.IsDir() || !entry.Type().IsRegular() {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry == nil || entry.IsDir() || !entry.Type().IsRegular() {
 				return nil
 			}
 			if include(path) {

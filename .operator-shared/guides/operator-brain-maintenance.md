@@ -91,7 +91,7 @@ Do the retirement in the implementation PR before its final review and push, not
 
 ## Mechanical checks
 
-`make brain-check` (`scripts/brain-check.sh`) enforces the structural rules above: a non-empty `description`/`read_if`
+`make brain-check` (`./scripts/devtool.sh brain-check`, implemented in `internal/devtool/braincheck`) enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans/research across
 the root catalog and its linked sub-catalogs, existence of every catalogued path, every non-root catalog linked from
 the root, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into the private
