@@ -119,7 +119,7 @@ func parsePrReviewResolveArgs(args []string) (prreview.ResolveOptions, prReviewP
 var replyFileRead = os.ReadFile
 
 func readReplyFile(path string) (string, error) {
-	info, err := os.Stat(path) //nolint:gosec // G703: the reply file is an operator-supplied CLI path
+	info, err := os.Stat(path) // G703: the reply file is an operator-supplied CLI path
 	if err != nil || !info.Mode().IsRegular() {
 		return "", fmt.Errorf("read reply file %s: not a readable file", path)
 	}

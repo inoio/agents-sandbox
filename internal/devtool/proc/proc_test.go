@@ -1544,11 +1544,13 @@ func TestRunKillsTermIgnoringDescendantAfterGrace(t *testing.T) {
 
 func TestHelpers(t *testing.T) {
 	signaled := &Error{Stderr: "boom", ExitCode: 128, Signaled: true}
+	//testenv:allow the command produces a real *exec.ExitError with stderr for the helper tests
 	command := exec.Command("/bin/sh", "-c", "printf 'raw stderr' >&2; exit 7")
 	_, exitErr := command.Output()
 	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
 		t.Fatalf("command error = %v (%T), want *exec.ExitError", exitErr, exitErr)
 	}
+	//testenv:allow the command produces a real zero-exit ProcessState for the helper tests
 	zeroCommand := exec.Command("/bin/true")
 	if err := zeroCommand.Run(); err != nil {
 		t.Fatalf("run true: %v", err)

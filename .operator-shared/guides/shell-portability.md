@@ -86,5 +86,5 @@ if epoch="$(date -u -d "$1" +%s 2>/dev/null)"; then printf '%s' "$epoch"; return
 
 The rule name is the one the finding printed, and the reason is required — a marker with no reason, or one naming
 an unknown rule, is itself a finding (`allow-marker`). Use it for a dual path that already carries the other
-platform's fallback, never to silence a single-platform bug. The tree's one remaining marker is
-`scripts/cleanup-merged-branches.sh` (`stat -c` with a BSD `stat -f` fallback).
+platform's fallback, never to silence a single-platform bug. The tree currently carries no
+markers.

@@ -606,9 +606,9 @@ run:
 # Local repository maintenance: remove merged worktrees and branches, then report the rest.
 # Forward flags with ARGS, e.g. `make cleanup-branches ARGS=--dry-run`.
 cleanup-branches:
-	./scripts/cleanup-merged-branches.sh $(ARGS)
+	./scripts/devtool.sh cleanup-merged-branches $(ARGS)
 
-# Test the branch/worktree cleanup script itself (fixtures only: never touches this repo).
+# Test the branch/worktree cleanup command itself (fixtures only: never touches this repo).
 cleanup-branches-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CleanupMergedBranches
 

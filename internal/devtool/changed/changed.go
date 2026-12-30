@@ -239,7 +239,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/check_test.go":                    {"check-test"},
 	"scripts/quiet-run.sh":                          {"quiet-run-test"},
 	"test/scripts/quiet_run_test.go":                {"quiet-run-test"},
-	"scripts/cleanup-merged-branches.sh":            {"cleanup-branches-test"},
 	"test/scripts/cleanup_merged_branches_test.go":  {"cleanup-branches-test"},
 	"scripts/surface-sweep.sh":                      {"surface-sweep-test"},
 	"test/scripts/surface_sweep_test.go":            {"surface-sweep-test"},
@@ -315,6 +314,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")
+		return true
+	case shellMatch("internal/devtool/cleanup/*", path),
+		path == "cmd/devtool/cleanup_merged_branches.go",
+		path == "cmd/devtool/cleanup_merged_branches_test.go":
+		add("cleanup-branches-test")
 		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
