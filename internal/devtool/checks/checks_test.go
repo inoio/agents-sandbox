@@ -16,6 +16,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
@@ -1161,4 +1162,66 @@ func TestEvaluateVerdictSkipsRequiredNameInAllAndKeepsLaterAdvisory(t *testing.T
 			cmp.Diff([]string{"codecov/patch=fail"}, got.advisory),
 		)
 	}
+}
+
+func TestLatestBucket(t *testing.T) {
+	t.Run("returns the latest entry for the named check", func(t *testing.T) {
+		runner := gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			if strings.Join(args, " ") != "pr checks 42 --json name,bucket,startedAt" {
+				t.Fatalf("args = %v", args)
+			}
+			return checksJSON(
+				checkEntry("codecov/patch", "fail", "2026-12-17T18:00:00Z"),
+				checkEntry("codecov/patch", "pass", "2026-12-17T19:00:00Z"),
+				checkEntry("lint", "fail", ""),
+			), nil
+		})
+
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		if err != nil {
+			t.Fatalf("LatestBucket error = %v", err)
+		}
+		if !found || bucket != bucketPass {
+			t.Fatalf("LatestBucket = (%q, %v), want (%q, true)", bucket, found, bucketPass)
+		}
+	})
+
+	t.Run("reports a missing check as not found", func(t *testing.T) {
+		runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+			return checksJSON(checkEntry("lint", "pass", "")), nil
+		})
+
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		if err != nil || found || bucket != "" {
+			t.Fatalf("LatestBucket = (%q, %v, %v), want empty, not found, nil", bucket, found, err)
+		}
+	})
+
+	t.Run("propagates a runner error", func(t *testing.T) {
+		runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "", errors.New("gh failed")
+		})
+
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		if err == nil || err.Error() != "gh failed" {
+			t.Fatalf("LatestBucket error = %v, want gh failed", err)
+		}
+		if found || bucket != "" {
+			t.Fatalf("LatestBucket = (%q, %v), want empty, not found", bucket, found)
+		}
+	})
+
+	t.Run("propagates a malformed payload error", func(t *testing.T) {
+		runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "not json", nil
+		})
+
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		if err == nil {
+			t.Fatal("LatestBucket error = nil, want parse error")
+		}
+		if found || bucket != "" {
+			t.Fatalf("LatestBucket = (%q, %v), want empty, not found", bucket, found)
+		}
+	})
 }

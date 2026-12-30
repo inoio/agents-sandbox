@@ -35,7 +35,7 @@ Options:
 
 A --stack list starts at its bottom PR, the one based on the default branch; the command cannot tell which PR a merged base branch belonged to.
 
-The review-gate preflight runs in-process and refuses on its verdict; --skip-review-gate skips it for a single PR and prints a warning. The conflict and CHANGES_REQUESTED preflights are not queue guarantees: a decision or conflict changed after the read is not covered.
+The review-gate preflight runs in-process and refuses on its verdict; a passing gate's warning line is printed to stderr. --skip-review-gate skips it for a single PR and prints a warning. The conflict and CHANGES_REQUESTED preflights are not queue guarantees: a decision or conflict changed after the read is not covered.
 
 Environment:
   ENQUEUE_PR_RETRY_SECONDS   Poll interval while waiting for freshly pushed checks to register, in whole seconds (default: 10).
