@@ -353,6 +353,9 @@ func newCoderabbitAllowanceHarness(t *testing.T) *coderabbitAllowanceHarness {
 
 func (h *coderabbitAllowanceHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
+	if _, err := os.ReadFile(filepath.Join(repositoryRoot(h.t), ".coderabbit.yaml")); err != nil {
+		h.t.Fatalf("track CodeRabbit configuration input: %v", err)
+	}
 	return RunDevtool(h.t, h.workDir, map[string]string{
 		"CODERABBIT_ALLOWANCE_FAKE_GH": h.dataDir,
 		"DEVTOOL_REPO_ROOT":            repositoryRoot(h.t),

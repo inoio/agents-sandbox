@@ -186,6 +186,24 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		assertAnchor(t, resolved[0].anchor, started)
 	})
 
+	t.Run("unfiltered trigger claims the run before an older filtered label", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		labelAt := triggerAt.Add(-time.Minute)
+		started := triggerAt.Add(time.Minute)
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "in_progress", "Review in progress", &started)}
+		slots := []trigger{
+			{at: labelAt, url: "label", commit: commit, label: true, labelFiltered: true},
+			{at: triggerAt, url: "comment", commit: commit},
+		}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, labelAt)
+		assertAnchor(t, resolved[1].anchor, started)
+	})
+
 	t.Run("skips a queued run before a completed one", func(t *testing.T) {
 		fake := newSlotFakeGH()
 		queuedAt := triggerAt.Add(time.Minute)

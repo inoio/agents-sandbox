@@ -332,7 +332,7 @@ comment outside code, or `review-ready` label add on a PR the repository's `.cod
 answer (read from `DEVTOOL_REPO_ROOT` or the current directory; draft PRs when `auto_review.drafts` is false,
 bases other than the repository default branch and not matching any `auto_review.base_branches` regex, and
 authors in `auto_review.ignore_usernames` are excluded, while explicit review comments bypass those filters;
-a filtered label trigger that paired with a completed CodeRabbit review still counts). Per PR timeline: a trigger adds a pending request carrying
+a filtered label trigger counts only when paired with a completed CodeRabbit review or anchored to an eligible in-progress review run). Per PR timeline: a trigger adds a pending request carrying
 the current head; a head move (`committed` takes `sha`, `head_ref_force_pushed` takes `commit_id`) at
 `created_at` or else the commit's `committer.date` (never `author.date`) moves pending requests with a known
 head into a cleared-by-move pool keyed by head; a base move or a head move without a sha drops them; a

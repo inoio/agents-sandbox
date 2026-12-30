@@ -1376,6 +1376,42 @@ func TestAllowanceLabelPathFilterInProgressReview(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("an older filtered label does not claim the comment's in-progress review", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.pullDrafts[8] = true
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent(
+				"someone",
+				"review-ready",
+				older,
+				"https://example.test/pull/8#label",
+				true,
+			),
+		}
+		started := recent.Add(2 * time.Minute)
+		fake.checkRuns[fmt.Sprintf("%040x", 8)] = []gh.CheckRun{
+			testRun(1, "in_progress", "Reviewing", &started),
+		}
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment(
+				"me",
+				"@coderabbitai review",
+				recent,
+				"https://example.test/pull/8#comment",
+			),
+		}
+
+		result, status, _ := runAllowanceForPullRequest(
+			t,
+			8,
+			allowanceDepsWithConfig(t, fake, now, labelPathFilterConfig),
+		)
+
+		if status != 0 || !result.Free {
+			t.Fatalf("status = %d result = %+v, want free with only the explicit comment", status, result)
+		}
+	})
 }
 
 func TestAllowanceReviewEvidence(t *testing.T) {
