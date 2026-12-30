@@ -691,6 +691,8 @@ func scopeLabel(kind configpaths.ScopeKind) string {
 		return "per-slug user scope"
 	case configpaths.ScopeGenericUser:
 		return "generic user scope"
+	case configpaths.ScopeGroup:
+		return "group scope"
 	default:
 		return "config scope"
 	}

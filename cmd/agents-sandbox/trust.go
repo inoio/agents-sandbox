@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -8,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // gateProjectConfig decides whether this command may use the checkout's
@@ -38,25 +41,122 @@ func gateProjectConfig(
 	if err != nil {
 		return err
 	}
+	projectApproved := decision.Approved
+	if !decision.Approved {
+		switch {
+		case !commandAppliesProjectConfig(cmd):
+			ui.Warn(projecttrust.IgnoredWarning(decision))
+		case runoptions.ResolveMode(cmd).Previews():
+			ui.Warn(projecttrust.RenderChanges(decision) +
+				"\nIt needs your approval before a run uses it; this preview leaves it out.")
+		default:
+			if approveErr := projecttrust.Approve(ui, identity.CheckoutSlug, decision); approveErr != nil {
+				return approveErr
+			}
+			projectApproved = true
+		}
+	}
+	groupLayers, err := gateGroupConfig(cmd, ui, withProject())
+	if err != nil {
+		return err
+	}
+
+	final := withProject()
+	if !projectApproved {
+		final = configpaths.WithoutProjectLayer(final)
+	}
+	approvedGroups := make(map[string]bool, len(groupLayers))
+	for _, layer := range groupLayers {
+		approvedGroups[layer.Dir] = true
+	}
+	configpaths.Use(func() configpaths.ConfigPaths {
+		return configpaths.WithApprovedGroupDirs(final, func(dir string) bool {
+			return approvedGroups[dir]
+		})
+	})
+	var guardLayers []projecttrust.GuardLayer
+	if projectApproved {
+		guardLayers = append(guardLayers, projecttrust.GuardLayer{
+			Projection:     decision.Current,
+			Roots:          []string{withProject().ProjectConfigDirAbs()},
+			ExactFileRoots: nil,
+			GroupDirs:      nil,
+			GroupLocations: nil,
+		})
+	}
+	for _, layer := range groupLayers {
+		guardLayers = append(guardLayers, projecttrust.GroupGuardLayer(layer.Dir, layer.Projection))
+	}
+	projecttrust.GuardLayers(guardLayers...)
+	return nil
+}
+
+type approvedGroupLayer struct {
+	Dir        string
+	Projection projecttrust.Projection
+}
+
+// gateGroupConfig evaluates every ancestor project group and keeps only the
+// approved layers in effect; an unapproved group is approved interactively by
+// applying commands, reported and left out by previews and other commands.
+func gateGroupConfig(
+	cmd *cobra.Command,
+	ui loggerPrompterUI,
+	paths configpaths.ConfigPaths,
+) ([]approvedGroupLayer, error) {
+	var layers []approvedGroupLayer
+	for _, scope := range configpaths.ConfigScopesWithGroups(paths, "") {
+		if scope.Kind != configpaths.ScopeGroup {
+			continue
+		}
+		layer, keep, err := resolveGroupLayer(cmd, ui, scope.Dir)
+		if err != nil {
+			return nil, err
+		}
+		if keep {
+			layers = append(layers, layer)
+		}
+	}
+	return layers, nil
+}
+
+// resolveGroupLayer evaluates one ancestor project group and reports whether
+// it stays in effect. An unapproved group is approved interactively by
+// applying commands, reported and left out by previews and other commands.
+func resolveGroupLayer(
+	cmd *cobra.Command,
+	ui loggerPrompterUI,
+	groupDir string,
+) (approvedGroupLayer, bool, error) {
+	projection, err := projecttrust.ComputeGroup(groupDir)
+	if err != nil {
+		if commandAppliesProjectConfig(cmd) {
+			return approvedGroupLayer{}, false, err
+		}
+		ui.Warn(fmt.Sprintf(
+			"the project group config (%s) could not be read and is ignored for this command: %s",
+			termio.EscapeControl(groupDir), termio.EscapeControl(err.Error()),
+		))
+		return approvedGroupLayer{}, false, nil
+	}
+	approval, _, _ := projecttrust.LoadGroupApproval(groupDir)
+	decision := projecttrust.Evaluate(projection, approval)
 	if decision.Approved {
-		projecttrust.Guard(decision.Current, withProject().ProjectConfigDirAbs())
-		return nil
+		return approvedGroupLayer{Dir: groupDir, Projection: decision.Current}, true, nil
 	}
 	switch {
 	case !commandAppliesProjectConfig(cmd):
-		ui.Warn(projecttrust.IgnoredWarning(decision))
+		ui.Warn(projecttrust.IgnoredGroupWarning(decision, groupDir))
 	case runoptions.ResolveMode(cmd).Previews():
-		ui.Warn(projecttrust.RenderChanges(decision) +
+		ui.Warn(projecttrust.RenderGroupChanges(decision, groupDir) +
 			"\nIt needs your approval before a run uses it; this preview leaves it out.")
 	default:
-		if err := projecttrust.Approve(ui, identity.CheckoutSlug, decision); err != nil {
-			return err
+		if err := projecttrust.ApproveGroup(ui, groupDir, decision); err != nil {
+			return approvedGroupLayer{}, false, err
 		}
-		projecttrust.Guard(decision.Current, withProject().ProjectConfigDirAbs())
-		return nil
+		return approvedGroupLayer{Dir: groupDir, Projection: decision.Current}, true, nil
 	}
-	configpaths.Use(func() configpaths.ConfigPaths { return configpaths.WithoutProjectLayer(withProject()) })
-	return nil
+	return approvedGroupLayer{}, false, nil
 }
 
 // evaluateProjectConfig computes the project layer's projection and compares it

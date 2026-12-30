@@ -133,8 +133,6 @@ func IsCodeRabbitReviewCheckRun(name, appSlug, title string) bool {
 }
 
 // GreptileSummaryFor reports whether body is Greptile's summary for sha.
-//
-//deadcode:ignore reason="stacked follow-up #1508 wires this from the Greptile waiter; remove the marker when it lands"
 func GreptileSummaryFor(body, sha string) bool {
 	if !greptileMarkerPattern.MatchString(body) {
 		return false
@@ -143,7 +141,6 @@ func GreptileSummaryFor(body, sha string) bool {
 	return pattern.MatchString(strings.ToLower(body))
 }
 
-//deadcode:ignore reason="stacked follow-up #1508 wires this from the Greptile waiter; remove the marker when it lands"
 func greptileScore(body string) string {
 	if match := greptileScorePattern.FindStringSubmatch(body); match != nil {
 		return match[1]
@@ -154,7 +151,6 @@ func greptileScore(body string) string {
 	return checkBucketUnknown
 }
 
-//deadcode:ignore reason="stacked follow-up #1508 wires this from the Greptile waiter; remove the marker when it lands"
 func greptileAdoptionBody(summary, sha string) (string, string) {
 	score := greptileScore(summary)
 	cleaned := greptileMarkerStripPattern.ReplaceAllString(summary, "")

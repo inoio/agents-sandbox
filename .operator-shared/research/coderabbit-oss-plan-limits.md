@@ -98,7 +98,7 @@ There is no table to look up. The documented envelope for a public repository is
 
 This repository's applied allowance is **2 reviews per PR author per hour** (observed 23 Dec 2026),
 within that band; `scripts/devtool.sh coderabbit-allowance` and `scripts/devtool.sh request-coderabbit` enforce, and
-`scripts/request-coderabbit-review.sh` schedules, against the two-slot rolling window. On 29 Dec 2026 the
+`scripts/devtool.sh request-coderabbit-review` schedules, against the two-slot rolling window. On 29 Dec 2026 the
 developer was observed to be the PR author, not the requester: a trigger on #1566 (author `Beehtrix`)
 charged Beehtrix's pool and left `neurolabs`'s own review at `1 remain`; a trigger invalidated by a head move
 spent no slot (two #1566 requests produced one review, leaving `1 remain`), while a request whose review had

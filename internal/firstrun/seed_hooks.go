@@ -22,6 +22,10 @@ type HookOffer struct {
 	// Needs names, per runnable hook, what it uses that the sandbox will not
 	// have. A hook without an entry is not thereby known to work.
 	Needs map[transfer.Hook]hookcheck.Needs
+	// GroupOnlyVariables name, per runnable hook, the variables only an
+	// approved project group supplies, which the shared per-slug hooks do not
+	// see outside that group. Sorted; a hook reading none has no entry.
+	GroupOnlyVariables map[transfer.Hook][]string
 	// NeedsNode are the runnable hooks that need node, which the default image
 	// lacks.
 	NeedsNode []transfer.Hook
@@ -65,15 +69,19 @@ func (run seedRun) offerMemberHooks(
 	// Only an admitted unit names its credentials, so the scripts are judged again.
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
+	// The dry run proved the secret files parse, so the load error hookNeeds
+	// reports for an invalid file cannot occur here.
+	needs, groupOnly, _ := run.hookNeeds(base.result.Original, review.Runnable)
 	offer := HookOffer{
-		Agent:           run.agentName,
-		HostPath:        member.hostPath,
-		MoreHostPaths:   nil,
-		Runnable:        review.Runnable,
-		Blocked:         review.Blocked,
-		Needs:           run.hookNeeds(base.result.Original, review.Runnable),
-		NeedsNode:       run.hookScripts.needingNode(review.Runnable),
-		TurnedOffOnHost: false,
+		Agent:              run.agentName,
+		HostPath:           member.hostPath,
+		MoreHostPaths:      nil,
+		Runnable:           review.Runnable,
+		Blocked:            review.Blocked,
+		Needs:              needs,
+		GroupOnlyVariables: groupOnly,
+		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		TurnedOffOnHost:    false,
 	}
 	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {

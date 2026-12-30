@@ -77,7 +77,7 @@ func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
-	indirectionKey := nativeEnvIndirectionKey(f.Agent)
+	indirectionKey := agent.NativeEnvIndirectionKey(f.Agent)
 	secretEnvVars := stringSet(f.SecretEnvVars)
 
 	var findings []Finding
@@ -276,21 +276,6 @@ func staticCredentialsBySource(static []readback.Credential) map[string][]readba
 		bySource[credential.Source] = append(bySource[credential.Source], credential)
 	}
 	return bySource
-}
-
-// nativeEnvIndirectionKey returns the config key the agent's harness reads an
-// environment-variable name from, or "" when it takes a ${VAR} placeholder
-// verbatim. An unknown agent yields "".
-func nativeEnvIndirectionKey(agentName string) string {
-	profile, ok := agent.Lookup(agentName)
-	if !ok {
-		return ""
-	}
-	describer, ok := agent.AsEnvIndirectionDescriber(profile)
-	if !ok {
-		return ""
-	}
-	return describer.EnvIndirectionKey()
 }
 
 // readManagedContent reads an opened managed config. A seam: a regular file

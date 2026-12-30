@@ -31,6 +31,7 @@ func TestFailFastConfigPathsPanics(t *testing.T) {
 		{"ProjectConfigDirAbs", func() { _ = f.ProjectConfigDirAbs() }},
 		{"ProjectDockerfile", func() { f.ProjectDockerfile() }},
 		{"IgnoredWorktreeConfigDir", func() { f.IgnoredWorktreeConfigDir() }},
+		{"WorkspaceRoot", func() { _ = f.WorkspaceRoot() }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1404,3 +1404,24 @@ Scenario: no-coreutils-custom-base
   # check
   Then the migrated home volume keeps the marker on the no-coreutils base
 ```
+
+## hermes-tool-ownership
+
+Runs on: hermes
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests
+
+```gherkin
+Scenario: hermes-tool-ownership
+  Given the journey runs on a project of its own (hermes-tool-ownership)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the checkout and tool store are dev-writable while the tool bin and launchers refuse a dev write
+  When the user quits the harness and the launcher exits 0
+```

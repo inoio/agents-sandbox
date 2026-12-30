@@ -159,6 +159,29 @@ func TestWalkUnitResidueIsNilWhenNoMemberHoldsTheLiteral(t *testing.T) {
 	require.Nil(t, walk.Residue())
 }
 
+// A removed setting that holds nothing but a reference beside its scheme word
+// names a declared variable and leaves no credential behind, so another member
+// may use the same reference.
+func TestWalkUnitResidueIsNilWhenARemovedSettingHoldsOnlyAReference(t *testing.T) {
+	t.Parallel()
+	shared := seedShared()
+	shared.DeclaredEnvVars = map[string][]string{"ACME_KEY": {"llm.example.com"}}
+	shared.LiteralPlaceholders = map[string]bool{"ACME_KEY": true}
+
+	walk := WalkUnit(UnitWalkRequest{
+		Policy: opencode2TransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+		Files: []UnitFile{{Path: unitJSON, Content: []byte(
+			`{"credentials":{"JIRA_TOKEN":"Bearer ${ACME_KEY}"},` +
+				`"provider":{"acme":{"name":"Acme","options":{"baseURL":"https://llm.example.com/v1","apiKey":"${ACME_KEY}"}}}}`)}},
+		LeftOut: map[string][][]string{unitJSON: {{"credentials"}}},
+	})
+	for _, member := range walk.Copied() {
+		require.Empty(t, member.Result.Refusals)
+	}
+
+	require.Nil(t, walk.Residue())
+}
+
 func TestWalkedMemberRefusalsNameTheMembersFile(t *testing.T) {
 	t.Parallel()
 	member := WalkedMember{

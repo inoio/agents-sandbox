@@ -8,7 +8,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 ## Coverage
 
 - `cmd/agents-sandbox/` — the Cobra CLI
-- `cmd/devtool/` — the stdlib Go helper behind the changed-file and backport tools
+- `cmd/devtool/` — the stdlib Go helper behind the changed-file, backport, PR-review, CodeRabbit, check-wait, and merge-queue commands
 
 ## Architecture
 
@@ -17,7 +17,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 
 ## `cmd/devtool` Index
 
-- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `scripts/devtool.sh` builds it into a fresh temporary directory and runs it, and an external `DEVTOOL` is validated and run instead. `main.go` dispatches `changed-files`, `changed-packages`, `changed-targets`, `release-branch`, `backport-audit`, and `open-backport-pr`, owns option parsing/root and per-command help/exit codes, resolves the Makefile root for `changed-targets` from `--make-root` or `DEVTOOL_REPO_ROOT` (set by the launcher; never `--repo` or the caller's working directory), and forwards git and gh stderr. `main_test.go` holds seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/` (`backport/` owns the backport audit/porter and raw-JSON gh parsing; `git/` holds shared patch-id/commit helpers; `release/` owns release-branch resolution).
+- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `scripts/devtool.sh` builds it into a fresh temporary directory and runs it, and an external `DEVTOOL` is validated and run instead. `main.go` dispatches the flat kebab-case subcommands `changed-files`, `changed-packages`, `changed-targets`, `release-branch`, `backport-audit`, `open-backport-pr`, `pr-review-state`, `pr-review-record`, `pr-review-resolve`, `pr-review-gate`, `coderabbit-allowance`, `request-coderabbit`, `request-coderabbit-review`, `wait-for-checks`, `wait-for-review`, `wait-for-greptile`, and `enqueue-pr`; each wrapper owns option/env parsing, help, writers, and exit codes, composed commands call each other in-process, cancellation-aware commands exit 143/130 on `SIGTERM`/`SIGINT`, and classifier-using commands locate `ci/classify-changes.sh` under `DEVTOOL_REPO_ROOT`. It resolves the Makefile root for `changed-targets` from `--make-root` or `DEVTOOL_REPO_ROOT` (set by the launcher; never `--repo` or the caller's working directory), and forwards git and gh stderr and status. `main_test.go` and per-command `*_test.go` hold seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/` (`backport/` owns the backport audit/porter; `changed/` owns diff/target mapping; `prreview/` owns review parsing, state, gate, record, resolve, and waits; `coderabbit/` owns allowance, request, and sweep; `checks/` owns `wait-for-checks`; `enqueue/` owns merge-queue landing; `gh/`, `poll/`, `proc/` are shared leaves over a context-aware `gh` runner and bounded process-group children; `git/` holds patch-id/commit/merge helpers; `release/` owns release-branch resolution).
 
 ## `cmd/agents-sandbox` Index
 

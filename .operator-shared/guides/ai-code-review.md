@@ -1,6 +1,6 @@
 ---
 description: 'This repo''s review procedure: accepted sources, request order and budget, recording steps, reviewer-round mechanics, behaviour-flip rules, and CodeRabbit limits/config; the gate contract is in specs/ci/review-gate.md.'
-read_if: 'Obtaining, recording, or checking a review before landing a PR; changing the reviewer setup or requesting a round; scheduling or tuning scripts/request-coderabbit-review.sh; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; changing the reviewer setup or requesting a round; scheduling or tuning scripts/devtool.sh request-coderabbit-review; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
 ---
 
 # AI code review
@@ -92,16 +92,14 @@ role; use `reviewer-senior`.
   instead of spinning.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
 - **One trigger path per decision.** The loop requests reviews and posts records; subagents neither request
-  nor record. `scripts/request-coderabbit-review.sh` is the scheduled top-up below.
+  nor record. `scripts/devtool.sh request-coderabbit-review` is the scheduled top-up below.
 
 ### Automated top-up
 
-`scripts/request-coderabbit-review.sh` fills a free CodeRabbit hourly slot with one review on a PR that
+`scripts/devtool.sh request-coderabbit-review` fills a free CodeRabbit hourly slot with one review on a PR that
 has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` (the gh account's own PR pool) first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
-`--continuous` repeats the pass every 5 minutes after each completed pass, including one that found nothing;
-a spent allowance still waits for its reset first.
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
@@ -114,19 +112,18 @@ head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping 
 comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
 every eligible PR in selection order without checking the allowance or writing.
-`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
-and allowance script.
+`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` tunes the settle window.
 
-Run it from cron as the maintainer's `gh` login (the script selects PRs authored by that login, while the
+Run it from cron as the maintainer's `gh` login (the command selects PRs authored by that login, while the
 allowance pool is each PR author's; `github-actions[bot]` is ignored by `.coderabbit.yaml`'s
 `ignore_usernames` for label triggers), for example:
 
 ```cron
-*/10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
+*/10 * * * * cd /path/to/agents-sandbox && scripts/devtool.sh request-coderabbit-review --once
 ```
 
-Without `--once` the same script can run as a single background process that sleeps through a spent
-window and fires when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
+Without `--once` the same command can run as a single background process that sleeps through a spent
+window and fires when it opens.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.

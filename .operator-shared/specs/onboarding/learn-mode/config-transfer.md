@@ -583,9 +583,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
 possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
 (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it (a
-`${NAME}` or `{env:NAME}` reference in it is none), and any
-entry of an env, header or query table its rule does not clear. Values below 8 characters never count, since they stand in any config.
+a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
+entry of an env, header or query table its rule does not clear. Text beside a `${NAME}` or `{env:NAME}` reference may hold
+a secret, so such a value counts; a value that is only the reference is no literal and does not count, so another setting may use
+the same reference. Values below 8 characters never count, since they stand in any config.
 
 ### claude-code `settings.json`
 

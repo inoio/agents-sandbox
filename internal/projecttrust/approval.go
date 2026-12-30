@@ -22,6 +22,14 @@ var ErrDeclined = fmt.Errorf("%w: project config not approved", termio.ErrCancel
 // cannot ask for it.
 var ErrApprovalRequired = errors.New("project config requires approval")
 
+// ErrGroupDeclined reports that the user declined a project-group config
+// approval; it is a termio.ErrCancelled.
+var ErrGroupDeclined = fmt.Errorf("%w: project group config not approved", termio.ErrCancelled)
+
+// ErrGroupApprovalRequired reports that a project-group config needs approval
+// but the run cannot ask for it.
+var ErrGroupApprovalRequired = errors.New("project group config requires approval")
+
 const (
 	approveKey = "a"
 	declineKey = "q"
@@ -60,12 +68,49 @@ func Approve(ui approvalUI, checkoutSlug string, decision Decision) error {
 	return RecordApproval(checkoutSlug, decision.Current)
 }
 
+// ApproveGroup asks the user to approve a changed project-group config layer
+// and records the approval keyed by its canonical directory. Only an
+// interactive answer approves; without a terminal it returns
+// ErrGroupApprovalRequired, and assume-yes does not answer the prompt. A
+// declined prompt returns ErrGroupDeclined.
+func ApproveGroup(ui approvalUI, groupDir string, decision Decision) error {
+	if decision.Approved {
+		return nil
+	}
+	wording := groupWordingFor(decision.FirstApproval, groupDir)
+	if !ui.IsInteractive() {
+		return fmt.Errorf("%w: %s\n%s", ErrGroupApprovalRequired, changedPaths(decision.Changes), wording.remedy)
+	}
+	prompt := renderChanges(decision, wording) +
+		"\nAny sandbox whose workspace overlays this group's directory tree can edit these files. " + wording.trailer
+	key, err := ui.Select(prompt, []termio.Choice{
+		{Key: approveKey, Label: "Approve", Description: "use this config for projects in this directory group"},
+		{Key: declineKey, Label: "Quit", Description: "do not use it; nothing is changed"},
+	}, declineKey)
+	if err != nil {
+		return fmt.Errorf("ask for project group config approval: %w", err)
+	}
+	if key != approveKey {
+		return ErrGroupDeclined
+	}
+	return RecordGroupApproval(groupDir, decision.Current)
+}
+
 // RenderChanges renders the decision's changed inputs with their differing
 // entries, every value escaped for the terminal. The headline reads as new
 // configuration for a first approval, and as a change since the last approved
 // projection otherwise.
 func RenderChanges(decision Decision) string {
-	lines := []string{wordingFor(decision.FirstApproval).headline}
+	return renderChanges(decision, wordingFor(decision.FirstApproval))
+}
+
+// RenderGroupChanges is RenderChanges with project-group wording.
+func RenderGroupChanges(decision Decision, groupDir string) string {
+	return renderChanges(decision, groupWordingFor(decision.FirstApproval, groupDir))
+}
+
+func renderChanges(decision Decision, wording approvalWording) string {
+	lines := []string{wording.headline}
 	for _, change := range decision.Changes {
 		lines = append(lines, fmt.Sprintf("  %s %s (%s):",
 			change.Status, termio.EscapeControl(change.Path), change.Kind))
@@ -82,6 +127,36 @@ func IgnoredWarning(decision Decision) string {
 	wording := wordingFor(decision.FirstApproval)
 	return fmt.Sprintf("%s, so it is ignored for this command: %s\n%s",
 		wording.reason, changedPaths(decision.Changes), wording.remedy)
+}
+
+// IgnoredGroupWarning is the notice for a command that runs without an
+// unapproved project-group config layer.
+func IgnoredGroupWarning(decision Decision, groupDir string) string {
+	wording := groupWordingFor(decision.FirstApproval, groupDir)
+	return fmt.Sprintf("%s, so it is ignored for this command: %s\n%s",
+		wording.reason, changedPaths(decision.Changes), wording.remedy)
+}
+
+// groupWordingFor returns the phrasing for a first group approval or a change
+// since the last one, naming the canonical folder the group config comes from.
+func groupWordingFor(firstApproval bool, groupDir string) approvalWording {
+	name := termio.EscapeControl(groupDir)
+	remedy := "Run agents-sandbox interactively in a project inside " +
+		termio.EscapeControl(filepath.Dir(groupDir)) + " to review and approve " + name
+	if firstApproval {
+		return approvalWording{
+			headline: "The project group config (" + name + ") is not approved yet. Approve this shared configuration:",
+			trailer:  "Approve this shared configuration only if you expect it.",
+			reason:   "the project group config is not approved yet",
+			remedy:   remedy,
+		}
+	}
+	return approvalWording{
+		headline: "The project group config (" + name + ") changed since you last approved it:",
+		trailer:  "Approve them only if you expect these changes.",
+		reason:   "the project group config changed and is not approved",
+		remedy:   remedy,
+	}
 }
 
 // approvalWording is the phrasing of every approval surface, chosen once by
@@ -143,6 +218,31 @@ func RecordApproval(checkoutSlug string, projection Projection) error {
 	})
 	if err != nil {
 		return fmt.Errorf("record project config approval: %w", err)
+	}
+	return nil
+}
+
+// LoadGroupApproval returns the approval recorded for a project group's
+// canonical config dir.
+func LoadGroupApproval(groupDir string) (state.ApprovedProjectLayer, bool, error) {
+	root, err := state.ReadRootState()
+	if err != nil {
+		return state.ApprovedProjectLayer{}, false, fmt.Errorf("read project group config approval: %w", err)
+	}
+	approval, found := approvedGroupLayer(root, resolvedPath(groupDir))
+	return approval, found, nil
+}
+
+// RecordGroupApproval records projection as a project group's approved config
+// layer, keyed by its canonical config dir.
+func RecordGroupApproval(groupDir string, projection Projection) error {
+	key := resolvedPath(groupDir)
+	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		approveGroupLayer(txn.State(), key, toApproval(projection))
+		return txn.Commit()
+	})
+	if err != nil {
+		return fmt.Errorf("record project group config approval: %w", err)
 	}
 	return nil
 }

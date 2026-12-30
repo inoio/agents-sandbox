@@ -25,6 +25,20 @@ func TestAReferenceInASecretNamedListIsNoCredential(t *testing.T) {
 	require.NotContains(t, found, "${OTHER_KEY}")
 }
 
+// A reference a removed entry's reading extracts for its scheme word, or a pair,
+// names a variable and holds no secret; text beside it may hold one, so it counts.
+func TestABareReferenceInARemovedEntryIsNoCredential(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"env":{"JIRA_TOKEN":"Bearer ${ACME_KEY}"},"headers":{"Cookie":"session=${ACME_KEY}"}}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"env", "JIRA_TOKEN"}, {"headers", "Cookie"}})
+
+	require.Subset(t, found, []string{"Bearer ${ACME_KEY}", "session=${ACME_KEY}"})
+	require.NotContains(t, found, "${ACME_KEY}")
+}
+
 func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {
 	t.Parallel()
 

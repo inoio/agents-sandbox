@@ -116,7 +116,7 @@ func (run seedRun) offerableSecrets(
 		first[secret.EnvVar] = secret
 		// A name declared header-bound refuses a differently scoped reference.
 		_, headerBound := declared.HeaderBound[secret.EnvVar]
-		if headerBound || declared.AnyHost[secret.EnvVar] {
+		if headerBound || declared.GroupOwned[secret.EnvVar] || declared.AnyHost[secret.EnvVar] {
 			continue
 		}
 		value := run.hostVariable(secret.EnvVar)
@@ -153,9 +153,9 @@ func createdCredential(secret transfer.MissingSecret, value string) readback.Cre
 // scripts would carry one of its credentials into the sandbox: the settings may
 // have named a new one since the offer.
 func (run seedRun) admitSecrets(
-	decl declarations, admitted []admittedTransfer,
+	decl declarations, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
 ) ([]string, string) {
-	names, refusal := run.addCreatedSecrets(decl.created, admitted)
+	names, refusal := run.addCreatedSecrets(decl.created, admitted, declared)
 	run.hookScripts.credentials = credentialValues(admitted)
 	if run.hookScripts.anyHoldsCredential(decl.scripts) {
 		refusal = "Did not copy the transfer unit: a script it copies holds a credential of your settings, " +
@@ -171,6 +171,7 @@ func (run seedRun) admitSecrets(
 // binding conflicts.
 func (run seedRun) addCreatedSecrets(
 	created []transfer.MissingSecret, admitted []admittedTransfer,
+	declared envsecret.TransferDeclarations,
 ) ([]string, string) {
 	if len(admitted) == 0 {
 		return nil, ""
@@ -183,6 +184,9 @@ func (run seedRun) addCreatedSecrets(
 		})
 		if !referenced {
 			continue
+		}
+		if refusal := ownershipRefusal(declared, secret.EnvVar); refusal != "" {
+			return nil, refusal
 		}
 		value := run.hostVariable(secret.EnvVar)
 		if !usableSecretValue(value) {
@@ -217,6 +221,19 @@ func (run seedRun) addCreatedSecrets(
 		claimedNames = append(claimedNames, binding.EnvVar)
 	}
 	return claimedNames, ""
+}
+
+// ownershipRefusal refuses a created secret whose name a project group
+// declares: the group scope overrides the per-slug secret the seed would write,
+// so the created binding would be dead or load a different value. A project
+// declaration is refused by the binding decision.
+func ownershipRefusal(declared envsecret.TransferDeclarations, name string) string {
+	if declared.GroupOwned[name] {
+		return "Did not copy the transfer unit: " + name +
+			" is declared by a project group, which overrides a created secret; declare it for" +
+			" this host there or remove it from the group file."
+	}
+	return ""
 }
 
 // admittedResidue refuses a created secret whose value an admitted member's
