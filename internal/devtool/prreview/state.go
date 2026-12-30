@@ -585,7 +585,7 @@ func printStateTable(stdout io.Writer, snapshot stateSnapshot, attention bool) {
 	}
 	fmt.Fprintln(
 		stdout,
-		"checks: the full statusCheckRollup set; attention flags any check not pass/skipping; scripts/enqueue-pr.sh is the merge preflight",
+		"checks: the full statusCheckRollup set; attention flags any check not pass/skipping; scripts/devtool.sh enqueue-pr is the merge preflight",
 	)
 	fmt.Fprintln(
 		stdout,

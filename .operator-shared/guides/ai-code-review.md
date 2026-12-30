@@ -132,7 +132,7 @@ What counts as a record, the truth of a marker, and the freshness rule are the c
 [the review gate](../specs/ci/review-gate.md#records) and its
 [Freshness](../specs/ci/review-gate.md#freshness). The procedure around recording:
 
-- **Greptile** - wait for and adopt the summary with `scripts/wait-for-greptile.sh <n> <sha> [--record]`
+- **Greptile** - wait for and adopt the summary with `scripts/devtool.sh wait-for-greptile <n> <sha> [--record]`
   (or `--body-file <file>` to capture its body first): Greptile edits its existing
   `<!-- greptile_summary -->` comment in place, so the waiter matches the footer's full 40-character
   reviewed commit, prints the confidence score and findings, and builds the adoption body. `--record`
@@ -153,7 +153,7 @@ again, never adopting a stale report.
 The clauses, the trivial/high-risk definitions, and the verdict line and exit codes are in
 [the review gate](../specs/ci/review-gate.md#the-gate); the script and waiter behavior is in its
 [Enforcement](../specs/ci/review-gate.md#enforcement). Run `scripts/devtool.sh pr-review-gate <n> [<sha>]`
-directly, or let `scripts/enqueue-pr.sh` call it as the preflight.
+directly, or let `scripts/devtool.sh enqueue-pr` call it as the preflight.
 
 ## Pre-push vs gate reviews
 
@@ -190,7 +190,7 @@ posted as the delegated record. Otherwise the gate asks for a review of the push
 
 Rounds inside `handle-pr-feedback` follow the hosted/delegated mix above. The gate decides whether the
 PR has enough: a delegated record at content is enough for an ordinary PR, while a high-risk PR also
-needs a hosted review at content; `enqueue-pr.sh` refuses the rest.
+needs a hosted review at content; `scripts/devtool.sh enqueue-pr` refuses the rest.
 
 ## Review rounds
 
@@ -222,7 +222,7 @@ request. Reply on each addressed thread with the commit or test that closes it a
 next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
 one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
 `CHANGES_REQUESTED` can now only come from a human reviewer or another bot, and is cleared by an explicit
-approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
+approving review or a dismissal from someone authorized to dismiss it. `scripts/devtool.sh enqueue-pr` refuses an
 observed `CHANGES_REQUESTED`.
 
 **Reading CodeRabbit's status.** The review signal and the `pr-review-state` parsing of
@@ -249,7 +249,7 @@ fixes.
 `scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing; its columns,
 `--attention`, `--mine`, `--search`, `--no-gate`, and the `checks` array are specified in
 [Enforcement](../specs/ci/review-gate.md#enforcement). Read `review_body` and `--attention` before reporting
-a round done. The `checks` array does not classify required versus advisory, so `scripts/enqueue-pr.sh`'s
+a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`'s
 `gh pr checks --required` read is the authoritative merge preflight. Required-check settlement does not
 cover the advisory `codecov/patch` result or the mutation sweep; inspect both for the head as
 `handle-pr-feedback` describes. Wait for mergeability with
