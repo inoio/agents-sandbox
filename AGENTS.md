@@ -40,9 +40,11 @@ You are dogfooding the project, you are not on the host, but in an agents-sandbo
 - all other paths are sandbox-contained
 
 When working on `/workspace/main` worktree, don't commit/revert/stash etc yourself: There's potential for parallel edits
-by other agents/humans. `main` is a shared reference checkout: create a dedicated worktree before the first write of any
-file, including `.operator-shared/` docs, and copy only your own paths into it — it may hold other agents' uncommitted
-work. See `.agents/skills/bare-worktrees`.
+by other agents/humans. `main` is a shared reference checkout: create a dedicated worktree directly under the bare root
+at `/workspace/<branch-with-slashes-replaced-by-->` (e.g. `feat/foo` → `/workspace/feat--foo`) before the first write of
+any file, including `.operator-shared/` docs; never put a worktree under `/tmp/opencode` or another path outside
+`/workspace`. Copy only your own paths into it — it may hold other agents' uncommitted work. See
+`.agents/skills/bare-worktrees`.
 
 Before starting work on a GitHub issue, check its assignees (`gh issue view <number> --json assignees`). If
 nobody is assigned, assign yourself (`gh issue edit <number> --add-assignee @me`) before the first change. If someone
