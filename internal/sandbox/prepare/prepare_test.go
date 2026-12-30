@@ -1155,10 +1155,12 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				t.Fatalf("simulate later launch: %v", err)
 			}
 
-			if _, _, err := setupSandboxStage(
+			if _, _, outcome, err := setupSandboxStage(
 				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
 			); err != nil {
 				t.Fatalf("setupSandboxStage: %v", err)
+			} else if !outcome.HomeProvisioned {
+				t.Error("setupSandboxStage did not return the provisioning outcome")
 			}
 			if len(*daemonCalls) != 0 {
 				t.Errorf(
@@ -2297,7 +2299,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		},
 	}
 	guardCalled := false
-	guard := vm.ProvisionGuard(func(provision func()) {
+	guard := vm.ProvisionGuard(func(provision func() reprovision.ProvisionOutcome) {
 		guardCalled = true
 		provision()
 	})
@@ -2315,7 +2317,9 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	if setup.GuardProvisioning == nil {
 		t.Fatal("GuardProvisioning is nil")
 	}
-	setup.GuardProvisioning(func() {})
+	setup.GuardProvisioning(func() reprovision.ProvisionOutcome {
+		return reprovision.ProvisionOutcome{}
+	})
 	if !guardCalled {
 		t.Error("GuardProvisioning did not call the stage guard")
 	}
@@ -2400,6 +2404,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		"",
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if kept.Resizer == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
@@ -2422,6 +2427,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		"",
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
+		reprovision.ProvisionOutcome{},
 	)
 	if got, want := recreated.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
@@ -2437,6 +2443,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		"",
 		reconfigPlan{},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if got, want := fallback.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
@@ -2449,6 +2456,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		"",
 		reconfigPlan{},
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 	if got := plain.Resizer; got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
@@ -2458,24 +2466,25 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
 	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}}
-	newWith := func(configFiles *reprovision.ConfigFiles) *Session {
+	newWith := func(outcome reprovision.ProvisionOutcome) *Session {
 		return newSession(&msbtest.MockSandbox{Name_: "vm"}, identity, "/target", "",
-			reconfigPlan{configFiles: configFiles}, vm.VMBootConnected)
+			reconfigPlan{}, vm.VMBootConnected, outcome)
 	}
 	//exhaustruct:ignore // only the provisioned files matter here
 	configFiles := &reprovision.ConfigFiles{
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
 		HasSnippets: true,
 	}
-	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
+	if provisioned := newWith(reprovision.ProvisionOutcome{}).HomeProvisioned; provisioned {
 		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
 	sb := &msbtest.MockSandbox{FSValue_: newPrepareTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
-	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
+	outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{})
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	provisionedSession := newWith(configFiles)
+	provisionedSession := newWith(outcome)
 	files, provisioned := provisionedSession.LauncherHomeFiles, provisionedSession.HomeProvisioned
 
 	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
@@ -2488,15 +2497,16 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	attached := &msbtest.MockSandbox{
 		FSValue_: newPrepareTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")}),
 	}
-	if err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{}); err != nil {
+	changedOutcome, err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{})
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if got := newWith(changed).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
+	if got := newWith(changedOutcome).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
 		t.Errorf("UnappliedHomeFiles = %q, want the file the VM does not hold", got)
 	}
-	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
+	if empty := newWith(reprovision.ProvisionOutcome{}); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
 		t.Errorf(
-			"LauncherHomeFiles = %q, %v without config files, want none",
+			"LauncherHomeFiles = %q, %v with a zero outcome, want none",
 			empty.LauncherHomeFiles,
 			empty.HomeProvisioned,
 		)
@@ -2517,6 +2527,7 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		"",
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
+		reprovision.ProvisionOutcome{},
 	)
 	if got := session.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
@@ -2569,6 +2580,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		"sha256:runner",
 		plan,
 		vm.VMBootConnected,
+		reprovision.ProvisionOutcome{},
 	)
 
 	want := AppliedLimits{
@@ -2927,6 +2939,64 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}
 }
 
+func TestSetupSandboxStageSkipVMReturnsZeroProvisionOutcome(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+
+	target, generation, outcome, err := setupSandboxStage(
+		context.Background(),
+		sessionIdentity{guestCWD: "/workspace"},
+		nil,
+		vm.VMBootConnected,
+		reconfigPlan{},
+		image.ImageInfo{},
+		options.RunOptions{},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("setupSandboxStage: %v", err)
+	}
+	if target != "/workspace" || generation != 0 {
+		t.Errorf("target, generation = %q, %d; want %q, 0", target, generation, "/workspace")
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome", outcome)
+	}
+}
+
+func TestSetupSandboxStageReturnsZeroResultsOnSetupError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	lockErr := errors.New("lock held elsewhere")
+	opts := options.RunOptions{
+		Seams: options.Seams{
+			ProjectVMLock: func(options.ProjectVMKey) (func(), error) { return nil, lockErr },
+		},
+	}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)}
+	session := sessionIdentity{key: state.Key{Slug: "proj", Agent: "opencode"}, agent: opencodeResolved(t)}
+
+	target, generation, outcome, err := setupSandboxStage(
+		context.Background(),
+		session,
+		sb,
+		vm.VMBootConnected,
+		reconfigPlan{configFiles: &reprovision.ConfigFiles{}},
+		image.ImageInfo{},
+		opts,
+		&ui,
+	)
+
+	if !errors.Is(err, lockErr) {
+		t.Fatalf("setupSandboxStage error = %v, want the lock failure", err)
+	}
+	if target != "" || generation != 0 {
+		t.Errorf("target, generation = %q, %d; want empty and 0", target, generation)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome", outcome)
+	}
+}
+
 func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
@@ -2938,7 +3008,10 @@ func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 
 	provisioned := false
 
-	guardWriteBackBaseline(k, nil, func() { provisioned = true }, &ui)
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		provisioned = true
+		return reprovision.ProvisionOutcome{}
+	}, &ui)
 
 	if !provisioned {
 		t.Error("the home was not provisioned without the baseline lock")
@@ -2978,19 +3051,18 @@ func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
 			fs.WriteErr = tc.writeErr
 			ui := termiotest.NewTestMock(t)
 
-			guardWriteBackBaseline(k, configFiles, func() {
+			guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
 				sb := &msbtest.MockSandbox{FSValue_: fs}
-				if err := reprovision.Provision(
+				outcome, err := reprovision.Provision(
 					context.Background(),
 					sb,
 					configFiles,
 					&ui,
-				); !errors.Is(
-					err,
-					tc.writeErr,
-				) {
+				)
+				if !errors.Is(err, tc.writeErr) {
 					t.Fatalf("Provision error = %v, want %v", err, tc.writeErr)
 				}
+				return outcome
 			}, &ui)
 
 			if _, err := learn.ReadManagedBaseline(k); (err == nil) != tc.kept {
@@ -3024,10 +3096,12 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 			})}
 			ui := termiotest.NewTestMock(t)
 
-			guardWriteBackBaseline(k, configFiles, func() {
-				if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+			guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+				outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+				if err != nil {
 					t.Fatalf("Provision: %v", err)
 				}
+				return outcome
 			}, &ui)
 
 			if _, err := learn.ReadManagedBaseline(k); (err == nil) != kept {
@@ -3059,10 +3133,12 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T
 	})}
 	ui := termiotest.NewTestMock(t)
 
-	guardWriteBackBaseline(k, configFiles, func() {
-		if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		outcome, err := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+		if err != nil {
 			t.Fatalf("Provision: %v", err)
 		}
+		return outcome
 	}, &ui)
 
 	if _, err := learn.ReadManagedBaseline(k); err == nil {
@@ -3075,8 +3151,11 @@ func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing
 	ui := termiotest.NewTestMock(t)
 	provisioned := false
 
-	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"}, nil,
-		func() { provisioned = true }, &ui)
+	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"},
+		func() reprovision.ProvisionOutcome {
+			provisioned = true
+			return reprovision.ProvisionOutcome{}
+		}, &ui)
 
 	if !provisioned || generation != 0 {
 		t.Errorf("provisioned = %v, generation = %d; want provisioned at generation 0", provisioned, generation)
@@ -4932,7 +5011,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(context.Context, options.RunOptions, bool, UI) (*Session, error)](PrepareSandbox)
 	assertAssignable[func(
 		context.Context, sessionIdentity, msb.Sandbox, vm.VMBoot, reconfigPlan, image.ImageInfo, options.RunOptions, vm.SetUpUI,
-	) (string, uint64, error)](setupSandboxStage)
+	) (string, uint64, reprovision.ProvisionOutcome, error)](setupSandboxStage)
 	assertAssignable[func(
 		context.Context, docker.Client, sessionIdentity, bool, options.RunOptions, promptUI,
 	) (versionDecision, error)](resolveVersionStage)

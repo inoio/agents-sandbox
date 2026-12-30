@@ -231,6 +231,7 @@ func PrepareSandbox(
 		boot                  vm.VMBoot
 		sandboxTarget         string
 		generation            uint64
+		provisionOutcome      reprovision.ProvisionOutcome
 		startupKeepAlive      func() error
 		releaseBackgroundLock func()
 		err                   error
@@ -285,7 +286,9 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
-			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, decision.RunInfo, opts, ui)
+			sandboxTarget, generation, provisionOutcome, err = setupSandboxStage(
+				ctx, session, sb, boot, plan, decision.RunInfo, opts, ui,
+			)
 			return err
 		}},
 	}
@@ -301,7 +304,7 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		decision.RunInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	prepared := newSession(sb, session, sandboxTarget, imageDigest, plan, boot)
+	prepared := newSession(sb, session, sandboxTarget, imageDigest, plan, boot, provisionOutcome)
 	prepared.ProvisioningGeneration = generation
 	prepared.StartupKeepAlive = startupKeepAlive
 	startupKeepAlive = nil
@@ -418,9 +421,9 @@ func newSession(
 	sandboxTarget, imageDigest string,
 	plan reconfigPlan,
 	boot vm.VMBoot,
+	provisionOutcome reprovision.ProvisionOutcome,
 ) *Session {
 	resizer, _ := sb.(msb.SandboxResizer)
-	launcherHomeFiles, homeProvisioned := launcherHomeFilesOf(plan.configFiles)
 	bootMaxMemoryMiB := plan.bootMaxMemoryMiB
 	if boot == vm.VMBootCreated {
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="the created VM maximum is a whole number of GiB (a multiple of 1024 MiB), so >0 and >1 agree on every value"
@@ -454,22 +457,13 @@ func newSession(
 		Resizer:               resizer,
 		BootMaxMemoryMiB:      bootMaxMemoryMiB,
 		OfferBootMaxMemoryMiB: offerBootMaxMemoryMiB,
-		LauncherHomeFiles:     launcherHomeFiles,
-		HomeProvisioned:       homeProvisioned,
-		UnappliedHomeFiles:    plan.configFiles.UnappliedHomeFiles(),
+		LauncherHomeFiles:     provisionOutcome.LauncherHomeFiles,
+		HomeProvisioned:       provisionOutcome.HomeProvisioned,
+		UnappliedHomeFiles:    provisionOutcome.UnappliedHomeFiles,
 		// Set by PrepareSandbox from the setup and ensure-vm stages.
 		ProvisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
 		StartupKeepAlive:       nil,
 	}
-}
-
-// launcherHomeFilesOf reads what a run provisioned into the home from its
-// loaded config files, which may be absent.
-func launcherHomeFilesOf(configFiles *reprovision.ConfigFiles) (map[string][]byte, bool) {
-	if configFiles == nil {
-		return nil, false
-	}
-	return configFiles.LauncherHomeFiles()
 }
 
 // sessionIdentity is what resolve-identity hands to the later stages: the
@@ -1774,26 +1768,27 @@ func setupSandboxStage(
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
 	ui vm.SetUpUI,
-) (string, uint64, error) {
+) (string, uint64, reprovision.ProvisionOutcome, error) {
 	if sb == nil {
 		ui.Infof("VM lifecycle skipped (--dry-run-vm)")
 		ui.Verbosef("attach target: %s", session.guestCWD)
-		return session.guestCWD, 0, nil
+		return session.guestCWD, 0, reprovision.ProvisionOutcome{}, nil
 	}
 	var generation uint64
-	guard := func(provision func()) {
-		generation = guardWriteBackBaseline(session.key, plan.configFiles, provision, ui)
+	guard := func(provision func() reprovision.ProvisionOutcome) {
+		generation = guardWriteBackBaseline(session.key, provision, ui)
 	}
-	sandboxTarget, err := vm.SetUpSandbox(
+	sandboxTarget, outcome, err := vm.SetUpSandbox(
 		ctx,
 		sandboxSetupFor(session, sb, boot, plan, imageInfo, opts, ui, guard),
 	)
 	if err != nil {
-		return "", 0, err // gomutants:disable INTEGER_INCREMENT reason="a failed stage's results are discarded"
+		// gomutants:disable-next-line RETURN_ZERO reason="a failed stage's results are discarded"
+		return "", 0, reprovision.ProvisionOutcome{}, err
 	}
 	reportActivePorts(opts, plan, ui)
 	ui.Verbosef("attach target: %s", sandboxTarget)
-	return sandboxTarget, generation, nil
+	return sandboxTarget, generation, outcome, nil
 }
 
 // guardWriteBackBaseline provisions the home through learn.GuardProvisioning
@@ -1802,7 +1797,7 @@ func setupSandboxStage(
 // agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
 // config will not be saved. It returns the provisioning generation.
 func guardWriteBackBaseline(
-	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
+	k state.Key, provision func() reprovision.ProvisionOutcome, ui termio.Logger,
 ) uint64 {
 	policy, hasPolicy := transfer.WriteBackPolicyFor(k.Agent)
 	if !hasPolicy {
@@ -1810,9 +1805,9 @@ func guardWriteBackBaseline(
 		return 0
 	}
 	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-		provision()
-		files, provisioned := launcherHomeFilesOf(configFiles)
-		return files, provisioned && !learn.LacksUnitFile(policy, configFiles.UnappliedHomeFiles())
+		outcome := provision()
+		return outcome.LauncherHomeFiles, outcome.HomeProvisioned &&
+			!learn.LacksUnitFile(policy, outcome.UnappliedHomeFiles)
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):

@@ -85,12 +85,15 @@ func TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning(t *tes
 		Boot:        VMBootStarted,
 		Seams:       SetupSeams{ProjectVMLock: noProjectVMLock},
 	}
-	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
 	if !errors.Is(err, errRemoveBoom) {
 		t.Errorf("provisionWrittenHomeFiles error = %v, want the failed record removal", err)
 	}
 	if provisioned {
 		t.Error("provisionWrittenHomeFiles provisioning = true, want false after the failed removal")
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("provisionWrittenHomeFiles outcome = %+v, want the zero outcome", outcome)
 	}
 	if len(fs.Writes) != 0 {
 		t.Errorf("writes = %q, want the provisioning to be skipped", fs.Writes)
@@ -112,12 +115,15 @@ func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
 			return nil, lockErr
 		}},
 	}
-	provisioned, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
 	if !errors.Is(err, lockErr) {
 		t.Errorf("provisionWrittenHomeFiles error = %v, want the lock acquire failure", err)
 	}
 	if provisioned {
 		t.Error("provisionWrittenHomeFiles provisioning = true, want false after a refused lock")
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("provisionWrittenHomeFiles outcome = %+v, want the zero outcome", outcome)
 	}
 }
 

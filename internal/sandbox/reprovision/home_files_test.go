@@ -48,16 +48,27 @@ func homeConfigFiles(files map[string]string) *ConfigFiles {
 	return cf
 }
 
+// provisionWithOutcome provisions cf into a sandbox holding files and returns
+// the provisioning outcome, the files it wrote, and the messages it reported.
+func provisionWithOutcome(
+	t *testing.T, cf *ConfigFiles, files map[string][]byte,
+) (ProvisionOutcome, map[string][]byte, []string) {
+	t.Helper()
+	fs := newProvisionTestFS(files)
+	ui := testLogger(t)
+	outcome, err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, cf, ui)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	return outcome, fs.Writes, ui.InfoCalls
+}
+
 // provisionAndCollect provisions cf into a sandbox holding files and returns the
 // files it wrote and the messages it reported.
 func provisionAndCollect(t *testing.T, cf *ConfigFiles, files map[string][]byte) (map[string][]byte, []string) {
 	t.Helper()
-	fs := newProvisionTestFS(files)
-	ui := testLogger(t)
-	if err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, cf, ui); err != nil {
-		t.Fatalf("Provision: %v", err)
-	}
-	return fs.Writes, ui.InfoCalls
+	_, writes, messages := provisionWithOutcome(t, cf, files)
+	return writes, messages
 }
 
 func TestProvisionWritesHomeFilesOncePerVMStart(t *testing.T) {
@@ -114,10 +125,10 @@ func TestProvisionNamesHomeFilesChangedOnTheHostSinceTheVMStarted(t *testing.T) 
 func TestUnappliedHomeFilesAreThoseChangedSinceTheVMStarted(t *testing.T) {
 	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
 	cf := homeConfigFiles(map[string]string{gitconfigFile: "b"})
-	provisionAndCollect(t, cf, afterStart)
+	outcome, _, _ := provisionWithOutcome(t, cf, afterStart)
 
-	if got := cf.UnappliedHomeFiles(); !slices.Equal(got, []string{gitconfigFile}) {
-		t.Errorf("UnappliedHomeFiles() = %q, want the changed file", got)
+	if got := outcome.UnappliedHomeFiles; !slices.Equal(got, []string{gitconfigFile}) {
+		t.Errorf("UnappliedHomeFiles = %q, want the changed file", got)
 	}
 }
 
@@ -145,19 +156,47 @@ func TestHomeFilesChangedSinceOmitsRemovalsProvisioningApplied(t *testing.T) {
 	}
 }
 
+// A failed provisioning after the home-file comparison still reports the
+// unapplied files it found, while never reporting the home as provisioned.
+func TestProvisionOutcomeKeepsUnappliedHomeFilesWhenALaterWriteFails(t *testing.T) {
+	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
+
+	changed := homeConfigFiles(map[string]string{gitconfigFile: "b"})
+	changed.Mirror = map[string][]byte{"/home/dev/mirror/file": []byte("m")}
+	fs := pathFailingFS{TestFS: newProvisionTestFS(afterStart), failPath: "/home/dev/mirror"}
+
+	outcome, err := Provision(
+		context.Background(), &msbtest.MockSandbox{FSValue_: fs}, changed, testLogger(t),
+	)
+
+	if err == nil {
+		t.Fatal("Provision succeeded, want the mirror failure")
+	}
+	if outcome.HomeProvisioned {
+		t.Error("HomeProvisioned = true after a failed provisioning")
+	}
+	if outcome.LauncherHomeFiles != nil {
+		t.Errorf("LauncherHomeFiles = %q, want none after a failed provisioning", outcome.LauncherHomeFiles)
+	}
+	if !slices.Equal(outcome.UnappliedHomeFiles, []string{gitconfigFile}) {
+		t.Errorf("UnappliedHomeFiles = %q, want the changed file", outcome.UnappliedHomeFiles)
+	}
+}
+
 // A file the home does not hold as the host has it is not what the launcher
 // provisioned, which learn mode compares against.
 func TestLauncherHomeFilesOmitHomeFilesChangedSinceTheVMStarted(t *testing.T) {
 	both := map[string]string{gitconfigFile: "a", sshConfigFile: "a"}
 	afterStart, _ := provisionAndCollect(t, homeConfigFiles(both), nil)
 	cf := homeConfigFiles(map[string]string{gitconfigFile: "b", sshConfigFile: "a"})
-	provisionAndCollect(t, cf, afterStart)
-
-	got, ok := cf.LauncherHomeFiles()
+	outcome, _, _ := provisionWithOutcome(t, cf, afterStart)
 
 	want := map[string][]byte{sshConfigFile: []byte("a")}
-	if !ok || cmp.Diff(want, got) != "" {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true (-want +got):\n%s", got, ok, want, cmp.Diff(want, got))
+	if !outcome.HomeProvisioned || cmp.Diff(want, outcome.LauncherHomeFiles) != "" {
+		t.Errorf(
+			"LauncherHomeFiles, HomeProvisioned = %q, %v; want %q, true (-want +got):\n%s",
+			outcome.LauncherHomeFiles, outcome.HomeProvisioned, want, cmp.Diff(want, outcome.LauncherHomeFiles),
+		)
 	}
 }
 
@@ -167,7 +206,7 @@ func TestProvisionWritesHomeFilesAgainAfterAFailure(t *testing.T) {
 	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: pathFailingFS{TestFS: fs, failPath: "/home/dev/mirror"}}
 
-	if err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
+	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
 		t.Fatal("Provision succeeded, want the mirror failure")
 	}
 
@@ -180,13 +219,16 @@ func TestProvisionReportsARecordItCannotWrite(t *testing.T) {
 	fs := writeFailingFS{TestFS: newProvisionTestFS(nil), failPath: writtenHomeFilesPath}
 	cf := homeConfigFiles(nil)
 
-	err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, cf, testLogger(t))
+	outcome, err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, cf, testLogger(t))
 
 	if !errors.Is(err, errWriteBoom) {
 		t.Errorf("Provision error = %v, want the failed record", err)
 	}
-	if _, provisioned := cf.LauncherHomeFiles(); provisioned {
+	if outcome.HomeProvisioned {
 		t.Error("an unrecorded provisioning counts as provisioned")
+	}
+	if outcome.LauncherHomeFiles != nil {
+		t.Errorf("LauncherHomeFiles = %q, want none for an unrecorded provisioning", outcome.LauncherHomeFiles)
 	}
 }
 
@@ -264,7 +306,8 @@ func TestProvisionDoesNotNameAHomeFileRemovalItApplied(t *testing.T) {
 
 	fs := newProvisionTestFS(afterStart)
 	ui := testLogger(t)
-	if err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, attached, ui); err != nil {
+	outcome, err := Provision(context.Background(), &msbtest.MockSandbox{FSValue_: fs}, attached, ui)
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
@@ -272,8 +315,8 @@ func TestProvisionDoesNotNameAHomeFileRemovalItApplied(t *testing.T) {
 	if !slices.Contains(fs.Removed, target) {
 		t.Errorf("Removed = %v, want the stale target %s removed from the VM", fs.Removed, target)
 	}
-	if got := attached.UnappliedHomeFiles(); len(got) != 0 {
-		t.Errorf("UnappliedHomeFiles() = %q, want none: provisioning applied the removal", got)
+	if got := outcome.UnappliedHomeFiles; len(got) != 0 {
+		t.Errorf("UnappliedHomeFiles = %q, want none: provisioning applied the removal", got)
 	}
 	if len(ui.InfoCalls) != 0 {
 		t.Errorf("messages = %v, want none for a removal provisioning applied", ui.InfoCalls)
@@ -290,19 +333,13 @@ func TestProvisionNamesAHomeFileRemovalThatFailed(t *testing.T) {
 	fs := removeFailingFS{TestFS: newProvisionTestFS(afterStart), failPath: gitconfigFile}
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
-	if err := Provision(context.Background(), sb, changed, testLogger(t)); err != nil {
+	outcome, err := Provision(context.Background(), sb, changed, testLogger(t))
+	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	if got := changed.UnappliedHomeFiles(); !slices.Equal(got, []string{gitconfigFile}) {
-		t.Errorf("UnappliedHomeFiles() = %q, want the file the VM still holds", got)
-	}
-}
-
-func TestUnappliedHomeFilesWithoutConfigFiles(t *testing.T) {
-	var cf *ConfigFiles
-	if got := cf.UnappliedHomeFiles(); got != nil {
-		t.Errorf("UnappliedHomeFiles() = %q, want none", got)
+	if got := outcome.UnappliedHomeFiles; !slices.Equal(got, []string{gitconfigFile}) {
+		t.Errorf("UnappliedHomeFiles = %q, want the file the VM still holds", got)
 	}
 }
 
@@ -313,7 +350,7 @@ func TestProvisionWritesHomeFilesAgainAfterTheyAreForgotten(t *testing.T) {
 	if err := ForgetWrittenHomeFiles(context.Background(), sb); err != nil {
 		t.Fatalf("ForgetWrittenHomeFiles: %v", err)
 	}
-	if err := Provision(context.Background(), sb, homeConfigFiles(map[string]string{gitconfigFile: "b"}),
+	if _, err := Provision(context.Background(), sb, homeConfigFiles(map[string]string{gitconfigFile: "b"}),
 		testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}

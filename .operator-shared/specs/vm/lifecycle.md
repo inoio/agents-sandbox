@@ -285,7 +285,7 @@ state defaults); `home:` files are written only once per VM start. `reprovision.
 `/tmp/agents-sandbox-home-files.json` after a provisioning that succeeded, and `/tmp` is emptied by every start, a mount
 restart included. While the record exists, a run writes no home file, names those whose host content, mode or `keep-login` flag differs
 from it or that the host removed and this run's provisioning did not already remove or replace in the VM, and leaves them out of
-`ConfigFiles.LauncherHomeFiles`. The record, rather than the boot kind, decides so that
+the provisioning outcome's `LauncherHomeFiles`. The record, rather than the boot kind, decides so that
 a failed or interrupted first provisioning is retried by the next run. A run that executes the boot hooks (a booted VM
 or a pending mount record it still owns) removes the record before provisioning, and fails when it cannot, so every
 home file is written: the hook scripts are among them and `/tmp` is writable by the agent. The record's handover —
