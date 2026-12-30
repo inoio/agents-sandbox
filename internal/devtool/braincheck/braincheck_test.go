@@ -256,6 +256,16 @@ func TestBrainCheckLinks(t *testing.T) {
 			"specs/demo/contract.md: broken link ../missing-two.md",
 		})
 	})
+
+	t.Run("external link before broken link does not stop checking", func(t *testing.T) {
+		t.Parallel()
+		root := newFixtureBrain(t)
+		appendFixtureFile(t, brainPath(root, "guides/demo.md"),
+			"\n- [http](https://example.com)\n- [gone](missing.md)\n")
+		assertViolations(t, root, []string{
+			"guides/demo.md: broken link missing.md",
+		})
+	})
 }
 
 func TestBrainCheckBrainReferences(t *testing.T) {
