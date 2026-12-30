@@ -2334,6 +2334,12 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 		if landing || code != 1 {
 			t.Fatalf("readLandingState = %v/%d, want false/1", landing, code)
 		}
+		if want := "could not read landing state of PR #42: Could not resolve to a PullRequest"; !strings.Contains(
+			h.stderr.String(),
+			want,
+		) {
+			t.Errorf("stderr = %q, want %q", h.stderr.String(), want)
+		}
 	})
 
 	t.Run("readLandingState fails on null pullRequest", func(t *testing.T) {
@@ -2360,6 +2366,9 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 
 		if landing || code != 1 {
 			t.Fatalf("readLandingState = %v/%d, want false/1", landing, code)
+		}
+		if want := "could not read landing state of PR #42: boom"; !strings.Contains(h.stderr.String(), want) {
+			t.Errorf("stderr = %q, want %q", h.stderr.String(), want)
 		}
 	})
 
