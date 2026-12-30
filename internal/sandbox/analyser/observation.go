@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -635,9 +636,14 @@ func (s SessionFacts) scannedSecrets() []readback.Credential {
 	// A refused unit has no trusted effect; only native-indirection credentials may fall back to observation.
 	effect, _ := transfer.UnitEffect(policy, files)
 	if needsManualIndirection {
+		var declared envsecret.TransferDeclarations
+		if s.Paths != nil {
+			declared = envsecret.DeclaredForTransfer(s.Paths, s.Slug)
+		}
 		writeBack := transfer.WriteBack(transfer.WriteBackRequest{
 			Policy: policy, Baseline: s.Baseline, Held: nil, Files: files, UserPatterns: nil,
-			SelectedParts: nil, DeclaredEnvVars: nil, HeaderScopes: nil, LiteralPlaceholders: nil,
+			SelectedParts: nil, DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+			LiteralPlaceholders: declared.LiteralPlaceholders, Current: nil,
 		})
 		if writeBack.Effect == nil {
 			return s.scannedSecretsAfterWriteBackRefusal(policy)

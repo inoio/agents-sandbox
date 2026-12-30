@@ -1090,6 +1090,99 @@ func TestStrictSaveDeclinesAClaudeCodeNewProviderWithoutWritingSecretOrConfig(t 
 	}
 }
 
+func TestStrictSaveWritesANewCodexProviderBesideADeclaredEnvKeyWithItsKey(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	const baseline = `model = "gpt-5"
+model_provider = "other"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	require.NoError(t, envsecret.WriteSecretSpec(
+		save.analysis.Paths.UserSlugConfigDir("proj"), "OTHER_KEY",
+		envsecret.SecretSpec{
+			Value: "other-value", Hosts: []string{"llm.other.example"}, HeaderFields: []string{"authorization"},
+		}))
+	save.ui.ConfirmResult = true
+	save.ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		return choices[0].Key, nil
+	}
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	spec := save.secrets()["CORP_API_KEY"]
+	require.Equal(t, token, spec.Value)
+	require.Equal(t, []string{"llm.corp.example"}, spec.Hosts)
+	content, err := os.ReadFile(filepath.Join(save.managedDir(), "config.toml"))
+	require.NoError(t, err)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, content)
+	require.NoError(t, err)
+	providers := saved["model_providers"].(map[string]any)
+	require.Equal(t, "OTHER_KEY", providers["other"].(map[string]any)["env_key"])
+	require.Equal(t, "CORP_API_KEY", providers["corp"].(map[string]any)["env_key"])
+}
+
+func TestStrictSaveDeclinesANewCodexProviderBesideADeclaredEnvKeyWithoutWritingSecretOrConfig(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	const baseline = `model = "gpt-5"
+model_provider = "other"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	save := newStrictCodexSave(t, baseline, candidate)
+	require.NoError(t, envsecret.WriteSecretSpec(
+		save.analysis.Paths.UserSlugConfigDir("proj"), "OTHER_KEY",
+		envsecret.SecretSpec{
+			Value: "other-value", Hosts: []string{"llm.other.example"}, HeaderFields: []string{"authorization"},
+		}))
+	save.ui.ConfirmResult = true
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		if strings.Contains(prompt, "static credential CORP_API_KEY") {
+			return choices[0].Key, nil
+		}
+		return defaultKey, nil
+	}
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+	require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+	require.NotContains(t, save.secrets(), "CORP_API_KEY", "declining the new provider must not save its token")
+	content, err := os.ReadFile(filepath.Join(save.managedDir(), "config.toml"))
+	require.NoError(t, err)
+	require.Equal(t, baseline, string(content))
+}
+
 func TestStrictSaveWritesACodexNewProviderWithItsKey(t *testing.T) {
 	const token = "opaque-gateway-value-without-a-shape"
 	const baseline = `model = "gpt-5"
