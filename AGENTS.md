@@ -119,9 +119,11 @@ Common development commands (run from the Go module root):
 - `make test`/`make test-uncached` — run the suite (`./...` by default, or `PKGS='./internal/foo/...'` for a scoped
   run). They pass `-tags microsandbox_ffi_path`, `CGO_ENABLED=1`, and `-trimpath`, which keep the SDK's ~36 MB native
   library out of every test binary and reuse the same build cache across worktrees; a bare `go test` links the
-  library, builds a different variant, and is slower. `make test-changed` scopes the tests to the diff's Go packages.
-  For integration tests use `make test-integration PKGS='./internal/sandbox/image/...' TEST='^TestName$'` (run lock,
-  60m timeout); a bare integration `go test` uses Go's 10m default and can time out. See
+  library, builds a different variant, and is slower. `make test-changed` scopes the tests to the diff's Go packages;
+  it defaults to `MODE=local` (uncommitted changes against `HEAD`), so after committing pass `MODE=branch` to diff
+  against `BASE` (default `origin/main`). For integration tests use
+  `make test-integration PKGS='./internal/sandbox/image/...' TEST='^TestName$'` (run lock, 60m timeout); a bare
+  integration `go test` uses Go's 10m default and can time out. See
   `.operator-shared/guides/test-and-check-performance.md`.
 - `make test-scrubbed`/`make test-hermetic` — run the default suite in the hermetic envelope (a temp copy outside any
   git checkout, a scrubbed environment, and the host-figure sentinel pass); `test-hermetic` (Linux) adds a
@@ -129,8 +131,9 @@ Common development commands (run from the Go module root):
   release tag. See `.operator-shared/specs/testing/test-isolation.md`.
 - `make compile-all` — compile every test binary including `integration`-tagged files without a docker daemon (catches
   tagged-only compile regressions; run by CI on every PR). `PKGS='...'` narrows it to packages, and
-  `make compile-changed` scopes it to the diff's Go packages. Its `-run='^$'` output reads `[no tests to run]` for every
-  package — that is compile-only, not skipped tests.
+  `make compile-changed` scopes it to the diff's Go packages (same `MODE=local` default as `test-changed`; pass
+  `MODE=branch` for committed changes, with `BASE=<ref>` for a non-default base branch). Its `-run='^$'` output reads
+  `[no tests to run]` for every package — that is compile-only, not skipped tests.
 - `make test-msb` — run the `msb`-tagged harness smoke tests and the real-client `msb` tests in a real microsandbox VM.
   They need KVM, a docker daemon, and network (a KVM host, or this VM with `nested-virt`). Put the
   `AGENTS_SANDBOX_MSB_*` tuning in the bare root's `.agents-sandbox/env` before creating a dev VM: the launcher bakes it
@@ -138,11 +141,13 @@ Common development commands (run from the Go module root):
   `test-msb-startup`, or `test-msb-sdk` to matching tests. The suite matrix, cache, run lock, and tuning are in
   `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
 - `make coverage-patch`/`make coverage-patch-changed` — check patch coverage against `BASE` (default `origin/main`);
-  use `coverage-patch-changed` while iterating (it normally runs only the changed Go packages, falling back to `./...`
-  for `go.mod`/`go.sum`/`.golangci.yml` changes or an unresolvable base, and exits immediately when none changed) and
-  full `coverage-patch` once at the final head. Both reject uncommitted Go/.codecov.yml/go.mod changes.
+  use `coverage-patch-changed` while iterating (it always diffs the branch against `BASE` in branch mode, runs only the
+  changed Go packages, falling back to `./...` for `go.mod`/`go.sum`/`.golangci.yml` changes or an unresolvable base,
+  and exits immediately when none changed) and full `coverage-patch` once at the final head. Both reject uncommitted
+  Go/.codecov.yml/go.mod changes.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
-  build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` or pass the changed
+  build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` (same `MODE=local`
+  default and `MODE=branch`/`BASE` behavior as `test-changed`) or pass the changed
   packages to `golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' <packages>`; full `make lint` is
   for the final gate.
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck

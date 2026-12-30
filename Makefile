@@ -225,7 +225,7 @@ test-uncached:
 # diff-gated check loops select this target; full test (and make check) remains
 # the final gate.
 test-changed:
-	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags '$(NO_EMBEDDED_FFI_TAG)' $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "test-changed: no changed Go packages"; exit 0; fi; \
 	echo "test-changed:" $$packages; \
 	./scripts/quiet-run.sh test-changed env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) $$packages
@@ -388,7 +388,7 @@ compile-all:
 # Compile only the changed packages with the same tag set as compile-all, for
 # the diff-gated fast loop.
 compile-changed:
-	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags 'integration msb microsandbox_ffi_path' $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "compile-changed: no changed Go packages"; exit 0; fi; \
 	echo "compile-changed:" $$packages; \
 	./scripts/quiet-run.sh compile-changed env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' $$packages
@@ -511,7 +511,7 @@ coverage-patch-changed:
 	@fallback_base=$(call shell_quote,$(base_arg)); \
 	base="$$(./scripts/coverage-patch.sh --resolve-base --base "$$fallback_base" 2>/dev/null)" || base=""; \
 	if [ -n "$$base" ]; then \
-		packages="$$(./scripts/devtool.sh changed-packages --base "$$base" branch)" || exit $$?; \
+		packages="$$(./scripts/devtool.sh changed-packages --base "$$base" --tags '$(NO_EMBEDDED_FFI_TAG)' branch)" || exit $$?; \
 	else \
 		packages="./..."; \
 	fi; \
@@ -558,7 +558,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed:
-	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) --tags 'integration msb microsandbox_ffi_path' $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages

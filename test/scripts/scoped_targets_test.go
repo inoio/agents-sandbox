@@ -53,14 +53,22 @@ func TestScopedTargetRecipes(t *testing.T) {
 		command []string
 	}{
 		{
-			target:  "test-changed",
-			flags:   []string{"-tags microsandbox_ffi_path", "-timeout 5m"},
-			command: []string{"scripts/devtool.sh changed-packages", "scripts/quiet-run.sh test-changed"},
+			target: "test-changed",
+			flags:  []string{"-tags microsandbox_ffi_path", "-timeout 5m"},
+			command: []string{
+				"scripts/devtool.sh changed-packages",
+				"--tags 'microsandbox_ffi_path'",
+				"scripts/quiet-run.sh test-changed",
+			},
 		},
 		{
-			target:  "compile-changed",
-			flags:   []string{"-tags 'integration msb microsandbox_ffi_path'", "-run='^$'"},
-			command: []string{"scripts/devtool.sh changed-packages", "scripts/quiet-run.sh compile-changed"},
+			target: "compile-changed",
+			flags:  []string{"-tags 'integration msb microsandbox_ffi_path'", "-run='^$'"},
+			command: []string{
+				"scripts/devtool.sh changed-packages",
+				"--tags 'integration msb microsandbox_ffi_path'",
+				"scripts/quiet-run.sh compile-changed",
+			},
 		},
 		{
 			target: "coverage-patch-changed",
@@ -68,8 +76,17 @@ func TestScopedTargetRecipes(t *testing.T) {
 			command: []string{
 				"scripts/coverage-patch.sh --resolve-base",
 				"scripts/devtool.sh changed-packages",
+				"--tags 'microsandbox_ffi_path'",
 				"scripts/quiet-run.sh coverage-patch",
 				"scripts/coverage-patch.sh --profile coverage.out",
+			},
+		},
+		{
+			target: "lint-changed",
+			flags:  []string{"--build-tags 'integration msb microsandbox_ffi_path'"},
+			command: []string{
+				"scripts/devtool.sh changed-packages",
+				"--tags 'integration msb microsandbox_ffi_path'",
 			},
 		},
 	} {
@@ -87,6 +104,153 @@ func TestScopedTargetRecipes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScopedTargetsFilterIntegrationOnlyPackages drives the real Makefile
+// recipes against a fixture repository: an integration-only package must be
+// filtered out of test-changed and coverage-patch-changed by their build tags,
+// while compile-changed keeps it.
+func TestScopedTargetsFilterIntegrationOnlyPackages(t *testing.T) {
+	t.Parallel()
+
+	newFixture := func(t *testing.T, changes map[string]string) (string, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		repo := NewAt(t, dir)
+		repo.Write("go.mod", "module example.com/x\n\ngo 1.27\n")
+		repo.Write(".go-version", "1.27\n")
+		repo.Write("internal/normal/normal.go", "package normal\n")
+		repo.Write("internal/intonly/only.go", "//go:build integration\n\npackage intonly\n")
+		head := repo.Commit("base")
+		for path, content := range changes {
+			repo.Write(path, content)
+		}
+
+		record := filepath.Join(t.TempDir(), "record")
+		for _, stub := range []struct {
+			relative string
+			source   string
+		}{
+			{
+				"scripts/devtool.sh",
+				`#!/usr/bin/env bash
+set -euo pipefail
+exec "$REAL_DEVTOOL" "$@"
+`,
+			},
+			{
+				"scripts/quiet-run.sh",
+				`#!/usr/bin/env bash
+set -euo pipefail
+printf 'quiet-run %s\n' "$*" >> "$RECORD"
+exit 0
+`,
+			},
+			{
+				"scripts/coverage-patch.sh",
+				`#!/usr/bin/env bash
+set -euo pipefail
+printf 'coverage-patch %s\n' "$*" >> "$RECORD"
+case "$*" in
+  *--check-clean*) exit 0 ;;
+  *--resolve-base*) printf '%s\n' "$RESOLVED_BASE"; exit 0 ;;
+  *--profile*) exit 0 ;;
+esac
+exit 0
+`,
+			},
+			{
+				"bin/go",
+				`#!/usr/bin/env bash
+set -euo pipefail
+printf 'go %s\n' "$*" >> "$RECORD"
+if [[ "${1:-}" == env ]]; then
+  if [[ "${2:-}" == GOARCH ]]; then printf 'amd64\n'; else printf 'linux\n'; fi
+elif [[ "${1:-}" == tool ]]; then
+  printf 'total: (statements) 100.0%%\n'
+fi
+exit 0
+`,
+			},
+		} {
+			path := filepath.Join(dir, stub.relative)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatalf("create stub dir: %v", err)
+			}
+			testutil.WriteExecutable(t, path, []byte(stub.source))
+		}
+		return dir, record, head.String()
+	}
+
+	run := func(t *testing.T, target string, changes map[string]string) (ScriptResult, string) {
+		t.Helper()
+		dir, record, head := newFixture(t, changes)
+		env := map[string]string{
+			"PATH":          filepath.Join(dir, "bin") + string(os.PathListSeparator) + envOption("PATH"),
+			"RECORD":        record,
+			"REAL_DEVTOOL":  devtoolBinary(t),
+			"RESOLVED_BASE": head,
+			"TEST_TIMEOUT":  "5m",
+		}
+		result := runMakeTarget(t, dir, env, target)
+		return result, readText(t, record)
+	}
+
+	bothChanged := map[string]string{
+		"internal/normal/normal.go": "package normal // changed\n",
+		"internal/intonly/only.go":  "//go:build integration\n\npackage intonly // changed\n",
+	}
+	intOnlyChanged := map[string]string{
+		"internal/intonly/only.go": "//go:build integration\n\npackage intonly // changed\n",
+	}
+
+	t.Run("test-changed excludes integration-only package", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, "test-changed", bothChanged)
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "test-changed: ./internal/normal")
+		assertNotContains(t, "stdout", result.Stdout, "internal/intonly")
+		assertContains(t, "record", record, "quiet-run test-changed")
+		assertContains(t, "record", record, "./internal/normal")
+		assertNotContains(t, "record", record, "internal/intonly")
+	})
+
+	t.Run("test-changed skips when only integration-only package changed", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, "test-changed", intOnlyChanged)
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "test-changed: no changed Go packages")
+		assertNotContains(t, "record", record, "quiet-run")
+	})
+
+	t.Run("coverage-patch-changed excludes integration-only package", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, "coverage-patch-changed", bothChanged)
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "coverage-patch-changed: ./internal/normal")
+		assertNotContains(t, "stdout", result.Stdout, "internal/intonly")
+		assertContains(t, "record", record, "quiet-run coverage-patch")
+		assertContains(t, "record", record, "-coverprofile=coverage.out ./internal/normal")
+		assertNotContains(t, "record", record, "internal/intonly")
+	})
+
+	t.Run("coverage-patch-changed skips when only integration-only package changed", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, "coverage-patch-changed", intOnlyChanged)
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "coverage-patch-changed: no changed Go packages")
+		assertNotContains(t, "record", record, "quiet-run")
+		assertNotContains(t, "record", record, "--profile")
+	})
+
+	t.Run("compile-changed keeps integration-only package", func(t *testing.T) {
+		t.Parallel()
+		result, record := run(t, "compile-changed", bothChanged)
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "compile-changed: ./internal/intonly ./internal/normal")
+		assertContains(t, "record", record, "quiet-run compile-changed")
+		assertContains(t, "record", record, "./internal/intonly ./internal/normal")
+	})
 }
 
 // TestCoveragePatchChangedRecipe pins that coverage-patch-changed pins one
@@ -191,7 +355,7 @@ exit 0
 		for _, want := range []string{
 			"coverage-patch --check-clean",
 			"coverage-patch --resolve-base --base main",
-			"devtool changed-packages --base " + pinnedBase + " branch",
+			"devtool changed-packages --base " + pinnedBase + " --tags microsandbox_ffi_path branch",
 		} {
 			if !strings.Contains(record, want) {
 				t.Errorf("record missing %q:\n%s", want, record)
@@ -211,7 +375,7 @@ exit 0
 
 		assertStatus(t, result, 0)
 		for _, want := range []string{
-			"devtool changed-packages --base " + pinnedBase + " branch",
+			"devtool changed-packages --base " + pinnedBase + " --tags microsandbox_ffi_path branch",
 			"quiet-run coverage-patch",
 			"-coverprofile=coverage.out ./internal/foo",
 			"go tool cover -func=coverage.out",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/build"
 	"maps"
 	"os"
 	"os/exec"
@@ -80,8 +81,11 @@ func Files(opts Options) ([]string, error) {
 	return files, nil
 }
 
-// Packages returns the Go package directories a diff touched.
-func Packages(repo, base string, mode Mode) ([]string, error) {
+// Packages returns the Go package directories a diff touched. With tags, it
+// skips directories whose Go files are all disabled by those build
+// constraints, matching how Go expands ./... instead of failing an explicit
+// package that has no enabled files.
+func Packages(repo, base string, mode Mode, tags ...string) ([]string, error) {
 	files, err := Files(Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
 	if errors.Is(err, ErrUnresolvableBase) {
 		return []string{"./..."}, nil
@@ -99,7 +103,7 @@ func Packages(repo, base string, mode Mode) ([]string, error) {
 			continue
 		}
 		directory := filepath.Dir(path)
-		if inNestedModule(repo, directory) || !hasGoFile(filepath.Join(repo, directory)) {
+		if inNestedModule(repo, directory) || !hasGoFile(filepath.Join(repo, directory), tags) {
 			continue
 		}
 		packages["./"+directory] = struct{}{}
@@ -117,19 +121,28 @@ func inNestedModule(repo, relative string) bool {
 	return false
 }
 
-func hasGoFile(directory string) bool {
+func hasGoFile(directory string, tags []string) bool {
 	entries, err := os.ReadDir(directory)
 	if err != nil { // gomutants:disable BRANCH_IF reason="os.ReadDir returns no entries with the error, so falling through the empty loop returns the same false"
 		return false
 	}
+	context := build.Default
+	context.BuildTags = tags
 	for _, entry := range entries {
 		// Match a shell `*.go` glob, which skips dotfiles.
 		if strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".go") {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(directory, entry.Name())); err == nil {
-			return true
+		if _, err := os.Stat(filepath.Join(directory, entry.Name())); err != nil {
+			continue
 		}
+		if len(tags) > 0 {
+			matches, err := context.MatchFile(directory, entry.Name())
+			if err != nil || !matches {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }

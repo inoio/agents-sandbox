@@ -770,6 +770,88 @@ func TestPackages(t *testing.T) {
 	})
 }
 
+func TestPackagesWithTags(t *testing.T) {
+	newRepo := func(t *testing.T) string {
+		t.Helper()
+		repo := t.TempDir()
+		write(t, repo, "internal/unit/unit.go", "package unit\n")
+		write(t, repo, "internal/integration/only.go", "//go:build integration\n\npackage integration\n")
+		write(t, repo, "internal/msb/only.go", "//go:build integration && msb\n\npackage msb\n")
+		write(t, repo, "internal/tagonly/only.go", "//go:build microsandbox_ffi_path\n\npackage tagonly\n")
+		write(t, repo, "internal/testonly/only_test.go", "//go:build integration\n\npackage testonly\n")
+		write(t, repo, "internal/mixed/mixed.go", "package mixed\n")
+		write(t, repo, "internal/mixed/extra.go", "//go:build integration\n\npackage mixed\n")
+		stubPackagesGit(t,
+			"internal/unit/unit.go",
+			"internal/integration/only.go",
+			"internal/msb/only.go",
+			"internal/tagonly/only.go",
+			"internal/testonly/only_test.go",
+			"internal/mixed/mixed.go",
+			"internal/mixed/extra.go",
+		)
+		return repo
+	}
+
+	t.Run("unit tags exclude integration and msb only packages", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{"./internal/mixed", "./internal/tagonly", "./internal/unit"}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("full tags keep integration msb and test-only packages", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "integration", "msb", "microsandbox_ffi_path")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{
+			"./internal/integration",
+			"./internal/mixed",
+			"./internal/msb",
+			"./internal/tagonly",
+			"./internal/testonly",
+			"./internal/unit",
+		}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("multiple tags are conjunctive", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local, "msb")
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{"./internal/mixed", "./internal/unit"}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("no tags keeps any Go file directory", func(t *testing.T) {
+		got, err := Packages(newRepo(t), "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{
+			"./internal/integration",
+			"./internal/mixed",
+			"./internal/msb",
+			"./internal/tagonly",
+			"./internal/testonly",
+			"./internal/unit",
+		}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
+		}
+	})
+}
+
 func TestPackagesModuleInputs(t *testing.T) {
 	for _, input := range []string{"go.mod", "go.sum", ".golangci.yml"} {
 		t.Run("module input "+input+" selects the whole module", func(t *testing.T) {
@@ -843,7 +925,7 @@ func TestInNestedModule(t *testing.T) {
 
 func TestHasGoFile(t *testing.T) {
 	t.Run("missing directory", func(t *testing.T) {
-		if hasGoFile(filepath.Join(t.TempDir(), "missing")) {
+		if hasGoFile(filepath.Join(t.TempDir(), "missing"), nil) {
 			t.Fatal("hasGoFile reported a Go file in a missing directory")
 		}
 	})
@@ -851,7 +933,7 @@ func TestHasGoFile(t *testing.T) {
 	t.Run("no Go files", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile reported a Go file in a non-Go directory")
 		}
 	})
@@ -859,7 +941,7 @@ func TestHasGoFile(t *testing.T) {
 	t.Run("dotfile is skipped", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, ".hidden.go", "package hidden\n")
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile counted a dotfile Go source")
 		}
 	})
@@ -869,7 +951,7 @@ func TestHasGoFile(t *testing.T) {
 		if err := os.Symlink("missing", filepath.Join(dir, "broken.go")); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		if hasGoFile(dir) {
+		if hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile counted a dangling symlink")
 		}
 	})
@@ -878,8 +960,19 @@ func TestHasGoFile(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")
 		write(t, dir, "foo.go", "package foo\n")
-		if !hasGoFile(dir) {
+		if !hasGoFile(dir, nil) {
 			t.Fatal("hasGoFile missed the Go file")
+		}
+	})
+
+	t.Run("build tags filter Go files", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "only.go", "//go:build integration\n\npackage only\n")
+		if hasGoFile(dir, []string{"microsandbox_ffi_path"}) {
+			t.Fatal("hasGoFile counted a Go file disabled by the build tags")
+		}
+		if !hasGoFile(dir, []string{"integration"}) {
+			t.Fatal("hasGoFile missed a Go file enabled by the build tags")
 		}
 	})
 }
