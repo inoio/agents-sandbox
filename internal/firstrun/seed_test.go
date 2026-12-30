@@ -516,6 +516,119 @@ func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestSeedFromHostLeavesTheSecretFileEditInPlaceWhenAHeuristicSecretWriteConflicts
+// pins the heuristic seed's conflict handling: a competing edit landing between
+// parsing and installing aborts the host file's install without overwriting the
+// edit or writing a managed copy, and the seed reports the changed secret file
+// for reconciliation without claiming the file was migrated.
+func TestSeedFromHostLeavesTheSecretFileEditInPlaceWhenAHeuristicSecretWriteConflicts(t *testing.T) {
+	const competing = "OPERATOR:\n  value: user-secret-value\n  hosts: [mine.example]\n"
+	for name, prepare := range map[string]func(t *testing.T, path string){
+		"absent before the seed": func(*testing.T, string) {},
+		"existing before the seed": func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(path,
+				[]byte("PRE_SEED: {value: old-secret, hosts: [old.example]}\n"), 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			restore := writeTransferSecret
+			t.Cleanup(func() { writeTransferSecret = restore })
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+			scopeDir := paths.UserSlugConfigDir("widget-abc")
+			secretFile := filepath.Join(scopeDir, "env.secret.yaml")
+			prepare(t, secretFile)
+			writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+				require.Equal(t, scopeDir, dir)
+				require.NoError(t, os.WriteFile(secretFile, []byte(competing), 0o600))
+				return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+					credential.EnvVar, credential.EnvVar, secretFile, envsecret.ErrSecretFileChanged)
+			}
+
+			result, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+			require.Error(t, err)
+			require.Zero(t, result.Secrets)
+			content, readErr := os.ReadFile(secretFile)
+			require.NoError(t, readErr)
+			require.Equal(t, competing, string(content), "the competing edit must survive")
+			_, statErr := os.Stat(filepath.Join(scopeDir, "hermes", "config.yaml"))
+			require.ErrorIs(t, statErr, os.ErrNotExist, "no managed copy is written")
+			require.ErrorContains(t, err, secretFile)
+			require.ErrorContains(t, err, "conflict")
+			require.ErrorContains(t, err, "reconcile")
+			require.ErrorContains(t, err, filepath.Join(hostHome, hermesHostConfigPath))
+			require.NotContains(t, err.Error(), "the install wrote")
+			require.NotContains(t, err.Error(), "user-secret-value")
+			require.NotContains(t, err.Error(), "old-secret")
+			require.NotContains(t, err.Error(), "sk-inline")
+		})
+	}
+}
+
+// TestInstallHostFileReportsOnlyTheSecretsAConflictLeft pins that a conflict
+// after an earlier secret write reports the secret that is on disk and never
+// names the one the conflict did not install.
+func TestInstallHostFileReportsOnlyTheSecretsAConflictLeft(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${KEY}\n",
+		credentials: []readback.Credential{
+			{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}},
+			{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}},
+		},
+		newBindings: []readback.Credential{
+			{EnvVar: "A_API_KEY", Value: "sk-a-secret", Hosts: []string{"a.example"}},
+			{EnvVar: "B_API_KEY", Value: "sk-b-secret", Hosts: []string{"b.example"}},
+		},
+	}
+	writes := 0
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		writes++
+		if writes == 1 {
+			return restoreSecret(dir, credential)
+		}
+		current, readErr := os.ReadFile(run.secretFile())
+		require.NoError(t, readErr)
+		competing := string(current) + "OPERATOR: {value: user-secret-value, hosts: [mine.example]}\n"
+		require.NoError(t, os.WriteFile(run.secretFile(), []byte(competing), 0o600))
+		return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, run.secretFile(), envsecret.ErrSecretFileChanged)
+	}
+
+	outcome, err := run.installHostFile(file)
+
+	require.ErrorIs(t, err, envsecret.ErrSecretFileChanged)
+	require.Zero(t, outcome.migrated)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.True(t, outcome.secretWriteConflict)
+	require.Equal(t, []string{"A_API_KEY"}, outcome.writtenSecrets)
+	content, readErr := os.ReadFile(run.secretFile())
+	require.NoError(t, readErr)
+	require.Contains(t, string(content), "A_API_KEY")
+	require.Contains(t, string(content), "OPERATOR")
+	require.NotContains(t, string(content), "B_API_KEY")
+	require.NoFileExists(t, filepath.Join(run.targetDir, "config.yaml"))
+	var skips seedSkips
+	skips.addInstall(outcome)
+	warning := skips.err()
+	require.ErrorContains(t, warning, run.secretFile())
+	require.ErrorContains(t, warning, "conflict")
+	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
+	require.NotContains(t, warning.Error(), "B_API_KEY")
+	require.NotContains(t, warning.Error(), "user-secret-value")
+}
+
 // TestWriteSeedSecretsPreservesTheCause pins the ERRORF_WRAP contract of the
 // shared secret writer: a write failure keeps its cause reachable, so a caller
 // can tell the failure apart.
@@ -523,7 +636,7 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
 
-	err := writeSeedSecrets(dir, []readback.Credential{{
+	_, err := writeSeedSecrets(dir, []readback.Credential{{
 		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
 	}})
 
@@ -995,7 +1108,8 @@ func seedOneFile(run seedRun, hostHome string) (int, error) {
 	if len(refused) > 0 {
 		return 0, errors.New(refused[0])
 	}
-	return run.installHostFile(admitted[0])
+	outcome, err := run.installHostFile(admitted[0])
+	return outcome.migrated, err
 }
 
 // secondHermesConfigPath is a second host config the hermes merge reads.

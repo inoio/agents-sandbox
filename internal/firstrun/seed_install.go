@@ -93,8 +93,9 @@ type admittedTransfer struct {
 	newBindings []readback.Credential
 }
 
-// writeTransferSecret writes one of a member's new secrets. It is a seam so a
-// test can fail it after the unit was admitted.
+// writeTransferSecret writes one new seed secret to the per-slug secret file.
+// It is a seam so a test can fail it or make a competing edit land after the
+// file was admitted.
 var writeTransferSecret = writeSeedSecret
 
 // writeManagedCopy writes one managed config copy. It is a seam so a test can
