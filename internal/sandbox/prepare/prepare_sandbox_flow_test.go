@@ -698,7 +698,7 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, nil, &ui)
 	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {
@@ -722,7 +722,7 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 
 	ui := termiotest.NewTestMock(t)
 	_, err := ensureHomeStage(
-		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode2"},
+		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode2"}, nil,
 		image.ImageInfo{}, true, options.RunOptions{}, &ui,
 	)
 
@@ -749,7 +749,7 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(opts, &ui)
+	_, _, err := loadEnvFingerprints(opts, opts.Mounts, &ui)
 	require.NoError(t, err)
 
 	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
@@ -1306,7 +1306,7 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 
 	opts := options.RunOptions{Agent: "opencode2", TmpSize: "2G"}
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(opts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(opts, opts.Mounts, &seedUI)
 	require.NoError(t, err)
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
@@ -2426,9 +2426,9 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	testutil.WriteFile(t, scopes[1].Dir, configpaths.EnvSecretFileName, "OTHER=value@project.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, generic, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	_, generic, err := loadEnvFingerprints(options.RunOptions{}, nil, &ui)
 	require.NoError(t, err)
-	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
+	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, nil, &ui)
 	require.NoError(t, err)
 
 	if diff := cmp.Diff(withSlug.Env, generic.Env); diff != "" {
@@ -2658,7 +2658,7 @@ func seedRunnerImageHomeState(
 ) {
 	t.Helper()
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(baseOpts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(baseOpts, baseOpts.Mounts, &seedUI)
 	require.NoError(t, err)
 	if err := seedHomeState(key, state.HomeState{
 		HomeVolume:   homeVol,
@@ -5318,7 +5318,7 @@ func TestPrepareSandboxPolicyNowDoesNotOfferRemember(t *testing.T) {
 func liveFlowFingerprints(t *testing.T, opts options.RunOptions) state.Fingerprints {
 	t.Helper()
 	ui := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(opts, &ui)
+	_, fingerprints, err := loadEnvFingerprints(opts, opts.Mounts, &ui)
 	if err != nil {
 		t.Fatalf("loadEnvFingerprints: %v", err)
 	}
