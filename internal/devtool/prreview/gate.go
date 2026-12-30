@@ -434,8 +434,9 @@ func (r *gateRun) codecovPatchWarning() string {
 	bucket, found, err := checks.LatestBucket(r.ctx, r.deps.GH, r.options.PullRequest, codecovPatchCheck)
 	// LatestBucket reads the pull request's current checks. Discard the
 	// advisory unless the head still matches the one the verdict evaluated.
-	current, headErr := gh.PullRequestHead(r.ctx, r.deps.GH, r.options.PullRequest)
-	if headErr != nil || current != r.head {
+	// PullRequestHead returns an empty string on error, which cannot equal r.head.
+	current, _ := gh.PullRequestHead(r.ctx, r.deps.GH, r.options.PullRequest)
+	if current != r.head {
 		return ""
 	}
 	if err != nil {
