@@ -81,6 +81,25 @@ func (f failingReadFile) Read([]byte) (int, error) {
 	return 0, fs.ErrPermission
 }
 
+type errorAfterDataFile struct {
+	fs.File
+	data       []byte
+	offset     int
+	errorAfter bool
+}
+
+func (f *errorAfterDataFile) Read(p []byte) (int, error) {
+	if f.offset >= len(f.data) {
+		return 0, fs.ErrPermission
+	}
+	n := copy(p, f.data[f.offset:])
+	f.offset += n
+	if f.errorAfter && f.offset >= len(f.data) {
+		return n, fs.ErrPermission
+	}
+	return n, nil
+}
+
 type partialReadFS struct {
 	fstest.MapFS
 }
@@ -90,8 +109,13 @@ func (f partialReadFS) Open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if name == "partial-marker.txt" {
+	switch name {
+	case "zero-byte-marker.txt":
 		return failingReadFile{File: file}, nil
+	case "partial-marker.txt":
+		return &errorAfterDataFile{File: file, data: []byte("<<<<<<<"), errorAfter: true}, nil
+	case "marker-then-error.txt":
+		return &errorAfterDataFile{File: file, data: []byte("<<<<<<<\n")}, nil
 	}
 	return file, nil
 }
@@ -99,7 +123,9 @@ func (f partialReadFS) Open(name string) (fs.File, error) {
 func TestScanConflictMarkersSkipsPartialReadError(t *testing.T) {
 	t.Parallel()
 	fsys := partialReadFS{MapFS: fstest.MapFS{
-		"partial-marker.txt": {Data: []byte("<<<<<<<\n")},
+		"zero-byte-marker.txt":  {Data: []byte("<<<<<<<\n")},
+		"partial-marker.txt":    {Data: []byte("<<<<<<<")},
+		"marker-then-error.txt": {Data: []byte("<<<<<<<\n")},
 	}}
 	if got := scanConflictMarkers(fsys); len(got) != 0 {
 		t.Fatalf("scanConflictMarkers = %v, want empty", got)

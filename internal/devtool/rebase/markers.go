@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"slices"
 )
@@ -49,14 +50,18 @@ func scanConflictMarkers(fsys fs.FS) []string {
 func fileHasConflictMarker(file fs.File) bool {
 	reader := bufio.NewReader(file)
 	atLineStart := true
+	found := false
 	for {
 		chunk, err := reader.ReadSlice('\n')
-		if atLineStart && hasConflictMarkerPrefix(chunk) {
-			return true
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) && !errors.Is(err, io.EOF) {
+			return false
+		}
+		if !found && atLineStart && hasConflictMarkerPrefix(chunk) {
+			found = true
 		}
 		atLineStart = len(chunk) > 0 && chunk[len(chunk)-1] == '\n'
-		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
-			return false
+		if errors.Is(err, io.EOF) {
+			return found
 		}
 	}
 }
