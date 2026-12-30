@@ -22,6 +22,25 @@ import (
 // microsandbox SDK's file writes create files owned by root.
 const defaultSandboxUser = "dev"
 
+// ProvisionOutcome reports what Provision wrote into the home.
+type ProvisionOutcome struct {
+	// LauncherHomeFiles is, by VM absolute path, the content the launcher
+	// provisioned into the home: its content for the agent's main config, before
+	// any setting the agent writes beside it, and the home, drop-in, and mirror
+	// files it overwrites. A keep-login home file is left out, since whether it
+	// is written depends on the sandbox, as is one changed or removed on the host
+	// since the VM started, which the VM does not get. It is nil unless
+	// HomeProvisioned.
+	LauncherHomeFiles map[string][]byte
+	// HomeProvisioned reports that Provision wrote every file into the sandbox
+	// and reconciled the main config, so LauncherHomeFiles is what the home
+	// holds.
+	HomeProvisioned bool
+	// UnappliedHomeFiles are the home files, by VM path, changed or removed on
+	// the host since the VM started, which it does not hold as the host has them.
+	UnappliedHomeFiles []string
+}
+
 // Provision reconciles the agent's main config with the launcher's content
 // (reconcileMainConfig), and writes the drop-in copy and the mirror into the
 // sandbox. Cleanup leaves paths at or beneath configured bind mounts alone. It
@@ -31,29 +50,37 @@ const defaultSandboxUser = "dev"
 // created directory to the runtime user so the files are readable by the agent
 // and home hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is
-// never silent.
-func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui termio.Logger) (retErr error) {
+// never silent. It returns an outcome describing the home it wrote even on an
+// error path, where HomeProvisioned is false.
+func Provision(
+	ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui termio.Logger,
+) (ProvisionOutcome, error) {
+	var outcome ProvisionOutcome
+	retErr := runProvision(ctx, sb, cf, ui, &outcome)
+	return outcome, retErr
+}
+
+// runProvision runs the provisioning writes and fills outcome in the finalizer.
+// Chown runs as a finalizer (try/finally): it executes whether the writes
+// succeed or fail, so partially-provisioned root-owned paths are still
+// reclaimed. Both the primary error and a chown error are joined so neither is
+// lost.
+func runProvision(
+	ctx context.Context,
+	sb msb.SandboxExecutor,
+	cf *ConfigFiles,
+	ui termio.Logger,
+	outcome *ProvisionOutcome,
+) (retErr error) {
 	fs := sb.FS()
 	paths := make([]string, 0)
 	reconciled := false
 	var homeFileRecord []byte
-	// Chown runs as a finalizer (try/finally): it executes whether the writes
-	// succeed or fail, so partially-provisioned root-owned paths are still
-	// reclaimed. Both the primary error and a chown error are joined so neither
-	// is lost.
+	var unappliedHomeFiles []string
 	defer func() {
-		if len(paths) > 0 {
-			if err := chownPaths(ctx, sb, paths); err != nil {
-				retErr = errors.Join(retErr, err)
-			}
-		}
-		// Recorded last, so a failed provisioning is retried by the next run.
-		if retErr == nil && homeFileRecord != nil {
-			if err := fs.Write(ctx, writtenHomeFilesPath, homeFileRecord); err != nil {
-				retErr = fmt.Errorf("record the written home files: %w", err)
-			}
-		}
-		cf.homeProvisioned = retErr == nil && reconciled
+		retErr = finishProvision(
+			ctx, sb, fs, cf, outcome, paths, homeFileRecord, reconciled, unappliedHomeFiles, retErr,
+		)
 	}()
 	// A pre-helper VM cannot apply modes or ownership, so stop before removing
 	// or writing files rather than leaving partially provisioned config behind.
@@ -73,7 +100,8 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	if reconcileErr != nil {
 		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
 	}
-	homeFiles, record := homeFilesForThisRun(store.read, cf, removed, ui)
+	homeFiles, record, unapplied := homeFilesForThisRun(store.read, cf, removed, ui)
+	unappliedHomeFiles = unapplied
 	homeFileRecord = record
 	groups := []struct {
 		files map[string][]byte
@@ -93,6 +121,39 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults)
 	paths = append(paths, written...)
 	return err
+}
+
+// finishProvision completes a provisioning run: it chowns every written path,
+// records the home files only after a successful run so a failed provisioning
+// is retried by the next run, and fills outcome from the run's result.
+func finishProvision(
+	ctx context.Context,
+	sb msb.SandboxExecutor,
+	fs msb.SandboxFS,
+	cf *ConfigFiles,
+	outcome *ProvisionOutcome,
+	paths []string,
+	homeFileRecord []byte,
+	reconciled bool,
+	unappliedHomeFiles []string,
+	retErr error,
+) error {
+	if len(paths) > 0 {
+		if err := chownPaths(ctx, sb, paths); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+	}
+	if retErr == nil && homeFileRecord != nil {
+		if err := fs.Write(ctx, writtenHomeFilesPath, homeFileRecord); err != nil {
+			retErr = fmt.Errorf("record the written home files: %w", err)
+		}
+	}
+	outcome.UnappliedHomeFiles = unappliedHomeFiles
+	outcome.HomeProvisioned = retErr == nil && reconciled
+	if outcome.HomeProvisioned {
+		outcome.LauncherHomeFiles = cf.launcherHomeFiles(outcome.UnappliedHomeFiles)
+	}
+	return retErr
 }
 
 // requiresProvisioningHelper reports whether cf has any home-provisioning work

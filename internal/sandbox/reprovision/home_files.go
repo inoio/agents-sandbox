@@ -96,30 +96,21 @@ func unappliedHomeFilesNotice(changed []string) string {
 		"(run 'agents-sandbox stop' first): " + strings.Join(targets, ", ")
 }
 
-// UnappliedHomeFiles returns the home files Provision found changed or removed
-// on the host since the VM started, which the VM does not get before its next
-// start.
-func (cf *ConfigFiles) UnappliedHomeFiles() []string {
-	if cf == nil {
-		return nil
-	}
-	return cf.unappliedHomeFiles
-}
-
-// homeFilesForThisRun returns the home files to write and the record to store
-// once they are written. While there is a record of this VM start it returns
-// neither, and marks and names the files changed or removed on the host since
-// that provisioning did not apply.
+// homeFilesForThisRun returns the home files to write, the record to store once
+// they are written, and the home files changed or removed on the host. While
+// there is a record of this VM start it returns no files to write and no record,
+// and names and reports the files changed or removed on the host since that
+// provisioning did not apply.
 func homeFilesForThisRun(
 	read func(string) ([]byte, bool), cf *ConfigFiles, removed []string, ui termio.Logger,
-) (map[string][]byte, []byte) {
+) (map[string][]byte, []byte, []string) {
 	if written, recorded := readWrittenHomeFiles(read); recorded {
-		cf.unappliedHomeFiles = homeFilesChangedSince(cf, removed, written)
-		if len(cf.unappliedHomeFiles) > 0 {
-			ui.Infof("%s", unappliedHomeFilesNotice(cf.unappliedHomeFiles))
+		unapplied := homeFilesChangedSince(cf, removed, written)
+		if len(unapplied) > 0 {
+			ui.Infof("%s", unappliedHomeFilesNotice(unapplied))
 		}
-		return nil, nil
+		return nil, nil, unapplied
 	}
 	record, _ := json.Marshal(homeFileDigests(cf)) // a map of strings always encodes
-	return homeFilesToWrite(read, cf.HomeFiles, cf.KeepLogin), record
+	return homeFilesToWrite(read, cf.HomeFiles, cf.KeepLogin), record, nil
 }
