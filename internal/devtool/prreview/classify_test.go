@@ -45,38 +45,14 @@ func TestClassifyChanges(t *testing.T) {
 	}
 }
 
-func TestClassifyChangesIgnoresRepositoryRoot(t *testing.T) {
-	t.Parallel()
-	got, err := ClassifyChanges(
-		context.Background(),
-		Deps{RepoRoot: ""},
-		[]string{"docs/guide.md"},
-	)
-	if err != nil {
-		t.Fatalf("ClassifyChanges with empty RepoRoot: %v", err)
-	}
-	if got {
-		t.Fatal("hasCode = true for docs-only paths, want false")
-	}
-}
-
-func TestDefaultDepsAndWithDefaults(t *testing.T) {
-	t.Setenv("DEVTOOL_REPO_ROOT", "/trusted/checkout")
+func TestDefaultDepsAndWithDefaultsAllocateSeams(t *testing.T) {
 	defaults := DefaultDeps()
-	if defaults.GH == nil || defaults.Git == nil || defaults.Clock == nil ||
-		defaults.Sleeper == nil || defaults.RepoRoot != "/trusted/checkout" {
+	if defaults.GH == nil || defaults.Git == nil || defaults.Clock == nil || defaults.Sleeper == nil {
 		t.Fatalf("DefaultDeps = %+v", defaults)
 	}
 	zero := (Deps{}).withDefaults()
 	if zero.GH == nil || zero.Git == nil || zero.Clock == nil || zero.Sleeper == nil {
 		t.Fatalf("withDefaults(Deps{}) = %+v", zero)
-	}
-	if zero.RepoRoot != "/trusted/checkout" {
-		t.Fatalf("withDefaults(Deps{}) RepoRoot = %q, want the environment value", zero.RepoRoot)
-	}
-	explicitRoot := (Deps{RepoRoot: "/explicit/checkout"}).withDefaults()
-	if explicitRoot.RepoRoot != "/explicit/checkout" {
-		t.Fatalf("withDefaults explicit RepoRoot = %q, want it preserved", explicitRoot.RepoRoot)
 	}
 	partialGH := (Deps{GH: defaults.GH, Git: defaults.Git}).withDefaults()
 	if partialGH.Clock == nil || partialGH.Sleeper == nil {

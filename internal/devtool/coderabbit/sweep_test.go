@@ -404,7 +404,6 @@ func (h *sweepHarness) run(options RequestReviewOptions) int {
 			GH:         h.fake,
 			Clock:      h.clock,
 			Sleeper:    h.sleeper,
-			RepoRoot:   "",
 			Classifier: classifier,
 		},
 		&h.stdout,
@@ -438,7 +437,6 @@ func (h *sweepHarness) directRun() *sweepRun {
 			GH:         h.fake,
 			Clock:      h.clock,
 			Sleeper:    h.sleeper,
-			RepoRoot:   "",
 			Classifier: classifier,
 		},
 		stdout:        &h.stdout,
@@ -845,7 +843,6 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 					GH:         h.fake,
 					Clock:      h.clock,
 					Sleeper:    h.sleeper,
-					RepoRoot:   "",
 					Classifier: func(context.Context, []string) (bool, error) { return true, nil },
 				},
 				&h.stdout,
@@ -1951,8 +1948,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 }
 
 func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
-	t.Run("classifies in-process without DEVTOOL_REPO_ROOT", func(t *testing.T) {
-		t.Setenv("DEVTOOL_REPO_ROOT", "")
+	t.Run("classifies in-process with the default classifier", func(t *testing.T) {
 		clock := &sweepFakeClock{now: sweepNow}
 		sleeper := &sweepFakeSleeper{clock: clock}
 		fake := newSweepFake()
@@ -1962,7 +1958,7 @@ func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
 		status := RequestReview(
 			context.Background(),
 			RequestReviewOptions{SettleWindow: 900 * time.Second},
-			Deps{GH: fake, Clock: clock, Sleeper: sleeper, RepoRoot: "", Classifier: nil},
+			Deps{GH: fake, Clock: clock, Sleeper: sleeper, Classifier: nil},
 			&stdout,
 			&stderr,
 		)
@@ -1984,7 +1980,7 @@ func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
 		status := RequestReview(
 			context.Background(),
 			RequestReviewOptions{SettleWindow: 900 * time.Second},
-			Deps{GH: fake, Clock: clock, Sleeper: sleeper, RepoRoot: "", Classifier: nil},
+			Deps{GH: fake, Clock: clock, Sleeper: sleeper, Classifier: nil},
 			&stdout,
 			&stderr,
 		)
@@ -2743,7 +2739,6 @@ func TestCommandErrorTextPreservesStderr(t *testing.T) {
 }
 
 func TestRequestCoderabbitReviewDefaultsMissingSeams(t *testing.T) {
-	t.Setenv("DEVTOOL_REPO_ROOT", "")
 	fake := newSweepFake()
 	var stdout, stderr bytes.Buffer
 
