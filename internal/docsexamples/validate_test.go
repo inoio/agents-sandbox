@@ -119,6 +119,25 @@ func TestCheckYAMLSchemaIsSyntaxOnly(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-document passes", func(t *testing.T) {
+		violations := checkFixture(t, map[string]string{
+			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\nfirst: 1\n---\nsecond: [2, 3]\n```\n",
+		})
+		if len(violations) != 0 {
+			t.Fatalf("Check() violations = %v, want none", violations)
+		}
+	})
+
+	t.Run("malformed later document fails", func(t *testing.T) {
+		violations := checkFixture(t, map[string]string{
+			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\nkey: value\n---\nbroken: [\n```\n",
+		})
+		violation := requireSingleViolation(t, violations)
+		if !strings.Contains(violation.Message, "yaml example:") {
+			t.Errorf("violation Message = %q, want yaml example prefix", violation.Message)
+		}
+	})
+
 	t.Run("malformed yaml fails", func(t *testing.T) {
 		violations := checkFixture(t, map[string]string{
 			"docs/file.md": "<!-- doc-example: yaml -->\n```yaml\nanything: [1, 2\n```\n",

@@ -197,14 +197,19 @@ func extractFile(rel, content string) ([]Example, []Violation) {
 	var examples []Example
 	var violations []Violation
 	var fence *openFence
+	var previousContainers []fenceContainer
 
 	for index, rawLine := range lines {
 		lineNumber := index + 1
 		line := strings.TrimSuffix(rawLine, "\r")
 		if fence == nil {
 			recognition, containers := parseContainerPrefix(line)
+			containers = extendListContainers(line, containers, previousContainers)
 			marker, length, info, ok := parseOpenFence(recognition)
 			if !ok {
+				if strings.TrimSpace(recognition) != "" {
+					previousContainers = containers
+				}
 				continue
 			}
 			fence = &openFence{
@@ -306,14 +311,51 @@ func parseContainerPrefix(line string) (string, []fenceContainer) {
 func stripContainers(line string, containers []fenceContainer) string {
 	rest := line
 	for _, container := range containers {
-		switch container.kind {
-		case blockquoteContainer:
-			rest = stripBlockquoteMarker(rest)
-		case listItemContainer:
-			rest = stripListIndent(rest, container.width)
-		}
+		rest = stripContainer(rest, container)
 	}
 	return rest
+}
+
+func stripContainer(line string, container fenceContainer) string {
+	if container.kind == blockquoteContainer {
+		return stripBlockquoteMarker(line)
+	}
+	return stripListIndent(line, container.width)
+}
+
+// extendListContainers appends trailing list-item containers from the previous
+// non-blank line when line is indented enough to continue those items, as when
+// a fence sits under a marker that starts a list item.
+func extendListContainers(line string, containers, previous []fenceContainer) []fenceContainer {
+	if len(previous) <= len(containers) {
+		return containers
+	}
+	for index, container := range containers {
+		if previous[index] != container {
+			return containers
+		}
+	}
+	requiredIndent := 0
+	for _, container := range previous[len(containers):] {
+		if container.kind != listItemContainer {
+			return containers
+		}
+		requiredIndent += container.width
+	}
+	if leadingIndent(stripContainers(line, containers)) < requiredIndent {
+		return containers
+	}
+	extended := make([]fenceContainer, 0, len(previous))
+	extended = append(extended, containers...)
+	return append(extended, previous[len(containers):]...)
+}
+
+func leadingIndent(line string) int {
+	indent := 0
+	for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
+		indent++
+	}
+	return indent
 }
 
 func stripBlockquoteMarker(line string) string {

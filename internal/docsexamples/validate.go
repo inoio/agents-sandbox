@@ -1,7 +1,10 @@
 package docsexamples
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"go.yaml.in/yaml/v4"
@@ -45,9 +48,19 @@ func Check(root string) ([]Violation, error) {
 	return violations, nil
 }
 
-// validateYAMLSyntax parses any YAML document without requiring a mapping, so
-// sequences, scalars, and other valid YAML pass while syntax errors fail.
+// validateYAMLSyntax parses every YAML document in the block without requiring
+// a mapping, so sequences, scalars, and other valid YAML pass while syntax
+// errors in any document fail.
 func validateYAMLSyntax(body []byte) error {
-	var document yaml.Node
-	return yaml.Unmarshal(body, &document)
+	decoder := yaml.NewDecoder(bytes.NewReader(body))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

@@ -435,6 +435,133 @@ func TestExtractListContainerExample(t *testing.T) {
 	}
 }
 
+func TestExtractListContinuationExample(t *testing.T) {
+	t.Run("marker starts list item and fence continues it", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- <!-- doc-example: config -->\n"+
+				"  ```yaml\n"+
+				"  ports:\n"+
+				"    - \"3000\"\n"+
+				"  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaConfig,
+			Body:   "ports:\n  - \"3000\"\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("quoted list continuation", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> - <!-- doc-example: yaml -->\n"+
+				">   ```yaml\n"+
+				">   key: value\n"+
+				">   ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		want := []Example{{
+			Path:   "docs/page.md",
+			Line:   2,
+			Schema: SchemaYAML,
+			Body:   "key: value\n",
+		}}
+		if !reflect.DeepEqual(examples, want) {
+			t.Errorf("Extract() examples = %#v, want %#v", examples, want)
+		}
+	})
+
+	t.Run("unindented fence outside list fails", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- <!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 {
+			t.Errorf("violation Line = %d, want 2", violations[0].Line)
+		}
+		if !strings.Contains(violations[0].Message, "needs a <!-- doc-example: config|secret|yaml --> marker") {
+			t.Errorf("violation Message = %q, want marker requirement", violations[0].Message)
+		}
+	})
+
+	t.Run("quoted list marker before unquoted list fence fails", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"> - <!-- doc-example: config -->\n"+
+				"- ```yaml\n"+
+				"  key: value\n"+
+				"  ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 {
+			t.Errorf("violation Line = %d, want 2", violations[0].Line)
+		}
+	})
+
+	t.Run("list marker before quoted fence fails", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"- <!-- doc-example: config -->\n"+
+				"  > ```yaml\n"+
+				"  > key: value\n"+
+				"  > ```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 {
+			t.Errorf("Extract() examples = %v, want none", examples)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("Extract() violations = %v, want one", violations)
+		}
+		if violations[0].Line != 2 {
+			t.Errorf("violation Line = %d, want 2", violations[0].Line)
+		}
+	})
+}
+
 func TestExtractKeepsIndentedBackticksInYAMLBody(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "docs/page.md",
