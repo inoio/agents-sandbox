@@ -258,7 +258,9 @@ fixes.
 [Enforcement](../specs/ci/review-gate.md#enforcement). Read `review_body` and `--attention` before reporting
 a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`'s
 `gh pr checks --required` read is the authoritative merge preflight. Required-check settlement does not
-cover the advisory `codecov/patch` result or the mutation sweep; inspect both for the head as
+cover the advisory `codecov/patch` result or the mutation sweep; `pr-review-gate` prints a fail-open warning
+when `codecov/patch` at the head is failing, pending, or missing, and `make check-branch-changes` prints a
+`make coverage-patch` reminder after a passing selection, so inspect both for the head as
 `handle-pr-feedback` describes. Wait for mergeability with
 `scripts/devtool.sh wait-for-checks <n> <sha> --required` while the 20-35 minute advisory mutation sweep
 runs, then inspect the sweep separately; do not hold mergeability on that advisory job.

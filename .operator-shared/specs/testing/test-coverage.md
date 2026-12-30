@@ -90,6 +90,10 @@ tests never execute is the failure mode this catches.
 ## Verification
 
 `make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate.
+`codecov/patch` stays advisory and is not a required status check: `scripts/devtool.sh pr-review-gate` prints a
+fail-open warning when `codecov/patch` at the head is failing, pending, missing, or unreadable without changing its
+verdict, and `make check-branch-changes` prints a `make coverage-patch` reminder after a passing selection rather
+than running the full instrumented suite in the fast loop.
 Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/fetch-base.sh <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
 disabled, automatic maintenance suppressed) and pass the pinned commit quoted: `make coverage-patch BASE="$base"` once
 at the final head, or `make coverage-patch-changed BASE="$base"` while iterating to check only the changed Go packages

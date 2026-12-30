@@ -156,14 +156,17 @@ refuses the PR rather than assuming equality.
 ## Enforcement
 
 `scripts/devtool.sh pr-review-gate <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
-next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
-it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
-exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
-second argument is a usage error, never the one-argument form. `scripts/devtool.sh enqueue-pr` calls the
+next action, and exits 0 or 1 (2 on usage). It also prints a fail-open advisory warning when `codecov/patch`
+at the head is failing, pending, or missing, or its checks list cannot be read; the warning never changes the
+verdict or exit status, and trivial pull requests read no checks. The optional `<sha>` names the revision the
+caller read: with it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass
+certifies that exact revision rather than whatever the head is when the gate starts. An explicitly empty or
+malformed second argument is a usage error, never the one-argument form. `scripts/devtool.sh enqueue-pr` calls the
 one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
 again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
-the gate's lines. For a single PR, `--skip-review-gate` explicitly skips those gate calls and
-prints a warning; the conflict and `CHANGES_REQUESTED` checks still run.
+the gate's lines; a passing gate's output carrying a warning is printed to stderr rather than swallowed.
+For a single PR, `--skip-review-gate` explicitly skips those gate calls and prints a warning; the
+conflict and `CHANGES_REQUESTED` checks still run.
 
 `scripts/devtool.sh wait-for-review <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -

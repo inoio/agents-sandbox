@@ -1126,6 +1126,7 @@ type reviewGateHarness struct {
 	filesFail    bool
 	reviewsFail  bool
 	commentsFail bool
+	checksFail   bool
 	// pathPrefix holds a directory to put in front of PATH, for a shim that must
 	// shadow a command the gate runs.
 	pathPrefix string
@@ -1286,6 +1287,7 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 		"PR_REVIEW_GATE_FILES_FAIL":    "",
 		"PR_REVIEW_GATE_REVIEWS_FAIL":  "",
 		"PR_REVIEW_GATE_COMMENTS_FAIL": "",
+		"PR_REVIEW_GATE_CHECKS_FAIL":   "",
 		"PR_REVIEW_GATE_VIEW_MOVES":    "",
 		"PR_REVIEW_STATE_FAKE_GH":      "1",
 		"PR_REVIEW_STATE_DIR":          h.dataDir,
@@ -1302,6 +1304,9 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	}
 	if h.commentsFail {
 		env["PR_REVIEW_GATE_COMMENTS_FAIL"] = "1"
+	}
+	if h.checksFail {
+		env["PR_REVIEW_GATE_CHECKS_FAIL"] = "1"
 	}
 	return RunDevtool(h.t, dir, env, append([]string{"pr-review-gate"}, args...)...)
 }
@@ -1327,6 +1332,19 @@ func (h *reviewGateHarness) writeView() {
 func (h *reviewGateHarness) writeThreads(unresolved int) {
 	h.t.Helper()
 	h.state.writeThreads(42, prReviewStateThreads(unresolved, 0)...)
+}
+
+func (h *reviewGateHarness) writeChecks(checks ...gateCheck) {
+	h.t.Helper()
+	if checks == nil {
+		checks = []gateCheck{}
+	}
+	writeJSON(h.t, filepath.Join(h.dataDir, "checks.json"), checks)
+}
+
+type gateCheck struct {
+	Name   string `json:"name"`
+	Bucket string `json:"bucket"`
 }
 
 func (h *reviewGateHarness) writeFiles(paths ...string) {
@@ -1521,6 +1539,15 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 			return prReviewGateServe(args, filepath.Join(dir, "view-moved.json"))
 		}
 		return prReviewGateServe(args, filepath.Join(dir, "view.json"))
+	case args[0] == "pr" && args[1] == "checks":
+		if envOption("PR_REVIEW_GATE_CHECKS_FAIL") != "" {
+			return true, "", "HTTP 500: Internal Server Error\n", 1
+		}
+		checksPath := filepath.Join(dir, "checks.json")
+		if _, err := os.Stat(checksPath); err != nil {
+			return true, `[{"name":"codecov/patch","bucket":"pass"}]`, "", 0
+		}
+		return prReviewGateServe(args, checksPath)
 	case args[0] == "api" && strings.Contains(joined, "/permission"):
 		return prReviewGateServePermission(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/reviews"):
@@ -1701,4 +1728,63 @@ func assertReviewGateFail(t *testing.T, result ScriptResult, clause, nextMention
 	if action := strings.TrimPrefix(lines[1], prefix); !strings.Contains(action, nextMentions) {
 		t.Errorf("next action = %q, does not mention %q", action, nextMentions)
 	}
+}
+
+func TestReviewGateCoveragePatchWarning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a failed codecov/patch warns without failing the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.writeChecks(gateCheck{Name: "codecov/patch", Bucket: "fail"})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+			"review-gate: PR #42: warning: codecov/patch fail at " + h.head.String() + "; inspect the Codecov report\n"
+		if result.Stdout != want {
+			t.Errorf("stdout = %q, want %q", result.Stdout, want)
+		}
+	})
+
+	t.Run("a missing codecov/patch warns without failing the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.writeChecks()
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+			"review-gate: PR #42: warning: codecov/patch missing at " + h.head.String() + "; inspect the Codecov report\n"
+		if result.Stdout != want {
+			t.Errorf("stdout = %q, want %q", result.Stdout, want)
+		}
+	})
+
+	t.Run("an unreadable checks list warns without failing the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.checksFail = true
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+			"review-gate: PR #42: warning: codecov/patch unreadable at " + h.head.String() +
+			": HTTP 500: Internal Server Error\n"
+		if result.Stdout != want {
+			t.Errorf("stdout = %q, want %q", result.Stdout, want)
+		}
+	})
 }
