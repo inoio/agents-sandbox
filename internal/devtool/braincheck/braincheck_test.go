@@ -1013,7 +1013,7 @@ func TestMarkdownFilesSkipsNonRegularEntries(t *testing.T) {
 	}
 }
 
-func TestWalkRegularFilesReturnsWalkError(t *testing.T) {
+func TestWalkRegularFilesContinuesPastWalkError(t *testing.T) {
 	previous := walkDirectory
 	t.Cleanup(func() { walkDirectory = previous })
 	sentinel := errors.New("walk failed")
@@ -1025,8 +1025,57 @@ func TestWalkRegularFilesReturnsWalkError(t *testing.T) {
 	if got := walkRegularFiles([]string{"/any"}, func(string) bool { return true }); got != nil {
 		t.Fatalf("walkRegularFiles() = %#v, want nil on walk error", got)
 	}
-	if !errors.Is(callbackErr, sentinel) {
-		t.Fatalf("callback error = %v, want %v", callbackErr, sentinel)
+	if callbackErr != nil {
+		t.Fatalf("callback error = %v, want nil so the walk continues", callbackErr)
+	}
+}
+
+func TestCheckTreeReadErrorsReportsAndContinues(t *testing.T) {
+	previous := walkDirectory
+	t.Cleanup(func() { walkDirectory = previous })
+	sentinel := errors.New("walk failed")
+	var walked []string
+	walkDirectory = func(root string, fn fs.WalkDirFunc) error {
+		if err := fn(filepath.Join(root, "guides", "locked"), nil, sentinel); err != nil {
+			return err
+		}
+		walked = append(walked, "sibling")
+		return fn(filepath.Join(root, "guides", "sibling.md"), nil, nil)
+	}
+	got := checkTreeReadErrors("/brain")
+	want := []string{"guides/locked: walk failed"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("checkTreeReadErrors() = %#v, want %#v", got, want)
+	}
+	if !slices.Equal(walked, []string{"sibling"}) {
+		t.Fatalf("visited = %#v, want sibling visited after the error", walked)
+	}
+}
+
+func TestBrainCheckReportsUnreadableDirectoryAndSiblingViolation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, cannot make a directory unreadable")
+	}
+	root := newFixtureBrain(t)
+	locked := brainPath(root, "guides/locked")
+	if err := os.Mkdir(locked, 0o750); err != nil {
+		t.Fatalf("create locked directory: %v", err)
+	}
+	writeFixtureFile(t, brainPath(root, "guides/unlisted.md"), "# Unlisted guide\n")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatalf("make directory unreadable: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o750) })
+	violations := Check(root)
+	if len(violations) != 2 {
+		t.Fatalf("Check() = %#v, want unreadable directory and sibling violation", violations)
+	}
+	if !strings.HasPrefix(violations[0], "guides/locked: ") {
+		t.Fatalf("first violation = %q, want unreadable guides/locked", violations[0])
+	}
+	wantSibling := "catalog.md: guides/unlisted.md: no catalog entry"
+	if violations[1] != wantSibling {
+		t.Fatalf("second violation = %q, want %q", violations[1], wantSibling)
 	}
 }
 

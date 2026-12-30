@@ -91,7 +91,7 @@ Do the retirement in the implementation PR before its final review and push, not
 
 ## Mechanical checks
 
-`make brain-check` (`./scripts/devtool.sh brain-check`, implemented in `internal/devtool/braincheck`) enforces the structural rules above: a non-empty `description`/`read_if`
+`make brain-check` (`./scripts/devtool.sh brain-check`, implemented in `internal/devtool/braincheck`) runs `devtool brain-check [ROOT]`: `ROOT` is the positional argument, else `DEVTOOL_REPO_ROOT`, else the current directory; diagnostics go to stdout and `brain-check: <n> violation(s)` to stderr with exit 1, while a clean run prints `brain-check: ok` and exits 0 (usage errors exit 2). It enforces the structural rules above: a non-empty `description`/`read_if`
 on every index and spec, resolving relative links, catalog coverage of spec subsystems/guides/plans/research across
 the root catalog and its linked sub-catalogs, existence of every catalogued path, every non-root catalog linked from
 the root, no plan citation from a spec, no "Implementing…" Read If prefix, and no shared reference into the private
@@ -101,7 +101,10 @@ keep link checking only), so a moved file does not leave a dangling reference. F
 unquoted value that carries a `: ` or a ` #` is therefore rejected rather than silently cut by a YAML reader, and so
 are folded continuations, block scalars, and anchors — the checker matches one line instead of approximating the YAML
 grammar. It also enforces the **injected-surface budget**: `index/index.md` ≤ 3000, `operator.md` ≤ 2400, and
-≤ 200 / ≤ 320 bytes for each catalog Description / Read If in the root catalog and its sub-catalogs. A catalog field
+≤ 200 / ≤ 320 bytes for each catalog Description / Read If in the root catalog and its sub-catalogs; a missing
+`index/index.md` or `operator.md` is a `<rel>: missing injected file` violation rather than an abort. An unreadable
+directory is reported as a violation and the walk continues through sibling directories, so an incomplete scan cannot
+pass. A catalog field
 is one line (label plus value); a value wrapped onto the next line is refused because it would go unmeasured. The
 root `catalog.md` size is reported on every run for visibility but is not gated; the report makes growth visible
 without forcing unrelated entries to be compressed. A structural check proves consistency, not accuracy, and a

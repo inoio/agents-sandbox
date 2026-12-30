@@ -33,7 +33,8 @@ func Check(root string) []string {
 	if !isDirectory(brain) {
 		return []string{brain + ": no such directory"}
 	}
-	violations := checkFrontmatter(brain)
+	violations := checkTreeReadErrors(brain)
+	violations = append(violations, checkFrontmatter(brain)...)
 	violations = append(violations, checkFrontmatterYAML(brain)...)
 	violations = append(violations, checkLinks(brain)...)
 	violations = append(violations, checkBrainReferences(root, brain)...)
@@ -43,6 +44,19 @@ func Check(root string) []string {
 	violations = append(violations, checkPartitionIsolation(brain)...)
 	violations = append(violations, checkInjectedBudget(brain)...)
 	violations = append(violations, checkCatalogEntryBudget(brain)...)
+	return violations
+}
+
+func checkTreeReadErrors(brain string) []string {
+	var violations []string
+	_ = walkDirectory(brain, func(path string, _ fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			violations = append(violations, fmt.Sprintf(
+				"%s: %v", relativeToBrain(brain, path), walkErr,
+			))
+		}
+		return nil
+	})
 	return violations
 }
 
@@ -371,8 +385,10 @@ func walkRegularFiles(roots []string, include func(string) bool) []string {
 	var files []string
 	for _, root := range roots {
 		_ = walkDirectory(root, func(path string, entry fs.DirEntry, walkErr error) error {
+			// checkTreeReadErrors reports the failure; continue past it so
+			// unreadable directories do not hide sibling files.
 			if walkErr != nil {
-				return walkErr
+				return nil //nolint:nilerr // reported by checkTreeReadErrors; continue the walk
 			}
 			if !entry.Type().IsRegular() {
 				return nil
