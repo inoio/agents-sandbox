@@ -197,7 +197,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, docs-examples\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
