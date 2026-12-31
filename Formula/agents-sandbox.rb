@@ -10,20 +10,20 @@ class AgentsSandbox < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.3/agents-sandbox-darwin-arm64"
-      sha256 "b69470cbd97f5bd5bf6afc6582e3828feff743dff4eef4878b15f79988945ce4"
+      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.4/agents-sandbox-darwin-arm64"
+      sha256 "0e27ed34f58fa83d4ea21723a1ea993b3c47049d5385ce4099ba7c08b0bbb191"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.3/agents-sandbox-linux-amd64"
-      sha256 "11875606d8d0d78ad012d0f8fbf817493d21af54918463a3701541cbbd887668"
+      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.4/agents-sandbox-linux-amd64"
+      sha256 "60efec3b7fa7783df7d68877145ea8d592e6eaa2640a9d270df91333f20da21b"
     end
 
     on_arm do
-      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.3/agents-sandbox-linux-arm64"
-      sha256 "79922286120aed30f66cc4936f05a92b267a95956ce7dca8c8fe4ac7940adcaf"
+      url "https://github.com/inoio/agents-sandbox/releases/download/v0.8.4/agents-sandbox-linux-arm64"
+      sha256 "4a5c61564cd03be63c606ace721d1234119cf8dcc965b1ff4302a411fa46f3c4"
     end
   end
 
