@@ -143,8 +143,8 @@
 #### `specs/network-and-secrets/` - Network profiles and secret scoping
 
 - `specs/network-and-secrets/`
-  - Description: `network-profiles.md`, `secret-header-scoping.md`, `interception-and-proxy.md`.
-  - Read If: Changing `network.Policy`, profile parsing/validation, the `network.profile`/`--network`/`AGENTS_SANDBOX_NETWORK_PROFILE` surface, or network fingerprinting; per-secret header substitution or `envsecret.SecretSpec`/`BuildSecretsFromSpecs`; or the `network.intercept-tls`/`network.tls-bypass`/`network.disable-strict`/`network.proxy.*` surfaces.
+  - Description: `network-profiles.md`, `secret-header-scoping.md`, `interception-and-proxy.md`, `secret-file-writes.md`.
+  - Read If: Changing `network.Policy`, profile parsing/validation, the `network.profile`/`--network`/`AGENTS_SANDBOX_NETWORK_PROFILE` surface, or network fingerprinting; per-secret header substitution or `envsecret.SecretSpec`/`BuildSecretsFromSpecs`; conditional `env.secret.yaml` writes and `ErrSecretFileChanged`; or the `network.intercept-tls`/`network.tls-bypass`/`network.disable-strict`/`network.proxy.*` surfaces.
 
 #### `specs/onboarding/` - First-run guidance and learn mode
 
