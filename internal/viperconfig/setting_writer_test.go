@@ -752,27 +752,47 @@ func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
 }
 
 // TestWriteLiteralSettingWritesALiteralDottedEntry pins the group-redirect
-// helper: it writes the dotted key as one literal entry and matches an existing
-// literal spelling case-insensitively.
+// helper: it creates a top-level literal dotted entry rather than a nested
+// mapping, replaces an existing literal spelling case-insensitively, and adds
+// the literal entry beside an existing nested mapping.
 func TestWriteLiteralSettingWritesALiteralDottedEntry(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	dir := configpaths.Get().UserConfigDir()
-	testutil.WriteFile(t, dir, "config.yaml", "Memory-Autogrow.Enabled: false\n")
+	for _, tc := range []struct {
+		name, initial, want string
+	}{
+		{
+			name: "empty file creates literal key",
+			want: "memory-autogrow.enabled: true\n",
+		},
+		{
+			name:    "replaces literal key case-insensitively",
+			initial: "Memory-Autogrow.Enabled: false\n",
+			want:    "Memory-Autogrow.Enabled: true\n",
+		},
+		{
+			name:    "adds literal key beside nested mapping",
+			initial: "memory-autogrow:\n  enabled: false\n",
+			want:    "memory-autogrow:\n  enabled: false\nmemory-autogrow.enabled: true\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dir := configpaths.Get().UserConfigDir()
+			if tc.initial != "" {
+				testutil.WriteFile(t, dir, "config.yaml", tc.initial)
+			}
 
-	if err := WriteLiteralSetting(dir, "memory-autogrow.enabled", true); err != nil {
-		t.Fatalf("WriteLiteralSetting: %v", err)
-	}
+			if err := WriteLiteralSetting(dir, "memory-autogrow.enabled", true); err != nil {
+				t.Fatalf("WriteLiteralSetting: %v", err)
+			}
 
-	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
-	if !strings.Contains(got, "Memory-Autogrow.Enabled: true") {
-		t.Errorf("literal dotted key not replaced case-insensitively:\n%s", got)
-	}
-	if strings.Contains(got, "memory-autogrow:") {
-		t.Errorf("added a nested mapping beside the literal key:\n%s", got)
-	}
-	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.enabled")
-	if !ok || value != true {
-		t.Errorf("SettingValue(memory-autogrow.enabled) = %v, %v; want true", value, ok)
+			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+				t.Errorf("config = %q, want %q", got, tc.want)
+			}
+			value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.enabled")
+			if !ok || value != true {
+				t.Errorf("SettingValue(memory-autogrow.enabled) = %v, %v; want true", value, ok)
+			}
+		})
 	}
 }
 
