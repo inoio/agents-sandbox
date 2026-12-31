@@ -48,6 +48,7 @@ func validateWithRemovedKeyCheck(v *viper.Viper, rejectRemovedKeys bool) error {
 		validatePorts,
 		validateHomeVolume,
 		validateImageRebuild,
+		validateWorkspace,
 		validateUpgrade,
 		validateNotify,
 	} {
@@ -268,6 +269,23 @@ func validateImageRebuild(v *viper.Viper) error {
 	if !slices.Contains(imageRebuildValues, value) {
 		return fmt.Errorf("invalid %s %q (want %s)",
 			KeyImageRebuild, value, strings.Join(imageRebuildValues, ", "))
+	}
+	return nil
+}
+
+// workspaceOnSensitiveBindValues are the answers workspace.on-sensitive-bind
+// accepts.
+var workspaceOnSensitiveBindValues = []string{"ask", "allow", "deny"}
+
+// validateWorkspace validates the workspace.on-sensitive-bind key.
+func validateWorkspace(v *viper.Viper) error {
+	if !v.IsSet(KeyWorkspaceOnSensitiveBind) {
+		return nil
+	}
+	value := v.GetString(KeyWorkspaceOnSensitiveBind)
+	if !slices.Contains(workspaceOnSensitiveBindValues, value) {
+		return fmt.Errorf("invalid %s %q (want %s)",
+			KeyWorkspaceOnSensitiveBind, value, strings.Join(workspaceOnSensitiveBindValues, ", "))
 	}
 	return nil
 }

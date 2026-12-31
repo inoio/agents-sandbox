@@ -73,6 +73,15 @@ func (r *Resolver) AutoPruneAge() time.Duration { return r.cfg.AutoPruneAge }
 
 func (r *Resolver) ManualPruneAge() time.Duration { return r.cfg.ManualPruneAge }
 
+// WorkspaceOnSensitiveBind returns the configured sensitive-bind policy,
+// defaulting to ask when unset or when the resolver is nil.
+func (r *Resolver) WorkspaceOnSensitiveBind() string {
+	if r == nil || r.cfg.Workspace.OnSensitiveBind == "" {
+		return "ask"
+	}
+	return r.cfg.Workspace.OnSensitiveBind
+}
+
 // Config returns a deep copy of the resolved launcher config, or nil when the
 // resolver itself is nil. runoptions.Build treats a nil config as flag-only,
 // with no config, env, or defaults applied. The copy owns its slices and maps,
