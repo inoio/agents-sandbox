@@ -63,10 +63,11 @@ under `--dry-run-vm`):
   volume, including one from before this field, a recovered one, a `volume edit` result, and a migration from a named
   other volume, may hold host credentials. While a question is open, the field holds a unique `asked:<token>` marker
   instead; it is not a settled volume.
-- A run with the switch on clears it at the start of `ensure-vm`, after any image-change home action and before VM
+- A run with the switch on clears it at the start of `ensure-vm`, before a recreate's image-change home action and VM
   startup, then clears it again when VM ensure succeeds and before setup writes config (`volume.ForgetHostCopyAnswer`).
   The first clear fails before VM startup when it cannot be written; the second prevents a concurrent switch-off decline
-  during VM startup from settling the volume before this run copies host config.
+  during VM startup from settling the volume before this run copies host config, and clears a marker a recreate's
+  reset/migrate home action may have carried onto the replacement volume.
 - Before the question opens, the `asked:<token>` marker is written under the home-state lock only if the current
   `HomeVolume` still matches the volume captured for the offer and `HostCopySettledVolume` does not already name that
   volume; otherwise the offer is dropped without prompting.

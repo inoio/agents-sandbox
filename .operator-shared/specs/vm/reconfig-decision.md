@@ -9,8 +9,9 @@ read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAc
 recreating the project VM, restarting the agent daemon, applying a live env or extra-mount modification, or doing
 nothing. It returns a named `reconfigDecision`
 (`Recreate`/`Restart`/`ModifyEnv`/`ModifyMounts`/`FallbackRecreate`/`HomeAction`/`ServeHostPort`/`ServePortDeferred`)
-instead of a positional tuple; the home-volume action it resolves is applied separately by `applyReconfigHomeAction`,
-keeping plan resolution free of home-volume side effects. The decision is computed by `reconfig.PlanReconfig` and
+instead of a positional tuple; the home-volume action it resolves is applied separately by `applyReconfigHomeAction` in
+`ensure-vm`, under the exclusive project lock after the recreate's attached-client check, keeping plan resolution free
+of home-volume side effects. The decision is computed by `reconfig.PlanReconfig` and
 resolved by `reconfig.ResolveReconfig` (applied with a warning when alone, a keep/quit[/restart] prompt when other
 clients are attached; see Change visibility and Live env and extra-mount modification). `ServePortDeferred` is set when a
 kept VM in serve-only mode has *no reachable serve binding*: `ports.LiveServeHostPort` (the live-config rule
@@ -128,6 +129,28 @@ A live env or extra-mount modification is an obligation-first flow built on one 
 `ensure-image` commits and prefills a deferred fresh home volume (`commitPendingFreshHome`) before `plan-reconfig` runs, so the home volume name the decision compares is final (`specs/vm/lifecycle.md`). When the live VM already mounts a different home volume, `PlanReconfig` (`homeVolumeChange`) records a recreate with the home-volume change: a migration or reset points state at a new volume, which the running VM cannot adopt in place. When the live VM mounts no home volume there is no trigger. Home-volume recreate decisions follow the configuration and home rules below.
 
 A background image rebuild never changes the recreate/restart decision. `resolveReconfigDecision` plans against the run image actually started: a `background` or per-run `keep` disposition keeps the current image, so any recreate/restart or home-volume action the desired configuration requires applies on the current image this run (including a stopped or absent VM started/recreated on it), and only the image build/adoption is deferred to a later start that recreates the VM.
+
+## Under-lock recreate client deferral
+
+`vm.recreateHeldVM` calls `state.CountActiveClientsChecked` under the exclusive project-VM lock for every recreate,
+including an ordinary config-change recreate and a live-modify fallback. Because client lease acquisition takes the same
+lock shared, no lease can appear between the count and the destroy/create. Any attached client or incomplete count fails
+closed and keeps the current VM:
+
+- a live-modify fallback uses its existing deferral warning and `OnLiveModifyDeferred`;
+- an ordinary recreate resolves the held existing VM without destroying it, calls `ProjectVMCreation.OnRecreateDeferred`
+  to reconcile the run's plan to the kept VM (`Recreate` cleared, `HomeAction` cleared, `serveHostPort` reset to the
+  existing binding, `ServePortDeferred` recomputed), and warns `project VM config change deferred: <n> active client(s)
+  attached before recreate; keeping the current VM and deferring the change` (or `cannot confirm no active clients`).
+
+The home-volume action is applied inside the exclusive lock, through `ProjectVMCreation.ApplyHomeAction`, only after
+the client count confirms a recreate and before the old VM is destroyed. A deferred recreate therefore runs no
+`ApplyHomeAction`: a migrate/reset creates and commits no new volume, and an image-change `ActionKeep` does not advance
+`ImageDigest`, so the persisted image/fingerprint state still differs from the desired config and the next launch
+re-detects and retries the recreate without any durable recreate marker. A failed home action aborts the recreate while
+the held VM is still running. `resolveReconfigDecision`'s `ActionQuit` still exits during `plan-reconfig` with no side
+effects; `--dry-run-vm` (`skipVM`) never enters `ensure-vm` and keeps applying its no-VM action during `plan-reconfig`
+(a migrate or reset stays uncommitted; `ActionKeep` records the digest).
 
 ## Change visibility (#230)
 
