@@ -902,6 +902,67 @@ func TestWriteSettingForTargetPicksLiteralOverrideShape(t *testing.T) {
 	}
 }
 
+// TestWriteSettingForTargetKeepsNestedWriteBesideLiteralNull pins that a
+// nested group winner writes the nested mapping path even when the per-slug
+// target holds an inert literal dotted null: the null stays untouched, and a
+// higher project nested value still resolves instead of being shadowed by a
+// literal per-slug value.
+func TestWriteSettingForTargetKeepsNestedWriteBesideLiteralNull(t *testing.T) {
+	groupDir, projectRoot := withGroupLauncherConfig(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_PROFILE")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, groupDir, "config.yaml",
+		"network:\n  profile: public\n  egress-allow:\n    - example.com\n")
+	perSlugDir := cp.UserSlugConfigDir(settingSlug)
+	if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+	}
+	testutil.WriteFile(t, perSlugDir, "config.yaml", "network.profile: null\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "network.profile", "none"); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml"))
+	parsed := parseYAMLMap(t, got)
+	if value, ok := parsed["network.profile"]; !ok || value != nil {
+		t.Errorf("literal null entry = %v, present=%v; want it left inert as null:\n%s", value, ok, got)
+	}
+	network, ok := parsed["network"].(map[string]any)
+	if !ok || network["profile"] != "none" {
+		t.Errorf("nested network.profile = %v; want nested none:\n%s", parsed["network"], got)
+	}
+	if value, ok := SettingValue(cp, settingSlug, "network.profile"); !ok || value != "none" {
+		t.Errorf("SettingValue before project layer = %v, %v; want none", value, ok)
+	}
+
+	projectDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	testutil.WriteFile(t, projectDir, "config.yaml", "network:\n  profile: private\n")
+	if value, ok := SettingValue(cp, settingSlug, "network.profile"); !ok || value != "private" {
+		t.Errorf("SettingValue after project nested value = %v, %v; want private", value, ok)
+	}
+}
+
+// TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner pins
+// that a literal owner keeps its existing shape: the literal entry is replaced
+// in place rather than adding a nested mapping.
+func TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
+	targetDir := cp.UserSlugConfigDir(settingSlug)
+	testutil.WriteFile(t, targetDir, "config.yaml", "memory-autogrow.enabled: null\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	if got, want := readTestFile(
+		t,
+		filepath.Join(targetDir, "config.yaml"),
+	), "memory-autogrow.enabled: true\n"; got != want {
+		t.Errorf("target config = %q, want literal %q", got, want)
+	}
+}
+
 // TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
 // the rest of the path under a real mapping is found too, e.g. `autogrow.max`
 // under `memory-autogrow:`.
