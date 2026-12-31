@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -240,5 +243,93 @@ func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingThatReplacesASavedObject(
 			require.Len(t, ui.WarnCalls, 1)
 			require.Contains(t, ui.WarnCalls[0], "would replace settings")
 		})
+	}
+}
+
+func TestWithoutDroppedUnreviewedSettingsKeepsOnlyEligibleSelectableLines(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+	project, ok := parseManagedConfig("opencode.jsonc", []byte(`{"droppedUnknown":{}}`))
+	require.True(t, ok)
+	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{}`))
+	require.True(t, ok)
+	//exhaustruct:ignore // only the project snippets and per-slug identity matter
+	layers := &snippetLayers{project: project}
+	model := transfer.ImportSetting{Name: "model", Paths: [][]string{{"model"}}, Selectable: true}
+	fixed := transfer.ImportSetting{Name: "fixed", Paths: [][]string{{"fixed"}}, Selectable: false}
+	keptUnknown := transfer.ImportSetting{
+		Name: "keptUnknown", Paths: [][]string{{"keptUnknown"}}, Unreviewed: true, Selectable: true,
+	}
+	droppedUnknown := transfer.ImportSetting{
+		Name: "droppedUnknown", Paths: [][]string{{"droppedUnknown"}}, Unreviewed: true, Selectable: true,
+	}
+	hiddenUnknown := transfer.ImportSetting{
+		Name: "hiddenUnknown", Paths: [][]string{{"hiddenUnknown"}}, Unreviewed: true, Selectable: false,
+	}
+	//exhaustruct:ignore // only the rendered settings and their values matter
+	result := transfer.WriteBackResult{
+		Settings: []transfer.ImportSetting{model, fixed, keptUnknown, droppedUnknown, hiddenUnknown},
+	}
+
+	filtered := facts.withoutDroppedUnreviewedSettings(layers, existing, "opencode.jsonc", nil, nil, result)
+
+	want := []transfer.ImportSetting{model, fixed, keptUnknown, hiddenUnknown}
+	if diff := cmp.Diff(want, filtered.Settings); diff != "" {
+		t.Errorf("filtered settings (-want +got):\n%s", diff)
+	}
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "project's agent config")
+}
+
+func TestStrictWriteBackDoesNotReportAnUnselectableUnreviewedSettingTheProjectSets(t *testing.T) {
+	const secret = "sk-ant-api03-hidden-unselectable-project-123456"
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"}}`)
+	projectSnippet(t, facts, "opencode.jsonc", `{"fooPolicy":{}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.NotContains(t, strings.Join(ui.WarnCalls, "\n"), "project's agent config")
+}
+
+func TestStrictWriteBackOffersEverySelectableUnreviewedSetting(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"a":1},"barPolicy":{"b":2}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	names := make([]string, 0, len(settings))
+	for _, setting := range settings {
+		names = append(names, setting.Name)
+	}
+	slices.Sort(names)
+	if diff := cmp.Diff([]string{"barPolicy", "fooPolicy"}, names); diff != "" {
+		t.Errorf("selection setting names (-want +got):\n%s", diff)
+	}
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingAProvisionedMemberHeld(t *testing.T) {
+	const sibling = ".config/opencode/opencode.json"
+	facts, ui := strictFacts(t, `{"fooPolicy":{"a":1}}`, `{"fooPolicy":{"a":2}}`)
+	facts.BaselineMembers = []string{sibling, managedConfigTestPath}
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
+	require.Contains(t, ui.WarnCalls[0], "launcher provisions")
+}
+
+func TestWithoutReplacedSettingsKeepsAChangeWithoutAValue(t *testing.T) {
+	facts := ManagedConfigFacts{Logger: &termiotest.Mock{}}
+	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{"foo":{"a":1}}`))
+	require.True(t, ok)
+	changes := [][]string{{"foo"}}
+	valueAt := func([]string) *configdecode.TransferValue { return nil }
+
+	//exhaustruct:ignore // only the per-slug and other-snippet documents matter
+	kept := facts.withoutReplacedSettings(&snippetLayers{}, existing, valueAt, changes)
+
+	if diff := cmp.Diff(changes, kept); diff != "" {
+		t.Errorf("kept changes (-want +got):\n%s", diff)
 	}
 }

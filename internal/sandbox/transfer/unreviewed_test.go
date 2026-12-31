@@ -672,3 +672,16 @@ func TestWriteBackNeverOffersAKnownProgramOrCredentialHelperAsAnUnreviewedSettin
 		})
 	}
 }
+
+func TestDependsOnUnreviewedIgnoresAnAuthorizationOfAnotherPath(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	document := parsedEffect(t, `{"fooPolicy":{"a":1}}`)
+	//exhaustruct:ignore // only the unreviewed settings matter
+	walked := walkedUnit{unreviewed: [][]string{{"fooPolicy"}}}
+	change := []string{"fooPolicy", "a"}
+
+	require.True(t, dependsOnUnreviewed(policy, document, change, walked, [][]string{{"other"}}))
+	require.False(t, dependsOnUnreviewed(policy, document, change, walked, [][]string{{"fooPolicy", "a"}}))
+}

@@ -88,9 +88,6 @@ func (f ManagedConfigFacts) withoutDroppedUnreviewedSettings(
 			paths = append(paths, slices.Clone(path))
 		}
 	}
-	if len(paths) == 0 {
-		return result
-	}
 	paths = withoutLayerOwned(f, layers.project, paths)
 	paths = withoutOtherMembers(f, managedName, others, paths)
 	paths = withoutMissingMemberSettings(f, missing, paths)

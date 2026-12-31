@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -721,8 +722,7 @@ func TestRenderManagedConfigValuesSkipsLargeValuesAndShowsUnreviewedOnes(t *test
 
 	rendered := renderManagedConfigValues(settings, selection)
 
-	require.Contains(t, rendered, "Values:")
-	require.Contains(t, rendered, `model = "opus"`)
-	require.NotContains(t, rendered, "whole large value")
-	require.Contains(t, rendered, `fooPolicy = {"a": 1}`)
+	if diff := cmp.Diff("Values:\n    1  model = \"opus\"\n    3  fooPolicy = {\"a\": 1}", rendered); diff != "" {
+		t.Errorf("rendered values (-want +got):\n%s", diff)
+	}
 }

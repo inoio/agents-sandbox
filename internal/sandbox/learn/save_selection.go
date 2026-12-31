@@ -116,7 +116,6 @@ func askManagedConfigSelection(
 	case saveSelectionAccept:
 		return acceptManagedConfigSelection(settings, selection, check, notes)
 	case saveSelectionShowValues:
-		ui.DiscardTypeAhead()
 		return managedConfigSelectionAnswer{
 			selection: nil, accepted: false, done: false,
 			notes: []string{renderManagedConfigValues(settings, selection)},

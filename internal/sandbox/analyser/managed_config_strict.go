@@ -99,7 +99,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if !layers.snippets && f.refusesFirstSnippet(policy, layers.perSlugFile) {
 		return nil, nil
 	}
-	if len(changes) == 0 || f.refusesRestoredProvider(policy, result, missing, changes) {
+	if f.refusesRestoredProvider(policy, result, missing, changes) {
 		return f.selectionOnlyFinding(policy, layers, string(encodedExisting), existingReplaces, result), nil
 	}
 	write, err := f.snippetWrite(policy, layers, result, changes, policy.SpellingPairs())
@@ -182,7 +182,6 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	}
 	for index := range selectionSettings {
 		if selectionSettings[index].Unreviewed {
-			selectionSettings[index].Asked = true
 			continue
 		}
 		consents := result.ConsentsFor(selectionSettings[index].Paths)

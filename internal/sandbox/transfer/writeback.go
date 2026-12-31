@@ -461,9 +461,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	selectedChanges = renameChangePaths(walked.renames, selectedChanges)
 	unreviewedChanges := installSelectedUnreviewed(installed, original, selectedChanges, selectableUnreviewed)
 	leftOut := slices.DeleteFunc(slices.Clone(comparison.leftOut), func(path []string) bool {
-		return slices.ContainsFunc(selectableUnreviewed, func(partPath []string) bool {
-			return PathWithin(partPath, path) || PathWithin(path, partPath)
-		})
+		return coveredBySelectableUnreviewed(path, selectableUnreviewed)
 	})
 	result := WriteBackResult{
 		Effect: installed, Changes: selectedChanges, Settings: settings,
@@ -490,15 +488,22 @@ func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
 // setting the write-back may offer.
 func markUnreviewedParts(parts []settingPart, unreviewed [][]string) {
 	for index := range parts {
-		for _, path := range parts[index].paths {
-			if slices.ContainsFunc(unreviewed, func(setting []string) bool {
+		if slices.ContainsFunc(parts[index].paths, func(path []string) bool {
+			return slices.ContainsFunc(unreviewed, func(setting []string) bool {
 				return PathWithin(path, setting)
-			}) {
-				parts[index].unreviewed = true
-				break
-			}
+			})
+		}) {
+			parts[index].unreviewed = true
 		}
 	}
+}
+
+// coveredBySelectableUnreviewed reports whether a selectable unreviewed setting
+// covers path in either direction.
+func coveredBySelectableUnreviewed(path []string, selectableUnreviewed [][]string) bool {
+	return slices.ContainsFunc(selectableUnreviewed, func(partPath []string) bool {
+		return PathWithin(partPath, path) || PathWithin(path, partPath)
+	})
 }
 
 // changedUnreviewedParts are the changed or added unreviewed parts that may be
