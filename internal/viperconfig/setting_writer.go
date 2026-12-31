@@ -231,16 +231,31 @@ func resolveSourcedSetting(
 // file is never corrupted. A YAML file is edited through its document tree, so
 // unrelated keys and the user's comments, spacing and styles survive. An edited
 // file keeps its permissions; a created one is private (0600). key is a dotted
-// path (network.egress-allow).
+// path (network.egress-allow). It is the direct, unguarded primitive for a
+// caller that already chose a trusted target; automatic launcher edits use
+// WriteSettingForTarget so a target aliasing a group config file is refused.
+//
+//deadcode:ignore reason="direct trusted-target config writer kept as the unguarded primitive; automatic launcher edits use WriteSettingForTarget"
 func WriteSetting(dir, key string, value any) error {
-	return writeSetting(dir, strings.Split(key, "."), value, configKeyMatch)
+	edit, err := prepareSetting(dir, strings.Split(key, "."), value, configKeyMatch)
+	if err != nil {
+		return err
+	}
+	return commitSetting(edit)
 }
 
 // WriteSettingAt is WriteSetting for a key path given as segments, for a key
 // whose own name holds a dot: a home: target such as .codex/auth.json. Segments
-// match exactly, so case-distinct guest paths remain distinct.
+// match exactly, so case-distinct guest paths remain distinct. Automatic
+// launcher edits use WriteSettingAtForTarget for the group-target guard.
+//
+//deadcode:ignore reason="direct trusted-target config writer kept as the unguarded primitive; automatic launcher edits use WriteSettingAtForTarget"
 func WriteSettingAt(dir string, keyPath []string, value any) error {
-	return writeSetting(dir, keyPath, value, exactPathMatch)
+	edit, err := prepareSetting(dir, keyPath, value, exactPathMatch)
+	if err != nil {
+		return err
+	}
+	return commitSetting(edit)
 }
 
 // WriteSettingForTarget writes key=value to dir, choosing a literal dotted
@@ -422,14 +437,6 @@ type settingEdit struct {
 	mode             os.FileMode
 }
 
-func writeSetting(dir string, keyPath []string, value any, mode keyMatchMode) error {
-	edit, err := prepareSetting(dir, keyPath, value, mode)
-	if err != nil {
-		return err
-	}
-	return commitSetting(edit)
-}
-
 func commitSetting(edit settingEdit) error {
 	// An edit the next load would refuse is never published.
 	if len(edit.data) > configread.MaxBytes {
@@ -482,7 +489,10 @@ func prepareSetting(dir string, keyPath []string, value any, mode keyMatchMode) 
 // Removal is the harden contract: it narrows a broad setting or strips a
 // misplaced secret. A key the file does not set leaves it byte-identical, so a
 // decline or a repeated removal never rewrites the user's config, and a removal
-// never creates config.yaml.
+// never creates config.yaml. It is the direct, unguarded primitive for a
+// trusted target; automatic launcher edits use RemoveSettingForTarget.
+//
+//deadcode:ignore reason="direct trusted-target config remover kept as the unguarded primitive; automatic launcher edits use RemoveSettingForTarget"
 func RemoveSetting(dir, key string) error {
 	edit, err := prepareSettingRemoval(dir, key)
 	if err != nil {
@@ -561,11 +571,12 @@ func commitSettingRemoval(edit settingRemoval) error {
 	if !edit.changed {
 		return nil
 	}
-	if err := atomicwrite.WriteFileMode(edit.path, edit.data, edit.mode); err != nil {
-		return err
-	}
-	projectguard.Accept(edit.sourcePath, edit.data)
-	return nil
+	return commitSetting(settingEdit{
+		path:       edit.path,
+		sourcePath: edit.sourcePath,
+		data:       edit.data,
+		mode:       edit.mode,
+	})
 }
 
 // editYAMLSettingRemoval applies a removal of the dotted key to the YAML

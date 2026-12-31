@@ -1259,6 +1259,10 @@ func TestWriteSettingAtForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
 		if got := readTestFile(t, groupConfig); got != original {
 			t.Errorf("group config = %q, want unchanged %q", got, original)
 		}
+		if err := ValidateSettingAtForTarget(cp, settingSlug, perSlugDir, keyPath, value); err == nil ||
+			!strings.Contains(err.Error(), "group config") {
+			t.Fatalf("ValidateSettingAtForTarget error = %v, want a group-config refusal", err)
+		}
 	})
 
 	t.Run("dir symlink to empty group dir is refused", func(t *testing.T) {
@@ -1379,6 +1383,13 @@ func TestRemoveSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
 		}
 		if got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml")); got != "memory: 2G\n" {
 			t.Errorf("config.yaml = %q, want it unchanged", got)
+		}
+	})
+
+	t.Run("empty dir reports prepare error", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		if err := RemoveSettingForTarget(configpaths.Get(), settingSlug, "", "memory"); err == nil {
+			t.Fatal("RemoveSettingForTarget accepted an empty config dir")
 		}
 	})
 }

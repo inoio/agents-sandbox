@@ -989,6 +989,17 @@ func TestParseGroupLayerSettingsRejectsCaseCollidingKeys(t *testing.T) {
 	}
 }
 
+// TestParseGroupLayerSettingsAcceptsNonCollidingSequence pins that a sequence
+// of mappings without case-colliding siblings passes the group collision check.
+func TestParseGroupLayerSettingsAcceptsNonCollidingSequence(t *testing.T) {
+	if _, err := ParseGroupLayerSettings(
+		"config.yaml",
+		[]byte("entries:\n  - Name: a\n    value: b\n"),
+	); err != nil {
+		t.Fatalf("ParseGroupLayerSettings: %v", err)
+	}
+}
+
 // TestRejectCaseCollidingKeysStringifiesNonStringKeys pins that sibling keys
 // viper stringifies from a non-string mapping still collide after lowercasing.
 func TestRejectCaseCollidingKeysStringifiesNonStringKeys(t *testing.T) {
