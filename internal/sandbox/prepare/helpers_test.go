@@ -290,8 +290,6 @@ func withMockAgentLatestVersion(t *testing.T, v string) {
 
 // planReconfigForTest assesses the reconfiguration facts and resolves the final
 // plan, as the plan-reconfig stage does.
-//
-//nolint:unparam // preserves the stage signature for tests that pass an empty image
 func planReconfigForTest(
 	t *testing.T,
 	ctx context.Context,

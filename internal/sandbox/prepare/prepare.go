@@ -445,6 +445,10 @@ func newSession(
 			offerBootMaxMemoryMiB = hostMax
 		}
 	}
+	homeVolume := plan.homeVolume
+	if boot != vm.VMBootCreated && plan.keptHomeVolume != "" {
+		homeVolume = plan.keptHomeVolume
+	}
 	return &Session{
 		Sandbox:               sb,
 		Target:                sandboxTarget,
@@ -452,7 +456,7 @@ func newSession(
 		ServeHostPort:         plan.serveHostPort,
 		ServePortDeferred:     plan.decision.ServePortDeferred,
 		Key:                   session.key,
-		HomeVolume:            plan.homeVolume,
+		HomeVolume:            homeVolume,
 		ImageDigest:           imageDigest,
 		AppliedLimits:         appliedLimitsOf(plan.limits),
 		Resizer:               resizer,
@@ -1101,6 +1105,12 @@ type reconfigPlan struct {
 	// late client defers a planned recreate.
 	keptServePortDeferred bool
 	homeVolume            string
+	// keptHomeVolume is the readable named home mount of an existing VM this
+	// run kept (connected, started, or a deferred recreate), when it differs
+	// from the persisted homeVolume. The returned session reports it so host
+	// watchers follow the running VM's mount; homeVolume stays the persisted
+	// value for state and learning-retirement decisions.
+	keptHomeVolume string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -1559,12 +1569,12 @@ func planReconfigFromAssessment(
 
 	homeVolume := home.homeVolume
 	if skipVM && decision.HomeAction != nil {
-		homeVolume, err = applyReconfigHomeAction(
+		// A dry run never replaces the home volume, and after the quit check
+		// above its action cannot fail: keep records the digest best-effort and
+		// migrate/reset only log the deferral.
+		_, _ = applyReconfigHomeAction(
 			ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
 		)
-		if err != nil {
-			return reconfigPlan{}, err
-		}
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	serveHostPort, err := resolveServeHostPort(opts, decision.ServeHostPort)
@@ -1587,6 +1597,7 @@ func planReconfigFromAssessment(
 		keptServeHostPort:     keptServeHostPort,
 		keptServePortDeferred: keptServePortDeferred,
 		homeVolume:            homeVolume,
+		keptHomeVolume:        "",
 		limits:                plannedLimitsOf(opts),
 		bootMaxMemoryMiB:      bootMaxMemoryMiB(assessment.live),
 		pendingLiveModify:     nil,
@@ -1613,6 +1624,9 @@ func ensureVMStage(
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
 		return nil, boot, err
+	}
+	if !skipVM && boot != vm.VMBootCreated {
+		plan.keptHomeVolume = keptVMMountedHome(plan.existingVM)
 	}
 	return sb, boot, nil
 }
@@ -2094,6 +2108,20 @@ func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 	}); err != nil {
 		ui.Warnf("could not persist project state: %v (continuing)", err)
 	}
+}
+
+// keptVMMountedHome returns the named home volume the kept VM mounts, or ""
+// when the handle is absent, its mounts are unreadable, or it has no named home
+// mount.
+func keptVMMountedHome(handle msb.SandboxHandle) string {
+	if handle == nil {
+		return ""
+	}
+	liveMounts, err := handle.ConfigMounts()
+	if err != nil {
+		return ""
+	}
+	return liveMounts[mounts.VMHomeDir].Named
 }
 
 // liveHomeVolume returns the home volume currently mounted by the project VM,

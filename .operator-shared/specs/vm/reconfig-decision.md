@@ -143,6 +143,11 @@ closed and keeps the current VM:
   existing binding, `ServePortDeferred` recomputed), and warns `project VM config change deferred: <n> active client(s)
   attached before recreate; keeping the current VM and deferring the change` (or `cannot confirm no active clients`).
 
+When a VM is kept (connected, started, or a deferred recreate), `prepare.ensureVMStage` records its readable named home
+mount separately from the persisted home volume; the returned `Session.HomeVolume` reports that mounted volume so the
+host opener and notification watchers follow the running VM, while persisted state and learning-retirement checks keep
+using the persisted home volume so the next launch completes an interrupted replacement.
+
 The home-volume action is applied inside the exclusive lock, through `ProjectVMCreation.ApplyHomeAction`, only after
 the client count confirms a recreate and before the old VM is destroyed. A deferred recreate therefore runs no
 `ApplyHomeAction`: a migrate/reset creates and commits no new volume, and an image-change `ActionKeep` does not advance
