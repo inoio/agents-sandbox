@@ -95,22 +95,26 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   launch resuming an existing record of the same kind mints its own fresh token before acting.
 - **Fingerprints are the last fully committed state.** The live apply verifies the persisted live config but does not
   write the new fingerprint. After verification, `vm.SetUpSandbox` checks `LiveModifyPending.StillOwner` (wired by
-  `prepare` to `ownsPendingLiveModify`) at setup entry and again before the Docker/ready hook phases and each in-place
-  or forced daemon restart: only a persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps
-  ownership. A replaced/completed record, a read error, or a missing check fails closed and skips the gated restart,
-  later pending-record follow-up phases, and completion/commit. The replacement-ownership rule and its startup-phase
-  hook ordering are in [lifecycle.md](lifecycle.md#cross-stage-authorities). While ownership holds, `vm.SetUpSandbox` runs
-  the follow-up (agent daemon restart for env;
-  boot-scoped setup — startup hooks, dockerd, docker hooks, daemon, ready hooks — for mounts) and only after the
-  follow-up succeeds, provisioning succeeded, and the parent context remained active (a canceled ready hook returns
-  `ctx.Err()`) does the completion callback commit the matching kind's verified fingerprint and clear the record in one
-  token-checked `state.WithHomeState` transaction. Only the matching kind's fingerprint is written; a stale token or
-  mismatched kind changes nothing, so a superseded launch cannot clear a newer record or overwrite its fingerprint. A
-  daemonless env change on a connected VM has no daemon follow-up and commits once verification succeeds. A failed
-  `Modify`, verification failure, follow-up failure, or failed provisioning leaves the record and the previous
-  verified fingerprints in place for the next launch when the change is deferred or fallback recreation does not
-  succeed; a successful fallback recreation writes all desired fingerprints and clears the pending record under the
-  exclusive project lock (`OnVMCreated`).
+  `prepare` to `ownsPendingLiveModify`) at setup entry, under the project VM lock before provisioning for a run that
+  did not boot the VM, and again before the Docker/ready hook phases and each in-place or forced daemon restart: only a
+  persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps ownership. A replaced/completed
+  record, a read error, or a missing check fails closed and skips the gated restart, later pending-record follow-up
+  phases, completion/commit, and any home-file or boot-setup marker write for a superseded connected run. The
+  replacement-ownership rule and its startup-phase hook ordering are in [lifecycle.md](lifecycle.md#cross-stage-authorities).
+  While ownership holds, `vm.SetUpSandbox` runs the follow-up (agent daemon restart for env; boot-scoped setup —
+  startup hooks, dockerd, docker hooks, daemon, ready hooks — for mounts, and a missing guest boot-setup marker in
+  `/tmp` makes a connected run boot-scoped too) and only after the follow-up succeeds, the parent context remained
+  active (a canceled ready hook returns `ctx.Err()`), and provisioning succeeded does the completion callback commit the
+  matching kind's verified fingerprint and clear the record in one token-checked `state.WithHomeState` transaction; a
+  boot-scoped run that provisioned writes the boot-setup marker after the ready hooks. Only the matching kind's
+  fingerprint is written; a stale token or mismatched kind changes
+  nothing, so a superseded launch cannot clear a newer record or overwrite its fingerprint. A daemonless env change on
+  a connected VM has no daemon follow-up and commits once verification succeeds. A failed `Modify`, verification
+  failure, follow-up failure, or failed provisioning leaves the record and the previous verified fingerprints in place
+  for the next launch when the change is deferred or fallback recreation does not succeed (a failed boot-scoped
+  provisioning aborts before the pipeline, preserves the pending obligation, and writes no new marker — the marker
+  stays missing if it was already missing); a successful fallback recreation
+  writes all desired fingerprints and clears the pending record under the exclusive project lock (`OnVMCreated`).
 - **Planning honors the record independent of fingerprint equality.** `resolveReconfigDecision` treats
   `PendingLiveModify.Kind == env` (or `mount`) as an env (or mount) change even when the persisted fingerprint already
   matches desired, covering a reverted host config after a failed state save and crash resumption. An env record flows
@@ -180,8 +184,10 @@ failure, re-resolves the same VM identity, and requires `ConfigEnv()` equal to t
 `maps.Equal`. The env action schedules a daemon restart for a daemon agent whether or not the live delta was non-empty.
 Only a connected daemonless env change commits the verified fingerprint and clears the record immediately; a daemon VM
 (regardless of its captured status) or a booted/restarted VM leaves the record for `SetUpSandbox` to complete after the
-daemon restart or boot pipeline succeeds and provisioning succeeded (a provisioning failure leaves the record and old
-fingerprint set). Running processes, startup hooks, dockerd, and existing detached jobs keep their old environment.
+daemon restart or boot pipeline succeeds, and only while the parent context is active (a boot-scoped provisioning
+failure aborts before the pipeline and leaves the record and old fingerprint set; an in-place restart provisioning
+failure also leaves the record and old fingerprint set). Running processes, startup hooks, dockerd, and existing
+detached jobs keep their old environment.
 `Workdir` stays `notModeled` at the fixed `/workspace` because the launcher has no setting that changes it.
 
 **Mount apply.** `vm.applyLiveMounts` reads live mounts through the strict `ConfigMountsStrict()` and ignores the
@@ -247,11 +253,13 @@ reads them at its next start: the plan records them in `NewSessionAgentConfig`, 
 treated as daemonless.
 
 The restart applies only to a VM that was already active when the decision was read: `SetUpSandbox` takes the in-place
-restart path for `restart && !boot.Booted() && pending.Kind != LiveModifyMounts` alone. A VM this run booted or carrying
-a pending mount record runs the boot-scoped path (startup hooks, `dockerd`, and the daemon setup), and a connected VM
-carrying a pending mount record with `restart` set forces the requested daemon restart after provisioning while still
-running the boot phases — but only when provisioning succeeded; a failed provisioning leaves the daemon untouched and
-the pending record set. A newly booted VM keeps the non-forced fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
+restart path for `restart && !owesBootHooks` alone, where a run owes the boot hooks when its VM's guest boot-setup
+marker is missing or it carries a pending mount record. A VM this run booted or carrying a pending mount record or a
+missing boot-setup marker runs the boot-scoped path (startup hooks, `dockerd`, and the daemon setup), and a connected
+VM carrying a pending mount record or a missing boot-setup marker with `restart` set forces the requested daemon
+restart while still running the boot phases; a failed boot-scoped provisioning aborts setup before the pipeline, so
+the daemon stays untouched and the pending record and missing marker stay set. A newly booted VM keeps the non-forced
+fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
 `ensure-vm` connects — including while the reconfig prompt waits. A *stopped* VM never yields a live agent-config change
 at all: `SandboxHandle.Connect` refuses a sandbox that is not running, and any failed live read yields no files, so
 `live.agentConfigFiles` is empty and `ChangedAgentConfigPaths` is never compared — a change is only detected when the VM
