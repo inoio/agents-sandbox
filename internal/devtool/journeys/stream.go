@@ -220,6 +220,7 @@ func aggregate(events []event) Report {
 }
 
 func buildCells(cellOrder []string, groups map[string]*cellGroup) ([]Cell, bool) {
+	slices.Sort(cellOrder)
 	cells := make([]Cell, 0, len(cellOrder))
 	pendingCell := false
 	for _, name := range cellOrder {

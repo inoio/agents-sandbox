@@ -227,15 +227,17 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel cells, ordered dependencies.** The runner flattens the journey table into cells in table order and runs
-  every cell as soon as its predecessors finish; independent cells run concurrently, at most as many VMs at once as
-  `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by memory and free CPUs) and only while the
-  host's memory fits each VM (`driver.SlotPool`, which a cell holds for its whole life, its cleanup included). A cell's
+  every cell as soon as its predecessors finish; independent cells run concurrently, bounded only by the slot pool
+  (`driver.SlotPool`, whose limit is `driver.HarnessConcurrency`, sized by `AGENTS_SANDBOX_MSB_PARALLEL` or the host's
+  memory and free CPUs, and whose memory check admits a VM only while the host's memory fits it; a cell holds its
+  slot for its whole life, its cleanup included). Cells are ordinary subtests and do not call `t.Parallel`, so they
+  claim no `-parallel` token and `-parallel` does not bound them. A cell's
   predecessors are every earlier cell on the same project (the shared VM home volume, so a harness's shared-project
   journeys keep their table order) and every earlier host-callback cell: a `SerialHarnesses` journey such as
   `harness-login` (port 1455) and any journey whose steps declare a login/OAuth callback (`mcp-oauth-login`) never
   overlap each other, because their separate VMs isolate the callback listener but their host callback forwarders
-  cannot share it. The waiting happens in the runner before the cell enters `t.Run` (and so before a `-parallel`
-  token or a VM slot), so a waiting cell cannot starve its predecessor, and a `-run` selection that omits a
+  cannot share it. The waiting happens in the runner before the cell enters `t.Run` (and so before a VM slot), so a
+  waiting cell cannot starve its predecessor, and a `-run` selection that omits a
   predecessor leaves its cell's subtest returning without a body, which still releases its successors. A cell with
   its own project (`StepOwnProject`, or `StepOwnProjectForProviderConfig` on a harness that writes its provider
   config in the VM) breaks the shared-project chain and runs independently. Cell names stay
@@ -361,7 +363,7 @@ summary can link it. Unset `JOURNEYS_JSON` keeps a local run's output alone.
 
 The renderer reads the suite's own subtests rather than a second result channel: a **cell** is
 `TestHarnessJourneys/<journey>/<harness>`, its verdict the cell's last test2json event (a cell with
-only its `run` event is a journey that stopped mid-way), its duration the runner's
+only its `run` event is a cell that stopped mid-way), its duration the runner's
 `journey cell duration: <duration>` log line when present (measured after the cell holds its VM slot,
 so it excludes the wait for a predecessor or slot) and that event's `Elapsed` otherwise for streams
 recorded before it, and its detail the last `journey "<name>": <step>: <err>` line the runner logged
@@ -381,8 +383,8 @@ events rather than by a cell:
   cells.
 - **Failed outside its cells** — when the suite (or the package alone) failed while no cell failed and
   no compiler error explains it, the output the run logged **outside** the cells renders as its own
-  block: everything that is not a cell, which is the suite root, a journey one segment below it, the
-  package, and a sibling test of the same package (the target runs the package's other tests too when
+  block: everything that is not a cell, which is the suite root, the package, and a sibling test of
+  the same package (the target runs the package's other tests too when
   no `JOURNEY`/`HARNESS` narrows it). A setup failure such as a leftover-sandbox sweep, a test binary
   killed during the in-root prebuild, and a stale generated catalogue beside the suite must all keep
   their diagnostic rather than reporting only "No journey cell ran". A cell failure wins: it is

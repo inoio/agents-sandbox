@@ -65,8 +65,8 @@ type journeyCell struct {
 }
 
 // scheduleJourneyCells flattens the journey table into cells in table order and
-// links each cell to its predecessors, so a cell waits for them before taking a
-// go test slot or a VM slot.
+// links each cell to its predecessors, so a cell waits for them before it runs
+// or takes a VM slot.
 func scheduleJourneyCells(journeys []Journey) []journeyCell {
 	var cells []journeyCell
 	for _, journey := range journeys {
@@ -130,9 +130,10 @@ func journeyUsesHostCallback(journey Journey) bool {
 
 // runScheduledCells starts every cell concurrently as soon as all its
 // predecessors finish. The waiting happens before start, so a waiting cell
-// holds neither a go test token nor a VM slot; an omitted cell (a -run filter
-// makes its subtest return without running) still finishes its predecessors'
-// waiters because start returns.
+// holds no VM slot; cells do not call t.Parallel, so -parallel does not bound
+// them and only the slot pool does. An omitted cell (a -run filter makes its
+// subtest return without running) still finishes its predecessors' waiters
+// because start returns.
 func runScheduledCells(cells []journeyCell, start func(journeyCell)) {
 	done := make([]chan struct{}, len(cells))
 	for index := range done {

@@ -346,6 +346,11 @@ func TestRunScheduledCellsHandlesARunSelectionThatOmitsPredecessors(t *testing.T
 			selection: `^TestScheduledCellsRunFilterHelper$/third/shared$`,
 			want:      "third",
 		},
+		{
+			name:      "anchored segments select one cell",
+			selection: `^TestScheduledCellsRunFilterHelper$/^second$/^shared$`,
+			want:      "second",
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			command := exec.Command(

@@ -95,6 +95,25 @@ func TestParseCells(t *testing.T) {
 	}
 }
 
+func TestParseSortsCellsByJourneyAndHarness(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"pass","Test":"TestHarnessJourneys/zeta/opencode2","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/alpha/pi","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/zeta/codex","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/alpha/codex","Elapsed":1}`,
+	}...)
+
+	var names []string
+	for _, cell := range report.Cells {
+		names = append(names, cell.Journey+"/"+cell.Harness)
+	}
+	want := []string{"alpha/codex", "alpha/pi", "zeta/codex", "zeta/opencode2"}
+	if diff := cmp.Diff(want, names); diff != "" {
+		t.Errorf("cell order mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestParsePrefersTheLoggedCellDuration(t *testing.T) {
 	t.Parallel()
 	report := parseStream(t, []string{
@@ -116,7 +135,7 @@ func TestParsePrefersTheLoggedCellDuration(t *testing.T) {
 	for _, cell := range report.Cells {
 		durations = append(durations, cell.Duration)
 	}
-	if diff := cmp.Diff([]string{"4s", "2s", "750ms", "-"}, durations); diff != "" {
+	if diff := cmp.Diff([]string{"2s", "750ms", "-", "4s"}, durations); diff != "" {
 		t.Errorf("durations mismatch (-want +got):\n%s", diff)
 	}
 }
