@@ -20,11 +20,11 @@ func TestStepChooseExitAndSaveNewProviderNeedsASession(t *testing.T) {
 }
 
 func TestStepChooseExitAndSaveNewProviderReportsAnEarlyExit(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.001")
+	t.Parallel()
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 7; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "the launcher exited before the managed-config selection") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the exited-before-selection error", err)
@@ -32,11 +32,11 @@ func TestStepChooseExitAndSaveNewProviderReportsAnEarlyExit(t *testing.T) {
 }
 
 func TestStepChooseExitAndSaveNewProviderReportsAMissingSelection(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.001")
+	t.Parallel()
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 7; while read line; do :; done"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "no managed-config selection appeared") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the missing-selection error", err)
@@ -44,8 +44,7 @@ func TestStepChooseExitAndSaveNewProviderReportsAMissingSelection(t *testing.T) 
 }
 
 func TestStepChooseExitAndSaveNewProviderSwitchesAndAcceptsTheSelection(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.05")
-	shortQuitPoll(t)
+	t.Parallel()
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 4; " +
 		"printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config\\nmodel") + "; " +
 		"read change && [ \"$change\" = " + saveSelectionChangeKey + " ] || exit 5; " +
@@ -55,7 +54,9 @@ func TestStepChooseExitAndSaveNewProviderSwitchesAndAcceptsTheSelection(t *testi
 		"read accept && [ \"$accept\" = " + saveSelectionAcceptKey + " ] || exit 7; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{
+		TB: t, Session: ses, TimeoutFactor: 0.02, QuitPollInterval: shortQuitPollInterval,
+	})
 	if err != nil {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v", err)
 	}
@@ -65,13 +66,13 @@ func TestStepChooseExitAndSaveNewProviderSwitchesAndAcceptsTheSelection(t *testi
 }
 
 func TestStepChooseExitAndSaveNewProviderReportsASelectionWithoutNumbers(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.001")
+	t.Parallel()
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 4; " +
 		"printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config\\nmodel") + "; " +
 		"while read line; do :; done"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "did not ask for numbers to switch") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the missing-numbers error", err)
@@ -79,8 +80,7 @@ func TestStepChooseExitAndSaveNewProviderReportsASelectionWithoutNumbers(t *test
 }
 
 func TestStepChooseExitAndSaveNewProviderReportsANonZeroExit(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.05")
-	shortQuitPoll(t)
+	t.Parallel()
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 4; " +
 		"printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config\\nmodel") + "; " +
 		"read change && [ \"$change\" = " + saveSelectionChangeKey + " ] || exit 5; " +
@@ -90,7 +90,9 @@ func TestStepChooseExitAndSaveNewProviderReportsANonZeroExit(t *testing.T) {
 		"read accept && [ \"$accept\" = " + saveSelectionAcceptKey + " ] || exit 7; exit 9"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{
+		TB: t, Session: ses, TimeoutFactor: 0.02, QuitPollInterval: shortQuitPollInterval,
+	})
 
 	if err == nil || !strings.Contains(err.Error(), "exited 9") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the launcher exited 9 error", err)
@@ -98,8 +100,10 @@ func TestStepChooseExitAndSaveNewProviderReportsANonZeroExit(t *testing.T) {
 }
 
 func TestStepAssertNewProviderInNewHomeChecksTheSavedEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, agent := range []string{claudeCodeAgentName, codexAgentName} {
 		t.Run(agent, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertNewProviderInNewHomeWithRunner(
 				func(_ *Context, got string) (int, *driver.Session, error) {

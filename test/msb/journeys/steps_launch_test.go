@@ -154,6 +154,7 @@ func TestStepAssertStubServedNeedsAStub(t *testing.T) {
 }
 
 func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name             string
 		plain            bool
@@ -171,6 +172,7 @@ func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 		{name: "plain project build fails on a fresh root", plain: true, buildFails: true, wantError: true, wantCleanupCount: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			binary := filepath.Join(root, "agents-sandbox")
 			buildScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\n"
@@ -214,6 +216,7 @@ func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 }
 
 func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		dockerfile  []byte
@@ -230,6 +233,7 @@ func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			binary := filepath.Join(root, "agents-sandbox")
 			script := "#!/bin/sh\ncp .agents-sandbox/Dockerfile \"$PWD/observed-dockerfile\"\n"
@@ -297,6 +301,7 @@ func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 // Another client's background request can take a numbered reply between this
 // client's prompt and its answer, so the first new reply need not be its own.
 func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{output: []byte("stub-reply-1 prompt stub-reply-6")}
 	offset := len("stub-reply-1 ")
 
@@ -310,6 +315,7 @@ func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
 		"only a reply before the prompt":    {replies: []string{"stub-reply-1"}, want: false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			replies := func() []string { return tc.replies }
 			if got := waitForAnyReplyShown(terminal, offset, replies, time.Millisecond); got != tc.want {
 				t.Errorf("waitForAnyReplyShown = %v, want %v", got, tc.want)
@@ -488,6 +494,7 @@ func TestStepSeedHostConfigReportsTheBuildersError(t *testing.T) {
 // The setup step decides by whichever screen shows first: the setup marker
 // (then it leaves the setup) or the readiness marker (then it does nothing).
 func TestFirstShownMarkerPicksTheFirstListedMarkerTheOutputShows(t *testing.T) {
+	t.Parallel()
 	markers := []string{"Ctrl+C exit setup", "📁 /workspace"}
 	cases := map[string]struct {
 		output string
@@ -500,6 +507,7 @@ func TestFirstShownMarkerPicksTheFirstListedMarkerTheOutputShows(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := firstShownMarker(tc.output, markers); got != tc.want {
 				t.Errorf("firstShownMarker(%q) = %d, want %d", tc.output, got, tc.want)
 			}
@@ -561,14 +569,15 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 // A harness that rejects a prompt as too early gets Enter again also where no
 // turn can reach the stub: its editor would otherwise keep the prompt.
 func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
-	shortStepBudget(t)
+	t.Parallel()
 	const script = `read prompt; echo "$0"; read again; : > "$1"; sleep 30`
 	for name, stub := range map[string]StubProvider{"an unreachable stub": fakeStubProvider{}, "no stub": nil} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			accepted := filepath.Join(t.TempDir(), "accepted")
 			c := &Context{
 				TB: t, Stub: stub, Harness: piFamilyHarness(""),
-				Spec: driver.Spec{Network: "none"},
+				Spec: driver.Spec{Network: "none"}, TimeoutFactor: shortStepBudget(t),
 				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
 					"sh", "-c", script, piStartupBusyMarker, accepted),
 			}
@@ -585,14 +594,16 @@ func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
 // Only a harness with a busy notice whose Enter is safe to repeat is watched
 // after an unconfirmable submit; the others are not waited on.
 func TestSubmitUnconfirmedWaitsOnlyForARepeatableBusyNotice(t *testing.T) {
+	t.Parallel()
 	for name, drive := range map[string]Driving{
 		"no busy notice":        {},
 		"an interrupting Enter": {StartupBusyMarker: piStartupBusyMarker, EnterInterrupts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
 			start := time.Now()
-			if err := submitUnconfirmed(ses, drive); err != nil {
+			if err := submitUnconfirmed(ses, drive, 1); err != nil {
 				t.Fatal(err)
 			}
 			if waited := time.Since(start); waited >= scaled(busyRecheck) {
@@ -606,7 +617,7 @@ func TestSubmitUnconfirmedReportsAnEnterItCannotSend(t *testing.T) {
 	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
 	ses.Close()
-	if err := submitUnconfirmed(ses, Driving{}); err == nil {
+	if err := submitUnconfirmed(ses, Driving{}, 1); err == nil {
 		t.Error("got nil error for a closed session")
 	}
 }

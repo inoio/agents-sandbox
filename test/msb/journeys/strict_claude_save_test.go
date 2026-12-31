@@ -32,6 +32,7 @@ func TestClaudeSavedSettingsProblemRequiresTheModelAndItsEffort(t *testing.T) {
 }
 
 func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		exitCode int
 		wantErr  bool
@@ -40,6 +41,7 @@ func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing
 		"missing settings or reused home":  {exitCode: 1, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertClaudeSettingsInNewHomeWithRunner(
 				func(_ *Context, got string) (int, *driver.Session, error) {

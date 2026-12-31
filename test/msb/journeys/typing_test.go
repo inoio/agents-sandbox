@@ -175,7 +175,7 @@ func TestWaitForEchoWaitsForALateEcho(t *testing.T) {
 	t.Parallel()
 	terminal := &fakeTerminal{}
 	go func() {
-		time.Sleep(3 * echoPollInterval) //testenv:allow the echo has to arrive after the first poll
+		time.Sleep(10 * time.Millisecond) //testenv:allow the echo has to arrive after the first poll
 		_ = terminal.Write([]byte("hello"))
 	}()
 

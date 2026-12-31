@@ -40,6 +40,7 @@ func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
 }
 
 func TestStepAssertLoginLinkOpenedRequiresTheConfiguredCallbackPort(t *testing.T) {
+	t.Parallel()
 	linkWithPort := func(port string) string {
 		return "https://auth.example.test/oauth/authorize?" + url.Values{
 			"redirect_uri": {"http://localhost:" + port + "/callback"},
@@ -57,6 +58,7 @@ func TestStepAssertLoginLinkOpenedRequiresTheConfiguredCallbackPort(t *testing.T
 		{name: "no configured port", linkPort: "3000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			browser, err := newHostBrowser(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -91,6 +93,7 @@ func TestStepAssertLoginLinkOpenedRequiresTheConfiguredCallbackPort(t *testing.T
 }
 
 func TestStepLaunchLoginUsesShellWithoutTUIArguments(t *testing.T) {
+	t.Parallel()
 	for name, command := range map[string]string{
 		codexAgentName:      "codex login",
 		claudeCodeAgentName: "claude auth login",
@@ -99,6 +102,7 @@ func TestStepLaunchLoginUsesShellWithoutTUIArguments(t *testing.T) {
 		ohMyPiAgentName:     "omp login openai-codex",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := shellLoginContext(t, name, command)
 			if err := StepLaunchLogin().Run(c); err != nil {
 				t.Fatal(err)
@@ -122,6 +126,7 @@ func TestStoredLoginStepSkipsAdaptersThatCannotStoreALogin(t *testing.T) {
 }
 
 func TestStoredLoginStepRequiresStoredLoginChecks(t *testing.T) {
+	t.Parallel()
 	apiKey := func(string) string { return "codex login --with-api-key" }
 	for name, login := range map[string]*LoginFacts{
 		"neither status nor sign-in marker": {StoreLogin: apiKey},
@@ -129,6 +134,7 @@ func TestStoredLoginStepRequiresStoredLoginChecks(t *testing.T) {
 		"no sign-in marker":                 {StoreLogin: apiKey, Status: "codex login status"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := &Context{TB: t, Agent: codexAgentName, Harness: Harness{Login: login}}
 			err := whenStoredLogin(Step{Name: "test", Run: func(*Context) error {
 				t.Fatal("the step ran with incomplete facts")
@@ -145,6 +151,7 @@ func TestStoredLoginStepRequiresStoredLoginChecks(t *testing.T) {
 }
 
 func TestLoginStepsRequireLoginFacts(t *testing.T) {
+	t.Parallel()
 	callback, err := url.Parse("http://127.0.0.1:1/auth/callback")
 	if err != nil {
 		t.Fatal(err)
@@ -164,6 +171,7 @@ func TestLoginStepsRequireLoginFacts(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			err := tc.step.Run(tc.ctx)
 			if err == nil || !strings.Contains(err.Error(), "no browser-login command") &&
 				!strings.Contains(err.Error(), "declares no login facts") {

@@ -110,7 +110,7 @@ func StepInstallNoCoreutilsProjectDockerfile() Step {
 // journey's project, the way the login-home reset step runs volume reset.
 func StepMigrateHomeVolume() Step {
 	return Step{Name: "the user migrates the home volume", Run: func(c *Context) error {
-		ctx, cancel := context.WithTimeout(context.Background(), scaled(noCoreutilsMigrateBindTimeout))
+		ctx, cancel := context.WithTimeout(context.Background(), c.scaled(noCoreutilsMigrateBindTimeout))
 		defer cancel()
 		command := exec.CommandContext(ctx, c.Binary, "volume", "migrate", "--rm", "--agent", c.Agent)
 		command.Dir = c.ProjectDir()
@@ -136,7 +136,7 @@ func StepAssertNoCoreutilsVolumeMigrated() Step {
 			if err != nil {
 				return err
 			}
-			outputComplete := ses.DrainOutput(scaled(worktreeLineTimeout))
+			outputComplete := ses.DrainOutput(c.scaled(worktreeLineTimeout))
 			if code != 0 {
 				return fmt.Errorf("checking the migrated home exited %d; output: %s", code, ses.OutputTail())
 			}

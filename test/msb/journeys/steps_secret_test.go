@@ -95,6 +95,7 @@ func TestSecretStubKeepsTheKeyOutOfProvisionedFiles(t *testing.T) {
 }
 
 func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	request := StubRequest{
 		Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubProviderModel, TLS: true,
@@ -105,6 +106,7 @@ func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
 	}
 	for _, variant := range []string{"no requests", "probe", "side", "plain HTTP", "placeholder", "wrong key", "decode error"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			changed := request
 			requests := []StubRequest{changed}
 			switch variant {
@@ -174,6 +176,7 @@ func TestSecretEvidenceSeesATurnAfterANonTurnRequest(t *testing.T) {
 }
 
 func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	const launcher = "config/agents-sandbox/config.json"
 	cases := map[string]struct {
@@ -188,6 +191,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			path := filepath.Join(home, launcher)
 			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -216,6 +220,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 }
 
 func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	original := secretWriteFile
 	t.Cleanup(func() { secretWriteFile = original })

@@ -6,7 +6,11 @@
 // specs/testing/msb/msb-journeys.md.
 package journeys
 
-import "github.com/inoio/agents-sandbox/test/msb/driver"
+import (
+	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
 
 // Context is the mutable state one journey's steps share. The runner builds it
 // once per journey and passes the same pointer to every step in order.
@@ -18,6 +22,18 @@ type Context struct {
 	Spec       driver.Spec // driver.Specs[agent]
 	Agent      string      // the journey's registered agent name
 	Home       string      // this journey's isolated HOME base (HOME and the XDG dirs)
+	// TimeoutFactor scales every wait budget the step bounds; zero uses the
+	// suite's smoke timeout factor (driver.SmokeTimeoutFactor).
+	TimeoutFactor float64
+	// QuitPollInterval is the cadence between polls that write a quit or apply
+	// key; zero uses driver.QuitPressInterval.
+	QuitPollInterval time.Duration
+	// LauncherExitWait bounds the wait for a launcher to reap after its exit
+	// prompt; zero uses launcherExitTimeout.
+	LauncherExitWait time.Duration
+	// AnimatedDialogSettle is how long a dialog that keeps repainting gets to
+	// finish opening; zero uses animatedDialogSettleDefault.
+	AnimatedDialogSettle time.Duration
 	// Project is the journey's selected project directory; empty means the
 	// agent's shared project (see ProjectDir).
 	Project string

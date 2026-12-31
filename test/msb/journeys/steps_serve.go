@@ -35,7 +35,7 @@ func StepWaitServeURL() Step {
 		if err != nil {
 			return err
 		}
-		if err = ses.WaitForMarker(serveOnlyURLPrefix, scaled(stubTurnTimeout)); err != nil {
+		if err = ses.WaitForMarker(serveOnlyURLPrefix, c.scaled(stubTurnTimeout)); err != nil {
 			return fmt.Errorf("the serve-only URL did not appear: %w", err)
 		}
 		url, err := serveOnlyURL(string(ses.Output()), daemonAuthHint(c))
@@ -247,7 +247,7 @@ func StepStopServeOnly(stop serveStop) Step {
 		if err = stop.stop(ses); err != nil {
 			return fmt.Errorf("stop the serve-only run %s: %w", stop.name, err)
 		}
-		code, err := ses.WaitExit(scaled(stubTurnTimeout))
+		code, err := ses.WaitExit(c.scaled(stubTurnTimeout))
 		if err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func StepStopServeOnly(stop serveStop) Step {
 			return fmt.Errorf("the launcher exited %d after a stop %s, want 0", code, stop.name)
 		}
 		// gomutants:disable-next-line STATEMENT_REMOVE reason="the flush races the exit: the read loop usually ends with it, so a test cannot tell a drained from an undrained output"
-		ses.DrainOutput(scaled(serveOnlyDrainGrace))
+		ses.DrainOutput(c.scaled(serveOnlyDrainGrace))
 		if strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(reapFailedWarning)) {
 			return fmt.Errorf("the stop %s left a reap failure: %s", stop.name, ses.OutputTail())
 		}

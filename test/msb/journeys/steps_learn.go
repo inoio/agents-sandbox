@@ -108,7 +108,7 @@ func StepAnswerHomeVolumeOffer() Step {
 		if err != nil {
 			return err
 		}
-		budget := scaled(driver.TuiReadyTimeout)
+		budget := c.scaled(driver.TuiReadyTimeout)
 		winner, err := waitOfferProgress(ses, c, budget)
 		if err != nil {
 			return err
@@ -187,7 +187,7 @@ func StepAcceptHostCopyGate() Step {
 		if err != nil {
 			return err
 		}
-		budget := scaled(driver.TuiReadyTimeout)
+		budget := c.scaled(driver.TuiReadyTimeout)
 		if err = ses.WaitForMarker(hostCopyGateQuestionMarker, budget); err != nil {
 			return fmt.Errorf("the copy-off question was not asked: %w", err)
 		}
@@ -215,7 +215,7 @@ func StepDeclineHostCopyGate() Step {
 			if err != nil {
 				return err
 			}
-			budget := scaled(driver.TuiReadyTimeout)
+			budget := c.scaled(driver.TuiReadyTimeout)
 			if err = ses.WaitForMarker(hostCopyGateQuestionMarker, budget); err != nil {
 				return fmt.Errorf("the copy-off question was not asked: %w", err)
 			}
@@ -243,7 +243,7 @@ func StepQuit() Step {
 		if len(c.Spec.QuitKey) == 0 {
 			return errors.New("the harness has no quit key")
 		}
-		budget := scaled(driver.QuitTimeout)
+		budget := c.scaled(driver.QuitTimeout)
 		return driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
 	}}
 }
@@ -276,7 +276,7 @@ func StepChooseExit(key string) Step {
 		if err = writeLine(c, key); err != nil {
 			return err
 		}
-		code, err := ses.WaitExit(scaled(driver.ExitSaveTimeout))
+		code, err := ses.WaitExit(c.scaled(driver.ExitSaveTimeout))
 		if err != nil {
 			return fmt.Errorf("the launcher did not exit after the exit prompt: %w", err)
 		}
@@ -310,7 +310,7 @@ func chooseExitAndAcceptManagedConfigSelection(
 	if err = writeLine(c, exitKey); err != nil {
 		return err
 	}
-	budget := scaled(driver.ExitSaveTimeout)
+	budget := c.scaled(driver.ExitSaveTimeout)
 	if err = waitForSaveSelection(ses, 1, expected, budget); err != nil {
 		return err
 	}
@@ -395,7 +395,9 @@ func StepAcceptAllProposalsWithSaveSelection(expected ...string) Step {
 		if err != nil {
 			return err
 		}
-		if err := answerPromptsUntilExit(ses, scaled(driver.ExitSaveTimeout), saveSelectionPromptMarker); err != nil {
+		if err := answerPromptsUntilExit(
+			ses, c.scaled(driver.ExitSaveTimeout), saveSelectionPromptMarker, c.quitPollInterval(),
+		); err != nil {
 			return err
 		}
 		// The expected texts pin the selection's lines, so they are searched
@@ -436,19 +438,22 @@ func StepChooseExitAnsweringSecretHostQuestion(key string) Step {
 			if hostErr != nil {
 				return hostErr
 			}
-			return chooseExitAnsweringSecretHostQuestion(ses, key, scaled(driver.ExitSaveTimeout), host)
+			return chooseExitAnsweringSecretHostQuestion(
+				ses, key, c.scaled(driver.ExitSaveTimeout), host, c.quitPollInterval(), c.launcherExitWait(),
+			)
 		},
 	}
 }
 
 func chooseExitAnsweringSecretHostQuestion(
 	ses *driver.Session, key string, budget time.Duration, expectedHost string,
+	pollInterval, launcherExitWait time.Duration,
 ) error {
 	offset := len(ses.Output())
 	if err := ses.Write([]byte(key + "\n")); err != nil {
 		return err
 	}
-	if err := pollUntil(budget, quitPollInterval, func() (bool, error) {
+	if err := pollUntil(budget, pollInterval, func() (bool, error) {
 		return answerSecretHostQuestionTick(ses, &offset, expectedHost)
 	}, func() error {
 		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
@@ -459,7 +464,7 @@ func chooseExitAnsweringSecretHostQuestion(
 	}); err != nil {
 		return err
 	}
-	return waitLauncherExit(ses)
+	return waitLauncherExit(ses, launcherExitWait)
 }
 
 func answerSecretHostQuestionTick(ses *driver.Session, offset *int, expectedHost string) (bool, error) {
@@ -536,18 +541,12 @@ func completeLearnPrompt(segment string, prompts []learnPrompt) (learnPrompt, bo
 	return chosen, true
 }
 
-// quitPollInterval is the cadence between polls that may write a quit or apply
-// key. Production taps on the quit cadence; host-side tests shorten it through
-// shortQuitPoll because the shell child answers immediately.
-var quitPollInterval = driver.QuitPressInterval
+// launcherExitTimeout bounds the wait for a launcher to reap after its exit
+// prompt. A Context can shorten it through LauncherExitWait for host-side tests.
+const launcherExitTimeout = time.Second
 
-// launcherExitWait bounds the wait for a launcher to reap after its exit
-// prompt. It is a var so the timeout-path test can shorten it while production
-// keeps the one-second bound.
-var launcherExitWait = time.Second
-
-func waitLauncherExit(ses *driver.Session) error {
-	code, err := ses.WaitExit(launcherExitWait)
+func waitLauncherExit(ses *driver.Session, wait time.Duration) error {
+	code, err := ses.WaitExit(wait)
 	if err != nil {
 		return fmt.Errorf("the launcher did not exit after the exit prompt: %w", err)
 	}
@@ -675,7 +674,7 @@ func StepAssertNoLearningSessionToReview() Step {
 		if err != nil {
 			return err
 		}
-		return assertNoLearningSessionReview(ses, c.Agent, scaled(driver.ExitSaveTimeout))
+		return assertNoLearningSessionReview(ses, c.Agent, c.scaled(driver.ExitSaveTimeout))
 	}})
 }
 
@@ -775,8 +774,8 @@ func StepAnswerApplyPrompts() Step {
 		if hostErr != nil {
 			return hostErr
 		}
-		budget := scaled(driver.ExitSaveTimeout)
-		return answerApplyPrompts(ses, budget, host)
+		budget := c.scaled(driver.ExitSaveTimeout)
+		return answerApplyPrompts(ses, budget, host, c.quitPollInterval())
 	}}
 }
 
@@ -784,9 +783,11 @@ func StepAnswerApplyPrompts() Step {
 // host question once until the process exits, and reports its exit code. It
 // requires the output to show at least one per-finding apply prompt, so a replay
 // that applies silently is not accepted as success.
-func answerApplyPrompts(ses *driver.Session, budget time.Duration, expectedHost string) error {
+func answerApplyPrompts(
+	ses *driver.Session, budget time.Duration, expectedHost string, pollInterval time.Duration,
+) error {
 	offset := 0
-	if err := pollUntil(budget, quitPollInterval, func() (bool, error) {
+	if err := pollUntil(budget, pollInterval, func() (bool, error) {
 		return answerApplyPromptTick(ses, &offset, expectedHost)
 	}, func() error {
 		// The last answer can end the replay right at the deadline.
@@ -811,7 +812,9 @@ func answerApplyPrompts(ses *driver.Session, budget time.Duration, expectedHost 
 	return verifyApplyPromptsOutput(ses, expectedHost)
 }
 
-func answerPromptsUntilExit(ses *driver.Session, budget time.Duration, requiredMarker string) error {
+func answerPromptsUntilExit(
+	ses *driver.Session, budget time.Duration, requiredMarker string, pollInterval time.Duration,
+) error {
 	answer := []byte(applyFindingKey + "\n")
 	answerUntilExit := func() (bool, error) {
 		if ses.HasExited() {
@@ -825,7 +828,7 @@ func answerPromptsUntilExit(ses *driver.Session, budget time.Duration, requiredM
 		// The next poll sees the exit.
 		return false, nil
 	}
-	if err := pollUntil(budget, quitPollInterval, answerUntilExit, func() error {
+	if err := pollUntil(budget, pollInterval, answerUntilExit, func() error {
 		// The last answer can end the replay right at the deadline.
 		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
 		if ses.HasExited() {

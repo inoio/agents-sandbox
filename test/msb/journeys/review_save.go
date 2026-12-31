@@ -56,7 +56,7 @@ func StepAnswerReview(accepted, declined reviewProposal) Step {
 			if err != nil {
 				return err
 			}
-			budget := scaled(driver.ExitSaveTimeout)
+			budget := c.scaled(driver.ExitSaveTimeout)
 			if err := answerReviewDecisions(ses, decisions, budget); err != nil {
 				return err
 			}

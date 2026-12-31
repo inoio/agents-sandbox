@@ -56,6 +56,7 @@ func askProxy(t *testing.T, proxy, method, target string) int {
 }
 
 func TestConnectProxyRefusesWhatItDoesNotLeadToTheStub(t *testing.T) {
+	t.Parallel()
 	proxy, err := startConnectProxy(t, closedLoopbackAddress(t))
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +152,7 @@ func TestConnectProxyReportsAConnectionItCannotTakeOver(t *testing.T) {
 
 // A stopped test leaves no proxy behind.
 func TestConnectProxyStopsWithItsTest(t *testing.T) {
+	t.Parallel()
 	tb := &recordingTB{}
 	proxy, err := startConnectProxy(tb, closedLoopbackAddress(t))
 	if err != nil {

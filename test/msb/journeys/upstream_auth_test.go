@@ -263,6 +263,7 @@ func TestImportedKeyJourneyEndsWithNoHostCredentialCheck(t *testing.T) {
 }
 
 func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
+	t.Parallel()
 	const (
 		hostKey    = "host-key-value"
 		loginValue = "host-login-value"
@@ -287,6 +288,7 @@ func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
 		{name: "home scan fails closed", path: "/nonexistent", wantFailure: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			if test.homeFile != "" {
 				path := filepath.Join(home, test.homeFile)
@@ -387,6 +389,7 @@ func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
 }
 
 func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		values []string
@@ -395,6 +398,7 @@ func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
 		{name: "an empty value", values: []string{""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			command, err := hostCredentialAbsenceCommand(test.values)
 			if command != "" || err == nil {
 				t.Errorf("hostCredentialAbsenceCommand = %q, %v; want an error and no command", command, err)
@@ -404,8 +408,10 @@ func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
 }
 
 func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
+	t.Parallel()
 	for agentName, facts := range upstreamAuths {
 		t.Run(agentName, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
 				func(_ *Context, typed string) (int, *driver.Session, error) {
@@ -425,6 +431,7 @@ func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
 }
 
 func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell command failed")
 	for _, test := range []struct {
 		name       string
@@ -435,6 +442,7 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 		{name: "credential found", code: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
 				func(_ *Context, _ string) (int, *driver.Session, error) {
 					return test.code, &driver.Session{}, test.shellError
@@ -455,6 +463,7 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 }
 
 func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T) {
+	t.Parallel()
 	const agentName = "test-empty-imported-credential"
 	upstreamAuths[agentName] = upstreamAuth{}
 	t.Cleanup(func() { delete(upstreamAuths, agentName) })
