@@ -591,8 +591,9 @@ agents-sandbox config provision opencode2 --target ./staging
 
 The agent is resolved like `config agent` — the `--agent` flag, then the positional `[name]`, then the configured agent,
 then `opencode2`. Whether host config is drop-in provisioned follows the same `provision-host-config` setting as a run,
-and the project config trust gate applies: an unapproved project config is ignored, and approved group agent config is
-read in precedence order while an unapproved group is warned about and ignored.
+and the project config trust gate applies: an unapproved project config is ignored, and approved group config
+(agent config, `home:` files, and hooks) is read in precedence order while an unapproved group is warned about and
+ignored.
 
 #### config paths
 
@@ -634,6 +635,10 @@ List the resolved home-file mappings from the config `home:` key (VM target path
 ```console
 agents-sandbox config home
 ```
+
+The list merges the generic user, project-group (outer to inner), per-slug user, and project `home:` mappings per
+VM target, so project-group mappings are listed in precedence order. Unapproved project groups are warned about and
+omitted.
 
 #### config learn
 

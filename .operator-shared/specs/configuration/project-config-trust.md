@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the project config trust guard (#229): the project config layer is untrusted in its entirety, whatever the launcher consumes from it requires approval-on-change recorded per checkout, an unapproved change refuses to start non-interactively, and the prompt shows the resolved old → new effect and its source.'
-read_if: 'Working on project config trust (#229), the approve-on-change gate, config resolution in the root command''s `PersistentPreRunE`, project-layer provenance, or `config harden`; or diagnosing a run that refuses to start, or a command that ignores the project config, because `.agents-sandbox` changed.'
+description: 'Contract for the project config trust guard (#229): the project config layer is untrusted in its entirety, whatever the launcher consumes from it requires approval-on-change recorded per checkout, project-group layers have separate per-group content approval including home manifests and guest-writable sources, an unapproved change refuses to start non-interactively, and the prompt shows the resolved old → new effect and its source.'
+read_if: 'Working on project config trust (#229), the approve-on-change gate, project-group trust (`ComputeGroup`, `GroupGuardLayer`, `RootState.group_trust`) or group home sources, config resolution in the root command''s `PersistentPreRunE`, project-layer provenance, or `config harden`; or diagnosing a run that refuses to start, or a command that ignores the project config, because `.agents-sandbox` changed.'
 ---
 
 # Project config trust
@@ -46,13 +46,30 @@ host-side gate on the project layer.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
   recorded in `RootState.group_trust` keyed by canonical group config dir, and never in
   `RootState.project_trust`. The projection binds the group's first existing launcher config file
-  (`config.{yaml,yml,json,jsonc,json5}`), the three consumed group env/secret files (structure only, never secret
-  values), and every file under each registered agent config dir tree (`agent.RegisteredConfigDirNames`, primary
-  plus aliases joined with `ConfigScope.AgentConfigDir`) as a `KindFile` input with the project layer's
-  digest/line-display rules. The guard covers every launcher config candidate and the three env/secret files as exact
-  file roots plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group directory — so an
-  added, removed, or replaced file under a consumed agent-config tree is refused while unrelated files in a shared
-  group directory stay readable. Approved group reads verify only those consumed inputs through `projectguard`.
+  (`config.{yaml,yml,json,jsonc,json5}`, read once as both a `KindLauncherConfig` input and a
+  `KindHomeManifest` input), the three consumed group env/secret files (structure only, never secret values),
+  every file under each registered agent config dir tree (`agent.RegisteredConfigDirNames`, primary plus aliases
+  joined with `ConfigScope.AgentConfigDir`) as a `KindFile` input with the project layer's digest/line-display
+  rules, and every guest-writable `home:` source the group's manifest declares.
+  - **Manifest binding:** every declared `home:` entry is projected, even when a higher scope overrides its VM
+    target, including hook fields (`hook` phase, `order`, `root`, `detached`, `keep-login`). A malformed `home:`
+    section fails `ComputeGroup`: applying commands refuse, while non-applying commands warn and ignore the group
+    under the existing policy.
+  - **Workspace-root source gating:** each source is resolved by `homeconfig.ResolveManifestSource` against the
+    group's own config dir. A source whose spelled or symlink-resolved location lies inside the group config dir
+    **or inside the current workspace root** is guest-writable and contributes a `KindFile` content input —
+    including a hook script's source bytes, whose shebang read is gated with the content. A source outside both is
+    trusted host config: its path and effect are bound by the manifest entry, but its content is not part of group
+    approval.
+  - **Guest-writable source edge cases:** a missing or unreadable guest-writable source is approved as absent and
+    adds no content input, so provisioning skips it and it cannot appear later in the same command. A source that
+    is one of the group's secret files is represented digest-only, never by value lines.
+
+  The guard covers every launcher config candidate, the three env/secret files, and each guest-writable home
+  source as exact file roots, plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group
+  directory — so an added, removed, or replaced file under a consumed agent-config tree or a guest-writable home
+  source is refused while unrelated files in a shared group directory stay readable. Approved group reads verify
+  only those consumed inputs through `projectguard`.
   Malformed agent config content is projected as content and keeps the existing read, parse-skip, and warning
   behavior; an unreadable agent config file fails `ComputeGroup`, so applying commands error while non-applying
   commands warn and ignore the group. Project-group
@@ -73,6 +90,11 @@ The **whole project config layer** is gated — every input the launcher consume
   however the entry spells it (relative, absolute, or `~/…`), startup hook scripts included. Their content
   is gated, not only the entry: the guest can rewrite such a file, and a hook script runs in the VM. A source
   outside both is a host path the guest cannot write; the entry value naming it is gated as launcher config.
+
+Project-group `home:` entries and guest-writable sources follow the group rules in Trust model: the manifest
+entry, hook fields, and hook script source content are gated per group in `RootState.group_trust`, with a
+guest-writable source resolved inside the group config dir or the current workspace root; a source outside both
+is not content-gated. Group home files and hooks are never written automatically by the launcher.
 
 Rationale: the directory sits in the guest-writable checkout, so the agent can rewrite any of it; config
 keys reach host state, and agent snippets configure the agent and its plugins, which run in the VM but can

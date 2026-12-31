@@ -15,6 +15,7 @@ in a config file:
 | Config location                        | Purpose                          |
 |----------------------------------------|----------------------------------|
 | `~/.config/agents-sandbox/config.yaml` (`home:`) | Generic user-level home-file mappings |
+| `<group>/.agents-sandbox/config.yaml` (`home:`) | Project-group home-file mappings, shared by projects under the group (see [Shared project groups]({% link configuration/launcher.md %}#shared-project-groups)) |
 | `~/.config/agents-sandbox/<slug>/config.yaml` (`home:`) | Per-slug user-level home-file mappings (repo slug, shared by every clone) |
 | `.agents-sandbox/config.yaml` (`home:`)          | Project-level home-file mappings |
 
@@ -24,9 +25,10 @@ resolved as follows:
 - **empty** — read host `$HOME/<target>`
 - **`/`-prefixed** — an absolute host path
 - **`~/`-prefixed** — host `$HOME/<rest>`
-- **otherwise** — relative to the config file that declares it
+- **otherwise** — relative to the config file that declares it (for a project group, its `.agents-sandbox/` directory)
 
-Layering: the project config overrides the per-slug user config, which overrides the generic user config, **per target**.
+Layering: the project config overrides the per-slug user config, which overrides the project-group configs (outer
+to inner), which override the generic user config, **per target**.
 Targets must stay within the VM home
 (`..` traversal, absolute paths, and `~`-prefixed targets are rejected — targets are already relative to the home
 directory, so `~/fdsa` should be written as `fdsa`), and the active agent's merged-config path is reserved (for
@@ -229,4 +231,12 @@ so re-running attaches to it and skips the hooks except after an interrupted mou
 mount record makes a later launch retry the boot hooks and setup — run `agents-sandbox stop` and start it again to
 rerun them explicitly, including an interrupted `ready` hook.
 
-Run `agents-sandbox config home` to list the resolved VM target → host source mappings.
+Project-group `home:` entries and hooks follow the same rules, with their relative sources resolved against the
+declaring group directory. The group's `home:` manifest and the guest-writable sources it copies (a source inside
+the group config dir or the workspace directory) are approved per group under [Shared project groups]({% link configuration/launcher.md %}#shared-project-groups):
+an unapproved group's home mappings and hooks are omitted (previews and non-applying commands warn about the group,
+applying commands ask or refuse without a terminal). The launcher never writes a project group's config or
+home-source files automatically.
+
+Run `agents-sandbox config home` to list the resolved VM target → host source mappings, including project-group
+mappings; an unapproved group is warned about and omitted.
