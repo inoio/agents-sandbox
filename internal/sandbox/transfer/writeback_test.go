@@ -800,7 +800,21 @@ func TestWriteBackRefusesALiteralAnotherMemberRepeats(t *testing.T) {
 		{Path: unitJSONC, Content: []byte(`{"provider":{"openrouter":{"name":"plainvalue42"}}}`)},
 	})
 
-	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonExcludedPath)}}, result.Refusals)
+	want := []UnitRefusal{{
+		File: unitJSONC,
+		Refusal: TransferRefusal{
+			Reason:   ReasonExcludedPath,
+			Location: []string{"provider", "openrouter", "name"},
+			Offset:   -1,
+			Collision: &Collision{
+				Member: false, SourceFile: unitJSON,
+				SourcePath: []string{"provider", "anthropic", "options", "apiKey"},
+			},
+		},
+	}}
+	if diff := cmp.Diff(want, result.Refusals, cmp.AllowUnexported(TransferRefusal{})); diff != "" {
+		t.Errorf("refusals(-want +got):\n%s", diff)
+	}
 }
 
 func TestWriteBackOfAnEmptyUnitChangesNothing(t *testing.T) {

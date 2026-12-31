@@ -98,8 +98,8 @@ func TestReviewImportHidesRecognisedSecrets(t *testing.T) {
 		"apiKeyHelper": "print-the-key"
 	}`))
 
-	// The copy of the credential refuses the unit, and its line still hides it.
-	require.NotEmpty(t, result.Refusals)
+	// The copy of the credential asks as a collision, and its line still hides it.
+	require.NotEmpty(t, result.PlainTextCollisions)
 	apiKey := namedSetting(t, result, "env.ANTHROPIC_API_KEY+env.ANTHROPIC_AUTH_TOKEN")
 	require.Equal(t, "env.ANTHROPIC_API_KEY = (hidden)\nenv.ANTHROPIC_AUTH_TOKEN = (hidden)", apiKey.Value)
 	require.NotContains(t, apiKey.Shown, "short")
@@ -646,6 +646,30 @@ func TestLineTextsHideNothingForAnEmptyStoredValue(t *testing.T) {
 
 	require.False(t, texts.hides("plain"))
 	require.True(t, texts.hides("tiny"))
+}
+
+func TestLineTextsHideARemovedMembersCredential(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the removed credential matters
+	member := WalkedMember{
+		Copied: true, Result: TransferResult{removedCredentials: []locatedCredential{{value: "plainvalue42"}}},
+	}
+	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}})
+
+	require.True(t, texts.hides("see plainvalue42"))
+}
+
+func TestLineTextsKeepEveryLocatedCredentialPastAShortOne(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	texts.addLocated([]locatedCredential{
+		{value: "zq7", short: true},
+		{value: "plainvalue42", short: false},
+	})
+
+	require.True(t, texts.hides("zq7"))
+	require.True(t, texts.hides("plainvalue42"))
 }
 
 func TestReviewImportNumbersANameWithATokenRun(t *testing.T) {

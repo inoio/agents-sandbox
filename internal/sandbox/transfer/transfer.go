@@ -315,6 +315,14 @@ type TransferRequest struct {
 	// empties. A remaining setting may mention them.
 	//exhaustruct:optional
 	LeftOut [][]string
+	// PlainTextApprovals approve exact occurrences to copy with a colliding
+	// credential's value as plain text.
+	//exhaustruct:optional
+	PlainTextApprovals []PlainTextOccurrence
+	// collectPlainTextCollisions reports static collisions on the result instead
+	// of refusing them, so ReviewImport can ask about them.
+	//exhaustruct:optional
+	collectPlainTextCollisions bool
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
 	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
 	// the walk. A table that changed since, or a kept handler that can no longer
@@ -365,6 +373,10 @@ type TransferRefusal struct {
 	// Meaning replaces the reason's generic meaning; empty keeps it.
 	//exhaustruct:optional
 	Meaning string
+	// Collision names the occurrence of a credential's value that causes an
+	// excluded-path refusal and where the credential comes from.
+	//exhaustruct:optional
+	Collision *Collision
 	// Lacks is the secret a bare variable name refers to and nothing declares,
 	// when the name can be shown.
 	//exhaustruct:optional
@@ -442,12 +454,19 @@ type TransferResult struct {
 	UnreviewedSettings [][]string
 	// removedCredentials are the values that may be credentials of the settings
 	// TransferRequest.LeftOut removes, which Residue looks for too.
-	removedCredentials []string
+	removedCredentials []locatedCredential
 	// stored are the literal credentials the walk classified, also of a walk
 	// that refuses and so replaces none.
 	stored []HeaderSecret
 	// storedValues are those credentials themselves, of any length.
 	storedValues []string
+	// PlainTextProviders names the providers whose credential literal equals
+	// the provider name and stays in the installed config as plain text.
+	PlainTextProviders []string
+	// PlainTextCollisions are the unapproved occurrences of a credential value
+	// beside the credential itself.
+	//exhaustruct:optional
+	PlainTextCollisions []PlainTextCollision
 	// renamedPaths pairs each member a credential renamed with its new path.
 	renamedPaths [][2][]string
 }
@@ -480,7 +499,7 @@ type staticLocation struct {
 // transferWalk is what the walk collected.
 type transferWalk struct {
 	// removedCredentials is TransferResult.removedCredentials.
-	removedCredentials []string
+	removedCredentials []locatedCredential
 	document           *configdecode.TransferDocument
 	refusals           []TransferRefusal
 	statics            []staticLocation
@@ -537,12 +556,17 @@ func Transfer(req TransferRequest) TransferResult {
 	}
 	result.Original = cloneTransferDocument(walk.document)
 	removeSettings(walk.document, walk.setAside)
-	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
+	credentials, collisions, refusal, replaced := replaceStaticCredentials(
+		req.Policy, walk.document, req.Path, walk.statics,
+		collisionNameCredentials(req, result.Original, walk.removedCredentials),
+		req.PlainTextApprovals, req.collectPlainTextCollisions)
+	result.PlainTextCollisions = collisions
 	if !replaced {
 		result.Refusals = []TransferRefusal{refusal}
 		return result
 	}
 	result.Credentials = credentials
+	result.PlainTextProviders = plainTextProviders(walk.statics)
 	for _, static := range walk.statics {
 		if static.binding.RenamedTo == "" {
 			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="codex is the only policy that renames, and every static it accepts renames, so breaking here never skips a later rename"
@@ -570,6 +594,18 @@ func Transfer(req TransferRequest) TransferResult {
 	return result
 }
 
+// collisionNameCredentials are the values that hide a path segment in a
+// collision refusal: the removed credentials' values, the other members'
+// parsed documents, and this file's pre-removal parse, since a key may spell a
+// value the walk removed.
+func collisionNameCredentials(
+	req TransferRequest, original *configdecode.TransferDocument, removed []locatedCredential,
+) []string {
+	credentials := collisionValues(removed)
+	credentials = append(credentials, documentCredentials(append(slices.Clone(req.UnitDocuments), original)...)...)
+	return credentials
+}
+
 // walkTransfer parses the file and walks it in document order, collecting
 // every refusal.
 func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
@@ -589,7 +625,10 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
-	walk.removedCredentials = credentialsAt(document, req.LeftOut)
+	walk.removedCredentials = locatedCredentialsAt(document, req.LeftOut)
+	for index := range walk.removedCredentials {
+		walk.removedCredentials[index].provider = providerOfPath(policy, walk.removedCredentials[index].path)
+	}
 	changed := false
 	if req.PruneHooks != "" {
 		changed = EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
@@ -766,9 +805,9 @@ func showsKeyName(policy TransferPolicy, keyPath, credentials []string) bool {
 		!holdsAny(name, credentials)
 }
 
-// holdsAny reports whether name contains one of values.
+// holdsAny reports whether name matches one of values.
 func holdsAny(name string, values []string) bool {
-	return slices.ContainsFunc(values, func(value string) bool { return strings.Contains(name, value) })
+	return slices.ContainsFunc(values, func(value string) bool { return collisionMatches(name, value) })
 }
 
 // refusesMemberKey records a refusal for a member name no policy names when it

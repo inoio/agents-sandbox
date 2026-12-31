@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -14,6 +15,7 @@ import (
 
 const (
 	unreviewedAgents = `"agents":{"review":{"prompt":"{file:./review.md}","options":{"api_token":"abc"}}}`
+	plainAgents      = `"agents":{"review":{"prompt":"{file:./review.md}"}}`
 	addedServer      = `"mcp":{"servers":{"jira":{"command":["npx","jira"]}}}`
 	unreviewedServer = `"mcp":{"servers":{"jira":{"command":["npx","jira"],"environment":{"TOKEN":"tok-AAAAAAAA"}}}}`
 )
@@ -49,9 +51,9 @@ func TestWriteBackNamesAChangedUnreviewedSettingAndSavesTheRest(t *testing.T) {
 		baseline, candidate, named string
 		offered                    bool
 	}{
-		"added":              {`{}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
+		"added":              {`{}`, `{` + plainAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
 		"an added server":    {`{}`, `{` + addedServer + `,"model":"openai/gpt-4o"}`, "mcp.servers.jira", false},
-		"changed":            {`{"agents":{}}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
+		"changed":            {`{"agents":{}}`, `{` + plainAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
 		"a secret-like name": {`{}`, `{"ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"model":"openai/gpt-4o"}`, "<key 1>", false},
 		"control characters": {`{}`, `{"a\u202eb\n":1,"model":"openai/gpt-4o"}`, "<key 1>", false},
 	} {
@@ -72,6 +74,18 @@ func TestWriteBackNamesAChangedUnreviewedSettingAndSavesTheRest(t *testing.T) {
 			require.Equal(t, []string{tc.named}, result.LeftOut)
 		})
 	}
+}
+
+// A literal under a secret-shaped name keeps its setting from being chosen,
+// however short it is.
+func TestWriteBackDoesNotOfferAnUnreviewedSettingHoldingAShortCredential(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{`+unreviewedAgents+`,"model":"openai/gpt-4o"}`)
+
+	require.Empty(t, result.Refusals)
+	setting := settingByPath(result.Settings, "agents")
+	require.NotNil(t, setting)
+	require.False(t, setting.Selectable)
 }
 
 // A compared group is still held as a whole: only its unreviewed settings are
@@ -311,14 +325,25 @@ func TestCheckSavedReadsTheOtherMembersOfTheUnit(t *testing.T) {
 		},
 	},
 		result.CheckSaved([]byte(`{"snapshot":true,"compaction":{"auto":false}}`), changes))
-	require.Equal(
-		t,
-		[]UnitRefusal{{File: unitJSON, Refusal: FileRefusal(ReasonExcludedPath)}},
-		result.CheckSaved(
-			[]byte(`{"snapshot":true,"provider":{"openai":{"options":{"apiKey":"plainvalue42"}}}}`),
-			changes,
-		),
+	want := []UnitRefusal{{
+		File: unitJSON,
+		Refusal: TransferRefusal{
+			Reason:   ReasonExcludedPath,
+			Location: []string{"provider", "acme", "name"},
+			Offset:   -1,
+			Collision: &Collision{
+				Member: false, SourceFile: unitJSONC,
+				SourcePath: []string{"provider", "openai", "options", "apiKey"},
+			},
+		},
+	}}
+	got := result.CheckSaved(
+		[]byte(`{"snapshot":true,"provider":{"openai":{"options":{"apiKey":"plainvalue42"}}}}`),
+		changes,
 	)
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(TransferRefusal{})); diff != "" {
+		t.Errorf("saved refusals(-want +got):\n%s", diff)
+	}
 }
 
 func TestCheckSavedCountsAProposedSecretAsDeclaredForItsHeaders(t *testing.T) {
