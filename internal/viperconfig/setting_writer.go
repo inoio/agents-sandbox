@@ -243,14 +243,6 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 	return writeSetting(dir, keyPath, value, exactPathMatch)
 }
 
-// WriteLiteralSetting writes key as one literal dotted entry in the config in
-// dir, matching an existing entry case-insensitively. A group-owned redirect
-// uses it when the group's winning key is itself a literal dotted key, so the
-// override is not shadowed by it.
-func WriteLiteralSetting(dir, key string, value any) error {
-	return writeSetting(dir, []string{key}, value, configKeyMatch)
-}
-
 // WriteSettingForTarget writes key=value to dir, choosing a literal dotted
 // entry when another layer supplies key through a literal dotted key: viper
 // resolves a literal dotted key ahead of a nested mapping at any layer, so a
@@ -279,6 +271,15 @@ func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string,
 		return err
 	}
 	return commitSetting(edit)
+}
+
+// SettingWriteIsNested reports whether WriteSettingForTarget writes key as a
+// nested mapping rather than a literal dotted entry for paths and slug. A nested
+// write leaves an inert literal dotted null entry in the target file untouched,
+// so a recorded launcher config approval must keep that null entry.
+func SettingWriteIsNested(paths configpaths.ConfigPaths, slug, key string) bool {
+	_, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
+	return ok && !literal
 }
 
 // rejectGroupConfigWriteTarget refuses an automatic config write whose resolved

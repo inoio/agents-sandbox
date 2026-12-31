@@ -252,13 +252,15 @@ func RecordGroupApproval(groupDir string, projection Projection) error {
 // not ask about the launcher's own change. Only that key's entry
 // is updated: anything else that differs in the file still needs approval.
 // Without an approval there is nothing to extend, and nothing is recorded.
+// keepLiteralNull keeps an explicit null entry for key when the pending write is
+// a nested mapping that leaves an inert literal dotted null in place.
 //
 // The approval is recorded before the write: a write without its approval would
 // make the next run ask about the launcher's own change. The returned function
 // restores the previous approval for a write that then fails; should that
 // restore fail too, the approval is ahead of the file, which only makes the next
 // run ask again.
-func ApproveSettingWrite(checkoutSlug, key string, value any) (func(), error) {
+func ApproveSettingWrite(checkoutSlug, key string, value any, keepLiteralNull bool) (func(), error) {
 	var previous state.ApprovedProjectLayer
 	var found bool
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
@@ -267,7 +269,7 @@ func ApproveSettingWrite(checkoutSlug, key string, value any) (func(), error) {
 			return nil
 		}
 		projection := fromApproval(previous)
-		setSetting(projection.Inputs, key, value)
+		setSetting(projection.Inputs, key, value, keepLiteralNull)
 		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
 	})
@@ -290,14 +292,17 @@ func ApproveSettingWrite(checkoutSlug, key string, value any) (func(), error) {
 // a boolean or list entry matches what `appendSettingEntries` computes. The
 // launcher writes only a key its project config already sets, so that input
 // exists; without it the approval stays as it is, and the next run asks.
-func setSetting(inputs []Input, key string, value any) {
+func setSetting(inputs []Input, key string, value any, keepLiteralNull bool) {
 	encoded, _ := json.Marshal(value)
 	for i, input := range inputs {
 		if input.Kind != KindLauncherConfig {
 			continue
 		}
 		entries := slices.DeleteFunc(slices.Clone(input.Entries), func(existing string) bool {
-			return strings.HasPrefix(existing, key+": ")
+			if !strings.HasPrefix(existing, key+": ") {
+				return false
+			}
+			return !keepLiteralNull || existing != key+": null"
 		})
 		entries = append(entries, key+": "+string(encoded))
 		slices.Sort(entries)
