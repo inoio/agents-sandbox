@@ -493,13 +493,46 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
 
-	_, err := writeSeedSecrets(dir, []readback.Credential{{
+	written, err := writeSeedSecrets(dir, []readback.Credential{{
 		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
 	}})
 
 	require.Error(t, err)
+	require.Empty(t, written, "a failed secret is not reported as written")
 	require.ErrorContains(t, err, "MOONSHOT_API_KEY", "the secret-write error names the secret")
 	require.Error(t, errors.Unwrap(err), "the secret-write error must be wrapped, not flattened")
+}
+
+// TestWriteSeedSecretsReturnsTheNamesItWrote pins that a successful write
+// returns every installed env-var name to the caller.
+func TestWriteSeedSecretsReturnsTheNamesItWrote(t *testing.T) {
+	dir := t.TempDir()
+
+	written, err := writeSeedSecrets(dir, []readback.Credential{
+		{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}},
+		{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"A_API_KEY", "B_API_KEY"}, written)
+	secrets := readSeedSecrets(t, dir)
+	require.Equal(t, "sk-a", secrets["A_API_KEY"].Value)
+	require.Equal(t, "sk-b", secrets["B_API_KEY"].Value)
+}
+
+// TestSeedSkipsNamesBothAConflictAndTheChangedSecretFile pins that a secret
+// conflict keeps the changed-file clause the conflict reason is appended to.
+func TestSeedSkipsNamesBothAConflictAndTheChangedSecretFile(t *testing.T) {
+	err := seedSkips{
+		changedSecretFile:   "/secret/env.secret.yaml",
+		secretWriteConflict: true,
+		writtenSecrets:      []string{"X_API_KEY"},
+	}.err()
+
+	require.ErrorContains(t, err,
+		"left /secret/env.secret.yaml as it is, because it changed during a failed install: "+
+			"a secret write conflicted with another writer's edit")
+	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
 }
 
 
