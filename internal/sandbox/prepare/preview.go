@@ -63,6 +63,11 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	if err = envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return Preview{}, err
 	}
+	if len(opts.Mounts) > 0 {
+		if _, err = loadConfigFilesForMountCheck(opts.ResolvedAgent, opts, opts.Mounts, ui); err != nil {
+			return Preview{}, err
+		}
+	}
 	dclient := docker.Get()
 	client := msb.Get()
 	// Read-only adoption: apply=false so the preview never moves state, but it

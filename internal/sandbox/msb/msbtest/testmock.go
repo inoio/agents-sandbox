@@ -2,6 +2,7 @@
 package msbtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -749,11 +750,31 @@ func (m *MockSandbox) Shell(_ context.Context, command string, _ msb.ExecRequest
 	return &TestResult{success: true}, nil
 }
 
+// PathResolutionScriptMarker identifies the provisioning path-resolution
+// script in the exec argv. It is duplicated here because the test-double
+// package cannot import the production package.
+const PathResolutionScriptMarker = "agents-sandbox-resolve-paths"
+
+// IsPathResolutionExec reports whether the exec asks for provisioning path
+// resolution.
+func IsPathResolutionExec(command string, args []string) bool {
+	return command == "python3" && len(args) >= 3 && args[0] == "-c" &&
+		strings.Contains(args[1], PathResolutionScriptMarker)
+}
+
+// PathResolutionPaths returns the paths carried by a path-resolution exec.
+func PathResolutionPaths(command string, args []string) []string {
+	if !IsPathResolutionExec(command, args) {
+		return nil
+	}
+	return append([]string(nil), args[2:]...)
+}
+
 func (m *MockSandbox) Exec(
 	_ context.Context,
 	command string,
 	args []string,
-	_ msb.ExecRequest,
+	req msb.ExecRequest,
 ) (msb.ShellResult, error) {
 	if m.ExecErr != nil {
 		return nil, m.ExecErr
@@ -764,6 +785,17 @@ func (m *MockSandbox) Exec(
 	}
 	if out, ok := m.ExecOut[key]; ok {
 		return out, nil
+	}
+	// A mocked VM answers the provisioning path-resolution exec with identity
+	// resolutions: each requested path resolves to itself, which is what a
+	// healthy VM reports for paths that hold no symlink. Tests that need a
+	// symlinked answer wrap the mock or set ExecOut for the resolution argv.
+	if IsPathResolutionExec(command, args) {
+		var reply bytes.Buffer
+		for _, path := range PathResolutionPaths(command, args) {
+			reply.WriteString(path + "\x00\x00")
+		}
+		return NewTestResult(true, 0, reply.String(), "", nil), nil
 	}
 	// Return successful result when no override is configured.
 	return &TestResult{success: true}, nil

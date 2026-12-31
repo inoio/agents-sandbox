@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -285,6 +286,14 @@ func SetUpSandbox(
 	// the next daemon start sees them, without disturbing the running instance.
 	provisioned := true
 	if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+		if errors.Is(provErr, reprovision.ErrHelperOutdated) ||
+			errors.Is(provErr, reprovision.ErrMountConflict) ||
+			errors.Is(provErr, reprovision.ErrPathResolution) {
+			// The error carries the recreation guidance, the mount conflict,
+			// or the failed resolution itself, so the launch stops rather than
+			// carrying the usual warning.
+			return "", provErr
+		}
 		ui.Warnf("provision failed: %v (continuing)", provErr)
 		provisioned = false
 	}

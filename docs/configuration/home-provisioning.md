@@ -32,6 +32,44 @@ Targets must stay within the VM home
 directory, so `~/fdsa` should be written as `fdsa`), and the active agent's merged-config path is reserved (for
 opencode, `.config/opencode/opencode.jsonc`) — it cannot be provisioned via `home:`.
 
+## When home files are written
+
+Home files are written when the sandbox VM starts: when it is created, recreated, booted from a stopped or crashed
+state, or restarted for a mount change. Attaching another `run` or `shell` to a running VM does not write them again, so
+what the agent or you changed in such a file inside the VM stays. The next start writes the host content over it; the two
+are not merged.
+
+A `home:` entry whose VM target is at or beneath a configured [bind mount]({% link configuration/mounts.md %}) stops
+the run before any VM is stopped, recreated, or created and before any state is written, because provisioning would
+write into the host directory. The error names the config file declaring the mount, the entry's key and declaring
+config file, and the mount's guest target and host source. A symlink in the home volume that redirects the entry's
+target into a bind mount or `/workspace` — with no lexical conflict — is caught when provisioning works in the VM,
+before its first write: the setup stops instead of warning about a provision failure, with the config file declaring
+the mount, the entry and the symlink named. The `/workspace` bind is not declared in any config file, so its error
+names the target, the entry, and the symlink, without a host source or declaring file. The run also stops instead of
+warning about a provision failure when provisioning cannot complete the in-VM check at all — the VM answers with an
+error, a failing exit, or an unparsable reply — since provisioning could then write into a mount without knowing.
+A stale path that only reaches a mounted location through a symlink is skipped like the lexical case. Mount a
+subdirectory instead, or remove the entry. A mount with no provisioning write beneath it stays valid.
+
+A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
+including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
+file the launcher manages itself is not named: the attach deletes or replaces it. If writing the files fails, the
+next attach tries again. A launch that retries the boot hooks of an interrupted mount restart writes the files again,
+since the hook scripts are among them.
+
+An image that cannot check the provisioning paths stops the first run against it and asks you to recreate the VM. The
+recreated VM writes the home files at its start, over what was changed in them inside the VM. Copy out edits you want
+to keep before you upgrade.
+
+Removing a `home:` entry leaves the file in the VM, unless the launcher manages that path itself. These take effect at
+the next run, an attach included:
+
+- another file of the agent's main-config family (for opencode, `config.json` or `opencode.json`) is deleted, so it
+  cannot shadow the merged config, unless its VM path is at or beneath a configured bind-mount target;
+- a path covered by the config mirror or the [drop-in copy]({% link configuration/agent.md %}#drop-in-provisioning-opt-in)
+  gets that content.
+
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 
 ```yaml

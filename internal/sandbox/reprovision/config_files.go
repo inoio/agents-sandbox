@@ -225,6 +225,13 @@ func IsDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+// HomeDeclaration names the home: entry and config file that declared a home
+// file.
+type HomeDeclaration struct {
+	Key        string
+	ConfigFile string
+}
+
 // ConfigFiles holds the merged agent config, the set of home files to
 // provision into the VM, the default drop-in copy from the host, and the VM
 // paths to remove so stale host config cannot shadow the merged config.
@@ -239,16 +246,22 @@ type ConfigFiles struct {
 	Skipped        []config.SkippedSnippet // matching snippets skipped on read or parse
 	Source         ConfigSource            // resolved launcher config-dir pair (with legacy fallback marker)
 	HomeFiles      map[string][]byte       // VM absolute path -> content (from the home: key)
+	// HomeDeclarations maps each home file's VM path to the home: entry that
+	// declared it.
+	HomeDeclarations map[string]HomeDeclaration
 	// KeepLogin marks the home files written only while their target holds no
 	// renewing login (the home: entry's keep-login).
-	KeepLogin   map[string]bool
-	Provisioned map[string][]byte      // VM absolute path -> content (drop-in copy)
-	Mirror      map[string][]byte      // VM absolute path -> content (verbatim <agent> mirror)
-	Modes       map[string]os.FileMode // VM absolute path -> ordinary file permission bits
-	Remove      []string               // VM absolute paths to delete before writing
-	// BindMountTargets are configured guest bind mounts. Main-config reconciliation
-	// and stale-file cleanup skip paths at or beneath them because they may be host files.
-	BindMountTargets []string
+	KeepLogin       map[string]bool
+	Provisioned     map[string][]byte      // VM absolute path -> content (drop-in copy)
+	Mirror          map[string][]byte      // VM absolute path -> content (verbatim <agent> mirror)
+	MirrorHostPaths map[string]string      // VM absolute path -> host source path (verbatim <agent> mirror)
+	Modes           map[string]os.FileMode // VM absolute path -> ordinary file permission bits
+	Remove          []string               // VM absolute paths to delete before writing
+	// BindMounts are the configured guest bind mounts. Main-config
+	// reconciliation and stale-file cleanup skip paths that resolve at or
+	// beneath their guest targets, and the mount-conflict errors name the
+	// mount as its declaring details. The prepare stage sets them.
+	BindMounts mounts.Mounts
 	// Retired are VM absolute paths earlier drop-in rules copied into the VM.
 	// Provision deletes them; Materialize does not, because its target is a
 	// machine where the agent itself may write them.
@@ -363,7 +376,7 @@ func LoadConfigFilesForHost(
 	if err != nil {
 		return nil, err
 	}
-	homeFiles, homeModes, keepLogin, err := loadHomeFiles(scopeDirs, vmHome, reserved, ui)
+	homeFiles, homeModes, keepLogin, homeDeclarations, err := loadHomeFiles(scopeDirs, vmHome, reserved, ui)
 	if err != nil {
 		return nil, err
 	}
@@ -372,8 +385,18 @@ func LoadConfigFilesForHost(
 		return nil, err
 	}
 
-	mirror, mirrorModes := mirrorMaps(subject.buildMirror(src))
+	mirrorEntries := subject.buildMirror(src)
+	mirror, mirrorModes := mirrorMaps(mirrorEntries)
+	mirrorHostPaths := make(map[string]string, len(mirrorEntries))
+	for path, entry := range mirrorEntries {
+		mirrorHostPaths[path] = entry.HostPath
+	}
 	subject.applyPrecedence(provisioned, homeFiles, mirror, modes, mirrorModes, homeModes, merged.hasSnippets)
+	for path := range mirrorHostPaths {
+		if _, ok := mirror[path]; !ok {
+			delete(mirrorHostPaths, path)
+		}
+	}
 	ensureHookExecutable(modes, hooks)
 	// Remove the main config's siblings so a stale one cannot shadow it. The
 	// main config itself is reconciled, not removed: the launcher owns only the
@@ -411,12 +434,14 @@ func LoadConfigFilesForHost(
 		Skipped:             merged.skipped,
 		Source:              src,
 		HomeFiles:           homeFiles,
+		HomeDeclarations:    homeDeclarations,
 		KeepLogin:           keepLogin,
 		Provisioned:         provisioned,
 		Mirror:              mirror,
+		MirrorHostPaths:     mirrorHostPaths,
 		Modes:               modes,
 		Remove:              remove,
-		BindMountTargets:    nil,
+		BindMounts:          nil,
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
 		HostHome:            hostHome,
@@ -446,14 +471,14 @@ func loadHomeFiles(
 	vmHome string,
 	reserved []string,
 	ui termio.Logger,
-) (map[string][]byte, map[string]os.FileMode, map[string]bool, error) {
+) (map[string][]byte, map[string]os.FileMode, map[string]bool, map[string]HomeDeclaration, error) {
 	homeSources, missing, _, err := homeconfig.BuildHomeFilesWithModes(
 		dirs,
 		vmHome,
 		reserved,
 	)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("build home files: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("build home files: %w", err)
 	}
 	for _, src := range missing {
 		ui.Warnf("home source %q does not exist on the host; skipping", src)
@@ -461,14 +486,16 @@ func loadHomeFiles(
 	homeFiles := make(map[string][]byte, len(homeSources))
 	homeModes := make(map[string]os.FileMode, len(homeSources))
 	keepLogin := map[string]bool{}
+	declarations := make(map[string]HomeDeclaration, len(homeSources))
 	for path, source := range homeSources {
 		homeFiles[path] = source.Data
 		homeModes[path] = source.Mode
+		declarations[path] = HomeDeclaration{Key: source.Key, ConfigFile: source.ConfigFile}
 		if source.KeepLogin {
 			keepLogin[path] = true
 		}
 	}
-	return homeFiles, homeModes, keepLogin, nil
+	return homeFiles, homeModes, keepLogin, declarations, nil
 }
 
 // loadHooks builds the merged startup hooks from the ordered config scope dirs.

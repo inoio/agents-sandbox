@@ -3,6 +3,7 @@ package reprovision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -341,9 +343,9 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 	})
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{
-		BindMountTargets: []string{bindMount},
-		Remove:           []string{sibling, nearby},
-		Retired:          []string{retired},
+		BindMounts: mounts.Mounts{bindMount: {}},
+		Remove:     []string{sibling, nearby},
+		Retired:    []string{retired},
 	}
 
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
@@ -648,7 +650,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 		name      string
 		cf        *ConfigFiles
 		failPath  string
-		execErr   error
+		execOut   map[string]msb.ShellResult
 		wantChown string
 	}{
 		{
@@ -663,7 +665,9 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 				HomeFiles: map[string][]byte{"/home/dev/run.sh": []byte("#!/bin/sh\n")},
 				Modes:     map[string]os.FileMode{"/home/dev/run.sh": 0o755},
 			},
-			execErr:   errors.New("chmod boom"),
+			execOut: map[string]msb.ShellResult{
+				"chmod 0755 /home/dev/run.sh": msbtest.NewTestResult(false, 1, "", "chmod boom", nil),
+			},
 			wantChown: "chown -R dev:dev /home /home/dev /home/dev/run.sh",
 		},
 		{
@@ -694,7 +698,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 			sb := &msbtest.MockSandbox{
 				FSValue_:   pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: tc.failPath},
 				ShellCalls: &calls,
-				ExecErr:    tc.execErr,
+				ExecOut:    tc.execOut,
 			}
 			if err := Provision(context.Background(), sb, tc.cf, testLogger(t)); err == nil {
 				t.Fatal("Provision error = nil, want the failure")
@@ -765,5 +769,153 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	}
 	if !slices.Equal(fs.Removed, []string{second}) {
 		t.Errorf("removed = %v, want the path after the failed one removed", fs.Removed)
+	}
+}
+
+// resolutionSandbox answers the provisioning path-resolution exec with the
+// given resolutions: each requested path receives its "<resolved>\x00<symlink>"
+// fields, NUL-delimited like the resolution answer. Other execs succeed like a
+// healthy VM's, so the writes a clean resolution performs keep the mock's
+// behavior.
+func resolutionSandbox(fs msb.SandboxFS, resolutions map[string]pathResolution) *msbtest.MockSandboxExecutor {
+	return &msbtest.MockSandboxExecutor{
+		FSFn: func() msb.SandboxFS { return fs },
+		ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+			if !resolutionExec(command, args) {
+				return msbtest.NewTestResult(true, 0, "", "", nil), nil
+			}
+			var pairs [][2]string
+			for _, path := range msbtest.PathResolutionPaths(command, args) {
+				resolution, ok := resolutions[path]
+				if !ok {
+					return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+				}
+				pairs = append(pairs, [2]string{resolution.resolved, resolution.symlink})
+			}
+			return msbtest.NewTestResult(true, 0, resolutionReply(pairs...), "", nil), nil
+		},
+	}
+}
+
+// TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount pins the
+// fully-resolved-location half of the mount-skip check: a cleanup path that is
+// itself a symlink into /workspace while its parent resolves inside the home
+// sits nowhere mounted as a directory entry, so only the path's own resolved
+// location keeps the launcher from unlinking the mounted host file.
+func TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount(t *testing.T) {
+	linked := "/home/dev/.config/opencode/old.json"
+	clean := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":                 {resolved: "/workspace"},
+		"/home/dev":                  {resolved: "/home/dev"},
+		"/home/dev/.config":          {resolved: "/home/dev/.config"},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"},
+		linked:                       {resolved: "/workspace/.config/opencode/old.json", symlink: linked},
+		clean:                        {resolved: clean},
+	})
+
+	if err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean, linked}},
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !slices.Equal(fs.Removed, []string{clean}) {
+		t.Errorf("removed = %v, want only the path outside the mount", fs.Removed)
+	}
+}
+
+// TestProvisionRefusesHomeFileResolvingIntoWorkspace pins that the in-VM path
+// check catches a home write redirected into /workspace by a symlink before
+// any write or removal happens.
+func TestProvisionRefusesHomeFileResolvingIntoWorkspace(t *testing.T) {
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := newProvisionTestFS(nil)
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":             {resolved: "/workspace"},
+		"/home/dev":              {resolved: "/home/dev"},
+		"/home/dev/.config":      {resolved: "/home/dev/.config"},
+		"/home/dev/.config/tool": {resolved: "/workspace/tool", symlink: "/home/dev/.config/tool"},
+		homeFile:                 {resolved: "/workspace/tool/cfg.toml", symlink: "/home/dev/.config/tool"},
+	})
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}},
+		testLogger(t),
+	)
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want ErrMountConflict", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("Provision wrote %v / removed %v, want nothing on a mount conflict", fs.Writes, fs.Removed)
+	}
+}
+
+// TestProvisionFailsClosedWhenResolutionFails pins that an answerless path
+// check stops provisioning with ErrPathResolution before any stale removal or
+// write.
+func TestProvisionFailsClosedWhenResolutionFails(t *testing.T) {
+	stale := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &msbtest.MockSandboxExecutor{
+		FSFn: func() msb.SandboxFS { return fs },
+		ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+			if resolutionExec(command, args) {
+				return nil, errors.New("exec refused")
+			}
+			return msbtest.NewTestResult(true, 0, "", "", nil), nil
+		},
+	}
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{stale}},
+		testLogger(t),
+	)
+	if !errors.Is(err, ErrPathResolution) {
+		t.Fatalf("Provision error = %v, want ErrPathResolution", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("Provision wrote %v / removed %v, want nothing after a failed resolution", fs.Writes, fs.Removed)
+	}
+}
+
+// TestProvisionKeepsALoginFileResolvingIntoWorkspaceUntouched pins that the
+// validation judges only the home files this run plans to write: a keep-login
+// target holding a renewing login is not overwritten and not treated as a
+// write into the mount.
+func TestProvisionKeepsALoginFileResolvingIntoWorkspaceUntouched(t *testing.T) {
+	loginFile := "/home/dev/.config/codex/auth.json"
+	fs := newProvisionTestFS(map[string][]byte{
+		loginFile: []byte(`{"tokens":{"refresh_token":"renewing"}}`),
+	})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":              {resolved: "/workspace"},
+		"/home/dev":               {resolved: "/home/dev"},
+		"/home/dev/.config":       {resolved: "/home/dev/.config"},
+		"/home/dev/.config/codex": {resolved: "/home/dev/.config/codex"},
+		loginFile:                 {resolved: "/workspace/auth.json", symlink: loginFile},
+	})
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{
+			HomeFiles: map[string][]byte{loginFile: []byte("new")},
+			KeepLogin: map[string]bool{loginFile: true},
+		},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if _, written := fs.Writes[loginFile]; written {
+		t.Error("a keep-login target holding a renewing login was overwritten")
 	}
 }

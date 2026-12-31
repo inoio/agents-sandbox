@@ -104,6 +104,84 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	}
 }
 
+// TestSetUpSandboxStopsWhenPathResolutionFails pins the answerless-resolution
+// case: without an answer nothing can be checked against the mounts, so setup
+// stops like a mount conflict instead of the provision-failed warning — and
+// before the boot pipeline, so not even an answering boot hook can run scripts
+// that already sit in the home.
+func TestSetUpSandboxStopsWhenPathResolutionFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	streamCalls := 0
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := "/home/dev/.config/opencode/stale.json"
+	fs := msbtest.NewTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          fs,
+		ExecErr:           errors.New("resolve failed: could not check /home/dev: boom"),
+		ExecDetachedCalls: calls,
+		ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+			streamCalls++
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Remove:     []string{stale},
+		HomeFiles:  map[string][]byte{"/home/dev/.config/opencode/new.json": []byte("new")},
+		MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
+		Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true},
+		},
+	}
+
+	target, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		seams,
+		cfs,
+		&ui,
+		false,
+		VMBootStarted,
+		"",
+		mounts.WorkspaceMountPath,
+	)
+	if !errors.Is(err, reprovision.ErrPathResolution) {
+		t.Fatalf("SetUpSandbox error = %v, want the failed-path-resolution failure", err)
+	}
+	for _, want := range []string{
+		"provisioning paths could not be checked against the mounts",
+		"resolve failed: could not check /home/dev: boom",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("SetUpSandbox error %q missing %q", err, want)
+		}
+	}
+	if target != "" {
+		t.Errorf("SetUpSandbox target = %q, want none before the failed resolution", target)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 {
+		t.Errorf("SetUpSandbox provisioned the VM: writes %v, mkdirs %v", fs.Writes, fs.Mkdirs)
+	}
+	if streamCalls != 0 {
+		t.Errorf("ExecStream calls = %d, want no boot hook after a failed resolution", streamCalls)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want no boot hook after a failed resolution", *calls)
+	}
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
+		t.Errorf(
+			"warnings = %v, want no provision-failed warning for a failed resolution",
+			ui.WarnCalls,
+		)
+	}
+}
+
 // TestSetUpSandboxReportsADaemonThatCannotStart pins that an unhealthy daemon
 // that cannot be started fails the setup with the start's cause.
 func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
@@ -998,5 +1076,77 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 
 	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "Tip:") {
 		t.Errorf("info = %v, want no tip when the agent already has a config dir", ui.InfoCalls)
+	}
+}
+
+// symlinkedResolutionSandbox answers the provisioning path-resolution exec
+// with the configured "<resolved>\x00<symlink>" answers, so a test can make a
+// home path resolve into a mount without a real VM.
+type symlinkedResolutionSandbox struct {
+	*msbtest.MockSandbox
+
+	resolutions map[string][2]string
+}
+
+func (s *symlinkedResolutionSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if !msbtest.IsPathResolutionExec(command, args) {
+		return s.MockSandbox.Exec(ctx, command, args, req)
+	}
+	var reply strings.Builder
+	for _, path := range msbtest.PathResolutionPaths(command, args) {
+		pair, ok := s.resolutions[path]
+		if !ok {
+			pair = [2]string{path, ""}
+		}
+		reply.WriteString(pair[0] + "\x00" + pair[1] + "\x00")
+	}
+	return msbtest.NewTestResult(true, 0, reply.String(), "", nil), nil
+}
+
+// TestSetUpSandboxStopsAnAttachOnAMountConflict pins that an attach (no boot
+// setup owed) still stops on a provisioning write that resolves into a mount,
+// with the mount conflict's own error rather than the usual provision-failed
+// warning.
+func TestSetUpSandboxStopsAnAttachOnAMountConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := msbtest.NewTestFS(map[string][]byte{})
+	sb := &symlinkedResolutionSandbox{
+		MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		resolutions: map[string][2]string{
+			"/workspace":             {"/workspace", ""},
+			"/home/dev/.config/tool": {"/workspace", "/home/dev/.config/tool"},
+			homeFile: {
+				"/workspace/host-data/cfg.toml",
+				"/home/dev/.config/tool",
+			},
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	target, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		options.Seams{HookInteractive: func() bool { return false }},
+		&reprovision.ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}},
+		&ui,
+		false,
+		VMBootConnected,
+		"",
+		mounts.WorkspaceMountPath,
+	)
+	if !errors.Is(err, reprovision.ErrMountConflict) {
+		t.Fatalf("SetUpSandbox error = %v, want the mount conflict", err)
+	}
+	if target != "" {
+		t.Errorf("SetUpSandbox target = %q, want none after the refused mount write", target)
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("SetUpSandbox wrote %v, want no writes after the refused mount write", fs.Writes)
 	}
 }

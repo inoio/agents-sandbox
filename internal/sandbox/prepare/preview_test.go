@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	sandboximage "github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -76,6 +77,67 @@ func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
 		t.Fatalf("PreviewSandbox error = %v, want one naming %s", err, secretFile)
+	}
+}
+
+// TestPreviewSandboxRefusesProvisioningWriteUnderBindMount pins that the
+// read-only preview reports the same mount-write conflict as a real run.
+func TestPreviewSandboxRefusesProvisioningWriteUnderBindMount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+
+	mountSource := t.TempDir()
+	homeSource := filepath.Join(mountSource, "settings.xml")
+	testutil.WritePath(t, homeSource, "<settings/>")
+	configFile := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
+	testutil.WritePath(t, configFile, ""+
+		"mounts:\n"+
+		"  /home/dev/.m2: "+mountSource+"\n"+
+		"home:\n"+
+		"  .m2/settings.xml: "+homeSource+"\n")
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PreviewSandbox(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{
+			Agent: "opencode",
+			Mounts: mounts.Mounts{
+				"/home/dev/.m2": {Source: mountSource, ConfigFile: configFile},
+			},
+		}),
+		&ui,
+	)
+	if err == nil {
+		t.Fatal("PreviewSandbox succeeded, want a mount-write conflict error")
+	}
+	for _, want := range []string{configFile, "/home/dev/.m2", mountSource, `.m2/settings.xml`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PreviewSandbox error = %v, want it to name %q", err, want)
+		}
+	}
+}
+
+// TestPreviewSandboxWithoutMountsSkipsTheMountWriteCheck pins that the mount
+// check is gated on configured mounts: a provisioning config that would fail
+// the check must not be loaded when no mount is configured.
+func TestPreviewSandboxWithoutMountsSkipsTheMountWriteCheck(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+	testutil.WritePath(
+		t,
+		filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml"),
+		"home:\n  .x: 42\n",
+	)
+
+	ui := termiotest.NewTestMock(t)
+	if _, err := PreviewSandbox(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		&ui,
+	); err != nil {
+		t.Fatalf("PreviewSandbox error = %v, want no mount check without configured mounts", err)
 	}
 }
 
