@@ -23,27 +23,6 @@ type removalResult struct {
 	Failures  int
 }
 
-// RenderText returns the script's text report for plan: the destructive plan,
-// the remaining inventory unless quiet, and the summary line.
-func RenderText(plan Plan, options Options) string {
-	return renderPlan(plan) + renderTextReport(plan, options, allRemovedResult(plan))
-}
-
-// RenderJSON returns the script's JSON report for plan, assuming every planned
-// removal succeeds.
-func RenderJSON(plan Plan, options Options) []byte {
-	return renderJSONReport(plan, options, allRemovedResult(plan))
-}
-
-func allRemovedResult(plan Plan) removalResult {
-	return removalResult{
-		Worktrees: removedEntries(plan.Worktrees),
-		Local:     removedEntries(plan.Local),
-		Remote:    removedEntries(plan.Remote),
-		Failures:  0,
-	}
-}
-
 func removedEntries(entries []Entry) []Entry {
 	var removed []Entry
 	for _, entry := range entries {

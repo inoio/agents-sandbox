@@ -170,7 +170,7 @@ func TestExecuteDryRunNeverMutates(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
-		if want := RenderText(plan, options); stdout.String() != want {
+		if want := renderTextForTest(plan, options); stdout.String() != want {
 			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), want)
 		}
 		if stderr.Len() != 0 {
@@ -191,7 +191,7 @@ func TestExecuteDryRunNeverMutates(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
-		want := RenderJSON(plan, options)
+		want := renderJSONForTest(plan, options)
 		if stdout.String() != string(want) {
 			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), want)
 		}
@@ -211,7 +211,7 @@ func TestExecuteDryRunNeverMutates(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
-		if want := RenderText(plan, options); stdout.String() != want {
+		if want := renderTextForTest(plan, options); stdout.String() != want {
 			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), want)
 		}
 		if stderr.Len() != 0 {

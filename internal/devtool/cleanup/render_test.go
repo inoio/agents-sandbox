@@ -6,6 +6,23 @@ import (
 	"time"
 )
 
+func renderTextForTest(plan Plan, options Options) string {
+	return renderPlan(plan) + renderTextReport(plan, options, allRemovedResultForTest(plan))
+}
+
+func renderJSONForTest(plan Plan, options Options) []byte {
+	return renderJSONReport(plan, options, allRemovedResultForTest(plan))
+}
+
+func allRemovedResultForTest(plan Plan) removalResult {
+	return removalResult{
+		Worktrees: removedEntries(plan.Worktrees),
+		Local:     removedEntries(plan.Local),
+		Remote:    removedEntries(plan.Remote),
+		Failures:  0,
+	}
+}
+
 func renderTestOptions() Options {
 	options := testOptions()
 	options.DryRun = true
@@ -142,8 +159,8 @@ Remaining origin branches:
 
 dry run: would remove 1 worktree(s), delete 1 local branch(es), delete 1 origin branch(es)
 `
-	if got := RenderText(plan, options); got != want {
-		t.Fatalf("RenderText() =\n%s\nwant:\n%s", got, want)
+	if got := renderTextForTest(plan, options); got != want {
+		t.Fatalf("renderTextForTest() =\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -161,8 +178,8 @@ Origin branches to delete:
 
 dry run: would remove 1 worktree(s), delete 1 local branch(es), delete 1 origin branch(es)
 `
-	if got := RenderText(plan, options); got != want {
-		t.Fatalf("RenderText(quiet) =\n%s\nwant:\n%s", got, want)
+	if got := renderTextForTest(plan, options); got != want {
+		t.Fatalf("renderTextForTest(quiet) =\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -195,8 +212,8 @@ func TestRenderTextColors(t *testing.T) {
 			"  \x1b[33m/repo/old [old]\x1b[0m \x1b[2m(2w)\x1b[0m \x1b[2m[unmerged]\x1b[0m\n" +
 			"  \x1b[32m/repo/fresh [fresh]\x1b[0m \x1b[2m(1h)\x1b[0m \x1b[2m[fresh session; kept]\x1b[0m\n" +
 			"\ndry run: would remove 0 worktree(s), delete 0 local branch(es), delete 0 origin branch(es)\n"
-		if got := RenderText(plan, options); got != want {
-			t.Fatalf("RenderText(always) = %q, want %q", got, want)
+		if got := renderTextForTest(plan, options); got != want {
+			t.Fatalf("renderTextForTest(always) = %q, want %q", got, want)
 		}
 	})
 
@@ -207,16 +224,16 @@ func TestRenderTextColors(t *testing.T) {
 			"  /repo/old [old] (2w) [unmerged]\n" +
 			"  /repo/fresh [fresh] (1h) [fresh session; kept]\n" +
 			"\ndry run: would remove 0 worktree(s), delete 0 local branch(es), delete 0 origin branch(es)\n"
-		if got := RenderText(plan, options); got != want {
-			t.Fatalf("RenderText(never) = %q, want %q", got, want)
+		if got := renderTextForTest(plan, options); got != want {
+			t.Fatalf("renderTextForTest(never) = %q, want %q", got, want)
 		}
 	})
 
 	t.Run("auto is colorless without a terminal", func(t *testing.T) {
 		options := renderTestOptions()
 		options.Color = "auto"
-		if got := RenderText(plan, options); got != RenderText(plan, renderTestOptions()) {
-			t.Fatalf("RenderText(auto) = %q, want colorless output", got)
+		if got := renderTextForTest(plan, options); got != renderTextForTest(plan, renderTestOptions()) {
+			t.Fatalf("renderTextForTest(auto) = %q, want colorless output", got)
 		}
 	})
 
@@ -224,8 +241,8 @@ func TestRenderTextColors(t *testing.T) {
 		options := renderTestOptions()
 		options.Format = "json"
 		options.Color = "always"
-		if got, want := RenderText(plan, options), RenderText(plan, renderTestOptions()); got != want {
-			t.Fatalf("RenderText(json, color always) = %q, want %q", got, want)
+		if got, want := renderTextForTest(plan, options), renderTextForTest(plan, renderTestOptions()); got != want {
+			t.Fatalf("renderTextForTest(json, color always) = %q, want %q", got, want)
 		}
 	})
 }
@@ -333,9 +350,9 @@ func TestRenderJSON(t *testing.T) {
   "failures": 0
 }
 `
-	got := RenderJSON(plan, options)
+	got := renderJSONForTest(plan, options)
 	if string(got) != want {
-		t.Fatalf("RenderJSON() =\n%s\nwant:\n%s", got, want)
+		t.Fatalf("renderJSONForTest() =\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -360,9 +377,9 @@ func TestRenderJSONEmptyPlanUsesEmptyArrays(t *testing.T) {
   "failures": 0
 }
 `
-	got := RenderJSON(Plan{}, options)
+	got := renderJSONForTest(Plan{}, options)
 	if string(got) != want {
-		t.Fatalf("RenderJSON() =\n%s\nwant:\n%s", got, want)
+		t.Fatalf("renderJSONForTest() =\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -380,7 +397,7 @@ func TestRenderJSONFallsBackToAlternateEntryNames(t *testing.T) {
 			{Kind: kindRemote, Branch: "remaining-remote", Reason: "kept"},
 		},
 	}
-	output := string(RenderJSON(plan, options))
+	output := string(renderJSONForTest(plan, options))
 	for _, want := range []string{
 		`"name": "/removed-local"`,
 		`"name": "removed-remote"`,
@@ -388,7 +405,7 @@ func TestRenderJSONFallsBackToAlternateEntryNames(t *testing.T) {
 		`"name": "remaining-remote"`,
 	} {
 		if !strings.Contains(output, want) {
-			t.Errorf("RenderJSON() = %s, want entry name %s", output, want)
+			t.Errorf("renderJSONForTest() = %s, want entry name %s", output, want)
 		}
 	}
 }

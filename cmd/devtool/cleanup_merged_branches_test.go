@@ -782,15 +782,14 @@ func TestCleanupMergedBranchesNoColorEnvironment(t *testing.T) {
 				return plan, 0, true
 			})
 			stub(t, &cleanupExecute, func(
-				_ context.Context,
+				ctx context.Context,
 				gotPlan cleanup.Plan,
 				opts cleanup.Options,
-				_ cleanup.Deps,
+				deps cleanup.Deps,
 				_ io.Reader,
 				stdout, stderr io.Writer,
 			) int {
-				_, _ = io.WriteString(stdout, cleanup.RenderText(gotPlan, opts))
-				return 0
+				return cleanup.Execute(ctx, gotPlan, opts, deps, nil, stdout, stderr)
 			})
 			args := []string{"cleanup-merged-branches", "--dry-run", "--color", tc.color}
 			var stdout, stderr bytes.Buffer
