@@ -165,6 +165,29 @@ func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
 }
 
+// TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree pins that a
+// directory symlink inside a group agent config tree is skipped like the
+// provisioning readers skip it, while a regular-file symlink stays approved by
+// its target's content.
+func TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	agentDir := filepath.Join(groupDir, "opencode2")
+	shared := filepath.Join(t.TempDir(), "shared-skills")
+	writeGroupFile(t, shared, "skill.md", "shared skill\n")
+	writeGroupFile(t, agentDir, "opencode-model.json", `{"model":"x"}`+"\n")
+	require.NoError(t, os.Symlink(shared, filepath.Join(agentDir, "skills")))
+	link := filepath.Join(agentDir, "model-link.json")
+	require.NoError(t, os.Symlink(filepath.Join(agentDir, "opencode-model.json"), link))
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills")))
+	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills", "skill.md")))
+	require.True(t, hasInput(projection, filepath.Join(agentDir, "opencode-model.json")))
+	linked := inputAt(t, projection, link, KindFile)
+	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
+}
+
 // TestComputeGroupRejectsUnreadableAgentConfigFile pins that an unreadable
 // file under a group agent config tree fails ComputeGroup rather than being
 // skipped as an absent input.
