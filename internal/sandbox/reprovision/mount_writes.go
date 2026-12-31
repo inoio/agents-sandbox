@@ -58,7 +58,7 @@ func ValidateMountWrites(cf *ConfigFiles, configured mounts.Mounts) error {
 	if cf == nil {
 		return nil
 	}
-	writes := provisioningWrites(cf)
+	writes := provisioningWrites(cf, cf.HomeFiles)
 	var sections []string
 	for _, rawTarget := range mounts.MountTargets(configured) {
 		target := filepath.Clean(rawTarget)
@@ -82,17 +82,19 @@ func ValidateMountWrites(cf *ConfigFiles, configured mounts.Mounts) error {
 	return errors.New(message)
 }
 
-// provisioningWrites lists the writes the lexical mount-conflict pre-check
-// (ValidateMountWrites) judges: a home entry, a drop-in file beside the main
-// config, a mirror file, and an agent state default, each with its conflict
-// description; the main config itself is reconciliation's, not a conflict.
-// The state default's temporary file is only in provisioningResolvedWrites:
-// the temporary file shares the state file's directory, so the state line
-// already matches any lexical mount target, and its own lexical entry can
+// provisioningWrites lists the writes the mount-conflict checks judge: a home
+// entry taken from homeFiles, a drop-in file beside the main config, a mirror
+// file, and an agent state default, each with its conflict description; the
+// main config itself is reconciliation's, not a conflict. The lexical pre-check
+// passes the loading's home set, the in-VM validation this run's planned
+// writes. The state default's temporary file is only in
+// provisioningResolvedWrites: the temporary file shares the state file's
+// directory, so the state line already matches any lexical mount target, and
+// its own lexical entry can
 // never fire.
-func provisioningWrites(cf *ConfigFiles) []mountWrite {
+func provisioningWrites(cf *ConfigFiles, homeFiles map[string][]byte) []mountWrite {
 	var writes []mountWrite
-	for _, vmPath := range slices.Sorted(maps.Keys(cf.HomeFiles)) {
+	for _, vmPath := range slices.Sorted(maps.Keys(homeFiles)) {
 		declaration := cf.HomeDeclarations[vmPath]
 		key := declaration.Key
 		if key == "" {
@@ -128,9 +130,11 @@ func provisioningWrites(cf *ConfigFiles) []mountWrite {
 
 // provisioningResolvedWrites is provisioningWrites with the one write only the
 // in-VM resolution can judge: a state default's temporary file, which can be a
-// symlink into a mount while its final directory is not.
-func provisioningResolvedWrites(cf *ConfigFiles) []mountWrite {
-	writes := provisioningWrites(cf)
+// symlink into a mount while its final directory is not. The home entries are
+// the pass's planned writes, so a keep-login target that holds a renewing login
+// is not judged as a write.
+func provisioningResolvedWrites(cf *ConfigFiles, homeFiles map[string][]byte) []mountWrite {
+	writes := provisioningWrites(cf, homeFiles)
 	for _, stateDefault := range cf.StateDefaults {
 		// The temporary file a state default writes beside and renames over the
 		// state file belongs to the same write.
@@ -152,10 +156,13 @@ type pathResolution struct {
 }
 
 // provisioningResolvedPaths returns the VM paths a provisioning run resolves
-// before its first write or removal: every path it touches (a write, a
-// cleanup path, the main config with its base) plus all mount targets
-// including /workspace. They are sorted and deduplicated, which is also the
-// resolution's input order.
+// before its first write or removal: every path it touches (a write, a cleanup
+// path, the main config with its base, the state default's temporary file) plus
+// all mount targets including /workspace. Its home writes are the loading's
+// whole set rather than the pass's plan: the plan narrows what validation
+// judges, while the request still carries every declared path, so a judged path
+// never falls back to its lexical reading. They are sorted and deduplicated,
+// which is also the resolution's input order.
 func provisioningResolvedPaths(cf *ConfigFiles) []string {
 	var touched []string
 	for _, boundary := range []string{cf.MergedPath, cf.MergedBasePath} {
@@ -163,12 +170,21 @@ func provisioningResolvedPaths(cf *ConfigFiles) []string {
 			touched = append(touched, boundary)
 		}
 	}
-	for _, write := range provisioningResolvedWrites(cf) {
+	for _, write := range provisioningWrites(cf, cf.HomeFiles) {
 		touched = append(touched, write.vmPath)
+	}
+	for _, stateDefault := range cf.StateDefaults {
+		touched = append(touched, stateDefault.VMPath+stateTempSuffix)
 	}
 	touched = append(touched, cf.Remove...)
 	touched = append(touched, cf.Retired...)
 	paths := append(provisionedMountTargets(cf.BindMounts), touched...)
+	// An entry check — a write, a rename-over, or a remove — acts through the
+	// parent alone, so each touched path's parent rides along and the answer
+	// judges the entry's location the way the helper sees it.
+	for _, touchedPath := range touched {
+		paths = append(paths, filepath.Dir(touchedPath))
+	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
 }
@@ -393,14 +409,18 @@ func resolvedUnderMounts(resolved map[string]pathResolution, targets []string, p
 // resolution or as a directory entry of a mounted directory (see
 // resolvedUnderMounts): a symlink in the home volume, or a mount target
 // reached through a symlink, moves the write into the mounted host directory.
-// The error names the config file that declares the mount, the conflicting
-// entry and the write's redirecting symlink as ValidateMountWrites does for
-// lexical conflicts, and a mount target reached through a symlink names that
-// symlink and where it leads.
+// The writes judged come from this run's planned home files, so a keep-login
+// target that holds a renewing login is not judged as a write. The error names the config
+// file that declares the mount, the conflicting entry and the write's
+// redirecting symlink as ValidateMountWrites does for lexical conflicts, and a
+// mount target reached through a symlink names that symlink and where it
+// leads.
 // Stale cleanup and main-config reconciliation are not writes: provisioning
 // skips the paths it resolves into mounts instead.
-func validateResolvedMountWrites(cf *ConfigFiles, resolved map[string]pathResolution) error {
-	writes := provisioningResolvedWrites(cf)
+func validateResolvedMountWrites(
+	cf *ConfigFiles, resolved map[string]pathResolution, homeFiles map[string][]byte,
+) error {
+	writes := provisioningResolvedWrites(cf, homeFiles)
 	targets := provisionedMountTargets(cf.BindMounts)
 	var sections []string
 	for _, target := range targets {

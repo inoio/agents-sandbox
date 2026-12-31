@@ -37,8 +37,8 @@ without failing.
 
 A symlink inside the home volume can lead the launcher's writes into a mount even when no provisioned path is lexically
 beneath the mount's target, including the `/workspace` bind of the host repo. When provisioning first works in the VM
-it resolves every path it may write or remove — including each state default's temporary file — plus the mount
-targets, in one in-VM call, before touching a file. A write whose resolved location is in a mount, or that sits as an
+it resolves every path it may write or remove — including each state default's temporary file — and each touched
+path's parent directory, plus the mount targets, in one in-VM call, before touching a file. A write whose resolved location is in a mount, or that sits as an
 entry inside a mounted directory whose own last component points elsewhere (a remove, a rename-over, and a create act
 on that entry through its parent, without following anything on it), stops the run with the config file declaring the
 mount, the conflicting entry, and the symlink named; a cleanup path whose resolution lands in a mount either way is

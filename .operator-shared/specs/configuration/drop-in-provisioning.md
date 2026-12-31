@@ -45,8 +45,9 @@ main-config reconciliation keep skipping mounted paths without error (`main-conf
 A symlink inside the home volume can lead the launcher's writes into a mount where no lexical conflict exists, and a
 mount target reached through a symlink can sit where its resolution says. When provisioning first works in the VM it
 therefore resolves every path in one in-VM call before the first write or removal: every path it touches — a write
-(including each state default's temporary file), a cleanup path, the main config with its recorded base — plus all
-mount targets including `/workspace`. The answer carries one location and one redirecting symlink per path,
+(including each state default's temporary file), a cleanup path, the main config with its recorded base — and each
+touched path's parent directory, so an entry operation is judged through the parent the kernel resolves it through,
+plus all mount targets including `/workspace`. The answer carries one location and one redirecting symlink per path,
 NUL-delimited, so newline and tab characters inside paths survive. A path exists as the VM sees it (a symlink counts as
 existing), and a missing path resolves to its deepest existing ancestor plus the missing remainder; a dangling or
 looping symlink — including a dangling one whose target passes through a regular file — resolves to where the link
@@ -63,9 +64,10 @@ an entry. A usage exit from the resolution names an image missing the resolution
 `ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
 provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — fails
 closed with `ErrPathResolution`: the launch stops before any write or removal. The resolution runs before every
-provisioning pass: loaded configs always hand provisioning a merged main config to reconcile. The lexical pre-check
-does not list the state default's temporary write, since a temporary file shares the state file's directory and no
-valid configured target under `/tmp` could lexical-match there; the in-VM resolution judges it.
+provisioning pass: loaded configs always hand provisioning a merged main config to reconcile, and the validation
+judges only the home files this run plans to write — a keep-login target holding a renewing login is not a write. The
+lexical pre-check does not list the state default's temporary write, since a temporary file shares the state file's
+directory and no valid configured target under `/tmp` could lexical-match there; the in-VM resolution judges it.
 
 
 ## Stale removal when provisioning is off
