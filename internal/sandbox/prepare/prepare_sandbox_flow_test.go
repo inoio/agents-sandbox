@@ -5339,6 +5339,33 @@ func getSandboxSequence(handles ...msb.SandboxHandle) func(context.Context, stri
 	}
 }
 
+// repeatingSandboxSequence serves the supplied handles in order, then keeps
+// returning the last one while every supplied VM still exists, so a transition
+// re-check sees it; a destroyed VM reports absent for the fallback's
+// post-destroy re-check.
+func repeatingSandboxSequence(handles ...msb.SandboxHandle) func(context.Context, string) (msb.SandboxHandle, error) {
+	next := getSandboxSequence(handles...)
+	var last msb.SandboxHandle
+	if len(handles) > 0 {
+		last = handles[len(handles)-1]
+	}
+	return func(ctx context.Context, name string) (msb.SandboxHandle, error) {
+		for _, handle := range handles {
+			if mock, ok := handle.(*msbtest.MockSandboxHandle); ok && mock.DidDestroy() {
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "not found"}
+			}
+		}
+		handle, err := next(ctx, name)
+		if err == nil || last == nil {
+			return handle, err
+		}
+		if !msb.IsNotFound(err) {
+			return nil, err
+		}
+		return last, nil
+	}
+}
+
 // liveFlowMountRuntimeDefaults mirrors the concrete defaults the runtime persists
 // for mounts whose stat virtualization and host permissions were left unset.
 func liveFlowMountRuntimeDefaults(readonly bool) msb.MountOptions {
@@ -5432,7 +5459,7 @@ func newPrepareLiveFixture(
 func (f *prepareLiveFixture) client(handles ...msb.SandboxHandle) *msbtest.MockMsbClient {
 	return &msbtest.MockMsbClient{
 		ImageGetFn:   func(context.Context, string) error { return nil },
-		GetSandboxFn: getSandboxSequence(handles...),
+		GetSandboxFn: repeatingSandboxSequence(handles...),
 		Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 }
@@ -5992,7 +6019,7 @@ func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(context.Context, string) error { return nil },
 		CreatedSandbox: createdSb,
-		GetSandboxFn:   getSandboxSequence(existing, pre),
+		GetSandboxFn:   repeatingSandboxSequence(existing, pre),
 		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 	msbtest.WithMsbMock(t, mock)

@@ -66,7 +66,9 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 }
 
 // TestSetUpSandboxContinuesWhenProvisioningFails pins that a failed config
-// write is a warning, not a setup failure: provisioning is non-disruptive.
+// write is a warning, not a setup failure, on a run that owes no boot setup
+// (an ordinary connect): provisioning is non-disruptive there. A boot-scoped
+// run fails instead (TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails).
 func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -102,7 +104,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 			ConfigFiles:        cfs,
 			UI:                 &ui,
 			Restart:            false,
-			Boot:               VMBootStarted,
+			Boot:               VMBootConnected,
 			ImageDigest:        "",
 			GuestCWD:           mounts.WorkspaceMountPath,
 			DockerReadyTimeout: testReadinessTimeout,
@@ -701,12 +703,11 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	}
 }
 
-// TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan pins the booted arm
-// of the restart guard: a restart decided for a VM that was running when the
-// plan read it does not short-circuit a VM this run booted, even when the
-// provision write fails. The boot still runs its startup hooks, starts dockerd,
-// and takes the non-forced daemon start.
-func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
+// TestSetUpSandboxBootsDespiteARestartPlan pins the booted arm of the restart
+// guard: a restart decided for a VM that was running when the plan read it
+// does not short-circuit a VM this run booted. The boot still runs its startup
+// hooks, starts dockerd, and takes the non-forced daemon start.
+func TestSetUpSandboxBootsDespiteARestartPlan(t *testing.T) {
 	healthProbes := 0
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -722,7 +723,6 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
 	fs := newSetupTestFS(nil)
-	fs.WriteErr = errors.New("write denied")
 	var shellCalls []string
 	sb := &msbtest.MockSandbox{
 		Name_:      "vm",
@@ -757,9 +757,6 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
-		t.Errorf("expected a provision-failure warning, got %v", ui.WarnCalls)
-	}
 	if sb.ExecStreamCmd == "" {
 		t.Error("the startup hook did not run: the restart branch returned before the boot path")
 	}
@@ -1631,12 +1628,12 @@ func TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes(t 
 	}
 }
 
-// TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart pins the
-// hidden provisioning invariant: on a connected VM with a pending mount record
-// and restart requested, a failed provisioning must not force a daemon restart
-// (which would discard the healthy daemon for config that was never written) and
-// must leave the pending record set.
-func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *testing.T) {
+// TestSetUpSandboxPendingMountProvisionFailureLeavesTheRecordForTheNextLaunch
+// pins that on a connected VM with a pending mount record a failed provisioning
+// aborts setup before the boot pipeline, so no daemon restart, engine check, or
+// hook runs, and the pending record stays set: the next launch resumes it and
+// reruns the boot-scoped setup.
+func TestSetUpSandboxPendingMountProvisionFailureLeavesTheRecordForTheNextLaunch(t *testing.T) {
 	healthProbes := 0
 	seams := SetupSeams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
@@ -1661,9 +1658,11 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 	}
 	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
+	var shellCalls []string
 	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: fs,
+		Name_:      "vm",
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -1679,11 +1678,15 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			if !exists || cur.PendingLiveModify == nil || cur.PendingLiveModify.Token != "mount-token" {
 				return false, nil
 			}
-			cur.PendingLiveModify = nil
+			cur.PendingLiveModify.Kind = ""
+			cur.PendingLiveModify.Token = ""
+			if cur.PendingLiveModify.BootSetupToken == "" {
+				cur.PendingLiveModify = nil
+			}
 			return true, nil
 		})
 	})
-	if _, _, err := SetUpSandbox(
+	_, _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
 			Key:                k,
@@ -1700,17 +1703,21 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			DaemonReadyTimeout: testReadinessTimeout,
 			Seams:              seams,
 		},
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
+	)
+	if err == nil {
+		t.Fatal("SetUpSandbox succeeded, want the boot-scoped provisioning failure")
 	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
-		t.Errorf("warnings = %v, want a provisioning-failure warning", ui.WarnCalls)
+	if !strings.Contains(err.Error(), "provision failed") || !strings.Contains(err.Error(), "write denied") {
+		t.Errorf("SetUpSandbox error = %v, want the provision cause and the boot-hooks guidance", err)
 	}
-	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
-		t.Errorf("provisioning failure still forced a daemon restart: %v", ui.InfoCalls)
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("a hook ran on the aborted boot setup (exec %q)", sb.ExecStreamCmd)
 	}
-	if healthProbes == 0 {
-		t.Error("daemon health was not pre-checked; the daemon start was forced instead of non-forced")
+	if slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd presence was checked on the aborted boot setup (shell calls %v)", shellCalls)
+	}
+	if healthProbes != 0 {
+		t.Error("daemon health was probed on the aborted boot setup; the daemon start was not skipped")
 	}
 	if completions != 0 {
 		t.Errorf("pending completion calls = %d, want none after provisioning failed", completions)
@@ -1726,6 +1733,340 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 			got.PendingLiveModify,
 		)
 	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+		t.Errorf(
+			"state pending record = %+v, want the boot-setup obligation still set after provisioning failed",
+			got.PendingLiveModify,
+		)
+	}
+}
+
+// hookWriteFailingFS fails the writes of one home-target path with its own
+// injected cause and delegates the rest, so a provisioning failure in the hook
+// script's own write leaves the other writes and the record decision
+// observable, and the caller's error can be matched with errors.Is.
+type hookWriteFailingFS struct {
+	*msbtest.TestFS
+
+	failPath string
+	cause    error
+}
+
+func (f *hookWriteFailingFS) Write(ctx context.Context, path string, data []byte) error {
+	if path == f.failPath {
+		return f.cause
+	}
+	return f.TestFS.Write(ctx, path, data)
+}
+
+// TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails pins the #1634
+// flip: a run that owes the boot setup fails when provisioning fails, instead
+// of warning and running them anyway. The failure happens before provenance,
+// hooks, dockerd, and the daemon, leaves the VM home without a home-file record
+// (the boot's forget removed the old record; the failed provisioning skips the
+// new one) and without a provenance write, and leaves the host-side boot-setup
+// obligation owed for the next run.
+func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) {
+	const hookScript = "/home/dev/.hello.sh"
+	provisionDenied := errors.New("write denied")
+	healthProbes := 0
+	seams := SetupSeams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				healthProbes++
+				return `{"healthy":true,"version":"x"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
+	seams.HookInteractive = func() bool { return false }
+
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol"}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := &hookWriteFailingFS{
+		TestFS: newSetupTestFS(map[string][]byte{
+			writtenHomeFilesRecordPath: []byte(`{}`),
+			agentSourcePath:            []byte(state.AgentSourceUser),
+		}),
+		failPath: hookScript,
+		cause:    provisionDenied,
+	}
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		Name_:      "vm",
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Hooks:     []homeconfig.HookSpec{{Target: hookScript, Source: "x", HasShebang: true}},
+		HomeFiles: map[string][]byte{hookScript: []byte("#!/bin/sh\necho boot\n")},
+		Modes:     map[string]os.FileMode{hookScript: 0o700},
+	}
+	_, _, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                k,
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootStarted,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	)
+	if err == nil {
+		t.Fatal("SetUpSandbox succeeded, want a fatal provisioning failure on the booted run")
+	}
+	if !strings.Contains(err.Error(), "provision failed") ||
+		!strings.Contains(err.Error(), "write denied") ||
+		!strings.Contains(err.Error(), "the boot hooks did not run") {
+		t.Errorf("SetUpSandbox error = %v, want the provision cause and the boot-hooks guidance", err)
+	}
+	if !errors.Is(err, provisionDenied) {
+		t.Errorf("SetUpSandbox error %v does not wrap the failed write, want it wrapped for callers", err)
+	}
+	if _, recorded := fs.Writes[writtenHomeFilesRecordPath]; recorded {
+		t.Error("the failed provisioning wrote the written-home-files record")
+	}
+	if !slices.Contains(fs.TestFS.Removed, writtenHomeFilesRecordPath) {
+		t.Errorf(
+			"the boot did not forget the old record (removed %v): the next run would skip the home files",
+			fs.TestFS.Removed,
+		)
+	}
+	if wrote := fs.TestFS.Writes[hookScript]; len(wrote) != 0 {
+		t.Errorf("the failed hook-script write landed (content %q)", wrote)
+	}
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("the boot hooks ran despite the failed provisioning (exec %q)", sb.ExecStreamCmd)
+	}
+	if slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd was started despite the failed provisioning (shell calls %v)", shellCalls)
+	}
+	if healthProbes != 0 {
+		t.Error("the agent daemon was probed despite the failed provisioning")
+	}
+	homeState, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if homeState.AgentSource != "" || homeState.DockerSource != "" {
+		t.Errorf("recordImageProvenance recorded %q/%q before the fatal failure",
+			homeState.AgentSource, homeState.DockerSource)
+	}
+	if homeState.PendingLiveModify == nil || homeState.PendingLiveModify.BootSetupToken == "" {
+		t.Errorf("state pending record = %+v, want the boot-setup obligation left owed for the next run",
+			homeState.PendingLiveModify)
+	}
+}
+
+// TestSetUpSandboxOwedBootSetupRerunsOnTheNextConnect pins #1639: a host-side
+// owed boot-setup record makes an ordinary connect to the still-running VM
+// rerun the full boot pipeline (rewriting the home files including the hook
+// scripts), prints one notice, and clears the owed record only after the ready
+// hooks complete with an active context.
+func TestSetUpSandboxOwedBootSetupRerunsOnTheNextConnect(t *testing.T) {
+	const hookScript = "/home/dev/.hello.sh"
+	var events []string
+	seams := SetupSeams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				events = append(events, "daemon-health")
+				return `{"healthy":true,"version":"x"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+		HookInteractive: func() bool { return false },
+	}
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "previous-live-token", BootSetupToken: "owed-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := newSetupTestFS(map[string][]byte{
+		writtenHomeFilesRecordPath: []byte(`{}`),
+		hookScript:                 []byte("#!/bin/sh\necho old\n"),
+	})
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			if command == hookScript {
+				events = append(events, "hook")
+			}
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Hooks:     []homeconfig.HookSpec{{Target: hookScript, Source: "x", HasShebang: true}},
+		HomeFiles: map[string][]byte{hookScript: []byte("#!/bin/sh\necho new\n")},
+		Modes:     map[string]os.FileMode{hookScript: 0o700},
+	}
+	if _, _, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                k,
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootConnected,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if !slices.Contains(events, "hook") {
+		t.Errorf("events = %v, want the boot hooks rerun for the owed connected VM", events)
+	}
+	if got, want := string(fs.Writes[hookScript]), "#!/bin/sh\necho new\n"; got != want {
+		t.Errorf("hook script rewritten to %q, want %q", got, want)
+	}
+	if slices.ContainsFunc(fs.Removed, func(path string) bool { return path == writtenHomeFilesRecordPath }) == false {
+		t.Errorf("the owed boot did not forget the written-home-files record (removed %v)", fs.Removed)
+	}
+	if !slices.ContainsFunc(ui.InfoCalls, func(call string) bool {
+		return strings.Contains(call, "boot setup")
+	}) {
+		t.Errorf("info calls = %v, want one line saying the owed boot setup reruns", ui.InfoCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken != "" {
+		t.Errorf("state pending record = %+v, want the boot-setup obligation cleared after success",
+			got.PendingLiveModify)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyEnv ||
+		got.PendingLiveModify.Token != "previous-live-token" {
+		t.Errorf("state pending record = %+v, want the live-modify record untouched by boot completion",
+			got.PendingLiveModify)
+	}
+}
+
+// TestSetUpSandboxOwedBootSetupStaysOwedUntilReadyHooksComplete pins that a
+// boot-scoped failure or a canceled ready hook leaves the owed record set so
+// the next run retries it automatically.
+func TestSetUpSandboxOwedBootSetupStaysOwedUntilReadyHooksComplete(t *testing.T) {
+	t.Run("dockerd failure retains", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		if err := seedHomeState(k, state.HomeState{
+			HomeVolume:        "vol",
+			PendingLiveModify: &state.PendingLiveModifyState{BootSetupToken: "owed-token"},
+		}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		sb := &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: newSetupTestFS(nil),
+			ShellErr: errors.New("dockerd check failed"),
+		}
+		ui := termiotest.NewTestMock(t)
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:                k,
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        &reprovision.ConfigFiles{},
+			UI:                 &ui,
+			Boot:               VMBootConnected,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              SetupSeams{HookInteractive: func() bool { return false }},
+		})
+		if err == nil {
+			t.Fatal("SetUpSandbox succeeded, want the dockerd failure")
+		}
+		got, readErr := state.ReadState(k)
+		if readErr != nil {
+			t.Fatalf("ReadState: %v", readErr)
+		}
+		if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+			t.Errorf("state pending record = %+v, want the owed boot setup retained after failure",
+				got.PendingLiveModify)
+		}
+	})
+
+	t.Run("canceled ready hook retains", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		if err := seedHomeState(k, state.HomeState{
+			HomeVolume:        "vol",
+			PendingLiveModify: &state.PendingLiveModifyState{BootSetupToken: "owed-token"},
+		}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		seams := healthyOpencodeDaemon(t)
+		seams.HookInteractive = func() bool { return false }
+		sb := &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: newSetupTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+				cancel()
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		}}
+		_, _, err := SetUpSandbox(ctx, SandboxSetup{
+			Key:                k,
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Boot:               VMBootConnected,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SetUpSandbox error = %v, want %v", err, context.Canceled)
+		}
+		got, readErr := state.ReadState(k)
+		if readErr != nil {
+			t.Fatalf("ReadState: %v", readErr)
+		}
+		if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+			t.Errorf("state pending record = %+v, want the owed boot setup retained after cancellation",
+				got.PendingLiveModify)
+		}
+	})
 }
 
 // TestSetUpSandboxBootSetupFailureLeavesPendingRecord pins that a boot-scoped
@@ -1767,6 +2108,560 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingRecord(t *testing.T) {
 	}
 	if completions != 0 {
 		t.Errorf("pending completion calls = %d, want none after failed boot setup", completions)
+	}
+}
+
+// TestSetUpSandboxBootSetupCompletionFailureWarns pins that a failed state
+// transaction while clearing the boot-setup obligation warns and continues.
+func TestSetUpSandboxBootSetupCompletionFailureWarns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:        "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{BootSetupToken: "owed-token"},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	calls := failStateWritesAfter(t, 1)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	fs := newSetupTestFS(nil)
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                k,
+		Sandbox:            sb,
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        &reprovision.ConfigFiles{},
+		UI:                 &ui,
+		Boot:               VMBootStarted,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if *calls < 2 {
+		t.Errorf("state write calls = %d, want the claim and failed completion", *calls)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, "persisting boot setup state") ||
+		!strings.Contains(warnings, errInjectedStateWrite.Error()) {
+		t.Errorf("warnings = %v, want the boot-setup completion warning", ui.WarnCalls)
+	}
+}
+
+// TestSetUpSandboxSupersededBootedMountWaiterKeepsBootSetup pins that a
+// started mount waiter whose pending token was replaced while it provisioned
+// still rewrites the home files and owes its boot setup: it runs its hooks,
+// and a failed boot-obligation clear warns and continues.
+func TestSetUpSandboxSupersededBootedMountWaiterKeepsBootSetup(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const script = "/home/dev/.hello.sh"
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "old-mount-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	// The claim writes once, and the obligation's clear fails on the second
+	// write so the warning path is covered too.
+	calls := failStateWritesAfter(t, 1)
+	ownershipChecks := 0
+	pending := LiveModifyPending{
+		Kind:  LiveModifyMounts,
+		Token: "old-mount-token",
+		StillOwner: func() (bool, error) {
+			ownershipChecks++
+			return ownershipChecks == 1, nil
+		},
+		Complete: func() error { return nil },
+	}
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	seams.ProjectVMLock = noProjectVMLock
+	fs := newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte(`{}`)})
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:     k,
+		Sandbox: sb,
+		Agent:   opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{
+			HomeFiles: map[string][]byte{script: []byte("#!/bin/sh\n")},
+			Hooks:     []homeconfig.HookSpec{{Target: script, Source: "x", HasShebang: true}},
+		},
+		UI:                 &ui,
+		Restart:            false,
+		Boot:               VMBootStarted,
+		Pending:            pending,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if ownershipChecks < 2 {
+		t.Errorf("pending ownership checks = %d, want entry and post-provisioning", ownershipChecks)
+	}
+	if diff := cmp.Diff([]byte("#!/bin/sh\n"), fs.Writes[script]); diff != "" {
+		t.Errorf("rewritten home hook script (-want +got):\n%s", diff)
+	}
+	if sb.ExecStreamCmd != script {
+		t.Errorf("startup hook = %q, want %q for the booted waiter's boot setup", sb.ExecStreamCmd, script)
+	}
+	if *calls < 2 {
+		t.Errorf("state write calls = %d, want claim and failed clear", *calls)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "persisting boot setup state") {
+		t.Errorf("warnings = %v, want the boot-clear warning", ui.WarnCalls)
+	}
+}
+
+// TestSetUpSandboxSupersededMountWaiterWritesNothing pins the #1634 race: a
+// connected run B holding a pending mount record waits for boot-setup.lock, a
+// later run C replaces the record, gets the lock first and finishes, and B then
+// gets the lock. B's under-lock ownership re-check must see the replaced record
+// before it forgets the written-home record or writes its older home snapshot,
+// so B writes nothing into C's VM home.
+//
+//nolint:gocyclo,cyclop // the choreography has explicit branches for each interleaving
+func TestSetUpSandboxSupersededMountWaiterWritesNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		hookPath      = "/home/dev/.hook.sh"
+		newerSnapshot = "#!/bin/sh\necho newer\n"
+		olderSnapshot = "#!/bin/sh\necho older\n"
+		oldMountToken = "old-mount-token"
+		newMountToken = "new-mount-token"
+	)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: oldMountToken,
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	sharedFS := newSetupTestFS(nil)
+	storage := new(sync.Mutex)
+	var bWrites, bRemoved []string
+	var bOwnershipUnderLock []bool
+	var bProjectLockHeld atomic.Bool
+	bFS := &recordHandoverFS{
+		TestFS: sharedFS, mu: storage,
+		onWrite:        func(path string) { bWrites = append(bWrites, path) },
+		onRecordRemove: func() { bRemoved = append(bRemoved, writtenHomeFilesRecordPath) },
+	}
+	cFS := &recordHandoverFS{TestFS: sharedFS, mu: storage}
+
+	ownsMount := func(token string) (bool, error) {
+		cur, err := state.ReadState(k)
+		if err != nil {
+			return false, err
+		}
+		return cur.PendingLiveModify != nil &&
+			cur.PendingLiveModify.Kind == state.PendingLiveModifyMount &&
+			cur.PendingLiveModify.Token == token, nil
+	}
+	completeMount := func(token string) error {
+		return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+			if !exists || cur.PendingLiveModify == nil ||
+				cur.PendingLiveModify.Kind != state.PendingLiveModifyMount ||
+				cur.PendingLiveModify.Token != token {
+				return false, nil
+			}
+			cur.PendingLiveModify.Kind = ""
+			cur.PendingLiveModify.Token = ""
+			if cur.PendingLiveModify.BootSetupToken == "" {
+				cur.PendingLiveModify = nil
+			}
+			return true, nil
+		})
+	}
+
+	var bootLockCalls atomic.Int32
+	bWaiting := make(chan struct{})
+	releaseBWait := make(chan struct{})
+	var releaseBOnce sync.Once
+	releaseB := func() { releaseBOnce.Do(func() { close(releaseBWait) }) }
+	bootLock := func(ctx context.Context, _ options.ProjectVMKey, onWait func()) (func(), error) {
+		if bootLockCalls.Add(1) == 1 {
+			if onWait != nil {
+				onWait()
+			}
+			close(bWaiting)
+			select {
+			case <-releaseBWait:
+				return func() {}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return func() {}, nil
+	}
+
+	bSeams := healthyOpencodeDaemon(t)
+	bSeams.HookInteractive = func() bool { return false }
+	bSeams.BootSetupLock = bootLock
+	bSeams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		bProjectLockHeld.Store(true)
+		return func() { bProjectLockHeld.Store(false) }, nil
+	}
+	cSeams := healthyOpencodeDaemon(t)
+	cSeams.HookInteractive = func() bool { return false }
+	cSeams.BootSetupLock = bootLock
+	cSeams.ProjectVMLock = noProjectVMLock
+
+	const choreographyTimeout = 5 * time.Second
+	bFailed, bSettled := make(chan error, 1), make(chan struct{})
+	var bRuns sync.WaitGroup
+	t.Cleanup(func() {
+		releaseB()
+		settled := make(chan struct{})
+		go func() {
+			bRuns.Wait()
+			close(settled)
+		}()
+		select {
+		case <-settled:
+		case <-time.After(choreographyTimeout):
+			t.Errorf(
+				"B's SetUpSandbox did not settle within %s after the choreography released it",
+				choreographyTimeout,
+			)
+		}
+	})
+
+	var bOutcome reprovision.ProvisionOutcome
+	var bStreamCalls int
+	bPending := LiveModifyPending{
+		Kind:  LiveModifyMounts,
+		Token: oldMountToken,
+		StillOwner: func() (bool, error) {
+			bOwnershipUnderLock = append(bOwnershipUnderLock, bProjectLockHeld.Load())
+			return ownsMount(oldMountToken)
+		},
+		Complete: func() error { return completeMount(oldMountToken) },
+	}
+	bRuns.Go(func() {
+		_, outcome, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key: k,
+			Sandbox: &msbtest.MockSandbox{
+				Name_:    "vm",
+				FSValue_: bFS,
+				ExecStreamFn: func(
+					context.Context, string, []string, msb.ExecRequest,
+				) (msb.StreamHandle, error) {
+					bStreamCalls++
+					return msbtest.NewScriptedStreamHandle(
+						msb.StreamEvent{Kind: msb.StreamEventExited},
+					), nil
+				},
+			},
+			Agent: opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{
+				HomeFiles: map[string][]byte{hookPath: []byte(olderSnapshot)},
+				Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "b", HasShebang: true}},
+			},
+			UI:                 &termiotest.Mock{},
+			Boot:               VMBootConnected,
+			Pending:            bPending,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              bSeams,
+		})
+		bOutcome = outcome
+		if err != nil {
+			bFailed <- err
+			return
+		}
+		close(bSettled)
+	})
+
+	select {
+	case <-bWaiting:
+	case err := <-bFailed:
+		t.Fatalf("B's SetUpSandbox failed before waiting for the boot-setup lock: %v", err)
+	case <-time.After(choreographyTimeout):
+		t.Fatalf("B did not reach the boot-setup lock wait within %s", choreographyTimeout)
+	}
+
+	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.PendingLiveModify = &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: newMountToken,
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("replace pending mount record: %v", err)
+	}
+	cSB := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: cFS,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	_, cOutcome, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:     k,
+		Sandbox: cSB,
+		Agent:   opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{
+			HomeFiles: map[string][]byte{hookPath: []byte(newerSnapshot)},
+			Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "c", HasShebang: true}},
+			Modes:     map[string]os.FileMode{hookPath: 0o700},
+		},
+		UI:   &termiotest.Mock{},
+		Boot: VMBootConnected,
+		Pending: LiveModifyPending{
+			Kind:       LiveModifyMounts,
+			Token:      newMountToken,
+			StillOwner: func() (bool, error) { return ownsMount(newMountToken) },
+			Complete:   func() error { return completeMount(newMountToken) },
+		},
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              cSeams,
+	})
+	if err != nil {
+		t.Fatalf("C's SetUpSandbox: %v", err)
+	}
+	if !cOutcome.HomeProvisioned {
+		t.Fatalf("C's provisioning outcome = %+v, want the newer home files provisioned", cOutcome)
+	}
+	releaseB()
+	select {
+	case err := <-bFailed:
+		t.Fatalf("B's SetUpSandbox = %v, want nil", err)
+	case <-bSettled:
+	case <-time.After(choreographyTimeout):
+		t.Fatalf("B's SetUpSandbox did not settle within %s", choreographyTimeout)
+	}
+
+	if diff := cmp.Diff([]string(nil), bWrites); diff != "" {
+		t.Errorf("B wrote home files (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string(nil), bRemoved); diff != "" {
+		t.Errorf("B removed the written-home record (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(reprovision.ProvisionOutcome{}, bOutcome); diff != "" {
+		t.Errorf("B's provisioning outcome (-want +got):\n%s", diff)
+	}
+	if bStreamCalls != 0 {
+		t.Errorf("B's hook stream calls = %d, want none", bStreamCalls)
+	}
+	if !slices.Contains(bOwnershipUnderLock, true) {
+		t.Error("B did not re-check pending ownership under the project VM lock")
+	}
+	storage.Lock()
+	gotHook := string(sharedFS.Contents[hookPath])
+	storage.Unlock()
+	if gotHook != newerSnapshot {
+		t.Errorf("VM home hook script = %q, want C's newer snapshot %q", gotHook, newerSnapshot)
+	}
+	gotState, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if gotState.PendingLiveModify == nil || gotState.PendingLiveModify.BootSetupToken == "" ||
+		gotState.PendingLiveModify.Kind != "" || gotState.PendingLiveModify.Token != "" {
+		t.Errorf("state pending record after B = %+v, want only the boot-setup obligation retained",
+			gotState.PendingLiveModify)
+	}
+}
+
+// TestSetUpSandboxSupersededConnectedMountWaiterKeepsBootSetupOwed pins that a
+// superseded connected mount waiter writes nothing and never discharges the
+// boot-setup obligation: the token stays for the next run to rerun the boot
+// setup.
+func TestSetUpSandboxSupersededConnectedMountWaiterKeepsBootSetupOwed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "old-mount-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	calls := failStateWritesAfter(t, 1)
+	checks := 0
+	pending := LiveModifyPending{
+		Kind:  LiveModifyMounts,
+		Token: "old-mount-token",
+		StillOwner: func() (bool, error) {
+			checks++
+			return checks == 1, nil
+		},
+		Complete: func() error { return nil },
+	}
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	seams.ProjectVMLock = noProjectVMLock
+	fs := newSetupTestFS(nil)
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
+	ui := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                k,
+		Sandbox:            sb,
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        &reprovision.ConfigFiles{},
+		UI:                 &ui,
+		Restart:            false,
+		Boot:               VMBootConnected,
+		Pending:            pending,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if checks < 2 {
+		t.Errorf("pending ownership checks = %d, want entry and post-provisioning", checks)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("superseded run wrote %v and removed %v, want neither", fs.Writes, fs.Removed)
+	}
+	if *calls != 1 {
+		t.Errorf("state write calls = %d, want only the boot-setup claim", *calls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+		t.Errorf("state pending record = %+v, want the boot-setup obligation retained",
+			got.PendingLiveModify)
+	}
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), "persisting boot setup state") {
+		t.Errorf("warnings = %v, want no boot-setup clear attempt", ui.WarnCalls)
+	}
+}
+
+// TestSetUpSandboxSupersededConnectedEnvRunKeepsBootSetupOwed pins the same
+// rule for the env kind: a connected run whose pending env record was replaced
+// before the locked ownership re-check writes nothing, skips the hooks, and
+// leaves the boot-setup obligation owed so the next run reruns the boot setup.
+func TestSetUpSandboxSupersededConnectedEnvRunKeepsBootSetupOwed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const hookPath = "/home/dev/.hook.sh"
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "env-token", BootSetupToken: "owed-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	var hookRuns []string
+	sandbox := func() *msbtest.MockSandbox {
+		return &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: newSetupTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				hookRuns = append(hookRuns, command)
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+	}
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	seams.ProjectVMLock = noProjectVMLock
+	cfs := &reprovision.ConfigFiles{
+		HomeFiles: map[string][]byte{hookPath: []byte("#!/bin/sh\n")},
+		Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "x", HasShebang: true}},
+	}
+	checks := 0
+	ui := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:         k,
+		Sandbox:     sandbox(),
+		Agent:       opencodeResolved(t),
+		ConfigFiles: cfs,
+		UI:          &ui,
+		Boot:        VMBootConnected,
+		Pending: LiveModifyPending{
+			Kind:  LiveModifyEnv,
+			Token: "env-token",
+			StillOwner: func() (bool, error) {
+				checks++
+				return checks == 1, nil
+			},
+			Complete: func() error { return nil },
+		},
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("superseded SetUpSandbox: %v", err)
+	}
+	if len(hookRuns) != 0 {
+		t.Errorf("superseded run ran hooks %v, want none", hookRuns)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+		t.Errorf("state pending record after superseded run = %+v, want the boot-setup obligation retained",
+			got.PendingLiveModify)
+	}
+	nextUI := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                k,
+		Sandbox:            sandbox(),
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        cfs,
+		UI:                 &nextUI,
+		Boot:               VMBootConnected,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("next SetUpSandbox: %v", err)
+	}
+	if diff := cmp.Diff([]string{hookPath}, hookRuns); diff != "" {
+		t.Errorf("hook runs after the next connect (-want +got):\n%s", diff)
+	}
+	got, err = state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState after next connect: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken != "" {
+		t.Errorf("state pending record after next connect = %+v, want the boot-setup obligation cleared",
+			got.PendingLiveModify)
 	}
 }
 
@@ -1978,8 +2873,11 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
-		if sb.ExecStreamCmd != "" {
-			t.Errorf("startup hook ran (%q) after losing pending mount ownership", sb.ExecStreamCmd)
+		if sb.ExecStreamCmd != "/home/dev/.hello.sh" {
+			t.Errorf(
+				"startup hook = %q, want the booted run to keep its boot setup after losing its pending mount record",
+				sb.ExecStreamCmd,
+			)
 		}
 		if len(*daemonCalls) != 0 {
 			t.Errorf("daemon launches = %d, want no forced restart for a lost pending record", len(*daemonCalls))
@@ -2188,7 +3086,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "env-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks <= 2, nil
+				return checks <= 3, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}
@@ -2260,7 +3158,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "mount-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks <= 2, nil
+				return checks <= 3, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}
@@ -2422,7 +3320,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "mount-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks <= 4, nil
+				return checks <= 5, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}

@@ -382,9 +382,10 @@ func TestPlanReconfigStageAllowsOffWithoutSecrets(t *testing.T) {
 	}
 }
 
-// TestPlanAndEnsureVMLookUpProjectVMOnce pins the single lookup of #341: the
-// handle plan-reconfig read the decision from is the one ensure-vm attaches to.
-func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
+// TestPlanAndEnsureVMRechecksLiveStatusAtTransition pins that plan-reconfig
+// reads the decision handle once and ensure-vm attaches to that same handle
+// after re-reading the VM's live status for the boot decision.
+func TestPlanAndEnsureVMRechecksLiveStatusAtTransition(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
 	connected := &msbtest.MockSandbox{}
@@ -425,8 +426,8 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	if sb != connected || boot != vm.VMBootConnected {
 		t.Errorf("ensureVMStage = (%v, %v), want the running VM connected", sb, boot)
 	}
-	if lookups != 1 {
-		t.Errorf("project VM looked up %d times, want once", lookups)
+	if lookups != 2 {
+		t.Errorf("project VM looked up %d times, want plan lookup and transition re-check", lookups)
 	}
 }
 
@@ -605,7 +606,7 @@ func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 		Env:       desiredEnv,
 		ConnectSb: wantSB,
 	}
-	handles := []msb.SandboxHandle{pre, post}
+	handles := []msb.SandboxHandle{pre, post, post}
 	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
 		if len(handles) == 0 {
 			t.Fatal("unexpected extra project VM lookup")
@@ -951,7 +952,12 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				}
 				created := &msbtest.MockSandbox{Name_: name}
 				client := &msbtest.MockMsbClient{
-					GetSandboxFn:   getSandboxSequence(pre),
+					GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+						if existing.DidDestroy() {
+							return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "not found"}
+						}
+						return pre, nil
+					},
 					CreatedSandbox: created,
 					ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
 						return &msb.ImageConfig{Digest: "sha256:img"}, nil
@@ -1039,7 +1045,15 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				want.SecretState = home.fingerprints.Secret
 				want.NetworkState = home.fingerprints.Network
 				want.MountState = home.fingerprints.Mount
-				want.PendingLiveModify = nil
+				if got.PendingLiveModify == nil || got.PendingLiveModify.BootSetupToken == "" {
+					t.Errorf(
+						"state pending record = %+v, want the recreating boot's owed token preserved",
+						got.PendingLiveModify,
+					)
+				}
+				want.PendingLiveModify = &state.PendingLiveModifyState{
+					BootSetupToken: got.PendingLiveModify.BootSetupToken,
+				}
 				if diff := cmp.Diff(want, *got); diff != "" {
 					t.Errorf(
 						"state after fallback recreate = %+v, want fresh fingerprints %+v (-want +got):\n%s",
@@ -1109,7 +1123,7 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				Env:       desiredEnv,
 				ConnectSb: wantSB,
 			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+			client := &msbtest.MockMsbClient{GetSandboxFn: repeatingSandboxSequence(pre, post)}
 			ui := termiotest.NewTestMock(t)
 			opts := options.RunOptions{
 				Agent:         "opencode2",

@@ -104,12 +104,15 @@ const (
 	PendingLiveModifyMount PendingLiveModifyKind = "mount"
 )
 
-// PendingLiveModifyState is the durable pending live-modify record: the kind of
-// modification that started and the ownership token of the launch that last
-// wrote it. A completion compares its token and leaves a newer record untouched.
+// PendingLiveModifyState is the durable pending record: the kind and ownership
+// token of a live modification that started, and the ownership token of a
+// boot-setup obligation owed on the host. Both can be present at once and a
+// completion compares the token of the obligation it commits, leaving a newer
+// record untouched.
 type PendingLiveModifyState struct {
-	Kind  PendingLiveModifyKind `yaml:"kind"`
-	Token string                `yaml:"token"`
+	Kind           PendingLiveModifyKind `yaml:"kind"`
+	Token          string                `yaml:"token"`
+	BootSetupToken string                `yaml:"boot_setup_token,omitempty"`
 }
 
 // HomeState represents the per-project state file contents.

@@ -332,6 +332,7 @@ func TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation(t *testing.T) {
 				handle.StartSb = &msbtest.MockSandbox{Name_: existingVMName}
 			}
 			client := &msbtest.MockMsbClient{}
+			client.SetGotSandbox(handle)
 			creation := missingVMCreation(t, client, &ui)
 			creation.Existing = handle
 			callbackRan := false
@@ -349,6 +350,204 @@ func TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEnsureProjectVMMarksBootSetupOwedBeforeTransition pins the start-to-setup
+// crash window: the host-side boot-setup obligation is written before a
+// creation or a start (not before a plain connect), and a failed write aborts
+// before the VM is created or started.
+func TestEnsureProjectVMMarksBootSetupOwedBeforeTransition(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			if len(client.CreatedSandboxes) != 0 {
+				t.Error("MarkBootSetupOwed ran after CreateSandbox")
+			}
+			return nil
+		}
+		if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootCreated {
+			t.Fatalf("EnsureProjectVM = %v, %v; want created", boot, err)
+		}
+		if called != 1 {
+			t.Errorf("MarkBootSetupOwed calls = %d, want 1", called)
+		}
+	})
+
+	t.Run("start", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusStopped,
+			StartSb: &msbtest.MockSandbox{Name_: existingVMName},
+		}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = handle
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			return nil
+		}
+		if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootStarted {
+			t.Fatalf("EnsureProjectVM = %v, %v; want started", boot, err)
+		}
+		if called != 1 {
+			t.Errorf("MarkBootSetupOwed calls = %d, want 1", called)
+		}
+	})
+
+	t.Run("connect does not mark", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:     existingVMName,
+			Status_:   msb.SandboxStatusRunning,
+			ConnectSb: &msbtest.MockSandbox{Name_: existingVMName},
+		}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = handle
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			return nil
+		}
+		if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootConnected {
+			t.Fatalf("EnsureProjectVM = %v, %v; want connected", boot, err)
+		}
+		if called != 0 {
+			t.Errorf("MarkBootSetupOwed calls = %d, want none for a plain connect", called)
+		}
+	})
+
+	t.Run("write failure aborts before create", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		markErr := errors.New("record failed")
+		creation.MarkBootSetupOwed = func() error { return markErr }
+		if _, _, err := EnsureProjectVM(context.Background(), creation); !errors.Is(err, markErr) {
+			t.Fatalf("EnsureProjectVM error = %v, want %v", err, markErr)
+		}
+		if len(client.CreatedSandboxes) != 0 {
+			t.Errorf("created sandboxes = %v, want none after the failed record write", client.CreatedSandboxes)
+		}
+	})
+
+	t.Run("write failure aborts before start", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusStopped,
+			StartSb: &msbtest.MockSandbox{Name_: existingVMName},
+		}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(handle)
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = handle
+		markErr := errors.New("record failed")
+		creation.MarkBootSetupOwed = func() error { return markErr }
+		if _, _, err := EnsureProjectVM(context.Background(), creation); !errors.Is(err, markErr) {
+			t.Fatalf("EnsureProjectVM error = %v, want %v", err, markErr)
+		}
+		if len(ui.SpinnerStopErrors) != 1 {
+			t.Errorf("spinner stop errors = %v, want the failed start lookup stopped", ui.SpinnerStopErrors)
+		}
+	})
+
+	t.Run("live status stopped marks despite plan running", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		planned := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-live",
+			Status_: msb.SandboxStatusRunning,
+			ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+				return &msbtest.MockSandbox{Name_: existingVMName}, true, nil
+			},
+		}
+		live := &msbtest.MockSandboxHandle{
+			Name_: existingVMName, ID_: "vm-live", Status_: msb.SandboxStatusStopped,
+		}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(live)
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = planned
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			return nil
+		}
+		if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootStarted {
+			t.Fatalf("EnsureProjectVM = %v, %v; want started", boot, err)
+		}
+		if called != 1 {
+			t.Errorf("MarkBootSetupOwed calls = %d, want 1 for a live stopped VM", called)
+		}
+	})
+
+	t.Run("live status running skips mark despite plan stopped", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		planned := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-live",
+			Status_: msb.SandboxStatusStopped,
+			ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+				return &msbtest.MockSandbox{Name_: existingVMName}, false, nil
+			},
+		}
+		live := &msbtest.MockSandboxHandle{
+			Name_: existingVMName, ID_: "vm-live", Status_: msb.SandboxStatusRunning,
+		}
+		client := &msbtest.MockMsbClient{}
+		client.SetGotSandbox(live)
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = planned
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			return nil
+		}
+		if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootConnected {
+			t.Fatalf("EnsureProjectVM = %v, %v; want connected", boot, err)
+		}
+		if called != 0 {
+			t.Errorf("MarkBootSetupOwed calls = %d, want none for a live running VM", called)
+		}
+	})
+
+	t.Run("live status lookup failure aborts before transition", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		lookupErr := errors.New("status lookup failed")
+		connectCalled := false
+		handle := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusStopped,
+			ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+				connectCalled = true
+				return &msbtest.MockSandbox{Name_: existingVMName}, true, nil
+			},
+		}
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = handle
+		client.SetGetSandboxErr(lookupErr)
+		called := 0
+		creation.MarkBootSetupOwed = func() error {
+			called++
+			return nil
+		}
+		if _, _, err := EnsureProjectVM(context.Background(), creation); !errors.Is(err, lookupErr) {
+			t.Fatalf("EnsureProjectVM error = %v, want %v", err, lookupErr)
+		}
+		if called != 0 || connectCalled {
+			t.Errorf("mark calls = %d, connect called = %v; want neither after a failed lookup", called, connectCalled)
+		}
+	})
 }
 
 // TestEnsureProjectVMFailsClosedOnATakenName pins that a sandbox appearing
@@ -742,7 +941,9 @@ func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 	creation.Config.CPUs = 4
 	creation.Config.IdleTimeout = 7 * time.Second
@@ -785,7 +986,9 @@ func TestResolveExistingVMLogsKeepAliveStopError(t *testing.T) {
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 
 	sb, boot, err := EnsureProjectVM(context.Background(), creation)
@@ -844,7 +1047,9 @@ func TestResolveExistingVMRetriesConnectOrStartWhenInitialTouchFails(t *testing.
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 
 	sb, boot, err := EnsureProjectVM(context.Background(), creation)
@@ -887,7 +1092,9 @@ func TestResolveExistingVMReportsAKeepAliveFailureAfterAStartedVM(t *testing.T) 
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 
 	sb, _, err := EnsureProjectVM(context.Background(), creation)
@@ -930,7 +1137,9 @@ func TestResolveExistingVMReportsRepeatedInitialTouchFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 
 	sb, _, err := EnsureProjectVM(context.Background(), creation)
@@ -970,7 +1179,9 @@ func TestResolveExistingVMDoesNotRetryKeepAliveWhenContextCanceled(t *testing.T)
 	}
 	t.Cleanup(func() { startKeepAlive = orig })
 
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(handle)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = handle
 
 	sb, _, err := EnsureProjectVM(ctx, creation)
@@ -1103,9 +1314,13 @@ func TestEnsureProjectVMResolvesAnExistingVM(t *testing.T) {
 		// the lock, or through the lookup that runs again under the lock.
 		arrange func(client *msbtest.MockMsbClient, creation *ProjectVMCreation, vm msb.SandboxHandle)
 	}{
-		{"found before the lock", func(_ *msbtest.MockMsbClient, creation *ProjectVMCreation, vm msb.SandboxHandle) {
-			creation.Existing = vm
-		}},
+		{
+			"found before the lock",
+			func(client *msbtest.MockMsbClient, creation *ProjectVMCreation, vm msb.SandboxHandle) {
+				creation.Existing = vm
+				client.SetGotSandbox(vm)
+			},
+		},
 		{
 			"created while waiting for the lock",
 			func(client *msbtest.MockMsbClient, _ *ProjectVMCreation, vm msb.SandboxHandle) {
@@ -1878,7 +2093,9 @@ func TestEnsureProjectVMStartsAnExistingVMUnderTheStartLock(t *testing.T) {
 			return want, true, nil
 		},
 	}
-	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	client := &msbtest.MockMsbClient{}
+	client.SetGotSandbox(existing)
+	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = existing
 	creation.Seams.ProjectVMLock = creationLock.acquire
 	creation.Seams.ProjectVMStartLock = startLock.acquire
@@ -1962,13 +2179,15 @@ func TestEnsureProjectVMFailsForAVMRemovedBeforeItStarted(t *testing.T) {
 			client := &msbtest.MockMsbClient{}
 			creation := missingVMCreation(t, client, &ui)
 			cause := &msbSdk.Error{Kind: kind, Message: "gone"}
-			creation.Existing = &msbtest.MockSandboxHandle{
+			existing := &msbtest.MockSandboxHandle{
 				Name_:   existingVMName,
 				Status_: msb.SandboxStatusStopped,
 				ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
 					return nil, false, cause
 				},
 			}
+			client.SetGotSandbox(existing)
+			creation.Existing = existing
 
 			sb, _, err := EnsureProjectVM(context.Background(), creation)
 			if !errors.Is(err, cause) || sb != nil {

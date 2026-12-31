@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -126,6 +127,142 @@ func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
 	}
 	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
 		t.Errorf("provisionWrittenHomeFiles outcome = %+v, want the zero outcome", outcome)
+	}
+}
+
+// TestProvisionWrittenHomeFilesSkipsASupersededUnbootedRun pins the locked
+// ownership re-check: a connected run whose pending record was replaced writes
+// neither the home files nor the record and reports no provisioning.
+func TestProvisionWrittenHomeFilesSkipsASupersededUnbootedRun(t *testing.T) {
+	fs := newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte("{}")})
+	setup := SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:        VMBootConnected,
+		Pending: LiveModifyPending{
+			Kind:       LiveModifyMounts,
+			Token:      "old-mount-token",
+			StillOwner: func() (bool, error) { return false, nil },
+		},
+		Seams: SetupSeams{ProjectVMLock: noProjectVMLock},
+	}
+	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("provisionWrittenHomeFiles: %v", err)
+	}
+	if provisioned {
+		t.Error("provisionWrittenHomeFiles provisioning = true, want false for a superseded run")
+	}
+	if diff := cmp.Diff(reprovision.ProvisionOutcome{}, outcome); diff != "" {
+		t.Errorf("provisionWrittenHomeFiles outcome (-want +got):\n%s", diff)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("superseded run wrote %v and removed %v, want neither", fs.Writes, fs.Removed)
+	}
+}
+
+// TestSetUpSandboxFailsOnBootSetupStateErrors pins that an unreadable pending
+// record and a failed claim both abort setup before provisioning and release
+// the boot-setup lock when it was taken.
+func TestSetUpSandboxFailsOnBootSetupStateErrors(t *testing.T) {
+	t.Run("unreadable state", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		path := filepath.Join(state.KeyDir(k), "state.yaml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("schema: [\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:         k,
+			Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)},
+			Agent:       opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{},
+			UI:          &ui,
+			Boot:        VMBootConnected,
+		})
+		if !errors.Is(err, state.ErrStateUnparsable) || !strings.Contains(err.Error(), "read pending boot setup") {
+			t.Fatalf("SetUpSandbox error = %v, want the pending-record read failure", err)
+		}
+	})
+
+	t.Run("failed claim on a started boot", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		if err := seedHomeState(k, state.HomeState{HomeVolume: "vol"}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		failStateWritesAfter(t, 0)
+		ui := termiotest.NewTestMock(t)
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:         k,
+			Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)},
+			Agent:       opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{},
+			UI:          &ui,
+			Boot:        VMBootStarted,
+		})
+		if !errors.Is(err, errInjectedStateWrite) || !strings.Contains(err.Error(), "record pending boot setup") {
+			t.Fatalf("SetUpSandbox error = %v, want the failed claim", err)
+		}
+	})
+
+	t.Run("failed claim releases lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		if err := seedHomeState(k, state.HomeState{
+			HomeVolume:        "vol",
+			PendingLiveModify: &state.PendingLiveModifyState{BootSetupToken: "owed-token"},
+		}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		failStateWritesAfter(t, 0)
+		released := 0
+		ui := termiotest.NewTestMock(t)
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:         k,
+			Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)},
+			Agent:       opencodeResolved(t),
+			ConfigFiles: &reprovision.ConfigFiles{},
+			UI:          &ui,
+			Boot:        VMBootConnected,
+			Seams: SetupSeams{
+				BootSetupLock: func(context.Context, options.ProjectVMKey, func()) (func(), error) {
+					return func() { released++ }, nil
+				},
+			},
+		})
+		if !errors.Is(err, errInjectedStateWrite) || !strings.Contains(err.Error(), "record pending boot setup") {
+			t.Fatalf("SetUpSandbox error = %v, want the failed claim", err)
+		}
+		if released != 1 {
+			t.Errorf("boot-setup lock releases = %d, want 1 after the failed claim", released)
+		}
+	})
+}
+
+// TestProvisionSandboxFailsFatalOnAMissingHelper pins that the missing guest
+// helper keeps its recreation-guidance failure in both provisioning modes: it
+// outranks the boot-scoped provision failure, so even a run that owes the boot
+// hooks is told to recreate the VM, not to wait for the next run's retry.
+func TestProvisionSandboxFailsFatalOnAMissingHelper(t *testing.T) {
+	for _, bootScoped := range []bool{false, true} {
+		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(map[string][]byte{})}
+		cfs := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}}
+		_, _, err := provisionSandbox(
+			context.Background(), sb, cfs, &termiotest.Mock{}, nil, bootScoped,
+		)
+		if !errors.Is(err, guesthelper.ErrHelperMissing) {
+			t.Errorf("bootScoped=%v error = %v, want the missing helper", bootScoped, err)
+		}
+		if !strings.Contains(err.Error(), "recreate the VM") {
+			t.Errorf("bootScoped=%v error = %v, want the recreation guidance", bootScoped, err)
+		}
 	}
 }
 

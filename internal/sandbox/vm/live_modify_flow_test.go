@@ -680,7 +680,7 @@ func newLiveFlowFixture(
 		ID_:     "vm-live",
 		Status_: status,
 	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	client := &msbtest.MockMsbClient{}
 	var creation ProjectVMCreation
 	if kind == LiveModifyMounts {
 		pre.Mounts = liveMountOldMounts()
@@ -693,7 +693,7 @@ func newLiveFlowFixture(
 	}
 	creation.Seams.ProjectVMLock = lock.acquire
 	recorder := installLiveModifyRecorder(&creation)
-	return &liveFlowFixture{
+	f := &liveFlowFixture{
 		ui:          &ui,
 		lock:        lock,
 		wantSandbox: wantSandbox,
@@ -703,6 +703,32 @@ func newLiveFlowFixture(
 		client:      client,
 		creation:    creation,
 		recorder:    recorder,
+	}
+	f.useSandboxSequence(pre, post)
+	return f
+}
+
+// useSandboxSequence makes the client serve handles in order, then keep
+// returning the last one while the held VM exists so the live-status re-check
+// sees it; a destroyed VM reports absent for the fallback's post-destroy re-check.
+func (f *liveFlowFixture) useSandboxSequence(handles ...msb.SandboxHandle) {
+	next := getSandboxSequence(handles...)
+	var last msb.SandboxHandle
+	if len(handles) > 0 {
+		last = handles[len(handles)-1]
+	}
+	f.client.GetSandboxFn = func(ctx context.Context, name string) (msb.SandboxHandle, error) {
+		if f.existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "not found"}
+		}
+		handle, err := next(ctx, name)
+		if err == nil || last == nil {
+			return handle, err
+		}
+		if !msb.IsNotFound(err) {
+			return nil, err
+		}
+		return last, nil
 	}
 }
 
@@ -717,10 +743,10 @@ func (f *liveFlowFixture) connect(handle *msbtest.MockSandboxHandle) {
 	handle.StartSb = f.wantSandbox
 }
 
-// onlyPreLookup restricts the fixture client to the pre handle, then reports
-// the sandbox absent.
+// onlyPreLookup restricts the fixture client to the pre handle while the held
+// VM exists, and reports it absent once destroyed.
 func (f *liveFlowFixture) onlyPreLookup() {
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.useSandboxSequence(f.pre)
 }
 
 func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
@@ -1026,7 +1052,7 @@ func TestEnsureProjectVMLiveMountsVerificationFailureFallsBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
 			f.post = tc.post
-			f.client.GetSandboxFn = getSandboxSequence(f.pre, f.post)
+			f.useSandboxSequence(f.pre, f.post)
 
 			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
@@ -1772,7 +1798,7 @@ func TestEnsureProjectVMLiveEnvVerificationFailureKeepsPendingRecord(t *testing.
 
 func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
-	f.client.GetSandboxFn = getSandboxSequence()
+	f.client.GetSandboxFn = getSandboxSequence(f.existing)
 	connectErr := errors.New("connect failed")
 	f.existing.ConnectErr = connectErr
 

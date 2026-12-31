@@ -1,8 +1,6 @@
 package prepare
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,14 +8,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 )
-
-// newPendingLiveModifyToken returns the ownership token stamped on a pending
-// live-modify record. It is a variable so tests can make tokens deterministic.
-var newPendingLiveModifyToken = func() string {
-	var drawn [16]byte
-	_, _ = rand.Read(drawn[:]) // crypto/rand.Read does not fail
-	return hex.EncodeToString(drawn[:])
-}
 
 // persistFingerprints records the env/secret/network/mount fingerprints in one
 // home-state transaction, keeping every other field and clearing any pending
@@ -31,7 +21,13 @@ func persistFingerprints(k state.Key, fingerprints state.Fingerprints) error {
 			return false, nil
 		}
 		*cur = fingerprints.Apply(*cur)
-		cur.PendingLiveModify = nil
+		if cur.PendingLiveModify != nil {
+			cur.PendingLiveModify.Kind = ""
+			cur.PendingLiveModify.Token = ""
+			if cur.PendingLiveModify.BootSetupToken == "" {
+				cur.PendingLiveModify = nil
+			}
+		}
 		return true, nil
 	})
 }
@@ -50,7 +46,7 @@ func beginPendingLiveModify(
 	kind state.PendingLiveModifyKind,
 	planned liveModifyBasis,
 ) (string, bool, error) {
-	token := newPendingLiveModifyToken()
+	token := state.NewPendingToken()
 	resumed := false
 	wrote := false
 	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
@@ -63,15 +59,20 @@ func beginPendingLiveModify(
 				vm.ErrLiveModifyBasisChanged,
 			)
 		}
-		if cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind != kind {
+		if cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind != "" &&
+			cur.PendingLiveModify.Kind != kind {
 			return false, fmt.Errorf(
 				"pending live %s modify is still unfinished; cannot start live %s modify",
 				cur.PendingLiveModify.Kind,
 				kind,
 			)
 		}
-		resumed = cur.PendingLiveModify != nil
-		cur.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token}
+		resumed = cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind == kind
+		if cur.PendingLiveModify == nil {
+			cur.PendingLiveModify = new(state.PendingLiveModifyState)
+		}
+		cur.PendingLiveModify.Kind = kind
+		cur.PendingLiveModify.Token = token
 		wrote = true
 		return true, nil
 	})
@@ -120,7 +121,11 @@ func completePendingLiveModify(
 		default:
 			return false, fmt.Errorf("unknown pending live-modify kind %q", kind)
 		}
-		cur.PendingLiveModify = nil
+		cur.PendingLiveModify.Kind = ""
+		cur.PendingLiveModify.Token = ""
+		if cur.PendingLiveModify.BootSetupToken == "" {
+			cur.PendingLiveModify = nil
+		}
 		return true, nil
 	})
 }
@@ -139,42 +144,42 @@ func ownsPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind, token 
 }
 
 // liveModifyBasis is the planning-time snapshot of the persisted state a live
-// env or mount modification is decided from: the env and mount fingerprints
-// and the pending live-modify record. Planning captures it from the home state
-// it reads, and the live apply compares it again under the exclusive project
-// lock so a newer state commit from another launch cannot be overwritten by
-// stale desired values.
+// env or mount modification is decided from: the env and mount fingerprints and
+// the pending live-modify kind and ownership token. The boot-setup token is not
+// part of the basis: claiming it is not a live mutation and changes neither the
+// live kind nor token nor the fingerprints. Planning captures the basis from
+// the home state it reads, and the live apply compares it again under the
+// exclusive project lock so a newer state commit from another launch cannot be
+// overwritten by stale desired values.
 type liveModifyBasis struct {
-	env     state.EnvState
-	mount   state.MountState
-	pending *state.PendingLiveModifyState
+	env          state.EnvState
+	mount        state.MountState
+	pendingKind  state.PendingLiveModifyKind
+	pendingToken string
 }
 
 // liveModifyBasisOf takes the snapshot of the live-modify-relevant fields from
 // a home state.
 func liveModifyBasisOf(hs state.HomeState) liveModifyBasis {
-	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState, pending: nil}
+	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState, pendingKind: "", pendingToken: ""}
 	if hs.PendingLiveModify != nil {
-		pending := *hs.PendingLiveModify
-		basis.pending = &pending
+		basis.pendingKind = hs.PendingLiveModify.Kind
+		basis.pendingToken = hs.PendingLiveModify.Token
 	}
 	return basis
 }
 
 // matches reports whether hs still carries the snapshotted env and mount
-// fingerprints and the same pending live-modify record.
+// fingerprints and the same pending live kind and ownership token; the
+// boot-setup token is ignored.
 func (basis liveModifyBasis) matches(hs state.HomeState) bool {
 	current := liveModifyBasisOf(hs)
-	if basis.env.Hash != current.env.Hash ||
-		!slices.Equal(basis.env.Entries, current.env.Entries) ||
-		basis.mount.Hash != current.mount.Hash ||
-		!slices.Equal(basis.mount.Entries, current.mount.Entries) {
-		return false
-	}
-	if basis.pending == nil || current.pending == nil {
-		return basis.pending == nil && current.pending == nil
-	}
-	return *basis.pending == *current.pending
+	return basis.env.Hash == current.env.Hash &&
+		slices.Equal(basis.env.Entries, current.env.Entries) &&
+		basis.mount.Hash == current.mount.Hash &&
+		slices.Equal(basis.mount.Entries, current.mount.Entries) &&
+		basis.pendingKind == current.pendingKind &&
+		basis.pendingToken == current.pendingToken
 }
 
 // checkLiveModifyBasis re-reads the persisted state under the live-apply lock

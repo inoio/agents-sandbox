@@ -154,6 +154,11 @@ type ProjectVMCreation struct {
 	// error lets the modification proceed, and any other error aborts the run
 	// fail-closed before a pending record is written or the VM is changed.
 	CheckLiveModifyBasis func() error
+	// MarkBootSetupOwed records the host-side boot-setup obligation before this
+	// run creates or starts the VM, so a launcher killed between the transition
+	// and setup leaves the obligation for the next run. A failure aborts before
+	// the VM is touched.
+	MarkBootSetupOwed func() error
 	// BeginLiveModify validates the planning basis against the persisted state
 	// and persists the durable pending live-modify record for kind with a fresh
 	// ownership token in one home-state transaction before a live Modify or owed
@@ -363,7 +368,16 @@ func deferFallbackLiveModify(
 	if creation.OnLiveModifyDeferred != nil {
 		creation.OnLiveModifyDeferred()
 	}
-	return resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, nil)
+	return resolveExistingVM(
+		ctx,
+		creation.Client,
+		creation.Existing,
+		creation.Config,
+		name,
+		creation.UI,
+		nil,
+		creation.MarkBootSetupOwed,
+	)
 }
 
 // destroyProjectVMHandle destroys a project VM handle identity-safely and
@@ -417,7 +431,16 @@ func resolveExistingVMUnderStartLock(
 		return nil, VMBootConnected, err
 	}
 	defer release()
-	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, spin)
+	sb, boot, err := resolveExistingVM(
+		ctx,
+		creation.Client,
+		creation.Existing,
+		creation.Config,
+		name,
+		creation.UI,
+		spin,
+		creation.MarkBootSetupOwed,
+	)
 	if msb.IsNotFound(err) || msb.IsReplaced(err) {
 		// The plan was made for this VM, so creating or adopting another here
 		// would apply a kept VM's decisions to a different one; the next run
@@ -439,12 +462,25 @@ func resolveExistingVMUnderStartLock(
 // transition reports through ui alone.
 func resolveExistingVM(
 	ctx context.Context,
+	client msb.Client,
 	handle msb.SandboxHandle,
 	config ProjectVMConfig,
 	name string,
 	ui termio.Logger,
 	spin termio.Spinner,
+	markBootSetupOwed func() error,
 ) (msb.Sandbox, VMBoot, error) {
+	live, err := client.GetSandbox(ctx, name)
+	if err != nil {
+		stopSpinnerError(spin, err)
+		return nil, VMBootConnected, fmt.Errorf("re-check sandbox %q: %w", name, err)
+	}
+	if sameVMHandle(handle, live) && handleMayBoot(live.Status()) {
+		if err := markBootSetupOwedBeforeTransition(markBootSetupOwed); err != nil {
+			stopSpinnerError(spin, err)
+			return nil, VMBootConnected, err
+		}
+	}
 	const maxKeepAliveAttempts = 2
 	var (
 		sb            msb.Sandbox
@@ -501,6 +537,34 @@ func stopSpinnerError(spin termio.Spinner, err error) {
 	}
 }
 
+// handleMayBoot reports whether the status may transition to running on a
+// connect-or-start, so the boot-setup obligation is recorded before it does.
+// Known-active states never start here; a status this launcher does not
+// recognize is treated conservatively as possibly booting.
+func handleMayBoot(status msb.SandboxStatus) bool {
+	switch status {
+	case msb.SandboxStatusRunning, msb.SandboxStatusStarting, msb.SandboxStatusPaused,
+		msb.SandboxStatusDraining:
+		return false
+	case msb.SandboxStatusCreated, msb.SandboxStatusStopped, msb.SandboxStatusCrashed:
+		return true
+	default:
+		return true
+	}
+}
+
+// markBootSetupOwedBeforeTransition persists the boot-setup obligation through
+// the creation's callback before the VM changes state.
+func markBootSetupOwedBeforeTransition(mark func() error) error {
+	if mark == nil {
+		return nil
+	}
+	if err := mark(); err != nil {
+		return fmt.Errorf("record pending boot setup: %w", err)
+	}
+	return nil
+}
+
 // createOrAttachAfterLock re-checks for the VM after the flock was acquired,
 // attaching to one another invocation created, or creating it under the name
 // EnsureProjectVM decided.
@@ -511,12 +575,17 @@ func createOrAttachAfterLock(
 ) (msb.Sandbox, VMBoot, error) {
 	handle, err := creation.Client.GetSandbox(ctx, name)
 	if err == nil {
-		return resolveExistingVM(ctx, handle, creation.Config, name, creation.UI, nil)
+		return resolveExistingVM(
+			ctx, creation.Client, handle, creation.Config, name, creation.UI, nil, creation.MarkBootSetupOwed,
+		)
 	}
 	if !msb.IsNotFound(err) {
 		return nil, VMBootConnected, fmt.Errorf("re-check sandbox %q: %w", name, err)
 	}
 
+	if markErr := markBootSetupOwedBeforeTransition(creation.MarkBootSetupOwed); markErr != nil {
+		return nil, VMBootConnected, markErr
+	}
 	sb, err := createProjectVM(ctx, creation, name)
 	if err != nil {
 		return nil, VMBootConnected, err

@@ -82,7 +82,10 @@ A live env or extra-mount modification is an obligation-first flow built on one 
 `HomeState.PendingLiveModify` (`state.PendingLiveModifyState`: `Kind` `env`|`mount` + ownership `Token`):
 
 - **Pre-mutation record.** `prepare.beginPendingLiveModify` writes the record with a fresh ownership token under the
-  home lock before any live `Modify` or owed follow-up runs, leaving fingerprints untouched. An unfinished record of
+  home lock before any live `Modify` or owed follow-up runs, leaving fingerprints untouched; the same record carries
+  the boot-setup obligation token written by `ensure-vm` after re-reading the live VM status at the transition before a
+  create/start, and the two obligations preserve each
+  other. An unfinished record of
   the opposite kind is rejected fail-closed by the transaction, leaving the existing record and every fingerprint
   untouched; the live action then follows the fallback/defer rule without mutating the VM. A failed (or missing-state)
   record write also aborts before touching the VM through the fallback/defer rule; it never warns and continues. The
@@ -104,7 +107,7 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   daemonless env change on a connected VM has no daemon follow-up and commits once verification succeeds. A failed
   `Modify`, verification failure, follow-up failure, or failed provisioning leaves the record and the previous
   verified fingerprints in place for the next launch when the change is deferred or fallback recreation does not
-  succeed; a successful fallback recreation writes all desired fingerprints and clears the pending record under the
+  succeed (a failed boot-scoped provisioning aborts before the pipeline and leaves the boot-setup obligation owed); a successful fallback recreation writes all desired fingerprints and clears the pending record under the
   exclusive project lock (`OnVMCreated`).
 - **Planning honors the record independent of fingerprint equality.** `resolveReconfigDecision` treats
   `PendingLiveModify.Kind == env` (or `mount`) as an env (or mount) change even when the persisted fingerprint already
@@ -175,8 +178,9 @@ failure, re-resolves the same VM identity, and requires `ConfigEnv()` equal to t
 `maps.Equal`. The env action schedules a daemon restart for a daemon agent whether or not the live delta was non-empty.
 Only a connected daemonless env change commits the verified fingerprint and clears the record immediately; a daemon VM
 (regardless of its captured status) or a booted/restarted VM leaves the record for `SetUpSandbox` to complete after the
-daemon restart or boot pipeline succeeds and provisioning succeeded (a provisioning failure leaves the record and old
-fingerprint set). Running processes, startup hooks, dockerd, and existing detached jobs keep their old environment.
+daemon restart or boot pipeline succeeds, and only while the parent context is active (a boot-scoped provisioning
+failure aborts before the pipeline and leaves the record and old fingerprint set; an in-place restart provisioning
+failure also leaves the record and old fingerprint set). Running processes, startup hooks, dockerd, and existing detached jobs keep their old environment.
 `Workdir` stays `notModeled` at the fixed `/workspace` because the launcher has no setting that changes it.
 
 **Mount apply.** `vm.applyLiveMounts` reads live mounts through the strict `ConfigMountsStrict()` and ignores the
@@ -242,11 +246,12 @@ reads them at its next start: the plan records them in `NewSessionAgentConfig`, 
 treated as daemonless.
 
 The restart applies only to a VM that was already active when the decision was read: `SetUpSandbox` takes the in-place
-restart path for `restart && !boot.Booted() && pending.Kind != LiveModifyMounts` alone. A VM this run booted or carrying
-a pending mount record runs the boot-scoped path (startup hooks, `dockerd`, and the daemon setup), and a connected VM
-carrying a pending mount record with `restart` set forces the requested daemon restart after provisioning while still
-running the boot phases — but only when provisioning succeeded; a failed provisioning leaves the daemon untouched and
-the pending record set. A newly booted VM keeps the non-forced fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
+restart path for `restart && !boot.Booted() && pending.Kind != LiveModifyMounts && !bootSetupOwed` alone. A VM this run
+booted or carrying a pending mount record or an owed boot setup runs the boot-scoped path (startup hooks, `dockerd`, and
+the daemon setup), and a connected VM carrying a pending mount record or owed boot setup with `restart` set forces the
+requested daemon restart while still running the boot phases; a failed boot-scoped provisioning aborts setup before the
+pipeline, so the daemon stays untouched and the pending and boot-setup records stay set. A newly booted VM keeps the
+non-forced fresh daemon start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
 `ensure-vm` connects — including while the reconfig prompt waits. A *stopped* VM never yields a live agent-config change
 at all: `SandboxHandle.Connect` refuses a sandbox that is not running, and any failed live read yields no files, so
 `live.agentConfigFiles` is empty and `ChangedAgentConfigPaths` is never compared — a change is only detected when the VM
@@ -264,8 +269,9 @@ because an absent fingerprint is treated as "changed". `volume.operations.volume
 and `volume.Manager.RecordHomeImage` all preserve them; `volume.Manager.EnsureNewHome` seeds them on a fresh state;
 `prepare.beginPendingLiveModify`/`completePendingLiveModify` update only the selected verified fingerprint and a fresh
 boot's `persistFingerprints` installs all desired fingerprints, each through `state.WithHomeState`; pending-record
-completion also clears the record only while its kind and ownership token match, and an opposite-kind pending record
-is rejected without rewriting state. Dropping the preserved fingerprints
+completion also clears only the matching kind/ownership token (preserving a boot-setup obligation token beside it), a
+fresh boot's `persistFingerprints` clears only the live kind/token (preserving the boot-setup obligation), and an
+opposite-kind pending record is rejected without rewriting state. Dropping the preserved fingerprints
 makes the next run rebuild the VM and blame a setting (e.g. the network policy) that did not change.
 
 ## Determinism

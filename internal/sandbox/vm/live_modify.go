@@ -195,7 +195,16 @@ func applyLiveEnvModify(
 	if !maps.Equal(got, desired) {
 		return liveFailure(ctx, creation, name, fmt.Errorf("live env did not match desired state after modify"))
 	}
-	sb, boot, err := resolveExistingVM(ctx, verified, creation.Config, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(
+		ctx,
+		creation.Client,
+		verified,
+		creation.Config,
+		name,
+		creation.UI,
+		nil,
+		creation.MarkBootSetupOwed,
+	)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
@@ -413,7 +422,16 @@ func applyLiveMounts(
 			return liveFailure(ctx, creation, name, err)
 		}
 	}
-	sb, boot, err := resolveExistingVM(ctx, verified, creation.Config, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(
+		ctx,
+		creation.Client,
+		verified,
+		creation.Config,
+		name,
+		creation.UI,
+		nil,
+		creation.MarkBootSetupOwed,
+	)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
@@ -543,7 +561,16 @@ func keepExistingVMAfterLiveModify(
 	if creation.OnLiveModifyDeferred != nil {
 		creation.OnLiveModifyDeferred()
 	}
-	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(
+		ctx,
+		creation.Client,
+		creation.Existing,
+		creation.Config,
+		name,
+		creation.UI,
+		nil,
+		creation.MarkBootSetupOwed,
+	)
 	if err != nil {
 		return liveModifyResult{}, err
 	}

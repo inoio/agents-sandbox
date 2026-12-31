@@ -1610,6 +1610,9 @@ func projectVMCreationFor(
 		CheckLiveModifyBasis: func() error {
 			return checkLiveModifyBasis(session.key, plan.liveModifyBasis)
 		},
+		MarkBootSetupOwed: func() error {
+			return vm.MarkBootSetupOwed(session.key)
+		},
 		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
 			return plan.beginLiveModify(session.key, home.fingerprints, kind)
 		},

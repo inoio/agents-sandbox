@@ -3,11 +3,13 @@ package vm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -170,4 +172,22 @@ func (r *recordingWorktreeAgent) WorktreeParseError(body string) string {
 	}
 	_ = json.Unmarshal([]byte(body), &rejection)
 	return rejection.Message
+}
+
+var errInjectedStateWrite = errors.New("injected state write failure")
+
+// failStateWritesAfter lets the first allow state writes succeed and fails the
+// following ones with errInjectedStateWrite, so a test can fail a specific
+// state transaction without relying on permission bits.
+func failStateWritesAfter(t *testing.T, allow int) *int {
+	t.Helper()
+	calls := 0
+	t.Cleanup(state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		calls++
+		if calls > allow {
+			return errInjectedStateWrite
+		}
+		return atomicwrite.WriteFile(path, data)
+	}))
+	return &calls
 }

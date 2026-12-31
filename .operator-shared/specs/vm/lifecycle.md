@@ -286,27 +286,40 @@ state defaults); `home:` files are written only once per VM start. `reprovision.
 restart included. While the record exists, a run writes no home file, names those whose host content, mode or `keep-login` flag differs
 from it or that the host removed and this run's provisioning did not already remove or replace in the VM, and leaves them out of
 the provisioning outcome's `LauncherHomeFiles`. The record, rather than the boot kind, decides so that
-a failed or interrupted first provisioning is retried by the next run. A run that executes the boot hooks (a booted VM
-or a pending mount record it still owns) removes the record before provisioning, and fails when it cannot, so every
-home file is written: the hook scripts are among them and `/tmp` is writable by the agent. The record's handover —
+a failed or interrupted first provisioning is retried by the next run. A run that owes the boot hooks (a booted VM, a
+pending mount record it still owns, or the host-side boot-setup obligation) removes the record before provisioning, and
+fails when it cannot, so every home file is written: the hook scripts are among them and `/tmp` is writable by the
+agent. `ensure-vm` first re-reads the live VM status at the transition, then writes the host-side boot-setup obligation
+with a fresh token before a creation or start (when none is already owed), and `prepare.persistFingerprints` on
+`OnVMCreated` clears only the live-modify kind/token,
+preserving it; a launcher killed between the VM transition and setup therefore leaves the obligation for the next run.
+`SetUpSandbox` treats the obligation as boot-scoped, prints one line on a connected VM that the owed setup reruns,
+claims a fresh token under the boot-setup lock, and clears it token-checked only after the ready hooks succeed with an
+active context; every failure or interruption before that leaves it owed. The record's handover —
 the boot's removal, the provisioning's read that decides the home files, and the provisioning's record write — runs
 under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWrittenHomeFiles`), which releases before
 provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM cannot write the
 record in between the removal and the read and make the boot skip its home files and run its hooks against the
-attaching client's host snapshot (#1500). The boot-scoped run also takes the per-key `boot-setup.lock`
+attaching client's host snapshot (#1500). A run that did not boot the VM re-checks its pending record's ownership
+under that lock before the removal and the write: a superseded run writes nothing, so its older home files cannot
+overwrite a replacing run's setup, while a run that booted the VM still owes its boot setup and keeps its boot
+pipeline. The boot-scoped run also takes the per-key `boot-setup.lock`
 (`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that handover and holds it through its ready hooks:
 a second run that owes the boot setup waits interruptibly on it, printing one note, then rewrites the home
 files and runs its own boot setup (detached hooks may run twice; accepted), while an ordinary connect takes
-no boot-setup lock. A further mount update that replaced a started mount waiter's pending token while it
-waited makes its post-provisioning ownership check (`dropSupersededPending`) drop the stale record: the run
-still rewrites the home files but then runs connected-only setup, skipping the boot pipeline's hooks. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
+no boot-setup lock. A further update that replaced a waiter's pending token drops the stale record at its
+post-provisioning ownership check (`dropSupersededPending`), clearing the restart request; a run whose provisioning
+was skipped because it was superseded never discharges the boot-setup obligation (the token stays, so the next run
+reruns the boot setup) and runs connected-only setup without the boot pipeline's hooks.
+The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
 `ensure-vm.lock` (creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock.
 Every return from `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a
 hard process exit drops the flock. No home target is in `ConfigFiles.Remove`, since
-nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
-pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
-hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
-`--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on an ordinary connect or the
+nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record or
+the owed boot-setup record, it runs the boot pipeline: startup hooks, starts dockerd (reporting whether the image has
+`dockerd`; a startup failure aborts), docker hooks (warning when Docker is off), the agent daemon, and ready hooks,
+then resolves the attach target, including `--worktree` (`ResolveTarget`). Hooks run only on a booted VM or a
+connected VM carrying a pending mount record or owed boot-setup record, never on an ordinary connect or the
 config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from
 the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve
 gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
@@ -314,25 +327,31 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
 setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
-a pending mount record takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early
-return; when `restart` is also requested on that connected VM the daemon start is forced only when provisioning
-succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
-running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
+a pending mount record or the owed boot-setup record takes the boot-scoped path (hooks, dockerd, fresh daemon setup)
+instead of the restart early return; when `restart` is also requested on that connected VM the daemon start is forced
+(`forceRestart := restart && !boot.Booted()`),
+while a failed boot-scoped provisioning aborts setup before the pipeline (`provisionSandbox` fatal branch, with the
+error naming the cause and that the boot hooks did not run), so the running daemon is never discarded for config that
+was never written and the pending and boot-setup records stay set; a plain connect keeps the non-fatal warning.
+`vm.SetUpSandbox` takes the launch's owned
 pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
 uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. It checks the
-persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
-Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check error, or a
-missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced restart,
-and completion. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker, and ready
-phases) when a replacement launch takes over its env record, because an env record's replacement only restarts the
-daemon; a started mount launch yields those phases because a replacing mount record reruns boot-scoped setup, while a
-created mount launch is not downgraded and keeps its boot phases. Startup-phase hooks run
+persisted record still matches this launch's kind and token through `StillOwner` at setup entry, under the project
+lock before provisioning for a run that did not boot the VM, and again before the Docker/ready hook phases and each
+in-place or forced daemon restart; a replaced/completed record, a check error, or a missing check fails closed,
+clearing the restart request and skipping the pending-record follow-up, forced restart, and completion. A launch that
+booted the VM (created or started) keeps its boot pipeline (startup, Docker, and ready phases) when a replacement
+launch takes over its pending record; a connected launch whose provisioning was skipped because it was superseded
+yields those phases and never discharges the boot-setup obligation (the token stays, so the next run reruns the boot
+setup). Startup-phase hooks run
 after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
 retroactively stop the hook already running. While ownership holds, the completion
 callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
 transaction only after the follow-up succeeds, provisioning succeeded, and the parent context remained active (a
 canceled ready hook returns `ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
-for the next launch, and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
+for the next launch, and a state transaction failure warns and leaves it set too. Boot-scoped setup completion runs
+`completeBootSetupOwed` in the same active-context commit step, clearing only the matching boot token and preserving a
+pending live-modify record beside it. Skipped under `--dry-run-vm`. See
 `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
@@ -380,7 +399,7 @@ Each value has one writer of record. A reader never re-derives it from a second 
   `ensure-home` for an existing or recovered home and `ensure-image`'s `commitPendingFreshHome` for a deferred fresh
   home, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
-- **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
+- **Fingerprints and pending records.** Fingerprints are written when a VM is created (`ensure-vm`,
   through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`
   (or `ensure-image`'s `commitPendingFreshHome` for a deferred fresh home), and otherwise committed per applied live
   env/mount change only after the owed follow-up succeeds (`setup-sandbox`), except for the immediate-completion paths
@@ -388,15 +407,19 @@ Each value has one writer of record. A reader never re-derives it from a second 
   (`completeLiveModify`, `internal/sandbox/vm/live_modify.go`), and a connected mount no-op with no prior pending record
   commits the verified fingerprint before setup. A live env/mount action writes the durable pre-mutation
   `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or follow-up (`ensure-vm`);
-  opposing kind is rejected fail-closed. At setup entry and before the Docker/ready hook phases and daemon restarts,
-  `setup-sandbox` verifies the persisted record still matches this launch's kind + token, failing closed without the
-  gated follow-up, forced restart, or completion on a replaced record or check error; startup-phase hooks run between
-  the entry check and the mid-pipeline recheck. For a change that owes a setup follow-up, the verified fingerprint +
-  record clear commit in one token-checked transaction from the completion callback after provisioning, the daemon
-  restart/boot-scoped setup, and an active parent context (a canceled ready hook retains the record). Every other state
-  rewrite carries fingerprints forward unchanged; a fresh creation/recreation writes all desired fingerprints and clears
-  any pending record under the lock. Read by `plan-reconfig`, which treats the record's kind as changed independently of
-  the persisted fingerprint. (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
+  opposing kind is rejected fail-closed. The same record carries the boot-setup obligation token: `ensure-vm` re-reads
+  the live VM status at the transition and writes it before creation/start (`MarkBootSetupOwed`), and `setup-sandbox`
+  claims and completes it token-checked after the ready
+  hooks (a missing state file is the only no-op). At setup entry and before the Docker/ready hook phases and daemon
+  restarts, `setup-sandbox` verifies the persisted record still matches this launch's kind + token, failing closed
+  without the gated follow-up, forced restart, or completion on a replaced record or check error; startup-phase hooks
+  run between the entry check and the mid-pipeline recheck. For a change that owes a setup follow-up, the verified
+  fingerprint + record clear commit in one token-checked transaction from the completion callback after provisioning,
+  the daemon restart/boot-scoped setup, and an active parent context (a canceled ready hook retains the record). Every
+  other state rewrite carries fingerprints forward unchanged; a fresh creation/recreation writes all desired
+  fingerprints and clears the live-modify kind/token, preserving the boot-setup obligation until setup clears it under
+  the lock. Read by `plan-reconfig`, which treats the record's kind as changed independently of the persisted
+  fingerprint (the boot token alone is not a live change). (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.
 
 ## Liveness

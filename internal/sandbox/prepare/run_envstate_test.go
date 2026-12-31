@@ -73,6 +73,37 @@ func TestPersistFingerprintsRecordsEveryFingerprintOnExistingState(t *testing.T)
 	}
 }
 
+// TestPersistFingerprintsClearsLiveRecordButKeepsBootOwedToken pins that a
+// fresh VM install clears only the live-modify obligation: a boot-setup owed
+// token written before the VM transition survives until setup completes it.
+func TestPersistFingerprintsClearsLiveRecordButKeepsBootOwedToken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:img",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind:           state.PendingLiveModifyMount,
+			Token:          "mount-token",
+			BootSetupToken: "boot-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	if err := persistFingerprints(k, state.Fingerprints{}); err != nil {
+		t.Fatalf("persistFingerprints: %v", err)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := &state.PendingLiveModifyState{BootSetupToken: "boot-token"}
+	if diff := cmp.Diff(want, got.PendingLiveModify); diff != "" {
+		t.Errorf("PendingLiveModify = %+v, want boot-only record %+v (-want +got):\n%s",
+			got.PendingLiveModify, want, diff)
+	}
+}
+
 // TestPersistFingerprintsReplacesWithZeroFingerprints pins that an empty
 // fingerprint clears the recorded one instead of keeping the old value.
 func TestPersistFingerprintsReplacesWithZeroFingerprints(t *testing.T) {
@@ -200,6 +231,58 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 				t.Errorf("state after resumed begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 		})
+	}
+}
+
+// TestBeginAndCompletePendingLiveModifyPreserveBootOwedToken pins that the
+// shared pending record carries a live-modify obligation beside a boot-setup
+// owed token: beginning overwrites only the live kind/token and completing
+// clears only the live fields while the boot token remains.
+func TestBeginAndCompletePendingLiveModifyPreserveBootOwedToken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj-boot-shared", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:img",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			BootSetupToken: "boot-token",
+		},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	token, resumed, err := beginPendingLiveModify(
+		k, state.PendingLiveModifyEnv, liveModifyBasisOf(seeded),
+	)
+	if err != nil {
+		t.Fatalf("beginPendingLiveModify: %v", err)
+	}
+	if token == "" || resumed {
+		t.Fatalf("begin = (%q, resumed=%v), want a fresh token over a boot-only record", token, resumed)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := &state.PendingLiveModifyState{
+		Kind: state.PendingLiveModifyEnv, Token: token, BootSetupToken: "boot-token",
+	}
+	if diff := cmp.Diff(want, got.PendingLiveModify); diff != "" {
+		t.Errorf("PendingLiveModify = %+v, want %+v (-want +got):\n%s", got.PendingLiveModify, want, diff)
+	}
+	if err := completePendingLiveModify(k, state.PendingLiveModifyEnv, token, state.Fingerprints{
+		Env: state.EnvState{Hash: "env-new", Entries: []string{"A"}},
+	}); err != nil {
+		t.Fatalf("completePendingLiveModify: %v", err)
+	}
+	got, err = state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	wantAfter := &state.PendingLiveModifyState{BootSetupToken: "boot-token"}
+	if diff := cmp.Diff(wantAfter, got.PendingLiveModify); diff != "" {
+		t.Errorf("PendingLiveModify = %+v, want boot-only %+v (-want +got):\n%s",
+			got.PendingLiveModify, wantAfter, diff)
 	}
 }
 
@@ -539,8 +622,9 @@ func TestOwnsPendingLiveModifyChecksKindAndToken(t *testing.T) {
 }
 
 // TestLiveModifyBasisMatchesPersistedState pins the planning-time snapshot
-// comparison: equal env/mount fingerprints and pending record match, and any
-// env, mount or pending-record change since planning is rejected.
+// comparison: equal env/mount fingerprints and pending live kind/token match,
+// a boot-setup token change is ignored, and any env, mount or pending-live
+// change since planning is rejected.
 func TestLiveModifyBasisMatchesPersistedState(t *testing.T) {
 	base := state.HomeState{
 		EnvState:   state.EnvState{Hash: "env-1", Entries: []string{"A", "B"}},
@@ -578,6 +662,68 @@ func TestLiveModifyBasisMatchesPersistedState(t *testing.T) {
 	}
 	if noPendingBasis.matches(base) {
 		t.Error("basis without a pending record matched a state with a pending record")
+	}
+	withBootToken := base
+	bootPending := *base.PendingLiveModify
+	bootPending.BootSetupToken = "boot-token"
+	withBootToken.PendingLiveModify = &bootPending
+	if !basis.matches(withBootToken) {
+		t.Error("basis rejected a boot-setup token change")
+	}
+	bootOnly := state.HomeState{
+		EnvState:   base.EnvState,
+		MountState: base.MountState,
+		PendingLiveModify: &state.PendingLiveModifyState{
+			BootSetupToken: "boot-token",
+		},
+	}
+	if !noPendingBasis.matches(bootOnly) {
+		t.Error("basis without a pending record rejected a boot-token-only record")
+	}
+}
+
+// TestBeginPendingLiveModifyIgnoresConcurrentBootTokenClaim pins that a boot
+// token claimed between planning and the live begin does not invalidate the
+// planning basis: the claim changes neither live kind/token nor fingerprints, so
+// the begin proceeds and preserves the newer boot token.
+func TestBeginPendingLiveModifyIgnoresConcurrentBootTokenClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj-boot-claim-race", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			BootSetupToken: "earlier-boot-token",
+		},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	basis := liveModifyBasisOf(seeded)
+	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.PendingLiveModify.BootSetupToken = "concurrent-boot-token"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("WithHomeState: %v", err)
+	}
+	token, resumed, err := beginPendingLiveModify(k, state.PendingLiveModifyEnv, basis)
+	if err != nil {
+		t.Fatalf("beginPendingLiveModify after concurrent boot claim: %v", err)
+	}
+	if token == "" || resumed {
+		t.Fatalf("begin = (%q, resumed=%v), want a fresh token and no prior live record", token, resumed)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := &state.PendingLiveModifyState{
+		Kind: state.PendingLiveModifyEnv, Token: token, BootSetupToken: "concurrent-boot-token",
+	}
+	if diff := cmp.Diff(want, got.PendingLiveModify); diff != "" {
+		t.Errorf("PendingLiveModify = %+v, want %+v (-want +got):\n%s", got.PendingLiveModify, want, diff)
 	}
 }
 
