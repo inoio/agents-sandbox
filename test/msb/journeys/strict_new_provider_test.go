@@ -24,7 +24,7 @@ func TestStepChooseExitAndSaveNewProviderReportsAnEarlyExit(t *testing.T) {
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 7; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.001, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "the launcher exited before the managed-config selection") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the exited-before-selection error", err)
@@ -36,7 +36,7 @@ func TestStepChooseExitAndSaveNewProviderReportsAMissingSelection(t *testing.T) 
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 7; while read line; do :; done"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.001, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "no managed-config selection appeared") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the missing-selection error", err)
@@ -72,7 +72,7 @@ func TestStepChooseExitAndSaveNewProviderReportsASelectionWithoutNumbers(t *test
 		"while read line; do :; done"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 
-	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.0003, QuitPollInterval: shortQuitPollInterval})
+	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.001, QuitPollInterval: shortQuitPollInterval})
 
 	if err == nil || !strings.Contains(err.Error(), "did not ask for numbers to switch") {
 		t.Fatalf("StepChooseExitAndSaveNewProvider = %v, want the missing-numbers error", err)

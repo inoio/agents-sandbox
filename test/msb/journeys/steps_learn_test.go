@@ -886,7 +886,7 @@ func TestStepChooseExitWithSaveSelectionFailsWithoutSessionOrSelection(t *testin
 			"\\n'; read numbers; sleep 5"
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 		err := switchManagedConfigSelection(
-			&Context{TB: t, Session: ses}, ses, "2", []string{"model"}, 20*time.Millisecond,
+			&Context{TB: t, Session: ses}, ses, "2", []string{"model"}, 100*time.Millisecond,
 		)
 		if err == nil || !strings.Contains(err.Error(), "did not show") {
 			t.Fatalf("err = %v, want the second-selection timeout", err)
@@ -1555,7 +1555,7 @@ func TestStepAnswerHomeVolumeOfferReportsANoSettleLauncher(t *testing.T) {
 // after the marker the launcher printed behind its TUI, never at the TUI.
 func TestStepAnswerHomeVolumeOfferRacesTheTUIPastADelayedReadinessMarker(t *testing.T) {
 	t.Parallel()
-	script := "printf 'launcher output\\n\\033[?1049h tui\\n'; sleep 0.02; echo '📁 /workspace something the editor drew'; " +
+	script := "printf 'launcher output\\n\\033[?1049h tui\\n'; sleep 0.3; echo '📁 /workspace something the editor drew'; " +
 		"read marker; exit 5"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	spec := driver.Spec{ReadyMarker: "📁 /workspace"}

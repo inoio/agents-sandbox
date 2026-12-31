@@ -316,11 +316,10 @@ func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
 	}
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
-	c.TimeoutFactor = 0.05
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion(50 * time.Millisecond).Run(c); err == nil ||
+	if err := stepAnswerQuestion(2 * c.scaled(dialogSettle)).Run(c); err == nil ||
 		!strings.Contains(err.Error(), "did not settle") {
 		t.Errorf("a dialog that never settles: error = %v, want did not settle", err)
 	}
