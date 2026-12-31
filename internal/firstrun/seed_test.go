@@ -498,6 +498,7 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	}})
 
 	require.Error(t, err)
+	require.ErrorContains(t, err, "MOONSHOT_API_KEY", "the secret-write error names the secret")
 	require.Error(t, errors.Unwrap(err), "the secret-write error must be wrapped, not flattened")
 }
 
