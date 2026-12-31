@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 var sweepNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -610,8 +611,8 @@ func TestRequestCoderabbitReviewValidation(t *testing.T) {
 		if status != 2 {
 			t.Fatalf("status = %d, want 2; stderr: %s", status, h.stderr.String())
 		}
-		if !strings.Contains(h.stderr.String(), "settle window must not be negative") {
-			t.Errorf("stderr = %q, want settle-window diagnostic", h.stderr.String())
+		if !strings.HasPrefix(h.stderr.String(), "12:00:00 settle window must not be negative") {
+			t.Errorf("stderr = %q, want settle-window diagnostic with the injected clock timestamp", h.stderr.String())
 		}
 		if len(h.fake.recordedCalls()) != 0 {
 			t.Errorf("calls = %v, want none", h.fake.recordedCalls())
@@ -717,7 +718,7 @@ func TestRequestCoderabbitReviewContinuous(t *testing.T) {
 		h.sleeper.stopOnCall = 1
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
 			pattern: "pr list --state open",
-			err:     &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1},
+			err:     &proc.Error{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1},
 		})
 
 		status := h.run(RequestReviewOptions{Continuous: true, SettleWindow: 900 * time.Second})
@@ -811,7 +812,7 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
 			pattern: "issues/comments?",
-			err:     &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1},
+			err:     &proc.Error{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1},
 		})
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
@@ -1837,7 +1838,7 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 			}
 			h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
 				pattern: testCase.pattern,
-				err:     &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\nsecond line\n", ExitCode: 1},
+				err:     &proc.Error{Stderr: "HTTP 502: Bad Gateway\nsecond line\n", ExitCode: 1},
 			})
 
 			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
@@ -1873,7 +1874,7 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 	t.Run("posting the label fails", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
-		h.fake.postError = &gh.CommandError{Stderr: "HTTP 422: Validation Failed\n", ExitCode: 1}
+		h.fake.postError = &proc.Error{Stderr: "HTTP 422: Validation Failed\n", ExitCode: 1}
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
@@ -1888,7 +1889,7 @@ func TestRequestCoderabbitReviewReadAndWriteFailures(t *testing.T) {
 	t.Run("posting the comment fails", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42", labels: []string{"review-ready"}})
-		h.fake.postError = &gh.CommandError{Stderr: "HTTP 500: Internal Server Error\n", ExitCode: 1}
+		h.fake.postError = &proc.Error{Stderr: "HTTP 500: Internal Server Error\n", ExitCode: 1}
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
@@ -1933,7 +1934,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 		h := newSweepHarness(t)
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
 			pattern: "api user",
-			err:     &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1},
+			err:     &proc.Error{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1},
 		})
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
@@ -2729,12 +2730,15 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 }
 
 func TestCommandErrorTextPreservesStderr(t *testing.T) {
-	commandErr := &gh.CommandError{Stderr: "  first line\nsecond line\n", ExitCode: 1}
+	commandErr := &proc.Error{Stderr: "  first line\nsecond line\n", ExitCode: 1}
 	if got := commandErrorText(commandErr); got != "  first line\nsecond line\n" {
 		t.Fatalf("commandErrorText = %q, want the raw stderr detail", got)
 	}
 	if got := commandErrorText(errors.New("plain failure")); got != "plain failure" {
 		t.Fatalf("commandErrorText = %q, want plain failure", got)
+	}
+	if got := commandErrorText(&proc.Error{Name: "gh", ExitCode: 3}); got != "gh exited with status 3" {
+		t.Fatalf("commandErrorText = %q, want gh fallback", got)
 	}
 }
 

@@ -233,8 +233,29 @@ func TestRunRequestCoderabbit(t *testing.T) {
 		if capture.deps.GH == nil || capture.deps.Clock == nil {
 			t.Errorf("deps = %+v, want default gh and clock", capture.deps)
 		}
+		if capture.deps.RepoRoot != "" {
+			t.Errorf("RepoRoot = %q, want empty when DEVTOOL_REPO_ROOT is unset", capture.deps.RepoRoot)
+		}
 		if stdout.String() != "request-out\n" || stderr.String() != "request-err\n" {
 			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("passes DEVTOOL_REPO_ROOT from getenv", func(t *testing.T) {
+		var capture requestCoderabbitCapture
+		stubRequestCoderabbit(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"request-coderabbit", "42"},
+			&stdout,
+			&stderr,
+			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted"}),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		if capture.deps.RepoRoot != "/trusted" {
+			t.Errorf("RepoRoot = %q, want /trusted", capture.deps.RepoRoot)
 		}
 	})
 

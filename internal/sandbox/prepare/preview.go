@@ -56,6 +56,9 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	if err != nil {
 		return Preview{}, err
 	}
+	if err = RefuseOutsideWorktree(identity); err != nil {
+		return Preview{}, err
+	}
 	// Resolve the process-wide factories once, at the entry point.
 	paths := configpaths.Get()
 	if err = previewSecrets(paths, opts); err != nil {

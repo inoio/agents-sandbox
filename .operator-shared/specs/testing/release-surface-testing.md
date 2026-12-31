@@ -327,8 +327,8 @@ Shapes: `docs/branch-sessions.md`.
   `sweep-wt`; the agent starts there.
 - [ ] **Step 2: Reuse.** Run `asb -w sweep-wt` again. Expected: the existing worktree is reused, not recreated.
 - [ ] **Step 3: Base ref.** `asb -w sweep-wt2:main`. Expected: the worktree starts from `main`.
-- [ ] **Step 4: Outside-worktree identity.** Run from a worktree outside its checkout. Expected: its own identity (state,
-  sandbox, volume, image tag) and the shared-git-dir mount; a `git` command resolves inside the VM.
+- [ ] **Step 4: Outside-worktree refusal.** Run from a worktree outside its checkout. Expected: launch is refused before
+  any VM work, the error names the worktree and its checkout, and it points to the bare-worktree layout recipe.
 - [ ] **Step 5: Findings.**
 
 ## Task 8 [I]: serve-only and desktop
@@ -522,8 +522,8 @@ Real state only; `~/.microsandbox` is read, never written.
 
 - [ ] **Step 1: Config root.** In a bare checkout (`core.bare` in `config.worktree`), project config is read from the
   bare root next to `.git`, not the launched worktree (#469).
-- [ ] **Step 2: Workspace bind.** A worktree nested in the checkout binds the enclosing root; an outside worktree binds
-  its own root and mounts its shared git dir. `git status` resolves inside the VM.
+- [ ] **Step 2: Workspace bind.** A worktree nested in the checkout binds the enclosing root, and `git status` resolves
+  inside the VM; a worktree outside the checkout is refused with a pointer to the bare-worktree layout recipe.
 - [ ] **Step 3: Findings.**
 
 ## Task 19 [I]: Consolidated report

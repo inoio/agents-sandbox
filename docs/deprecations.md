@@ -46,6 +46,13 @@ A deprecated internal compatibility mechanism — the pre-helper retained-image 
 also eligible for removal in 0.10.0; its replacement is a rebuilt runner image using the bundled `agents-sandbox-guest`
 helper and its `disk` verb. Filesystem setup has no retained-image fallback and already requires a rebuilt image.
 
+The outside-worktree checkout identity retained for non-launch commands (`config`, `stop`, `kill`, `prune`) is also
+deprecated and eligible for removal in 0.10.0. Launching from an outside worktree is already refused; the identity
+survives only so prior state created before that refusal stays addressable without touching the enclosing checkout's.
+Its replacement is to keep worktrees inside the checkout or use the
+[Bare Checkout with Worktrees Inside]({% link recipes/bare-worktrees.md %}) layout; after removal those commands treat
+an outside worktree without a separate checkout identity while launches remain refused.
+
 ## Retiring a form
 
 A **rename** is shimmed: the old flag, config key, environment variable, or subcommand stays as an alias of the new one

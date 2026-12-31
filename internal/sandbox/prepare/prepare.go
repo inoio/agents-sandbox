@@ -13,9 +13,11 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -32,11 +34,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // Session is a prepared, ready-to-attach sandbox: the VM, its name, and the
@@ -444,6 +448,10 @@ func newSession(
 			offerBootMaxMemoryMiB = hostMax
 		}
 	}
+	homeVolume := plan.homeVolume
+	if boot != vm.VMBootCreated && plan.keptHomeVolume != "" {
+		homeVolume = plan.keptHomeVolume
+	}
 	return &Session{
 		Sandbox:               sb,
 		Target:                sandboxTarget,
@@ -451,7 +459,7 @@ func newSession(
 		ServeHostPort:         plan.serveHostPort,
 		ServePortDeferred:     plan.decision.ServePortDeferred,
 		Key:                   session.key,
-		HomeVolume:            plan.homeVolume,
+		HomeVolume:            homeVolume,
 		ImageDigest:           imageDigest,
 		AppliedLimits:         appliedLimitsOf(plan.limits),
 		Resizer:               resizer,
@@ -475,8 +483,7 @@ type sessionIdentity struct {
 	agent    agent.Resolved
 	identity git.Identity
 	key      state.Key
-	// mounts are the configured mounts plus the shared git dir bind an outside
-	// worktree needs, computed once and passed explicitly to later stages.
+	// mounts are the configured mounts, passed explicitly to later stages.
 	mounts mounts.Mounts
 	// configFiles is the provisioning config loaded by resolve-identity when a
 	// configured bind mount exists, so a write conflict aborts before any state
@@ -499,6 +506,24 @@ func loadConfigFilesForMountCheck(
 	return configFiles, nil
 }
 
+// RefuseOutsideWorktree refuses a linked worktree outside its checkout: its
+// shared git dir lies outside the /workspace bind, and mounting that git dir
+// into the VM read-write would expose the checkout's hooks, config, and refs
+// inside the sandbox and could shadow guest paths. The error points at the
+// contained bare-checkout layout instead.
+func RefuseOutsideWorktree(identity git.Identity) error {
+	if !identity.OutsideWorktree {
+		return nil
+	}
+	return fmt.Errorf(
+		"worktree %q is outside its checkout %q: agents-sandbox refuses to run an outside worktree; "+
+			"keep worktrees inside the checkout or use the bare-worktree layout: %s",
+		identity.WorktreeRoot,
+		identity.CheckoutRoot,
+		docslink.PageURL("recipes/bare-worktrees"),
+	)
+}
+
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
@@ -516,6 +541,12 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	if err = RefuseOutsideWorktree(identity); err != nil {
+		return sessionIdentity{}, err
+	}
+	if guardErr := checkAssessedWorkspaceBind(opts, identity); guardErr != nil {
+		return sessionIdentity{}, guardErr
+	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
@@ -526,7 +557,7 @@ func resolveIdentityStage(
 		agent:       opts.ResolvedAgent,
 		identity:    identity,
 		key:         key,
-		mounts:      withSharedGitDirMount(opts.Mounts, identity, ui),
+		mounts:      opts.Mounts,
 		configFiles: nil,
 	}
 	if len(opts.Mounts) > 0 {
@@ -536,6 +567,27 @@ func resolveIdentityStage(
 		}
 	}
 	return session, nil
+}
+
+// checkAssessedWorkspaceBind refuses a re-resolved workspace bind whose bind
+// root differs from what the CLI preflight assessed under
+// workspace.on-sensitive-bind, so a .git edit during runtime preparation cannot
+// mount an unassessed host path.
+func checkAssessedWorkspaceBind(opts options.RunOptions, identity git.Identity) error {
+	assessed := opts.WorkspaceBind
+	if assessed == nil {
+		return nil
+	}
+	if identity.BindRoot == assessed.BindRoot {
+		return nil
+	}
+	return fmt.Errorf(
+		"workspace bind changed during startup (%s was assessed for /workspace <- %s, "+
+			"but it now resolves to %s); refusing to mount an unassessed host path, rerun the command",
+		viperconfig.KeyWorkspaceOnSensitiveBind,
+		termio.EscapeControl(assessed.BindRoot),
+		termio.EscapeControl(identity.BindRoot),
+	)
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
@@ -757,8 +809,9 @@ func settleHostCopy(
 }
 
 // markHostCopy records that the home volume may hold a host copy, for a run that
-// copies host config. It runs after any home action, which would otherwise hand
-// the run a volume recorded as never having had one.
+// copies host config. It runs before a recreate's home action (the second call
+// after ensure-vm covers the volume that action installed) so no volume this run
+// provisions is left recorded as never having had a host copy.
 func markHostCopy(k state.Key, skipVM bool, opts options.RunOptions) error {
 	if skipVM || !opts.ProvisionsHostConfig() {
 		return nil
@@ -926,7 +979,7 @@ func ensureHomeForRun(
 			ctx, client, dclient, session.key, session.mounts, decision.RunInfo, skipVM, opts, ui,
 		)
 	}
-	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, session.mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, session.key, opts, session.mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1023,7 +1076,7 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui homeUI,
 ) (preparedHome, error) {
-	env, fingerprints, freshState, err := loadHomeInputs(k, opts, mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, k, opts, mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1059,9 +1112,13 @@ func ensureHomeStage(
 // loadHomeInputs loads the host env/secret files once and reports whether the
 // key's home state is absent or unreadable for this run.
 func loadHomeInputs(
-	k state.Key, opts options.RunOptions, configuredMounts mounts.Mounts, ui termio.Logger,
+	ctx context.Context,
+	k state.Key,
+	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
+	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, configuredMounts, ui)
+	env, fingerprints, err := loadEnvFingerprints(ctx, opts, configuredMounts, ui)
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
 	}
@@ -1089,8 +1146,18 @@ type reconfigPlan struct {
 	// serveHostPort is the published host port the agent server is reachable at
 	// in serve-only mode after resolving a free probe for a new VM (0 when not
 	// serving).
-	serveHostPort int
-	homeVolume    string
+	serveHostPort     int
+	keptServeHostPort int
+	// keptServePortDeferred is the serve-port deferral a kept VM needs when a
+	// late client defers a planned recreate.
+	keptServePortDeferred bool
+	homeVolume            string
+	// keptHomeVolume is the readable named home mount of an existing VM this
+	// run kept (connected, started, or a deferred recreate), when it differs
+	// from the persisted homeVolume. The returned session reports it so host
+	// watchers follow the running VM's mount; homeVolume stays the persisted
+	// value for state and learning-retirement decisions.
+	keptHomeVolume string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -1165,7 +1232,7 @@ func assessReconfig(
 		}
 	}
 	bindMountTargets := mounts.MountTargets(session.mounts)
-	configFiles.BindMountTargets = bindMountTargets
+	configFiles.BindMounts = session.mounts
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, bindMountTargets, opts.ProvisionsHostConfig(), ui,
 	)
@@ -1518,8 +1585,11 @@ func imageDecisionHasCurrent(decision imageDecision) bool {
 }
 
 // planReconfigFromAssessment is the plan-reconfig stage: it resolves the final
-// recreate/restart decision against the assessed live VM, applies the resulting
-// home-volume action, and resolves the serve-only host port.
+// recreate/restart decision against the assessed live VM and resolves the
+// serve-only host port. A real run's home-volume action is deferred to the
+// ensure-vm stage, where it runs under the exclusive project lock only after
+// the attached-client check confirms the recreate proceeds; a dry run applies
+// its no-VM action here because it never enters the VM lifecycle.
 func planReconfigFromAssessment(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
@@ -1539,12 +1609,19 @@ func planReconfigFromAssessment(
 	if err != nil {
 		return reconfigPlan{}, err
 	}
+	if decision.HomeAction != nil && *decision.HomeAction == volume.ActionQuit {
+		ui.Infof("exiting as requested by user")
+		return reconfigPlan{}, &vm.ExitError{Code: 1}
+	}
 
-	homeVolume, err := applyReconfigHomeAction(
-		ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
-	)
-	if err != nil {
-		return reconfigPlan{}, err
+	homeVolume := home.homeVolume
+	if skipVM && decision.HomeAction != nil {
+		// A dry run never replaces the home volume, and after the quit check
+		// above its action cannot fail: keep records the digest best-effort and
+		// migrate/reset only log the deferral.
+		_, _ = applyReconfigHomeAction(
+			ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
+		)
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	serveHostPort, err := resolveServeHostPort(opts, decision.ServeHostPort)
@@ -1555,17 +1632,23 @@ func planReconfigFromAssessment(
 	if assessment.live.config != nil {
 		connectedImageRef = assessment.live.config.Image
 	}
+	keptServeHostPort := existingServeHostPort(assessment.live.config, decision.ServeHostPort, opts.Ports)
+	keptServePortDeferred := opts.ServeOnly && assessment.live.handle != nil &&
+		!serveBindingReachable(assessment.live, opts.Ports)
 	return reconfigPlan{
-		configFiles:       assessment.configFiles,
-		existingVM:        assessment.live.handle,
-		connectedImageRef: connectedImageRef,
-		decision:          decision,
-		serveHostPort:     serveHostPort,
-		homeVolume:        homeVolume,
-		limits:            plannedLimitsOf(opts),
-		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
-		pendingLiveModify: nil,
-		liveModifyBasis:   liveModifyBasisOf(home.homeState),
+		configFiles:           assessment.configFiles,
+		existingVM:            assessment.live.handle,
+		connectedImageRef:     connectedImageRef,
+		decision:              decision,
+		serveHostPort:         serveHostPort,
+		keptServeHostPort:     keptServeHostPort,
+		keptServePortDeferred: keptServePortDeferred,
+		homeVolume:            homeVolume,
+		keptHomeVolume:        "",
+		limits:                plannedLimitsOf(opts),
+		bootMaxMemoryMiB:      bootMaxMemoryMiB(assessment.live),
+		pendingLiveModify:     nil,
+		liveModifyBasis:       liveModifyBasisOf(home.homeState),
 	}, nil
 }
 
@@ -1588,6 +1671,9 @@ func ensureVMStage(
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
 		return nil, boot, err
+	}
+	if !skipVM && boot != vm.VMBootCreated {
+		plan.keptHomeVolume = keptVMMountedHome(plan.existingVM)
 	}
 	return sb, boot, nil
 }
@@ -1653,6 +1739,23 @@ func projectVMCreationFor(
 			// next launch but must not hand this launch an obligation to complete
 			// or run boot setup against a configuration that was not applied.
 			plan.pendingLiveModify = nil
+		},
+		ApplyHomeAction: func(ctx context.Context) (string, error) {
+			homeVolume, err := applyReconfigHomeAction(
+				ctx, home.client, home.volumes, session.key, plan.homeVolume, imageInfo, skipVM,
+				plan.decision, ui,
+			)
+			if err != nil {
+				return "", err
+			}
+			plan.homeVolume = homeVolume
+			return homeVolume, nil
+		},
+		OnRecreateDeferred: func() {
+			plan.decision.Recreate = false
+			plan.decision.HomeAction = nil
+			plan.serveHostPort = plan.keptServeHostPort
+			plan.decision.ServePortDeferred = plan.keptServePortDeferred
 		},
 		OnVMCreated: func() {
 			// Runs under the exclusive project lock immediately after creation, so
@@ -1827,7 +1930,9 @@ func setupSandboxStage(
 // for an agent with a write-back policy, which drops the strict write-back
 // baseline of the key's learning session once this run provisioned different
 // agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
-// config will not be saved. It returns the provisioning generation.
+// config will not be saved. A provisioning that refused before its first write
+// keeps the baseline instead: nothing was written, so the home still holds what
+// it describes. It returns the provisioning generation.
 func guardWriteBackBaseline(
 	k state.Key, provision func() reprovision.ProvisionOutcome, ui termio.Logger,
 ) uint64 {
@@ -1836,10 +1941,13 @@ func guardWriteBackBaseline(
 		provision()
 		return 0
 	}
-	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+	generation, err := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
 		outcome := provision()
-		return outcome.LauncherHomeFiles, outcome.HomeProvisioned &&
-			!learn.LacksUnitFile(policy, outcome.UnappliedHomeFiles)
+		return learn.ProvisionReport{
+			LauncherFiles:      outcome.LauncherHomeFiles,
+			Complete:           outcome.HomeProvisioned && !learn.LacksUnitFile(policy, outcome.UnappliedHomeFiles),
+			RefusedBeforeWrite: outcome.RefusedBeforeWrite,
+		}
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):
@@ -1901,14 +2009,51 @@ func resolveWorkspacePath(dir string) (string, error) {
 
 // guestWorkspacePath maps the host cwd to the directory the agent should start
 // in inside the VM, given the host directory bound at /workspace: the cwd's
-// path relative to the bind root, appended with POSIX separators. A cwd that
-// cannot be related to the bind root starts at the workspace mount path.
+// path relative to the bind root, appended with POSIX separators. Components
+// align by filesystem identity like git's containment check, so a
+// differently-spelled alias of the bind root still resolves inside /workspace.
+// A relative path or a cwd outside the bind root starts at the workspace mount
+// path.
 func guestWorkspacePath(bindRoot, cwd string) string {
-	rel, err := filepath.Rel(bindRoot, cwd)
-	if err != nil {
-		return mounts.WorkspaceMountPath
+	guestParts := append([]string{mounts.WorkspaceMountPath}, workspaceOffset(bindRoot, cwd)...)
+	return path.Join(guestParts...)
+}
+
+// workspaceOffset returns the components of cwd below bindRoot, or nil when the
+// paths are relative, cwd is not under bindRoot, or they cannot be aligned.
+func workspaceOffset(bindRoot, cwd string) []string {
+	if !filepath.IsAbs(bindRoot) || !filepath.IsAbs(cwd) {
+		return nil
 	}
-	return path.Join(mounts.WorkspaceMountPath, filepath.ToSlash(rel))
+	rootParts := workspacePathComponents(bindRoot)
+	cwdParts := workspacePathComponents(cwd)
+	if len(cwdParts) < len(rootParts) {
+		return nil
+	}
+	for i, rootPart := range rootParts {
+		if rootPart == cwdParts[i] {
+			continue
+		}
+		rootInfo, rootErr := os.Stat(workspaceComponentPrefix(rootParts[:i+1]))
+		cwdInfo, cwdErr := os.Stat(workspaceComponentPrefix(cwdParts[:i+1]))
+		if rootErr != nil || cwdErr != nil || !os.SameFile(rootInfo, cwdInfo) {
+			return nil
+		}
+	}
+	return cwdParts[len(rootParts):]
+}
+
+func workspacePathComponents(path string) []string {
+	return strings.FieldsFunc(filepath.Clean(path), func(r rune) bool {
+		return r == rune(filepath.Separator)
+	})
+}
+
+func workspaceComponentPrefix(parts []string) string {
+	all := make([]string, 0, len(parts)+1)
+	all = append(all, string(filepath.Separator))
+	all = append(all, parts...)
+	return filepath.Join(all...)
 }
 
 // reportPublishedPorts prints the requested user mappings. Whether the running
@@ -2054,6 +2199,20 @@ func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 	}
 }
 
+// keptVMMountedHome returns the named home volume the kept VM mounts, or ""
+// when the handle is absent, its mounts are unreadable, or it has no named home
+// mount.
+func keptVMMountedHome(handle msb.SandboxHandle) string {
+	if handle == nil {
+		return ""
+	}
+	liveMounts, err := handle.ConfigMounts()
+	if err != nil {
+		return ""
+	}
+	return liveMounts[mounts.VMHomeDir].Named
+}
+
 // liveHomeVolume returns the home volume currently mounted by the project VM,
 // or "" when the project has no VM. It reports uncertainty separately so the
 // resolver can protect a pending learning review before replacing its home.
@@ -2083,16 +2242,30 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 	return hostEnvDefaults
 }
 
+// acquireSecretReadLock takes the per-slug lock the automatic secret writers
+// hold, waiting only while the launch context lasts, so the launch reads and
+// fingerprints secret files against a settled slug state. It is a seam so tests
+// can drive the lock without a filesystem.
+var acquireSecretReadLock = state.AcquireSlugLockContext
+
 // loadEnvFingerprints reads the host env and secret files once per run and
 // derives the VM-config fingerprints from that single read, so the persisted
 // fingerprints and the env/secrets baked into a newly created VM cannot
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
+	ctx context.Context,
 	opts options.RunOptions,
 	configuredMounts mounts.Mounts,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
+	release, err := acquireSecretReadLock(ctx, opts.ConfigSlug, secretbinding.LockName, func() {
+		ui.Info(secretbinding.LockWaitNotice(opts.ConfigSlug))
+	})
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, fmt.Errorf("lock env and secret files: %w", err)
+	}
+	defer release()
 	paths := configpaths.Get()
 	scopes := configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug)
 	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)

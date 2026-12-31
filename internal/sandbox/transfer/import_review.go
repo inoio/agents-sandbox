@@ -38,6 +38,11 @@ type ImportSetting struct {
 	// ConsentDescription says what an asked write-back part authorizes.
 	//exhaustruct:optional
 	ConsentDescription string
+	// Unreviewed marks a write-back part for a setting the policy has not
+	// reviewed: its line shows only its name and type, and its whole redacted
+	// value is shown on request.
+	//exhaustruct:optional
+	Unreviewed bool
 	// Commands are the command lines a setting that runs a program shows whole,
 	// and CopiesScript is true when an import copies the script one calls.
 	// CommandHidden is true when a command cannot be shown, so it is not among
@@ -85,6 +90,35 @@ type ImportReview struct {
 	LeftOutPaths map[string][][]string
 	// Refusals refuse the unit as a whole, whatever is left out.
 	Refusals []UnitRefusal
+	// PlainTextProviders names the providers whose key equals the provider name
+	// and stays in the imported config in clear text.
+	PlainTextProviders []string
+	// PlainTextCollisions groups the unapproved occurrences of a credential
+	// value that also stands in a setting by value, with the settings each
+	// occurrence covers.
+	PlainTextCollisions []ImportPlainTextCollision
+}
+
+// ImportPlainTextOccurrence is one colliding occurrence in an import review.
+// Location and SourcePath hide every credential, including the collision's
+// value; QuestionLocation and QuestionSourcePath show a name equal to that
+// value, for the interactive question only.
+type ImportPlainTextOccurrence struct {
+	Occurrence         PlainTextOccurrence
+	Location           []string
+	SourcePath         []string
+	QuestionLocation   []string
+	QuestionSourcePath []string
+	SourceFile         string
+}
+
+// ImportPlainTextCollision is one credential value found in a setting of the
+// unit, grouped across every occurrence. Value is for the interactive question
+// only, never for a refusal, warning or log.
+type ImportPlainTextCollision struct {
+	Value       string
+	Occurrences []ImportPlainTextOccurrence
+	Settings    []int
 }
 
 // tabledPolicy is the role of a reviewed policy that divides a file into the
@@ -124,6 +158,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		return ImportReview{Refusals: []UnitRefusal{{File: "", Refusal: FileRefusal(ReasonHarnessUnsupported)}}}
 	}
 	req.LeftOut = nil
+	req.Shared.collectPlainTextCollisions = true
 	unauthorized := req
 	req.Shared.authorizeAll = true
 	walk := WalkUnit(req)
@@ -134,7 +169,10 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		refusals = crossFileRefusals(req.Policy, walk)
 	}
 	if len(refusals) > 0 {
-		return ImportReview{Settings: nil, LeftOutPaths: nil, Refusals: refusals}
+		return ImportReview{
+			Settings: nil, LeftOutPaths: nil, Refusals: refusals, PlainTextProviders: nil,
+			PlainTextCollisions: nil,
+		}
 	}
 	// A refused setting keeps the walk from naming what stands beside it.
 	unauthorized.LeftOut = unit.paths(indexSet(slices.Collect(maps.Keys(refused))))
@@ -143,12 +181,14 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index := range refused {
 		gone[index] = true
 	}
-	invalid, refusals := unit.refusedWithout(gone)
+	invalid, refusals, plainText, collisions := unit.refusedWithout(gone)
 	consented := approvedPaths(walk)
 	review := ImportReview{
-		Settings:     make([]ImportSetting, len(unit.settings)),
-		LeftOutPaths: unit.paths(gone),
-		Refusals:     refusals,
+		Settings:            make([]ImportSetting, len(unit.settings)),
+		LeftOutPaths:        unit.paths(gone),
+		Refusals:            refusals,
+		PlainTextProviders:  plainText,
+		PlainTextCollisions: collisions,
 	}
 	texts := unit.lineTexts(walk)
 	parts := make([]settingPart, len(unit.settings))
@@ -393,12 +433,17 @@ func (u *importUnit) paths(gone map[int]bool) map[string][][]string {
 }
 
 // refusedWithout walks the unit without the settings in gone and returns the
-// refusal of each setting that stays, and those no setting accounts for.
-func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal, []UnitRefusal) {
+// refusal of each setting that stays, those no setting accounts for, the
+// provider names whose keys stay plain text, and the grouped plain-text
+// collisions.
+func (u *importUnit) refusedWithout(
+	gone map[int]bool,
+) (map[int]*TransferRefusal, []UnitRefusal, []string, []ImportPlainTextCollision) {
 	req := u.request
 	req.LeftOut = u.paths(gone)
 	refused := map[int]*TransferRefusal{}
 	var refusals []UnitRefusal
+	var plainText []string
 	walk := WalkUnit(req)
 	for _, member := range walk.Copied() {
 		attributed, rest := u.attribute(member.File.Path, unofferable(member.Result))
@@ -406,11 +451,58 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 		for _, refusal := range rest {
 			refusals = append(refusals, UnitRefusal{File: member.File.Path, Refusal: refusal})
 		}
+		for _, provider := range member.Result.PlainTextProviders {
+			if !slices.Contains(plainText, provider) {
+				plainText = append(plainText, provider)
+			}
+		}
 	}
-	if residue := walk.Residue(); residue != nil {
-		refusals = append(refusals, *residue)
+	rawCollisions := walk.PlainTextCollisions()
+	nameCredentials := walk.residueNameCredentials(walk.residueSources())
+	return refused, refusals, plainText,
+		u.plainTextCollisions(rawCollisions, nameCredentials, gone)
+}
+
+// plainTextCollisions groups raw collisions by value, renders their paths for
+// display, and records the settings each occurrence covers.
+func (u *importUnit) plainTextCollisions(
+	raw []PlainTextCollision, nameCredentials []string, gone map[int]bool,
+) []ImportPlainTextCollision {
+	var groups []ImportPlainTextCollision
+	for _, collision := range raw {
+		shownCredentials := slices.DeleteFunc(slices.Clone(nameCredentials), func(value string) bool {
+			return value == collision.Value
+		})
+		occurrence := ImportPlainTextOccurrence{
+			Occurrence:         collision.Occurrence,
+			Location:           renderCollisionPath(u.request.Policy, nameCredentials, collision.Occurrence.Path),
+			SourcePath:         renderCollisionPath(u.request.Policy, nameCredentials, collision.SourcePath),
+			QuestionLocation:   renderCollisionPath(u.request.Policy, shownCredentials, collision.Occurrence.Path),
+			QuestionSourcePath: renderCollisionPath(u.request.Policy, shownCredentials, collision.SourcePath),
+			SourceFile:         collision.SourceFile,
+		}
+		index := slices.IndexFunc(groups, func(group ImportPlainTextCollision) bool {
+			return group.Value == collision.Value
+		})
+		if index < 0 {
+			groups = append(groups, ImportPlainTextCollision{
+				Value: collision.Value, Occurrences: nil, Settings: nil,
+			})
+			index = len(groups) - 1
+		}
+		group := &groups[index]
+		group.Occurrences = append(group.Occurrences, occurrence)
+		for settingIndex, setting := range u.settings {
+			if gone[settingIndex] || setting.file != collision.Occurrence.File ||
+				!overlaps(collision.Occurrence.Path, setting.part.paths) {
+				continue
+			}
+			if !slices.Contains(group.Settings, settingIndex) {
+				group.Settings = append(group.Settings, settingIndex)
+			}
+		}
 	}
-	return refused, refusals
+	return groups
 }
 
 // needs are the settings in gone that the setting at index cannot stay without:
@@ -419,7 +511,7 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 func (u *importUnit) needs(index int, gone map[int]bool) []int {
 	var needs []int
 	for _, other := range slices.Sorted(maps.Keys(gone)) {
-		if refused, _ := u.refusedWithout(map[int]bool{other: true}); refused[index] != nil {
+		if refused, _, _, _ := u.refusedWithout(map[int]bool{other: true}); refused[index] != nil {
 			needs = append(needs, other)
 		}
 	}

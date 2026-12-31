@@ -504,8 +504,7 @@ func buildCASourcePaths() []string {
 // trust bytes nobody approved. The check resolves symlinks before reading, so a
 // link outside the bind root that targets a file inside it is rejected too. It
 // is a containment rule, not a writability proof: other agent-reachable mounts
-// (an outside worktree's shared git dir, configured read-write mounts) are not
-// checked.
+// (configured read-write mounts) are not checked.
 func assembleBuildCACertificates(configured []string, projectRoot string, discovered []string) (string, error) {
 	var realProjectRoot string
 	if len(configured) > 0 {

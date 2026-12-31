@@ -59,7 +59,7 @@ func devtoolBinary(tb testing.TB) string {
 		}
 		testDevtoolDir = dir
 		binary := filepath.Join(dir, "devtool")
-		build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
+		build := exec.Command("go", "build", "-tags", "microsandbox_ffi_path", "-o", binary, "./cmd/devtool")
 		build.Dir = root
 		output, err := build.CombinedOutput()
 		if err != nil {
@@ -164,6 +164,16 @@ func TestDevtoolInputTrackerReadsOnce(t *testing.T) {
 				t.Fatalf("write %s: %v", path, err)
 			}
 		}
+		binDir := t.TempDir()
+		fakeGo := filepath.Join(binDir, "go")
+		if err := os.WriteFile(fakeGo, []byte("#!/bin/sh\nprintf '%s\\n' \"$FAKE_GO_LIST_OUTPUT\"\n"), 0o755); err != nil {
+			t.Fatalf("write fake go: %v", err)
+		}
+		t.Setenv(
+			"PATH",
+			binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		) //testenv:allow the fake go must shadow the developer's go on PATH
+		t.Setenv("FAKE_GO_LIST_OUTPUT", filepath.Join(root, "internal", "devtool", "example"))
 		tracker := devtoolInputTracker{}
 		if err := tracker.track(root); err != nil {
 			t.Fatalf("first track: %v", err)
@@ -197,6 +207,7 @@ func TestTrackScriptInputs(t *testing.T) {
 		filepath.Join(root, "go.mod"),
 		filepath.Join(root, "go.sum"),
 	}
+	inputs = append(inputs, devtoolGoInputs(t, root)...)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -207,15 +218,7 @@ func TestTrackScriptInputs(t *testing.T) {
 			}
 			return nil
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if strings.HasSuffix(entry.Name(), ".sh") ||
-			(strings.HasSuffix(entry.Name(), ".go") &&
-				(strings.HasPrefix(relative, "cmd/devtool/") ||
-					strings.HasPrefix(relative, "internal/devtool/") ||
-					strings.HasPrefix(relative, "internal/coveragepatch/"))) {
+		if strings.HasSuffix(entry.Name(), ".sh") {
 			inputs = append(inputs, path)
 		}
 		return nil
@@ -230,5 +233,21 @@ func TestTrackScriptInputs(t *testing.T) {
 	}
 	if len(inputs) < 2 {
 		t.Fatalf("found %d inputs under %s; expected the Makefile and at least one script", len(inputs), root)
+	}
+	hasTransitiveDependency := false
+	for _, path := range inputs {
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("relative path for %s: %v", path, err)
+		}
+		if strings.HasSuffix(relative, ".go") &&
+			!strings.HasPrefix(relative, "cmd/devtool/") &&
+			!strings.HasPrefix(relative, "internal/devtool/") {
+			hasTransitiveDependency = true
+			break
+		}
+	}
+	if !hasTransitiveDependency {
+		t.Fatal("tracked Go inputs contain no transitive cmd/devtool dependency")
 	}
 }

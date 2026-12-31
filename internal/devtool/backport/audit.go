@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -78,7 +78,7 @@ func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr i
 	)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return git.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	branch, found := release.LatestBranchFromOutput(releaseOutput)
 	if !found {
@@ -96,7 +96,7 @@ func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr i
 	branchIDs, err := git.PatchIDsContext(ctx, gitRunner, options.Repo, branch.Ref)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return git.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	openBackports, status := backportList(ctx, options, branch.Name, "open", "gh pr list (open backports)", stderr)
 	if status != 0 {
@@ -338,14 +338,14 @@ func openAnnotation(pull auditPull, backports []auditPull) string {
 }
 
 func writeGHFailure(stderr io.Writer, err error) int {
-	if text := gh.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		_, _ = io.WriteString(stderr, text)
 	}
-	return gh.ExitStatus(err)
+	return proc.ExitStatus(err)
 }
 
 func writeGitFailure(stderr io.Writer, err error) {
-	if text := git.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		_, _ = io.WriteString(stderr, text)
 	}
 }

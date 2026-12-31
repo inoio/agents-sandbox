@@ -35,7 +35,7 @@ func (r WriteBackResult) CheckSaved(managed []byte, changes [][]string) []UnitRe
 		return []UnitRefusal{*refusal}
 	}
 	if slices.ContainsFunc(changes, func(change []string) bool {
-		return dependsOnUnreviewed(req.Policy, saved, change, walked)
+		return dependsOnUnreviewed(req.Policy, saved, change, walked, r.unreviewedChanges)
 	}) {
 		refusal := FileRefusal(ReasonUnsupportedPath)
 		refusal.Meaning = besideUnreviewedMeaning
@@ -77,7 +77,7 @@ func (req WriteBackRequest) saving(managed []byte, result WriteBackResult, chang
 func (c *writeBackComparison) withoutDependent(changes [][]string) ([][]string, [][]string) {
 	var kept, dependent, targets [][]string
 	for _, change := range changes {
-		if dependsOnUnreviewed(c.policy, c.effect, change, c.walked) {
+		if dependsOnUnreviewed(c.policy, c.effect, change, c.walked, nil) {
 			dependent = append(dependent, change)
 		} else {
 			targets = append(targets, change)
@@ -153,6 +153,7 @@ func (c *writeBackComparison) leftOutEntryNames() []string {
 // not reviewed at all, so any mention of the provider there counts.
 func dependsOnUnreviewed(
 	policy WriteBackPolicy, document *configdecode.TransferDocument, change []string, walked walkedUnit,
+	authorized [][]string,
 ) bool {
 	provider := providerOf(policy, document, change)
 	entry := providerEntryOf(policy, change)
@@ -161,7 +162,11 @@ func dependsOnUnreviewed(
 	}) {
 		return true
 	}
+	chosen := slices.ContainsFunc(authorized, func(path []string) bool { return slices.Equal(path, change) })
 	return slices.ContainsFunc(walked.unreviewed, func(path []string) bool {
+		if chosen {
+			return false
+		}
 		return PathWithin(path, change) || PathWithin(change, path) || entry != nil && PathWithin(path, entry) ||
 			provider != "" && namesMember(lookupMember(document, path...), provider)
 	})
@@ -176,8 +181,13 @@ func namesMember(node *configdecode.TransferValue, name string) bool {
 	})
 }
 
+// providerEntries names the path of each provider's entry.
+type providerEntries interface {
+	ProviderEntry(provider string) []string
+}
+
 // providerEntryOf is the provider entry keyPath names or lies in; nil outside one.
-func providerEntryOf(policy WriteBackPolicy, keyPath []string) []string {
+func providerEntryOf(policy providerEntries, keyPath []string) []string {
 	for index := range keyPath {
 		if entry := policy.ProviderEntry(keyPath[index]); PathWithin(keyPath, entry) {
 			return entry

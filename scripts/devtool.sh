@@ -63,12 +63,12 @@ trap 'forward_signal 129 HUP' HUP
 trap 'forward_signal 130 INT' INT
 trap 'forward_signal 143 TERM' TERM
 
-# Keep in sync with cancellationAwareCommands in cmd/devtool/main.go. Commands
+# Keep in sync with the cancellation-aware entries in cmd/devtool/registry.go. Commands
 # outside this set stay in the foreground so Ctrl+C reaches their children
 # normally instead of inheriting the ignored SIGINT of an async command.
 honors_cancellation() {
 	case "${1:-}" in
-	backport-audit|open-backport-pr|pr-review-state|pr-review-record|pr-review-resolve|pr-review-gate|coderabbit-allowance|request-coderabbit|request-coderabbit-review|wait-for-checks|wait-for-review|wait-for-greptile|enqueue-pr)
+	backport-audit|open-backport-pr|pr-review-state|pr-review-record|pr-review-resolve|pr-review-gate|coderabbit-allowance|request-coderabbit|request-coderabbit-review|wait-for-checks|wait-for-review|wait-for-greptile|enqueue-pr|reviewed-releases)
 		return 0
 		;;
 	esac
@@ -83,7 +83,7 @@ fi
 binary=$work_dir/devtool
 if ! (
 	cd "$repo_root" &&
-		env -u GOOS -u GOARCH CGO_ENABLED=0 GOFLAGS="$goflags" go build -o "$binary" ./cmd/devtool
+		env -u GOOS -u GOARCH CGO_ENABLED=1 GOFLAGS="$goflags" go build -tags microsandbox_ffi_path -o "$binary" ./cmd/devtool
 ); then
 	echo "devtool: build cmd/devtool failed" >&2
 	exit 1

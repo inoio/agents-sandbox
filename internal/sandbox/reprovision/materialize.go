@@ -37,7 +37,9 @@ func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 		}
 		_ = store.remove(vmPath)
 	}
-	if _, err := reconcileMainConfig(store, cf); err != nil {
+	// Materialize targets a host machine with no VM resolution: the lexical
+	// mounted-path skip still applies through resolvedTo with an empty resolution.
+	if _, err := reconcileMainConfig(store, cf, nil); err != nil {
 		return fmt.Errorf("materialize the agent's main config: %w", err)
 	}
 	groups := []struct {

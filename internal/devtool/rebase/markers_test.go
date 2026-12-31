@@ -1,6 +1,8 @@
 package rebase
 
 import (
+	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -35,7 +37,7 @@ func TestScanConflictMarkers(t *testing.T) {
 		},
 	}
 
-	got := scanConflictMarkers(fsys)
+	got := scanConflictMarkers(context.Background(), fsys)
 	want := []string{
 		".hidden.txt",
 		"long-line.txt",
@@ -68,7 +70,7 @@ func (statErrorFS) Stat(string) (fs.FileInfo, error) {
 
 func TestScanConflictMarkersSkipsUnreadableRoot(t *testing.T) {
 	t.Parallel()
-	if got := scanConflictMarkers(statErrorFS{}); len(got) != 0 {
+	if got := scanConflictMarkers(context.Background(), statErrorFS{}); len(got) != 0 {
 		t.Fatalf("scanConflictMarkers = %v, want empty", got)
 	}
 }
@@ -128,7 +130,7 @@ func TestScanConflictMarkersSkipsPartialReadError(t *testing.T) {
 		"partial-marker.txt":    {Data: []byte("<<<<<<<")},
 		"marker-then-error.txt": {Data: []byte("<<<<<<<\n")},
 	}}
-	if got := scanConflictMarkers(fsys); len(got) != 0 {
+	if got := scanConflictMarkers(context.Background(), fsys); len(got) != 0 {
 		t.Fatalf("scanConflictMarkers = %v, want empty", got)
 	}
 }
@@ -152,7 +154,7 @@ func TestScanConflictMarkersSortsUnsortedWalkOrder(t *testing.T) {
 		"a.txt": {Data: []byte("<<<<<<<\n")},
 		"z.txt": {Data: []byte(">>>>>>>\n")},
 	}}
-	got := scanConflictMarkers(fsys)
+	got := scanConflictMarkers(context.Background(), fsys)
 	want := []string{"a.txt", "z.txt"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("scanConflictMarkers = %v, want %v", got, want)
@@ -179,10 +181,128 @@ func TestScanConflictMarkersDirFSSkipsSymlinksAndUnreadableFiles(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
 	}
 
-	got := scanConflictMarkers(os.DirFS(root))
+	got := scanConflictMarkers(context.Background(), os.DirFS(root))
 	if len(got) != 1 || got[0] != "real.txt" {
 		t.Fatalf("scanConflictMarkers = %v, want [real.txt]", got)
 	}
+}
+
+func TestScanConflictMarkersStopsOnCancellation(t *testing.T) {
+	t.Parallel()
+	fsys := fstest.MapFS{
+		"a.txt": {Data: []byte("<<<<<<<\n")},
+		"b.txt": {Data: []byte("=======\n")},
+	}
+	t.Run("already canceled", func(t *testing.T) {
+		t.Parallel()
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got := scanConflictMarkers(canceled, fsys); len(got) != 0 {
+			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+	})
+	t.Run("canceled while opening stops traversal", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		canceledFS := &recordingCancelFS{
+			MapFS: fstest.MapFS{
+				"a.txt":       {Data: []byte("<<<<<<<\n")},
+				"b.txt":       {Data: []byte("=======\n")},
+				"later/c.txt": {Data: []byte(">>>>>>>\n")},
+			},
+			cancel: cancel,
+		}
+		if got := scanConflictMarkers(ctx, canceledFS); len(got) != 0 {
+			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+		if !slices.Equal(canceledFS.opened, []string{"a.txt"}) {
+			t.Fatalf("opened files = %v, want only a.txt", canceledFS.opened)
+		}
+		if !slices.Equal(canceledFS.readDirs, []string{"."}) {
+			t.Fatalf("read directories = %v, want only the root", canceledFS.readDirs)
+		}
+	})
+	t.Run("canceled after first read", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		data := []byte("<<<<<<<\ntail\n")
+		files := fstest.MapFS{"marker.txt": {Data: data}}
+		opened, err := files.Open("marker.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = opened.Close() })
+		file := &cancelAfterFirstReadFile{File: opened, data: data, cancel: cancel}
+		canceledFS := wrapFileFS{MapFS: files, file: file}
+		if got := scanConflictMarkers(ctx, canceledFS); len(got) != 0 {
+			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+		if file.reachedEOF {
+			t.Fatal("scan read the canceled file to EOF")
+		}
+		if file.reads != 1 {
+			t.Fatalf("file reads = %d, want 1", file.reads)
+		}
+	})
+}
+
+type recordingCancelFS struct {
+	fstest.MapFS
+
+	cancel   func()
+	opened   []string
+	readDirs []string
+}
+
+func (f *recordingCancelFS) Open(name string) (fs.File, error) {
+	f.opened = append(f.opened, name)
+	if name == "a.txt" {
+		f.cancel()
+	}
+	return f.MapFS.Open(name)
+}
+
+func (f *recordingCancelFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	f.readDirs = append(f.readDirs, name)
+	return f.MapFS.ReadDir(name)
+}
+
+type wrapFileFS struct {
+	fstest.MapFS
+
+	file fs.File
+}
+
+func (f wrapFileFS) Open(name string) (fs.File, error) {
+	if name == "marker.txt" {
+		return f.file, nil
+	}
+	return f.MapFS.Open(name)
+}
+
+type cancelAfterFirstReadFile struct {
+	fs.File
+
+	data       []byte
+	offset     int
+	reads      int
+	reachedEOF bool
+	cancel     func()
+}
+
+func (f *cancelAfterFirstReadFile) Read(p []byte) (int, error) {
+	f.reads++
+	if f.offset >= len(f.data) {
+		f.reachedEOF = true
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[f.offset:])
+	f.offset += n
+	if f.reads == 1 {
+		f.cancel()
+	}
+	return n, nil
 }
 
 func writeMarkerTestFile(t *testing.T, path, content string) {

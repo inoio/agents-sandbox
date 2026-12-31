@@ -42,7 +42,7 @@
   - Description: The review procedure: sources, request order, records, rounds, CodeRabbit config; the gate contract is `specs/ci/review-gate.md`.
   - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/devtool.sh request-coderabbit-review`.
 - `guides/branch-worktree-cleanup.md`
-  - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
+  - Description: How `devtool cleanup-merged-branches` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
 - `guides/buildkit-engine-compatibility.md`
   - Description: Which Docker-API engines survive each BuildKit mechanism when building the runner image, and the render's BuildKit-only syntax.

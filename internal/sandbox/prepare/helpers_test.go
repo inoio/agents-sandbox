@@ -74,6 +74,10 @@ func opencode2Resolved(t *testing.T) agent.Resolved {
 	return agent.Resolve(a)
 }
 
+// testConfigSlug is the per-slug config slug direct prepare tests run under
+// when they do not name one; the launch secret read locks on it.
+const testConfigSlug = "test-slug"
+
 // resolvedRunOptions returns opts with ResolvedAgent set as runoptions.Build
 // would: the profile named by opts.Agent (the default when empty), with its
 // capabilities resolved. Tests that construct RunOptions directly use it so the
@@ -85,6 +89,9 @@ func resolvedRunOptions(t *testing.T, opts options.RunOptions) options.RunOption
 		return opts
 	}
 	opts.ResolvedAgent = agent.Resolve(a)
+	if opts.ConfigSlug == "" {
+		opts.ConfigSlug = testConfigSlug
+	}
 	return opts
 }
 
@@ -125,6 +132,21 @@ func unresolvableIdentityDir(t testing.TB) string {
 		0o644,
 	))
 	return dir
+}
+
+// outsideWorktreeDir builds a linked worktree checkout on disk without a git
+// binary: checkout/.git holds its worktree registration, and worktree/.git
+// points at it. It returns the checkout root and the worktree root.
+func outsideWorktreeDir(t testing.TB) (string, string) {
+	t.Helper()
+	checkout := t.TempDir()
+	gitDir := filepath.Join(checkout, ".git", "worktrees", "wt")
+	require.NoError(t, os.MkdirAll(gitDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o644))
+	worktree := filepath.Join(t.TempDir(), "wt")
+	require.NoError(t, os.MkdirAll(worktree, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+	return checkout, worktree
 }
 
 // exhaustedPortMappings claims every host port in the serve-only probe range,
@@ -283,8 +305,6 @@ func withMockAgentLatestVersion(t *testing.T, v string) {
 
 // planReconfigForTest assesses the reconfiguration facts and resolves the final
 // plan, as the plan-reconfig stage does.
-//
-//nolint:unparam // preserves the stage signature for tests that pass an empty image
 func planReconfigForTest(
 	t *testing.T,
 	ctx context.Context,

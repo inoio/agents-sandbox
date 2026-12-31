@@ -90,6 +90,7 @@ follow the same removal floor:
 | Deprecated mechanism | Replacement | Eligible removal |
 |---|---|---|
 | Pre-helper retained-image HTTP/SSE fallback (legacy `curl`) | a rebuilt runner image with the bundled `agents-sandbox-guest` helper and its `disk` verb | 0.10.0 |
+| Outside-worktree own-checkout identity (worktree-root-hashed checkout slug and bind root, kept for non-launch commands) | launches from outside worktrees are refused; use worktrees inside the checkout or the bare-checkout layout. Removal drops the own-checkout slug/bind-root specialization and non-launch support for prior state; launch-refusal detection remains. | 0.10.0 |
 
 ## Enforcement
 
@@ -118,7 +119,11 @@ follow the same removal floor:
   loader. `TestBuildAllowPlaceholderForFromConfig` in `internal/runoptions/runoptions_test.go` pins that the list
   still reaches `RunOptions`, and `internal/viperconfig`'s `TestConfigAllowPlaceholderForFromFile` and
   `TestConfigAllowPlaceholderForEnvIsIgnored` pin that it resolves from a config file and that its environment
-  variable is ignored. A deprecation without a test is incomplete.
+  variable is ignored. The outside-worktree compatibility identity is pinned by
+  `TestResolveIdentityOutsideWorktreeKeepsDeprecatedOwnIdentity` (`internal/git/identity_test.go`),
+  `TestCheckoutSlugOutsideWorktreeOwnsItsIdentity` (`internal/git/identity_integration_test.go`), and
+  `TestConfigCommandsWorkOutsideWorktree` (`cmd/agents-sandbox/cli_config_integration_test.go`). A deprecation
+  without a test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,

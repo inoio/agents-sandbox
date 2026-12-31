@@ -1335,6 +1335,66 @@ func TestConfigLearnSelectionWithoutATerminalOrWithAnErrorWritesNothing(t *testi
 	}
 }
 
+func TestConfigLearnSavesOnlyASelectedUnknownSettingLine(t *testing.T) {
+	cmd, ui, key, _, managedPath, capture := setupStrictConfigLearnReplayFor(t, true,
+		`{"fooPolicy":{"a":1}}`)
+	var prompts []string
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		if len(prompts) == 1 {
+			require.Contains(t, prompt, "fooPolicy")
+			require.Contains(t, prompt, "a table with 1 entry")
+			require.Contains(t, prompt, "the agent wrote it")
+			require.NotContains(t, prompt, `"a": 1`)
+			return "c", nil
+		}
+		require.Contains(t, prompt, "fooPolicy")
+		return "a", nil
+	}
+	ui.InputFn = func(prompt, _ string) (string, error) {
+		require.Contains(t, prompt, "Numbers to switch")
+		return "1", nil
+	}
+
+	require.NoError(t, cmd.Execute())
+
+	require.Len(t, prompts, 2, "warnings: %v", ui.WarnCalls)
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"fooPolicy":{"a":1}}`, string(content))
+	assertMissingPath(
+		t,
+		filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+	)
+	_, pending, err := learn.ReadSession(key)
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoFileExists(t, capture)
+}
+
+func TestConfigLearnUnknownSettingWritesNothingWithoutATerminal(t *testing.T) {
+	cmd, ui, key, _, managedPath, capture := setupStrictConfigLearnReplayFor(t, false,
+		`{"fooPolicy":{"a":1}}`)
+	selectorCalls := 0
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		selectorCalls++
+		return "a", nil
+	}
+
+	require.NoError(t, cmd.Execute())
+
+	require.Zero(t, selectorCalls)
+	assertMissingPath(t, managedPath)
+	assertMissingPath(
+		t,
+		filepath.Join(configpaths.Get().UserSlugConfigDir(key.Slug), configpaths.EnvSecretFileName+".yaml"),
+	)
+	_, pending, err := learn.ReadSession(key)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.FileExists(t, capture)
+}
+
 const (
 	strictConfigLearnReplayPath      = ".config/opencode/opencode.jsonc"
 	strictConfigLearnReplayCandidate = `{"compaction":{"auto":true,"buffer":"2%"}}`
@@ -1342,6 +1402,13 @@ const (
 
 func setupStrictConfigLearnReplay(
 	t *testing.T, interactive bool,
+) (*cobra.Command, *termiotest.Mock, state.Key, string, string, string) {
+	t.Helper()
+	return setupStrictConfigLearnReplayFor(t, interactive, strictConfigLearnReplayCandidate)
+}
+
+func setupStrictConfigLearnReplayFor(
+	t *testing.T, interactive bool, candidate string,
 ) (*cobra.Command, *termiotest.Mock, state.Key, string, string, string) {
 	t.Helper()
 	initTestProjectDir(t)
@@ -1354,13 +1421,13 @@ func setupStrictConfigLearnReplay(
 	home := t.TempDir()
 	configPath := filepath.Join(home, filepath.FromSlash(strictConfigLearnReplayPath))
 	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
-	require.NoError(t, os.WriteFile(configPath, []byte(strictConfigLearnReplayCandidate), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(candidate), 0o600))
 
 	policy, supported := transfer.WriteBackPolicyFor(defaultAgentName)
 	require.True(t, supported)
 	launcherFiles := map[string][]byte{}
-	generation, err := learn.GuardProvisioning(key, policy, func() (map[string][]byte, bool) {
-		return launcherFiles, true
+	generation, err := learn.GuardProvisioning(key, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: launcherFiles, Complete: true, RefusedBeforeWrite: false}
 	})
 	require.ErrorIs(t, err, learn.ErrManagedBaselineMissing)
 	require.NotZero(t, generation)

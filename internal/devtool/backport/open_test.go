@@ -16,8 +16,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 type gitStubCall struct {
@@ -154,7 +153,7 @@ func openDefaults(t *testing.T) OpenOptions {
 func TestRunOpenCleanAndBody(t *testing.T) {
 	t.Run("not a repository", func(t *testing.T) {
 		stub := newOpenGitStub(t)
-		stub.errors["rev-parse --git-dir"] = &git.CommandError{Stderr: "fatal: not a repo", ExitCode: 128}
+		stub.errors["rev-parse --git-dir"] = &proc.Error{Stderr: "fatal: not a repo", ExitCode: 128}
 		stub.install()
 		gh := &ghRecorder{}
 		gh.install(t)
@@ -326,7 +325,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 	t.Run("release branch lookup failure propagates", func(t *testing.T) {
 		stub := newOpenGitStub(t)
 		stub.outputs["rev-parse --git-dir"] = ".git\n"
-		stub.errors["for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*"] = &git.CommandError{
+		stub.errors["for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*"] = &proc.Error{
 			Stderr:   "fatal: refs failed\n",
 			ExitCode: 128,
 		}
@@ -351,7 +350,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{
 			view:      "m7",
-			createErr: &gh.CommandError{Stderr: "gh: create denied\n", ExitCode: 4},
+			createErr: &proc.Error{Stderr: "gh: create denied\n", ExitCode: 4},
 		}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
@@ -369,7 +368,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		stub.outputs["rev-parse --git-dir"] = ".git\n"
 		stub.outputs["for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*"] = "refs/heads/release/0.1\n"
 		stub.install()
-		gh := &ghRecorder{viewErr: &gh.CommandError{Stderr: "gh: auth failed\n", ExitCode: 4}}
+		gh := &ghRecorder{viewErr: &proc.Error{Stderr: "gh: auth failed\n", ExitCode: 4}}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
 		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
@@ -383,7 +382,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 
 	t.Run("commit walk failure propagates", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
-		stub.errors["log --no-merges --reverse --format=%H m7^1..m7"] = &git.CommandError{
+		stub.errors["log --no-merges --reverse --format=%H m7^1..m7"] = &proc.Error{
 			Stderr:   "fatal: log failed\n",
 			ExitCode: 128,
 		}
@@ -423,7 +422,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 	for _, test := range errorCases {
 		t.Run(test.name, func(t *testing.T) {
 			stub := cleanOpenGitStub(t)
-			stub.errors[test.command] = &git.CommandError{Stderr: test.stderr, ExitCode: 128}
+			stub.errors[test.command] = &proc.Error{Stderr: test.stderr, ExitCode: 128}
 			stub.install()
 			gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 			gh.install(t)
@@ -440,7 +439,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 
 	t.Run("conflict aborts without pushing", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
-		stub.errors["cherry-pick -x c1"] = &git.CommandError{
+		stub.errors["cherry-pick -x c1"] = &proc.Error{
 			Stderr:   "CONFLICT (content): Merge conflict\n",
 			ExitCode: 1,
 		}
@@ -478,7 +477,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 			t.Run(test.name, func(t *testing.T) {
 				stub := cleanOpenGitStub(t)
 				for _, command := range []string{"cherry-pick -x c1", "cherry-pick -x c2"} {
-					stub.errors[command] = &git.CommandError{
+					stub.errors[command] = &proc.Error{
 						Stderr:   "The previous cherry-pick is now empty\n",
 						ExitCode: 1,
 					}
@@ -486,7 +485,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 				stub.outputs["cherry-pick --abort"] = ""
 				stub.outputs["checkout --quiet -"] = ""
 				stub.outputs["branch -D backport/7-0.1"] = ""
-				stub.errors[test.command] = &git.CommandError{Stderr: "fatal: cleanup failed\n", ExitCode: 128}
+				stub.errors[test.command] = &proc.Error{Stderr: "fatal: cleanup failed\n", ExitCode: 128}
 				stub.install()
 				gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 				gh.install(t)
@@ -504,7 +503,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 
 	t.Run("now empty pick is skipped and rest ports", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
-		stub.errors["cherry-pick -x c1"] = &git.CommandError{
+		stub.errors["cherry-pick -x c1"] = &proc.Error{
 			Stderr:   "The previous cherry-pick is now empty, possibly due to conflict resolution.\n",
 			ExitCode: 1,
 		}
@@ -593,7 +592,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 	t.Run("all picks empty cleans up branch and exits 3", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
 		for _, command := range []string{"cherry-pick -x c1", "cherry-pick -x c2"} {
-			stub.errors[command] = &git.CommandError{Stderr: "The previous cherry-pick is now empty\n", ExitCode: 1}
+			stub.errors[command] = &proc.Error{Stderr: "The previous cherry-pick is now empty\n", ExitCode: 1}
 		}
 		stub.outputs["cherry-pick --abort"] = ""
 		stub.outputs["checkout --quiet -"] = ""
@@ -620,11 +619,11 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 	t.Run("branch delete failure status one propagates", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
 		for _, command := range []string{"cherry-pick -x c1", "cherry-pick -x c2"} {
-			stub.errors[command] = &git.CommandError{Stderr: "The previous cherry-pick is now empty\n", ExitCode: 1}
+			stub.errors[command] = &proc.Error{Stderr: "The previous cherry-pick is now empty\n", ExitCode: 1}
 		}
 		stub.outputs["cherry-pick --abort"] = ""
 		stub.outputs["checkout --quiet -"] = ""
-		stub.errors["branch -D backport/7-0.1"] = &git.CommandError{Stderr: "fatal: cleanup failed\n", ExitCode: 1}
+		stub.errors["branch -D backport/7-0.1"] = &proc.Error{Stderr: "fatal: cleanup failed\n", ExitCode: 1}
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
@@ -863,7 +862,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 	t.Run("fragment move failure propagates", func(t *testing.T) {
 		stub, repo := fragmentGitStub(t)
 		delete(stub.handlers, "mv changelog.d/7.fixed.md changelog.d/99.fixed.md")
-		stub.errors["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = &git.CommandError{
+		stub.errors["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = &proc.Error{
 			Stderr: "fatal: mv failed\n", ExitCode: 128,
 		}
 		stub.install()
@@ -883,7 +882,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 
 	t.Run("fragment add failure propagates", func(t *testing.T) {
 		stub, repo := fragmentGitStub(t)
-		stub.errors["add changelog.d"] = &git.CommandError{Stderr: "fatal: add failed\n", ExitCode: 128}
+		stub.errors["add changelog.d"] = &proc.Error{Stderr: "fatal: add failed\n", ExitCode: 128}
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
@@ -981,7 +980,7 @@ func TestRunOpenFragments(t *testing.T) {
 
 	t.Run("commit failure exits 4 with URL printed", func(t *testing.T) {
 		stub, repo := fragmentGitStub(t)
-		stub.errors["commit -q -m chore(changelog): name the backported fragment for this PR"] = &git.CommandError{
+		stub.errors["commit -q -m chore(changelog): name the backported fragment for this PR"] = &proc.Error{
 			Stderr: "fatal: commit failed\n", ExitCode: 128,
 		}
 		stub.install()
@@ -1007,7 +1006,7 @@ func TestRunOpenFragments(t *testing.T) {
 
 	t.Run("push failure exits 4 with URL printed", func(t *testing.T) {
 		stub, repo := fragmentGitStub(t)
-		stub.errors["push origin backport/7-0.1"] = &git.CommandError{Stderr: "fatal: push failed\n", ExitCode: 128}
+		stub.errors["push origin backport/7-0.1"] = &proc.Error{Stderr: "fatal: push failed\n", ExitCode: 128}
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)

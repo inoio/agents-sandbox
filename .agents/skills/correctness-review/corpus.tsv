@@ -183,12 +183,12 @@
 381	internal/atomicwrite/atomicwrite.go	p1	First state write can disappear
 381	internal/atomicwrite/atomicwrite.go	p1	Saved home volume gets deleted
 382	internal/upgrade/checksums_test.go	p2	Extra fields go untested
-385	scripts/cleanup-merged-branches.sh	p1	Merge changes get overlooked
-385	scripts/cleanup-merged-branches.sh	p1	New remote work gets deleted
-385	scripts/cleanup-merged-branches.sh	p2	JSON reports the wrong results
-385	scripts/cleanup-merged-branches.sh	p2	Preview changes local refs
-385	scripts/cleanup-merged-branches.sh	p2	Redirecting output skips consent
-385	scripts/cleanup-merged-branches.sh	p2	Unknown age bypasses protection
+385	internal/devtool/cleanup/eligibility.go	p1	Merge changes get overlooked
+385	internal/devtool/cleanup/eligibility.go	p1	New remote work gets deleted
+385	internal/devtool/cleanup/render.go	p2	JSON reports the wrong results
+385	internal/devtool/cleanup/eligibility.go	p2	Preview changes local refs
+385	internal/devtool/cleanup/execute.go	p2	Redirecting output skips consent
+385	internal/devtool/cleanup/eligibility.go	p2	Unknown age bypasses protection
 388	internal/sandbox/image/dockerfile.go	p1	Heredoc contents get rewritten
 388	internal/viperconfig/load.go	p1	Legacy Docker setting gets ignored
 389	cmd/agents-sandbox/cli_serve_only_test.go	p2	Tests skip the terminal check
@@ -245,8 +245,8 @@
 485	internal/sandbox/vm/reconfig.go	p2	Deferred ports appear active
 485	internal/sandbox/vm/vm_lifecycle.go	p1	First run picks conflicting ports
 485	internal/viperconfig/validate.go	p2	Publish flag cannot override errors
-486	scripts/cleanup-merged-branches.sh	p1	Required changelog check fails
-486	scripts/test-cleanup-merged-branches.sh	p2	Temporary repositories stay behind
+486	internal/devtool/cleanup/eligibility.go	p1	Required changelog check fails
+486	test/scripts/cleanup_merged_branches_test.go	p2	Temporary repositories stay behind
 493	cmd/agents-sandbox/cli_system_coverage_test.go	p2	Unit test depends on GitHub
 494	internal/sandbox/runtimemigration/notice.go	p2	Cleanup paths can change
 497	internal/sandbox/image/dockerfile.go	p1	Runner never gets FUSE

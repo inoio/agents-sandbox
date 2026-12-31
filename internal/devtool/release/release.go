@@ -2,6 +2,7 @@ package release
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 
@@ -22,10 +23,14 @@ func (b Branch) Line() string {
 }
 
 // LatestBranch returns the highest release branch, or ok=false when none exists.
-func LatestBranch(repo string) (Branch, bool, error) {
-	output, err := git.Run(
-		repo, "for-each-ref", "--format=%(refname)",
-		"refs/heads/release/*", "refs/remotes/origin/release/*",
+func LatestBranch(ctx context.Context, runner git.Runner, repo string) (Branch, bool, error) {
+	output, err := runner.Run(
+		ctx,
+		repo,
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/heads/release/*",
+		"refs/remotes/origin/release/*",
 	)
 	if err != nil {
 		return Branch{}, false, err

@@ -14,6 +14,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
+// newHookScripts builds the claude-code hooks a seed screens and copies, with
+// no question about an unsure secret find.
+func newHookScripts(hostHome, targetDir string, scopes []configpaths.ConfigScope) *hookScripts {
+	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes)
+}
+
 func scriptsHome(t *testing.T, files map[string]string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -222,6 +228,46 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 	})
 
 	require.Equal(t, []transfer.Hook{byName, byShebang}, needing)
+}
+
+func TestHookScriptsRefuseAnUnsureScriptOnlyUntilAnsweredOrApproved(t *testing.T) {
+	home := scriptsHome(t, map[string]string{"check.sh": unsureHookScript})
+	scripts := newRunHookScripts(hookcheck.ClaudeCode, home, t.TempDir(), nil, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
+	})
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	require.Empty(t, scripts.check(call), "the question is not answered yet, so the script is offered")
+
+	scripts.answered = true
+	require.Equal(t, scriptSecretRefusal(2), scripts.check(call), "an answered script without a yes stays out")
+
+	scripts.approveUnsure("check.sh")
+	require.Empty(t, scripts.check(call), "an approved script copies")
+}
+
+func TestHookScriptsNameTheLineOfACertainFindWithoutItsText(t *testing.T) {
+	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	home := scriptsHome(t, map[string]string{
+		"check.sh": "#!/bin/sh\necho ok\nexport API_TOKEN=" + token + "\n",
+	})
+	scripts := newHookScripts(home, t.TempDir(), nil)
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	reason := scripts.check(call)
+
+	require.Equal(t, "the script looks like it holds a secret from line 3", reason)
+	require.NotContains(t, reason, token)
+}
+
+func TestHookScriptsNameNoLineOfACertainFindThatMatchesOnlyAcrossLines(t *testing.T) {
+	home := scriptsHome(t, map[string]string{
+		"check.sh": "#!/bin/sh\ncurl --access-token \\\nabc123def\n",
+	})
+	scripts := newHookScripts(home, t.TempDir(), nil)
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	require.Equal(t, ScriptSecretRefusal, scripts.check(call))
 }
 
 func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {

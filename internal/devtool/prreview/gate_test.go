@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 var (
@@ -136,7 +136,7 @@ func (f *fakeGateGH) Run(ctx context.Context, args ...string) (string, error) {
 			}{Permission: permission}
 			return gateJSON(payload), nil
 		}
-		return "", &gh.CommandError{Stderr: "gh: Not Found (HTTP 404)\n", ExitCode: 1}
+		return "", &proc.Error{Stderr: "gh: Not Found (HTTP 404)\n", ExitCode: 1}
 	case strings.HasSuffix(args[1], "/files"):
 		if f.filesError != nil {
 			return "", f.filesError
@@ -236,7 +236,7 @@ func (f *fakeGateGit) Run(_ context.Context, _ string, args ...string) (string, 
 	case "rev-parse":
 		if len(args) > 1 && args[1] == "--is-inside-work-tree" {
 			if !f.insideWorkTree {
-				return "", &git.CommandError{Stderr: "fatal: not a git repository\n", ExitCode: 128}
+				return "", &proc.Error{Stderr: "fatal: not a git repository\n", ExitCode: 128}
 			}
 			return "true", nil
 		}
@@ -252,7 +252,7 @@ func (f *fakeGateGit) Run(_ context.Context, _ string, args ...string) (string, 
 			if f.commits[object] {
 				return "", nil
 			}
-			return "", &git.CommandError{Stderr: "fatal: missing object\n", ExitCode: 128}
+			return "", &proc.Error{Stderr: "fatal: missing object\n", ExitCode: 128}
 		}
 	case "fetch":
 		if len(args) == 4 && args[1] == "--quiet" && args[2] == "origin" {
@@ -281,7 +281,7 @@ func (f *fakeGateGit) Run(_ context.Context, _ string, args ...string) (string, 
 			if value, ok := f.config[setting]; ok {
 				return value, nil
 			}
-			return "", &git.CommandError{ExitCode: 1}
+			return "", &proc.Error{ExitCode: 1}
 		}
 	case "-c":
 		if len(args) == 6 && args[1] == "merge.renormalize=false" &&
@@ -291,7 +291,7 @@ func (f *fakeGateGit) Run(_ context.Context, _ string, args ...string) (string, 
 				return "", err
 			}
 			if f.mergeConflicts[commit] {
-				return "", &git.CommandError{Stderr: "CONFLICT\n", ExitCode: 1}
+				return "", &proc.Error{Stderr: "CONFLICT\n", ExitCode: 1}
 			}
 			return f.mergeTrees[commit], nil
 		}
@@ -850,7 +850,7 @@ func TestGateClauseTwoSources(t *testing.T) {
 		t.Parallel()
 		failed := newGateFixture()
 		failed.gh.reviews = []gh.Review{gateReview("driveby", gateHeadSHA, "LGTM.")}
-		failed.gh.permissionErrors["driveby"] = &gh.CommandError{
+		failed.gh.permissionErrors["driveby"] = &proc.Error{
 			Stderr:   "HTTP 500: Internal Server Error (https://api.github.com)\n",
 			ExitCode: 1,
 		}
@@ -864,7 +864,7 @@ func TestGateClauseTwoSources(t *testing.T) {
 			gateReview("driveby", gateHeadSHA, "LGTM."),
 			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
 		}
-		hidden.gh.permissionErrors["driveby"] = &gh.CommandError{
+		hidden.gh.permissionErrors["driveby"] = &proc.Error{
 			Stderr:   "HTTP 500: Internal server error\n",
 			ExitCode: 1,
 		}
@@ -984,7 +984,7 @@ func TestGateClauseTwoSources(t *testing.T) {
 
 	t.Run("unreadable reviews, comments, runner, and classifier fail closed", func(t *testing.T) {
 		t.Parallel()
-		readFailure := &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
+		readFailure := &proc.Error{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
 		cases := []struct {
 			name string
 			set  func(*gateFixture)
@@ -1100,7 +1100,7 @@ func TestGateClauseThreeThreads(t *testing.T) {
 		failed.gh.reviews = []gh.Review{
 			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
 		}
-		failed.gh.threadsError = &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
+		failed.gh.threadsError = &proc.Error{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
 
 		code, stdout := failed.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "could not read the PR's review threads")
@@ -1266,7 +1266,7 @@ func TestGateFreshness(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
 		delete(f.git.commits, gateReviewedSHA)
-		f.git.fetchErrors[gateReviewedSHA] = &git.CommandError{
+		f.git.fetchErrors[gateReviewedSHA] = &proc.Error{
 			Stderr:   "fatal: couldn't find remote ref\n",
 			ExitCode: 128,
 		}
@@ -1325,7 +1325,7 @@ func TestGateFreshness(t *testing.T) {
 		failed := newGateFixture()
 		failed.setCopiedReviewTrees()
 		delete(failed.git.commits, gateBaseSHA)
-		failed.git.fetchErrors[gateBaseSHA] = &git.CommandError{
+		failed.git.fetchErrors[gateBaseSHA] = &proc.Error{
 			Stderr:   "fatal: couldn't find remote ref\n",
 			ExitCode: 128,
 		}
@@ -1359,7 +1359,7 @@ func TestGateFreshness(t *testing.T) {
 		f.setCopiedReviewTrees()
 		delete(f.git.commits, gateBaseSHA)
 		f.git.fetchMakes[gateBaseSHA] = true
-		f.git.fetchErrors[gateBaseSHA] = &git.CommandError{
+		f.git.fetchErrors[gateBaseSHA] = &proc.Error{
 			Stderr:   "fatal: partial fetch failure\n",
 			ExitCode: 128,
 		}
@@ -1422,7 +1422,7 @@ func TestGateFreshness(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
 		f.setCopiedReviewTrees()
-		f.git.mergeErrors[gateHeadSHA] = &git.CommandError{
+		f.git.mergeErrors[gateHeadSHA] = &proc.Error{
 			Stderr:   "simulated merge-tree failure\n",
 			ExitCode: 128,
 		}
@@ -1466,7 +1466,7 @@ func TestGateFreshness(t *testing.T) {
 	t.Run("unresolvable older review does not hide a later review at the head", func(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
-		f.git.fetchErrors[gateReviewedSHA] = &git.CommandError{
+		f.git.fetchErrors[gateReviewedSHA] = &proc.Error{
 			Stderr:   "fatal: missing\n",
 			ExitCode: 128,
 		}
@@ -1583,7 +1583,7 @@ func TestGateMergeDrivers(t *testing.T) {
 		attribute.gh.reviews = []gh.Review{
 			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
 		}
-		attribute.git.attrError = &git.CommandError{Stderr: "simulated check-attr failure\n", ExitCode: 1}
+		attribute.git.attrError = &proc.Error{Stderr: "simulated check-attr failure\n", ExitCode: 1}
 
 		code, stdout := attribute.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "could not read the merge attributes")
@@ -1593,7 +1593,7 @@ func TestGateMergeDrivers(t *testing.T) {
 		config.gh.reviews = []gh.Review{
 			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
 		}
-		config.git.configErrors["merge.default"] = &git.CommandError{
+		config.git.configErrors["merge.default"] = &proc.Error{
 			Stderr:   "fatal: bad config\n",
 			ExitCode: 128,
 		}
@@ -1656,7 +1656,7 @@ func TestGateReadsAndHeadBinding(t *testing.T) {
 	t.Run("unreadable view and empty fields fail closed", func(t *testing.T) {
 		t.Parallel()
 		failed := newGateFixture()
-		failed.gh.viewError = &gh.CommandError{Stderr: "HTTP 500: boom\n", ExitCode: 1}
+		failed.gh.viewError = &proc.Error{Stderr: "HTTP 500: boom\n", ExitCode: 1}
 		code, stdout := failed.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "could not read the PR's head and base")
 
@@ -1691,7 +1691,7 @@ func TestGateReadsAndHeadBinding(t *testing.T) {
 	t.Run("changed-file read error and short list fail closed", func(t *testing.T) {
 		t.Parallel()
 		failed := newGateFixture()
-		failed.gh.filesError = &gh.CommandError{Stderr: "HTTP 404: Not Found\n", ExitCode: 1}
+		failed.gh.filesError = &proc.Error{Stderr: "HTTP 404: Not Found\n", ExitCode: 1}
 		code, stdout := failed.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "could not read the PR's changed files")
 
@@ -1736,7 +1736,7 @@ func TestGateReadsAndHeadBinding(t *testing.T) {
 		f.gh.reviews = []gh.Review{
 			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
 		}
-		f.gh.headError = &gh.CommandError{Stderr: "HTTP 502: bad gateway\n", ExitCode: 1}
+		f.gh.headError = &proc.Error{Stderr: "HTTP 502: bad gateway\n", ExitCode: 1}
 
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 
@@ -1848,6 +1848,9 @@ func TestGateEdgeCases(t *testing.T) {
 		if got := firstLineGitError(errors.New("plain failure\nsecond line")); got != "plain failure" {
 			t.Fatalf("firstLineGitError = %q, want plain failure", got)
 		}
+		if got := firstLineGitError(&proc.Error{Name: "git", ExitCode: 5}); got != "git exited with status 5" {
+			t.Fatalf("firstLineGitError = %q, want git fallback", got)
+		}
 	})
 
 	t.Run("reviewed commit stays absent after a successful fetch", func(t *testing.T) {
@@ -1879,7 +1882,7 @@ func TestGateEdgeCases(t *testing.T) {
 				t.Parallel()
 				f := newGateFixture()
 				f.setCopiedReviewTrees()
-				f.git.diffErrors[key] = &git.CommandError{Stderr: "fatal: diff failed\n", ExitCode: 128}
+				f.git.diffErrors[key] = &proc.Error{Stderr: "fatal: diff failed\n", ExitCode: 128}
 				f.gh.reviews = []gh.Review{
 					gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
 				}
@@ -1893,7 +1896,7 @@ func TestGateEdgeCases(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
 		f.setCopiedReviewTrees()
-		f.git.mergeErrors[gateReviewedSHA] = &git.CommandError{Stderr: "reviewed merge failed\n", ExitCode: 128}
+		f.git.mergeErrors[gateReviewedSHA] = &proc.Error{Stderr: "reviewed merge failed\n", ExitCode: 128}
 		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1")}
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "reviewed merge failed")
@@ -1942,7 +1945,7 @@ func TestGateEdgeCases(t *testing.T) {
 	t.Run("mergeTree returns no conflict alongside a git error", func(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
-		f.git.mergeErrors[gateReviewedSHA] = &git.CommandError{
+		f.git.mergeErrors[gateReviewedSHA] = &proc.Error{
 			Stderr:   "reviewed merge failed\n",
 			ExitCode: 128,
 		}

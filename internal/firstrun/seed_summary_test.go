@@ -18,7 +18,12 @@ func TestConsentPatternSpellsTheExactKeys(t *testing.T) {
 }
 
 func reviewOffer(review func(leftOut []int) transfer.ImportReview) SummaryOffer {
-	return SummaryOffer{Agent: "opencode2", HostPaths: nil, Review: review, Hidden: nil}
+	return SummaryOffer{
+		Agent: "opencode2", HostPaths: nil, Hidden: nil,
+		Review: func(leftOut []int, _ []transfer.PlainTextOccurrence) transfer.ImportReview {
+			return review(leftOut)
+		},
+	}
 }
 
 func TestTakeEverySettingFollowsDependentsOfDependents(t *testing.T) {

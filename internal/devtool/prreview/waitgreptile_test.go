@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 const (
@@ -330,7 +331,7 @@ func TestWaitGreptilePolling(t *testing.T) {
 		status := h.run(baseOptions, nil, func(context.Context, ...string) (string, error) {
 			reads++
 			if reads == 1 {
-				return "", &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1}
+				return "", &proc.Error{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1}
 			}
 			return greptileCommentsBody(t,
 				greptileComment(greptileTestHead, "2026-12-20T13:23:13Z", "Finding after retry"),
@@ -358,7 +359,7 @@ func TestWaitGreptilePolling(t *testing.T) {
 		reads := 0
 		status := h.run(options, nil, func(context.Context, ...string) (string, error) {
 			reads++
-			return "", &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1}
+			return "", &proc.Error{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1}
 		})
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)

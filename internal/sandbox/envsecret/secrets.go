@@ -225,6 +225,14 @@ func decodeSecretSpecYAML(data []byte) (map[string]SecretSpec, error) {
 	return specs, nil
 }
 
+// ValidateSecretSpecYAMLData parses one YAML secret document with the loader's
+// decoder. Like production loading, parse failures are errors and a hostless
+// entry is accepted (production drops it with a warning).
+func ValidateSecretSpecYAMLData(data []byte) error {
+	_, err := decodeSecretSpecYAML(data)
+	return err
+}
+
 // safeYAMLDiagnostic describes a YAML load error from its stage and position
 // alone.
 func safeYAMLDiagnostic(err error) string {

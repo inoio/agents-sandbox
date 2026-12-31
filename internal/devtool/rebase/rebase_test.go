@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 type gitCall struct {
@@ -95,7 +95,7 @@ func TestRunCleanRepository(t *testing.T) {
 func TestRunProbeFailure(t *testing.T) {
 	t.Parallel()
 	runner := &fakeRunner{t: t, respond: func(call gitCall) (string, error) {
-		return "", &git.CommandError{Stderr: "fatal: not a git repository\n", ExitCode: 128}
+		return "", &proc.Error{Stderr: "fatal: not a git repository\n", ExitCode: 128}
 	}}
 	var stdout, stderr bytes.Buffer
 
@@ -269,7 +269,7 @@ func TestRunOntoLookupFailure(t *testing.T) {
 		case "rev-parse --path-format=absolute --git-path rebase-apply":
 			return filepath.Join(repo, "rebase-apply"), nil
 		case "rev-parse --short missing":
-			return "", &git.CommandError{Stderr: "fatal: bad object missing\n", ExitCode: 128}
+			return "", &proc.Error{Stderr: "fatal: bad object missing\n", ExitCode: 128}
 		case "diff --name-only --diff-filter=U":
 			return "", nil
 		case "status --short":
@@ -321,9 +321,9 @@ func TestRunUnexpectedGitFailuresPropagate(t *testing.T) {
 				repo := t.TempDir()
 				var failErr error
 				if withStderr {
-					failErr = &git.CommandError{Stderr: "fatal: simulated failure\n", ExitCode: 42}
+					failErr = &proc.Error{Stderr: "fatal: simulated failure\n", ExitCode: 42}
 				} else {
-					failErr = &git.CommandError{ExitCode: 7}
+					failErr = &proc.Error{ExitCode: 7}
 				}
 				runner := &fakeRunner{t: t, respond: func(call gitCall) (string, error) {
 					if call.command() == failingCommand(command) {
@@ -435,6 +435,34 @@ func TestRunConflictMarkerIntegration(t *testing.T) {
 		"    z-nested.txt\n"
 	if !strings.Contains(stdout.String(), want) {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestRunCancellationDuringMarkerScan(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	writeStateFile(t, repo, "conflict.txt", "<<<<<<<\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := cleanRepoRunner(t, repo, "", "")
+	respond := runner.respond
+	runner.respond = func(call gitCall) (string, error) {
+		if call.command() == "diff --name-only --diff-filter=U" {
+			cancel()
+		}
+		return respond(call)
+	}
+	var stdout, stderr bytes.Buffer
+
+	status := Run(ctx, runner, Options{Repo: repo}, &stdout, &stderr)
+
+	if status == 0 {
+		t.Fatalf("status = %d, want nonzero", status)
+	}
+	if !strings.Contains(stderr.String(), "context canceled") {
+		t.Fatalf("stderr = %q, want cancellation diagnostic", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "files with conflict markers") {
+		t.Fatalf("stdout = %q, must not print incomplete marker count", stdout.String())
 	}
 }
 

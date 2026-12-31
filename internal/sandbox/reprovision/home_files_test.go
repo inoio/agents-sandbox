@@ -2,7 +2,9 @@ package reprovision
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,6 +158,128 @@ func TestHomeFilesChangedSinceOmitsRemovalsProvisioningApplied(t *testing.T) {
 	}
 }
 
+// planRead fakes the sandbox reads the plan makes: the record path returns
+// record's content and every home target listed returns its content, both
+// readable; everything else reads as absent.
+func planRead(record []byte, homeContents map[string][]byte) func(string) ([]byte, bool) {
+	return func(path string) ([]byte, bool) {
+		if path == writtenHomeFilesPath {
+			return record, true
+		}
+		if content, ok := homeContents[path]; ok {
+			return content, true
+		}
+		return nil, true
+	}
+}
+
+// TestPlanHomeFilesSelectsTheRunWrites pins the planned-writes selection: a
+// record of this VM start plans none of the declared home files and carries
+// its digests, an absent or unreadable record plans every declared file with
+// the record to store, and a keep-login target holding a renewing login stays
+// out of the plan.
+func TestPlanHomeFilesSelectsTheRunWrites(t *testing.T) {
+	cf := homeConfigFiles(map[string]string{gitconfigFile: "a"})
+	digests := homeFileDigests(cf)
+	record, _ := json.Marshal(digests)
+
+	t.Run("without a record every declared file is planned", func(t *testing.T) {
+		planned := planHomeFiles(planRead(nil, nil), cf)
+		if diff := cmp.Diff(cf.HomeFiles, planned.toWrite); diff != "" {
+			t.Errorf("toWrite (-want +got):\n%s", diff)
+		}
+		if string(planned.record) != string(record) {
+			t.Errorf("record = %q, want %q", planned.record, record)
+		}
+		if planned.written != nil {
+			t.Errorf("written = %v, want nil: no record exists to compare against", planned.written)
+		}
+	})
+
+	t.Run("a record the start has plans none of the files", func(t *testing.T) {
+		planned := planHomeFiles(planRead(record, nil), cf)
+		if len(planned.toWrite) != 0 {
+			t.Errorf("toWrite = %v, want none: the start wrote the files", planned.toWrite)
+		}
+		if planned.record != nil {
+			t.Errorf("record = %q, want none: the record exists", planned.record)
+		}
+		if diff := cmp.Diff(digests, planned.written); diff != "" {
+			t.Errorf("written (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("an unreadable record plans the files like its absence", func(t *testing.T) {
+		planned := planHomeFiles(planRead([]byte("not json"), nil), cf)
+		if diff := cmp.Diff(cf.HomeFiles, planned.toWrite); diff != "" {
+			t.Errorf("toWrite (-want +got):\n%s", diff)
+		}
+		if planned.written != nil {
+			t.Errorf("written = %v, want nil", planned.written)
+		}
+	})
+
+	t.Run("a keep-login target holding a renewing login is not planned", func(t *testing.T) {
+		const login = `{"refresh_token":"keep-me"}`
+		loginCf := homeConfigFiles(map[string]string{gitconfigFile: login})
+		loginCf.KeepLogin = map[string]bool{gitconfigFile: true}
+		planned := planHomeFiles(planRead(nil, map[string][]byte{gitconfigFile: []byte(login)}), loginCf)
+		if len(planned.toWrite) != 0 {
+			t.Errorf("toWrite = %v, want none: the target holds a renewing login", planned.toWrite)
+		}
+		if planned.record == nil {
+			t.Error("record = nil, want the record the run stores once it writes")
+		}
+	})
+}
+
+// TestPlannedHomeFilesUnapplied pins the unapplied naming: a plan without a
+// record names nothing — the run writes every home file — while a plan with
+// the record's digests names and reports the home files whose host content,
+// mode or keep-login flag changed or was removed, unless this run applied the
+// removal.
+func TestPlannedHomeFilesUnapplied(t *testing.T) {
+	cf := homeConfigFiles(map[string]string{gitconfigFile: "a"})
+	written := homeFileDigests(cf)
+
+	t.Run("without record digests nothing is named", func(t *testing.T) {
+		ui := testLogger(t)
+		var planned plannedHomeFiles
+		if got := planned.unapplied(cf, nil, ui); got != nil {
+			t.Errorf("unapplied = %v, want nil", got)
+		}
+		if len(ui.InfoCalls) != 0 {
+			t.Errorf("info = %v, want none", ui.InfoCalls)
+		}
+	})
+
+	t.Run("a changed host file is named and reported", func(t *testing.T) {
+		ui := testLogger(t)
+		changed := homeConfigFiles(map[string]string{gitconfigFile: "b"})
+		planned := plannedHomeFiles{toWrite: nil, record: nil, written: written}
+		got := planned.unapplied(changed, nil, ui)
+		if !slices.Equal(got, []string{gitconfigFile}) {
+			t.Errorf("unapplied = %v, want the changed file", got)
+		}
+		if len(ui.InfoCalls) != 1 || !strings.HasSuffix(ui.InfoCalls[0], ": .gitconfig") {
+			t.Errorf("info = %v, want one naming the file", ui.InfoCalls)
+		}
+	})
+
+	t.Run("a removal this run applied is not named", func(t *testing.T) {
+		ui := testLogger(t)
+		removedCf := homeConfigFiles(nil)
+		removedCf.Remove = []string{gitconfigFile}
+		planned := plannedHomeFiles{toWrite: nil, record: nil, written: maps.Clone(written)}
+		if got := planned.unapplied(removedCf, []string{gitconfigFile}, ui); got != nil {
+			t.Errorf("unapplied = %v, want none: the removal was applied", got)
+		}
+		if len(ui.InfoCalls) != 0 {
+			t.Errorf("info = %v, want none", ui.InfoCalls)
+		}
+	})
+}
+
 // A failed provisioning after the home-file comparison still reports the
 // unapplied files it found, while never reporting the home as provisioned.
 func TestProvisionOutcomeKeepsUnappliedHomeFilesWhenALaterWriteFails(t *testing.T) {
@@ -180,6 +304,9 @@ func TestProvisionOutcomeKeepsUnappliedHomeFilesWhenALaterWriteFails(t *testing.
 	}
 	if !slices.Equal(outcome.UnappliedHomeFiles, []string{gitconfigFile}) {
 		t.Errorf("UnappliedHomeFiles = %q, want the changed file", outcome.UnappliedHomeFiles)
+	}
+	if outcome.RefusedBeforeWrite {
+		t.Error("RefusedBeforeWrite = true; the failure came after the plan's writes")
 	}
 }
 
@@ -239,6 +366,72 @@ func TestProvisionWritesHomeFilesOverAnUnreadableRecord(t *testing.T) {
 	if string(writes[gitconfigFile]) != "a" {
 		t.Errorf("writes = %q, want the home file", writes)
 	}
+}
+
+// symlinkedHomeResolutions stages the resolution answers of a home file the VM
+// replaced with a symlink into /workspace — and of the record path, which the
+// VM since made point there too — while its parent and /tmp resolve on
+// themselves, what a healthy VM answers for them. The record's own staged
+// resolution into /workspace keeps an unjudged record-write from mattering: an
+// attach writes none of them.
+func symlinkedHomeResolutions(gitconfigSymlink pathResolution) map[string]pathResolution {
+	return map[string]pathResolution{
+		"/workspace":         {resolved: "/workspace"},
+		"/home/dev":          {resolved: "/home/dev"},
+		gitconfigFile:        gitconfigSymlink,
+		writtenHomeFilesPath: {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	}
+}
+
+// TestProvisionKeepsAnAttachHomeFileTheVMSymlinkedIntoAMount pins the planned
+// home writes: the record of this VM start selects what the pass writes, so an
+// attach plans no home write and does not stop on a symlink that meanwhile
+// replaced a provisioned file — the VM's change of it stays until the next
+// start — while an unreadable record plans every home file and still stops the
+// pass on that symlink.
+func TestProvisionKeepsAnAttachHomeFileTheVMSymlinkedIntoAMount(t *testing.T) {
+	symlinked := symlinkedHomeResolutions(
+		pathResolution{resolved: "/workspace/.gitconfig", symlink: gitconfigFile},
+	)
+	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
+	cf := homeConfigFiles(map[string]string{gitconfigFile: "a"})
+
+	t.Run("a running VM keeps the home file its symlink meanwhile replaced", func(t *testing.T) {
+		fs := newProvisionTestFS(afterStart)
+		outcome, err := Provision(
+			context.Background(),
+			resolutionSandbox(fs, symlinked),
+			cf,
+			testLogger(t),
+		)
+		if err != nil {
+			t.Fatalf("Provision error = %v, want the attach to keep the symlinked file", err)
+		}
+		if len(fs.Writes) != 0 {
+			t.Errorf("writes = %v, want none: the attach plans no home-file write", fs.Writes)
+		}
+		if len(fs.Removed) != 0 {
+			t.Errorf("removed = %v, want none on the attach", fs.Removed)
+		}
+		if got := outcome.UnappliedHomeFiles; len(got) != 0 {
+			t.Errorf("UnappliedHomeFiles = %v, want none: the VM holds what the record holds", got)
+		}
+	})
+
+	t.Run("an unreadable record still plans the file and stops on its symlink", func(t *testing.T) {
+		files := maps.Clone(afterStart)
+		files[writtenHomeFilesPath] = []byte("not json")
+		_, err := Provision(
+			context.Background(),
+			resolutionSandbox(newProvisionTestFS(files), symlinked),
+			cf,
+			testLogger(t),
+		)
+		if !errors.Is(err, ErrMountConflict) {
+			t.Fatalf("Provision error = %v, want the conflict the planned home write still stops on", err)
+		}
+	})
 }
 
 // Stale removal must not take a home: target along, which an attach would not
@@ -367,5 +560,76 @@ func TestForgetWrittenHomeFilesReportsARecordItCannotRemove(t *testing.T) {
 
 	if !errors.Is(err, errRemove) {
 		t.Errorf("ForgetWrittenHomeFiles = %v, want the failed removal", err)
+	}
+}
+
+func TestBootSetupDoneReportsMissingThenPresent(t *testing.T) {
+	fs := newProvisionTestFS(nil)
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	done, err := BootSetupDone(context.Background(), sb)
+	if err != nil || done {
+		t.Fatalf("BootSetupDone on a fresh VM = (%v, %v), want false/nil", done, err)
+	}
+	if err := MarkBootSetupDone(context.Background(), sb); err != nil {
+		t.Fatalf("MarkBootSetupDone: %v", err)
+	}
+	if fs.Writes[bootSetupDonePath] == nil {
+		t.Errorf("writes = %q, want the boot-setup marker", fs.Writes)
+	}
+	fs.Contents[bootSetupDonePath] = fs.Writes[bootSetupDonePath]
+	done, err = BootSetupDone(context.Background(), sb)
+	if err != nil || !done {
+		t.Errorf("BootSetupDone after mark = (%v, %v), want true/nil", done, err)
+	}
+}
+
+func TestBootSetupDoneReportsAReadError(t *testing.T) {
+	readErr := errors.New("read failed")
+	fs := newProvisionTestFS(map[string][]byte{bootSetupDonePath: []byte("done\n")})
+	fs.ReadErr = readErr
+
+	done, err := BootSetupDone(context.Background(), &msbtest.MockSandbox{FSValue_: fs})
+	if done {
+		t.Error("BootSetupDone = true on a read error, want false")
+	}
+	if !errors.Is(err, readErr) {
+		t.Errorf("BootSetupDone error = %v, want the read failure", err)
+	}
+}
+
+func TestMarkBootSetupDoneReportsAWriteError(t *testing.T) {
+	fs := writeFailingFS{TestFS: newProvisionTestFS(nil), failPath: bootSetupDonePath}
+
+	err := MarkBootSetupDone(context.Background(), &msbtest.MockSandbox{FSValue_: fs})
+	if !errors.Is(err, errWriteBoom) {
+		t.Errorf("MarkBootSetupDone error = %v, want the write failure", err)
+	}
+}
+
+type bootMarkerExistsFailingFS struct {
+	*msbtest.TestFS
+
+	cause error
+}
+
+func (f bootMarkerExistsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
+	if path == bootSetupDonePath {
+		return false, f.cause
+	}
+	return f.TestFS.Exists(ctx, path)
+}
+
+func TestBootSetupDoneReportsAnExistsError(t *testing.T) {
+	cause := errors.New("exists boom")
+	fs := bootMarkerExistsFailingFS{TestFS: newProvisionTestFS(nil), cause: cause}
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	done, err := BootSetupDone(context.Background(), sb)
+	if done {
+		t.Error("BootSetupDone = true on an Exists error, want false")
+	}
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "exists boom") {
+		t.Errorf("BootSetupDone error = %v, want the wrapped Exists failure", err)
 	}
 }

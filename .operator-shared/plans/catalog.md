@@ -17,9 +17,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-26-per-setting-selection.md`
   - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
-- `plans/2026-12-28-save-selection.md`
-  - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).
-  - Read If: Working on #1459; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
 - `plans/2026-12-29-pi-strict-transfer.md`
   - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
   - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
@@ -39,5 +36,5 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
   - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
 - `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`, `plans/2026-12-30-1383-upstream-drift-plan.md`, `plans/2026-12-30-1383-rebase-status-plan.md`, `plans/2026-12-30-1383-new-changelog-fragment-plan.md`, `plans/2026-12-30-1383-classify-changes-plan.md`, `plans/2026-12-30-1383-classifier-env-cleanup-plan.md`
-  - Description: Five #1383 devtool-port specs and their TDD plans: rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
+  - Description: Five #1383 devtool port specs and their TDD plans: rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, TDD plan, classifier env cleanup

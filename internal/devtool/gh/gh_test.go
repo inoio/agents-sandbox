@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,105 +13,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
-
-func TestCommandError(t *testing.T) {
-	if got := (&CommandError{Stderr: " gh: boom\n", ExitCode: 3}).Error(); got != "gh: boom" {
-		t.Fatalf("Error() = %q, want trimmed stderr", got)
-	}
-	if got := (&CommandError{ExitCode: 7}).Error(); got != "gh exited with status 7" {
-		t.Fatalf("Error() = %q, want status message", got)
-	}
-}
-
-func TestErrorHelpers(t *testing.T) {
-	wrapped := fmt.Errorf("wrap: %w", &CommandError{Stderr: "gh: bad", ExitCode: 4})
-	if got := Stderr(wrapped); got != "gh: bad" {
-		t.Fatalf("Stderr = %q, want stderr", got)
-	}
-	if got := ExitStatus(wrapped); got != 4 {
-		t.Fatalf("ExitStatus = %d, want 4", got)
-	}
-
-	procWrapped := fmt.Errorf("wrap: %w", &proc.Error{Stderr: "proc bad", ExitCode: 6})
-	if got := Stderr(procWrapped); got != "proc bad" {
-		t.Fatalf("Stderr(proc) = %q, want proc bad", got)
-	}
-	if got := ExitStatus(procWrapped); got != 6 {
-		t.Fatalf("ExitStatus(proc) = %d, want 6", got)
-	}
-
-	if got := Stderr(errors.New("plain")); got != "" {
-		t.Fatalf("Stderr(plain) = %q, want empty", got)
-	}
-	if got := ExitStatus(errors.New("plain")); got != 1 {
-		t.Fatalf("ExitStatus(plain) = %d, want 1", got)
-	}
-	for _, status := range []int{0, -3} {
-		if got := ExitStatus(&CommandError{ExitCode: status}); got != 1 {
-			t.Fatalf("ExitStatus(%d) = %d, want 1", status, got)
-		}
-		if got := ExitStatus(&proc.Error{ExitCode: status}); got != 1 {
-			t.Fatalf("ExitStatus(proc %d) = %d, want 1", status, got)
-		}
-	}
-
-	exitErr := &exec.ExitError{Stderr: []byte("child stderr")}
-	if got := Stderr(exitErr); got != "child stderr" {
-		t.Fatalf("Stderr(exec.ExitError) = %q, want child stderr", got)
-	}
-	if got := ExitStatus(exitErr); got != 1 {
-		t.Fatalf("ExitStatus(zero exec.ExitError) = %d, want 1", got)
-	}
-}
-
-func TestErrorHelpersExecExitErrorStatus(t *testing.T) {
-	binary := testBinary(t)
-	command := exec.Command(binary, "-test.run=^TestGHHelperProcess$")
-	//testenv:allow the re-exec'd helper child inherits the parent environment
-	command.Env = append(os.Environ(), "GH_HELPER_EXIT=7")
-	err := command.Run()
-	if err == nil {
-		t.Fatal("expected helper process to fail")
-	}
-	if got := ExitStatus(err); got != 7 {
-		t.Fatalf("ExitStatus = %d, want 7", got)
-	}
-
-	command = exec.Command(binary, "-test.run=^TestGHHelperProcess$")
-	//testenv:allow the re-exec'd helper child inherits the parent environment
-	command.Env = append(os.Environ(), "GH_HELPER_EXIT=signal")
-	err = command.Run()
-	if err == nil {
-		t.Fatal("expected signaled helper process to fail")
-	}
-	if got := ExitStatus(err); got != 1 {
-		t.Fatalf("ExitStatus(signaled) = %d, want 1", got)
-	}
-}
-
-func TestGHHelperProcess(t *testing.T) {
-	mode := os.Getenv("GH_HELPER_EXIT") //testenv:allow reads the helper-process guard the child sets
-	switch mode {
-	case "7":
-		os.Exit(7)
-	case "signal":
-		process, err := os.FindProcess(os.Getpid())
-		if err == nil {
-			_ = process.Kill()
-		}
-		os.Exit(0)
-	}
-	t.Skip("helper process only")
-}
-
-func testBinary(t *testing.T) string {
-	t.Helper()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	return binary
-}
 
 func writeFakeGH(t *testing.T, dir, script string) {
 	t.Helper()
@@ -143,12 +42,12 @@ func TestDefaultRunner(t *testing.T) {
 		if output != "" {
 			t.Fatalf("output = %q, want empty", output)
 		}
-		commandErr, ok := errors.AsType[*CommandError](err)
+		procErr, ok := errors.AsType[*proc.Error](err)
 		if !ok {
-			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+			t.Fatalf("err = %v (%T), want *proc.Error", err, err)
 		}
-		if commandErr.Stderr != "gh: failed\n" || commandErr.ExitCode != 3 {
-			t.Fatalf("CommandError = %+v, want stderr and exit status 3", commandErr)
+		if procErr.Stderr != "gh: failed\n" || procErr.ExitCode != 3 {
+			t.Fatalf("Error = %+v, want stderr and exit status 3", procErr)
 		}
 	})
 
@@ -160,8 +59,8 @@ func TestDefaultRunner(t *testing.T) {
 		if output != "partial" {
 			t.Fatalf("output = %q, want partial", output)
 		}
-		if _, ok := errors.AsType[*CommandError](err); !ok {
-			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		if _, ok := errors.AsType[*proc.Error](err); !ok {
+			t.Fatalf("err = %v (%T), want *proc.Error", err, err)
 		}
 	})
 
@@ -193,15 +92,15 @@ func TestDefaultRunner(t *testing.T) {
 		if output != "" {
 			t.Fatalf("output = %q, want empty", output)
 		}
-		commandErr, ok := errors.AsType[*CommandError](err)
+		procErr, ok := errors.AsType[*proc.Error](err)
 		if !ok {
-			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+			t.Fatalf("err = %v (%T), want *proc.Error", err, err)
 		}
-		if commandErr.ExitCode != 2 {
-			t.Fatalf("ExitCode = %d, want 2", commandErr.ExitCode)
+		if procErr.ExitCode != 2 {
+			t.Fatalf("ExitCode = %d, want 2", procErr.ExitCode)
 		}
-		if !strings.Contains(commandErr.Stderr, "gh") {
-			t.Fatalf("Stderr = %q, want startup diagnostic", commandErr.Stderr)
+		if !strings.Contains(procErr.Stderr, "gh") {
+			t.Fatalf("Stderr = %q, want startup diagnostic", procErr.Stderr)
 		}
 	})
 
@@ -213,12 +112,12 @@ func TestDefaultRunner(t *testing.T) {
 		if output != "" {
 			t.Fatalf("output = %q, want empty", output)
 		}
-		commandErr, ok := errors.AsType[*CommandError](err)
+		procErr, ok := errors.AsType[*proc.Error](err)
 		if !ok {
-			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+			t.Fatalf("err = %v (%T), want *proc.Error", err, err)
 		}
-		if commandErr.ExitCode != 1 {
-			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+		if procErr.ExitCode != 1 || !procErr.Signaled {
+			t.Fatalf("Error = %+v, want signaled status 1", procErr)
 		}
 	})
 
@@ -240,8 +139,8 @@ func TestDefaultRunner(t *testing.T) {
 		if elapsed > 3*time.Second {
 			t.Fatalf("Run took %s after cancellation", elapsed)
 		}
-		if !strings.Contains(Stderr(err), "blocked") {
-			t.Fatalf("Stderr = %q, want blocked diagnostic", Stderr(err))
+		if !strings.Contains(proc.Stderr(err), "blocked") {
+			t.Fatalf("Stderr = %q, want blocked diagnostic", proc.Stderr(err))
 		}
 	})
 }
@@ -409,26 +308,85 @@ func TestCombined(t *testing.T) {
 
 	t.Run("failure joins stdout and stderr", func(t *testing.T) {
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
-			return "partial", &CommandError{Stderr: "boom\n", ExitCode: 2}
+			return "partial", &proc.Error{Stderr: "boom\n", ExitCode: 2}
 		})
 		output, err := Combined(context.Background(), runner, "pr", "view", "7")
 		if output != "partial\nboom\n" {
 			t.Fatalf("Combined output = %q", output)
 		}
-		if ExitStatus(err) != 2 {
-			t.Fatalf("ExitStatus = %d, want 2", ExitStatus(err))
+		if proc.ExitStatus(err) != 2 {
+			t.Fatalf("ExitStatus = %d, want 2", proc.ExitStatus(err))
 		}
 	})
 
 	t.Run("failure with empty stdout returns stderr", func(t *testing.T) {
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
-			return "", &CommandError{Stderr: "boom\n", ExitCode: 2}
+			return "", &proc.Error{Stderr: "boom\n", ExitCode: 2}
 		})
 		output, err := Combined(context.Background(), runner, "pr", "view", "7")
 		if output != "boom\n" || err == nil {
 			t.Fatalf("Combined = %q, %v", output, err)
 		}
 	})
+}
+
+func TestDefaultRunnerReportsPackageFallbackWithoutStderr(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeGH(t, dir, "exit 5\n")
+	t.Setenv("PATH", dir)
+	_, err := Default().Run(context.Background(), "pr", "view", "7")
+	if err == nil {
+		t.Fatal("Run succeeded, want failure")
+	}
+	if got := err.Error(); got != "gh exited with status 5" {
+		t.Fatalf("Error() = %q, want gh exited with status 5", got)
+	}
+	if got := proc.Stderr(err); got != "" {
+		t.Fatalf("Stderr = %q, want empty", got)
+	}
+	if got := proc.ExitStatus(err); got != 5 {
+		t.Fatalf("ExitStatus = %d, want 5", got)
+	}
+}
+
+func TestDefaultRunnerPassesProcErrorThroughUnchanged(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		wantErr *proc.Error
+	}{
+		{name: "normal failure", wantErr: &proc.Error{Stderr: "HTTP 404: Not Found\n", ExitCode: 1}},
+		{
+			name:    "signaled failure",
+			wantErr: &proc.Error{Stderr: "HTTP 404: Not Found\n", ExitCode: 137, Signaled: true},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			previous := procRun
+			procRun = func(context.Context, []string, proc.Options) (proc.Output, error) {
+				return proc.Output{Stdout: "out\n"}, tt.wantErr
+			}
+			t.Cleanup(func() { procRun = previous })
+			output, err := Default().Run(context.Background(), "pr", "view", "7")
+			if output != "out" {
+				t.Fatalf("output = %q, want out", output)
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want unchanged error %v", err, tt.wantErr)
+			}
+			procErr, ok := errors.AsType[*proc.Error](err)
+			if !ok {
+				t.Fatalf("err = %v (%T), want *proc.Error", err, err)
+			}
+			if procErr.Stderr != tt.wantErr.Stderr ||
+				procErr.ExitCode != tt.wantErr.ExitCode ||
+				procErr.Signaled != tt.wantErr.Signaled {
+				t.Fatalf("Error = %+v, want %+v", procErr, tt.wantErr)
+			}
+			if procErr.Name != "gh" {
+				t.Fatalf("Name = %q, want gh", procErr.Name)
+			}
+		})
+	}
 }
 
 func TestDefaultRunnerPropagatesNonProcError(t *testing.T) {

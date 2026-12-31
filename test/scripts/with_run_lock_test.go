@@ -418,10 +418,9 @@ func TestRunLockHostileFiles(t *testing.T) {
 	}
 }
 
-// TestRunLockResolution pins the lock path across the layouts the launcher
-// binds: a checkout (the checkout root is mounted), an outside worktree (its
-// shared git dir is mounted at its host path), and a bare layout (the common dir
-// itself is mounted).
+// TestRunLockResolution pins the lock path across layouts: a checkout, an
+// outside worktree (its common dir sits outside the worktree), and a bare
+// layout (the common dir is the bare root or its .git).
 func TestRunLockResolution(t *testing.T) {
 	t.Parallel()
 	t.Run("print-lock resolves the shared git dir from a checkout and an outside worktree", func(t *testing.T) {
@@ -435,8 +434,7 @@ func TestRunLockResolution(t *testing.T) {
 		}
 		gitWriteAndCommit(t, repo, "initial")
 
-		// The worktree is outside the checkout, so the launcher binds it as its own
-		// checkout and mounts the shared git dir at its host path.
+		// A worktree outside the checkout resolves the same shared common dir.
 		worktree := filepath.Join(t.TempDir(), "wt")
 		gitRun(t, repo, "worktree", "add", worktree)
 

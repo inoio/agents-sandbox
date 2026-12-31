@@ -719,7 +719,7 @@ func TestManagedConfigSelectionLeavesOutEveryPartThatNeedsTheSameMissingPart(t *
 
 func TestManagedConfigSelectionReDerivationPrintsWarningsOnce(t *testing.T) {
 	save := newStrictSave(t, "opencode2", `{}`, map[string]string{
-		openCodeJSONC: `{"compaction":{"auto":true},"agents":{"review":{"prompt":"x"}}}`,
+		openCodeJSONC: `{"compaction":{"auto":true},"share":"manual"}`,
 	})
 	findings, err := save.analysis.Findings(save.ui)
 	require.NoError(t, err)
@@ -1218,4 +1218,375 @@ experimental_bearer_token = "` + token + `"
 	providers := saved["model_providers"].(map[string]any)["corp"].(map[string]any)
 	require.Equal(t, "CORP_API_KEY", providers["env_key"])
 	require.Equal(t, "https://llm.corp.example/v1", providers["base_url"])
+}
+
+type strictUnknownSessionCase struct {
+	name     string
+	fileName string
+	newSave  func(t *testing.T) *strictSave
+}
+
+func strictUnknownSessions(t *testing.T) []strictUnknownSessionCase {
+	t.Helper()
+	return []strictUnknownSessionCase{
+		{
+			name: "opencode2", fileName: "opencode.jsonc",
+			newSave: func(t *testing.T) *strictSave {
+				return newStrictSave(t, "opencode2", `{}`, map[string]string{
+					openCodeJSONC: `{"fooPolicy":{"a":1}}`,
+				})
+			},
+		},
+		{
+			name: "claude-code", fileName: "settings.json",
+			newSave: func(t *testing.T) *strictSave {
+				return newStrictSave(t, "claude-code", `{}`, map[string]string{
+					claudeConfig: `{"fooPolicy":{"a":1}}`,
+				})
+			},
+		},
+		{
+			name: "codex", fileName: "config.toml",
+			newSave: func(t *testing.T) *strictSave {
+				return newStrictCodexSave(t, ``, "[fooPolicy]\na = 1\n")
+			},
+		},
+	}
+}
+
+func (save *strictSave) applyWithSelection(t *testing.T, acceptAll bool) []learnapply.ApplyResult {
+	t.Helper()
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	//exhaustruct:ignore // a session proposal
+	return learnapply.Apply(findings, learnapply.ApplyOptions{
+		Paths: save.analysis.Paths, Slug: "proj", Agent: save.analysis.Agent, UI: save.ui, Mode: options.ModeRun,
+		SecretValue: save.analysis.SecretValue(), AcceptAll: acceptAll,
+		SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+			return selectManagedConfigParts(save.analysis, save.ui, acceptAll, proposal)
+		},
+	})
+}
+
+func (save *strictSave) managedFile(t *testing.T, fileName string) string {
+	t.Helper()
+	agentDir := save.analysis.Agent
+	if agentDir == "claude-code" {
+		agentDir = "claude"
+	}
+	dir := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+	}.AgentConfigDir(agentDir)
+	content, err := os.ReadFile(filepath.Join(dir, fileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	require.NoError(t, err)
+	return string(content)
+}
+
+func TestStrictSaveOffersUnreviewedSettingsAsChosenLines(t *testing.T) {
+	for _, test := range strictUnknownSessions(t) {
+		t.Run(test.name+"/save all leaves it out", func(t *testing.T) {
+			save := test.newSave(t)
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1, "%v", save.ui.WarnCalls)
+			var managed *analyser.ManagedConfigWrite
+			for _, write := range findings[0].Writes {
+				if managed = write.ManagedConfig(); managed != nil {
+					break
+				}
+			}
+			require.NotNil(t, managed)
+			require.Len(t, managed.SelectionSettings, 1)
+			setting := managed.SelectionSettings[0]
+			require.Equal(t, "fooPolicy", setting.Name)
+			require.Equal(t, "a table with 1 entry", setting.Shown)
+			require.True(t, setting.Asked)
+			require.True(t, setting.Selectable)
+			require.Contains(t, setting.ConsentDescription, "the agent wrote it")
+			require.Contains(t, setting.Value, "a")
+			require.True(t, findings[0].AlwaysAsk, "Save all must open the selection for it")
+
+			prompts := 0
+			save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+				prompts++
+				require.Contains(t, prompt, "fooPolicy")
+				require.Contains(t, prompt, "a table with 1 entry")
+				require.Contains(t, prompt, "the agent wrote it")
+				require.Contains(t, prompt, "Leave out:")
+				require.Contains(t, choices, termio.Choice{
+					Key: "v", Label: "Show values", Description: "unreviewed ones may contain a password or token",
+				})
+				return defaultKey, nil
+			}
+
+			results := save.applyWithSelection(t, true)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+			require.Equal(t, 1, prompts)
+			require.Empty(t, save.managedFile(t, test.fileName))
+			require.Empty(t, save.secrets())
+		})
+		t.Run(test.name+"/chosen line is saved", func(t *testing.T) {
+			save := test.newSave(t)
+			answers := []string{"c", "a"}
+			save.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				require.Contains(t, prompt, "fooPolicy")
+				answer := answers[0]
+				answers = answers[1:]
+				return answer, nil
+			}
+			save.ui.InputFn = func(string, string) (string, error) { return "1", nil }
+
+			results := save.applyWithSelection(t, false)
+
+			require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+			require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			saved := save.managedFile(t, test.fileName)
+			require.Contains(t, saved, "fooPolicy")
+			require.Contains(t, saved, "a")
+			require.Empty(t, save.secrets())
+		})
+		t.Run(test.name+"/decline writes nothing", func(t *testing.T) {
+			save := test.newSave(t)
+			save.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return "n", nil
+			}
+
+			results := save.applyWithSelection(t, false)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+			require.Empty(t, save.managedFile(t, test.fileName))
+			require.Empty(t, save.secrets())
+		})
+	}
+}
+
+// TestStrictSaveLeavesOutAnUnreviewedSettingWhoseSaveWouldLoseATableEntry:
+// saving the session's table would drop an entry the per-slug config holds, so
+// the setting is not offered: the config keeps its entry, the change is named
+// without its value, and no prompt ever prints what only the config holds.
+func TestStrictSaveLeavesOutAnUnreviewedSettingWhoseSaveWouldLoseATableEntry(
+	t *testing.T,
+) {
+	const existing = `{"fooPolicy":{"nested":{"kept":"config-held-only"}}}`
+	save := newStrictSave(t, "opencode2", existing, map[string]string{
+		openCodeJSONC: `{"fooPolicy":{"nested":{"changed":2}}}`,
+	})
+	require.NoError(t, os.MkdirAll(save.managedDir(), 0o700))
+	testutil.WriteFile(t, save.managedDir(), "opencode.jsonc", existing)
+
+	results := save.applyWithSelection(t, false)
+
+	require.Empty(t, results, "%v", save.ui.WarnCalls)
+	for _, warning := range save.ui.WarnCalls {
+		require.NotContains(t, warning, "config-held-only")
+	}
+	require.True(t, warnContains(save.ui, "Did not save the changed setting(s) `fooPolicy`"), "%v", save.ui.WarnCalls)
+	require.True(t, warnContains(save.ui, "does not save this setting automatically"), "%v", save.ui.WarnCalls)
+	require.Empty(t, save.secrets())
+	require.JSONEq(t, existing, save.managed(t))
+}
+
+func TestStrictSaveShowsAnUnreviewedSettingValueOnlyOnRequest(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, map[string]string{
+		openCodeJSONC: `{"fooPolicy":{"a":1}}`,
+	})
+	answers := []string{"v", "a"}
+	var prompts []string
+	save.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
+	}
+
+	_, _, err := selectManagedConfigParts(save.analysis, save.ui, false, mustManagedConfigFinding(t, save))
+
+	require.NoError(t, err)
+	require.Len(t, prompts, 2)
+	require.NotContains(t, prompts[0], `"a": 1`)
+	require.Contains(t, prompts[1], "Values:")
+	require.Contains(t, prompts[1], `fooPolicy = {"a": 1}`)
+}
+
+func mustManagedConfigFinding(t *testing.T, save *strictSave) analyser.Finding {
+	t.Helper()
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	return findings[0]
+}
+
+func TestManagedConfigSelectionSaveAllKeepsAMovedModelOutByDefault(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	save := newStrictSave(t, "opencode2", baseline, map[string]string{
+		openCodeJSONC: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+	})
+	scope := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+	}
+	dir := scope.AgentConfigDir("opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.WriteFile(t, dir, "opencode.jsonc", baseline)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	prompts := 0
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		prompts++
+		require.Contains(t, prompt, "moving the model from openai to anthropic")
+		require.Contains(t, prompt, "prompts and code then go to anthropic")
+		require.Contains(t, prompt, "Leave out:")
+		require.NotContains(t, prompt, "Save:")
+		require.Equal(t, choices[0].Key, defaultKey)
+		return defaultKey, nil
+	}
+
+	results := save.applyWithSelection(t, true)
+
+	require.Len(t, results, 1)
+	require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+	require.Equal(t, 1, prompts)
+	require.JSONEq(t, baseline, save.managed(t))
+	require.Empty(t, save.secrets())
+}
+
+func TestStrictSaveWritesNothingForAMovedModelInPreviewYesOrWithoutTerminal(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	for name, prepare := range map[string]func(*strictSave, *learnapply.ApplyOptions){
+		"preview": func(_ *strictSave, opts *learnapply.ApplyOptions) {
+			opts.Mode = options.ModePreview
+		},
+		"assume yes": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.SetAssumeYes(true)
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+		"no terminal": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", baseline, map[string]string{
+				openCodeJSONC: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+			})
+			scope := configpaths.ConfigScope{
+				Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+			}
+			dir := scope.AgentConfigDir("opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			testutil.WriteFile(t, dir, "opencode.jsonc", baseline)
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			selected := false
+			//exhaustruct:ignore // a session proposal
+			opts := learnapply.ApplyOptions{
+				Paths: save.analysis.Paths, Slug: "proj", Agent: save.analysis.Agent, UI: save.ui,
+				Mode: options.ModeRun, SecretValue: save.analysis.SecretValue(),
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selected = true
+					return proposal, true, nil
+				},
+			}
+			prepare(save, &opts)
+
+			results := learnapply.Apply(findings, opts)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeSkipped, results[0].Outcome)
+			require.False(t, selected)
+			require.JSONEq(t, baseline, save.managed(t))
+			require.Empty(t, save.secrets())
+		})
+	}
+}
+
+func TestStrictSaveWritesNothingForAnUnreviewedSettingInPreviewYesOrWithoutTerminal(t *testing.T) {
+	for name, prepare := range map[string]func(*strictSave, *learnapply.ApplyOptions){
+		"preview": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			opts.Mode = options.ModePreview
+		},
+		"assume yes": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.SetAssumeYes(true)
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+		"no terminal": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", `{}`, map[string]string{
+				openCodeJSONC: `{"fooPolicy":{"a":1}}`,
+			})
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			selected := false
+			//exhaustruct:ignore // a session proposal
+			opts := learnapply.ApplyOptions{
+				Paths: save.analysis.Paths, Slug: "proj", Agent: save.analysis.Agent, UI: save.ui,
+				Mode: options.ModeRun, SecretValue: save.analysis.SecretValue(),
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selected = true
+					return proposal, true, nil
+				},
+			}
+			prepare(save, &opts)
+
+			results := learnapply.Apply(findings, opts)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeSkipped, results[0].Outcome)
+			require.False(t, selected)
+			require.Empty(t, save.managedFile(t, "opencode.jsonc"))
+			require.Empty(t, save.secrets())
+		})
+	}
+}
+
+func TestStrictSaveRedactsSecretsInsideUnknownTables(t *testing.T) {
+	const secret = "sk-ant-api03-hidden-in-unknown-table-123456"
+	for _, test := range strictUnknownSessions(t) {
+		t.Run(test.name, func(t *testing.T) {
+			var save *strictSave
+			switch test.name {
+			case "opencode2":
+				save = newStrictSave(t, "opencode2", `{}`, map[string]string{
+					openCodeJSONC: `{"model":"openai/gpt-4o","fooPolicy":{"apiKey":"` + secret + `"}}`,
+				})
+			case "claude-code":
+				save = newStrictSave(t, "claude-code", `{}`, map[string]string{
+					claudeConfig: `{"model":"opus","fooPolicy":{"apiKey":"` + secret + `"}}`,
+				})
+			case "codex":
+				save = newStrictCodexSave(t, `model = "gpt-5"`,
+					"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \""+secret+"\"\n")
+			}
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1, "%v", save.ui.WarnCalls)
+			for _, warning := range save.ui.WarnCalls {
+				require.NotContains(t, warning, secret)
+			}
+			require.Contains(t, strings.Join(save.ui.WarnCalls, "\n"), "fooPolicy")
+			managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+			require.NotNil(t, managed)
+			for _, setting := range managed.SelectionSettings {
+				require.NotEqual(t, "fooPolicy", setting.Name)
+				require.NotContains(t, setting.Value+setting.Shown, secret)
+			}
+			require.NotContains(t, string(managed.Content), secret)
+		})
+	}
 }

@@ -94,7 +94,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		leftOut:        nil,
 		hooks:          nil,
 		plugins:        nil,
-		hookScripts:    newHookScripts(hostHome, targetDir, scopes),
+		hookScripts:    newRunHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes, opts),
 		lookupEnv:      opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -206,7 +206,9 @@ func (run *seedRun) screenAndChooseHooks(
 ) codexHookChoice {
 	separatesHooks := transfer.SeparatesHooks(f.Agent, f.StrictTransfer)
 	if separatesHooks {
-		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes)
+		// Only codex's hooks travel apart from the config, so they review on
+		// their own agent.
+		run.hookScripts = newRunHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes, opts)
 	}
 	// The heuristic seed imports no hooks to screen.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
@@ -239,18 +241,21 @@ func (run seedRun) seedHeuristic(
 	}
 	run.conflicted = conflictedSeedEnvVars(claimed)
 	admitted, unbound := run.admit(prepared)
-	migrated, failed, existing := run.installAdmitted(admitted)
+	outcome, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
 	instructions := run.copyInstructions(hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{
 		unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing,
 	}
+	skips.addInstall(outcome)
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets:                migrated,
+		Secrets:                outcome.migrated,
 		HeaderSecrets:          nil,
 		LeftOutSettings:        nil,
+		PlainTextProviders:     nil,
+		PlainTextLeftOutHint:   "",
 		ImportDeclined:         false,
 		DroppedState:           nil,
 		LeftOutHooks:           nil,
@@ -292,7 +297,8 @@ func (run seedRun) seedStrict(
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
-	var leftOutSettings []string
+	var leftOutSettings, plainTextProviders []string
+	var plainTextLeftOutHint string
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins, nodeSettings []string
@@ -330,6 +336,8 @@ func (run seedRun) seedStrict(
 			// an import.
 			if len(admitted) > 0 {
 				leftOutSettings = decl.leftOutNames
+				plainTextProviders = plainTextProvidersOf(admitted)
+				plainTextLeftOutHint = plainTextLeftOutHintOf(decl, run.targetDir)
 			}
 			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
@@ -349,6 +357,8 @@ func (run seedRun) seedStrict(
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
 		LeftOutSettings:        leftOutSettings,
+		PlainTextProviders:     plainTextProviders,
+		PlainTextLeftOutHint:   plainTextLeftOutHint,
 		ImportDeclined:         decl.importNothing,
 		DroppedState:           droppedState,
 		CreatedSecrets:         created,
@@ -424,6 +434,20 @@ func (run seedRun) seedStrictInstructions(
 		}
 	}
 	return instructions
+}
+
+// plainTextProvidersOf names the providers whose key equals the provider name,
+// in the admitted members' order without duplicates.
+func plainTextProvidersOf(admitted []admittedTransfer) []string {
+	var providers []string
+	for _, file := range admitted {
+		for _, provider := range file.result.PlainTextProviders {
+			if !slices.Contains(providers, provider) {
+				providers = append(providers, provider)
+			}
+		}
+	}
+	return providers
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -630,6 +654,12 @@ type SeedResult struct {
 	NodeSettings []string
 	// LeftOutSettings names the settings the import summary left out.
 	LeftOutSettings []string
+	// PlainTextProviders names the providers whose key equals the provider name
+	// and therefore stands in the imported config in clear text.
+	PlainTextProviders []string
+	// PlainTextLeftOutHint names where settings left out because their value
+	// collides with a credential can be configured by hand, empty when none was.
+	PlainTextLeftOutHint string
 	// ImportDeclined is true when the user chose to import nothing of the config.
 	ImportDeclined bool
 	// DroppedState names the settings the import left out because the agent
@@ -689,6 +719,9 @@ type seedSkips struct {
 	// changedSecretFile is the secret file a failed install left as it is,
 	// because someone else changed it.
 	changedSecretFile string
+	// secretWriteConflict is true when changedSecretFile was left because a
+	// secret write conflicted with a competing edit.
+	secretWriteConflict bool
 	// removedSecretFile is the secret file that was removed during a failed
 	// install and left removed.
 	removedSecretFile string
@@ -722,6 +755,7 @@ func (s *seedSkips) addInstall(outcome installOutcome) {
 	s.preservedCopies = outcome.preservedCopies
 	s.unrestoredSecretFile = outcome.unrestoredSecretFile
 	s.changedSecretFile = outcome.changedSecretFile
+	s.secretWriteConflict = outcome.secretWriteConflict
 	s.removedSecretFile = outcome.removedSecretFile
 	s.writtenSecrets = outcome.writtenSecrets
 	s.unconfirmedWrites = outcome.unconfirmed
@@ -781,8 +815,17 @@ func (s seedSkips) err() error {
 			"restore or reconcile it before you retry", s.unrestoredSecretFile, declared))
 	}
 	if s.changedSecretFile != "" {
-		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install. "+
-			"Note that %s, so reconcile it before you retry", s.changedSecretFile, declared))
+		reason := "because it changed during a failed install"
+		if s.secretWriteConflict {
+			reason += ": a secret write conflicted with another writer's edit"
+		}
+		clause := fmt.Sprintf("left %s as it is, %s", s.changedSecretFile, reason)
+		if len(s.writtenSecrets) > 0 {
+			clause += fmt.Sprintf(". Note that %s, so reconcile it before you retry", declared)
+		} else {
+			clause += "; reconcile it before you retry"
+		}
+		clauses = append(clauses, clause)
 	}
 	if s.removedSecretFile != "" {
 		clauses = append(clauses, fmt.Sprintf("%s was removed during a failed install and was not restored, so "+
@@ -901,40 +944,65 @@ func (run seedRun) managedCopy(candidate seedCandidate) string {
 	return filepath.Join(run.targetDir, filepath.Base(candidate.hostPath))
 }
 
-// installAdmitted installs each admitted file and returns the static secrets
-// it migrated, the host files it could not install, and the managed copies it
+// installAdmitted installs each admitted file and returns what the installs
+// left, the host files they could not install, and the managed copies they
 // kept. A managed copy already in place, such as one a learn review saved
 // while the seed waited for the lock, is the user's newer choice: the host
-// copy does not replace it.
-func (run seedRun) installAdmitted(admitted []admittedFile) (int, []string, []string) {
-	migrated := 0
+// copy does not replace it. A secret-file conflict stops the installs and
+// leaves the competing edit untouched, reporting the remaining host files as
+// unseedable too.
+func (run seedRun) installAdmitted(admitted []admittedFile) (installOutcome, []string, []string) {
+	var outcome installOutcome
 	var failed, existing []string
-	for _, file := range admitted {
+	for index, file := range admitted {
 		managedCopy := run.managedCopy(file.seedCandidate)
 		if _, err := os.Lstat(managedCopy); err == nil {
 			existing = append(existing, managedCopy)
-		} else if seeded, err := run.installHostFile(file); err != nil {
-			failed = append(failed, file.hostPath)
-		} else {
-			migrated += seeded
+			continue
+		}
+		installed, err := run.installHostFile(file)
+		outcome.migrated += installed.migrated
+		outcome.writtenSecrets = append(outcome.writtenSecrets, installed.writtenSecrets...)
+		if installed.changedSecretFile != "" {
+			outcome.changedSecretFile = installed.changedSecretFile
+			outcome.secretWriteConflict = installed.secretWriteConflict
+		}
+		if err == nil {
+			continue
+		}
+		failed = append(failed, file.hostPath)
+		if errors.Is(err, envsecret.ErrSecretFileChanged) {
+			for _, remaining := range admitted[index+1:] {
+				failed = append(failed, remaining.hostPath)
+			}
+			break
 		}
 	}
-	return migrated, failed, existing
+	return outcome, failed, existing
 }
 
 // installHostFile writes an admitted file's new secrets, then its managed copy,
-// and returns the number of static secrets it migrated. A secret left by a
-// failed copy write activates nothing: admit found no reference to its name.
-func (run seedRun) installHostFile(file admittedFile) (int, error) {
-	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
-		return 0, err
+// and returns what the install left. A secret left by a failed copy write
+// activates nothing: admit found no reference to its name. On a conflict no
+// managed copy is written and the competing edit stays as it is.
+func (run seedRun) installHostFile(file admittedFile) (installOutcome, error) {
+	var outcome installOutcome
+	written, err := writeSeedSecrets(run.scopeDir, file.newBindings)
+	outcome.writtenSecrets = written
+	if err != nil {
+		if errors.Is(err, envsecret.ErrSecretFileChanged) {
+			outcome.changedSecretFile = run.secretFile()
+			outcome.secretWriteConflict = true
+		}
+		return outcome, err
 	}
 	if err := atomicwrite.WriteFileMode(
 		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
+		return outcome, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
-	return len(file.credentials), nil
+	outcome.migrated = len(file.credentials)
+	return outcome, nil
 }
 
 // isUnitHomePath reports whether rel is, by its whole home-relative path, a file
@@ -1016,14 +1084,20 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 	return spec
 }
 
-// writeSeedSecrets writes each static credential to the per-slug secret file.
-func writeSeedSecrets(dir string, credentials []readback.Credential) error {
+// writeSeedSecrets writes each static credential to the per-slug secret file,
+// returning the names it installed before any failure.
+func writeSeedSecrets(dir string, credentials []readback.Credential) ([]string, error) {
+	var written []string
 	for _, credential := range credentials {
-		if _, err := writeSeedSecret(dir, credential); err != nil {
-			return err
+		_, err := writeTransferSecret(dir, credential)
+		if err == nil || errors.Is(err, atomicwrite.ErrInstalled) {
+			written = append(written, credential.EnvVar)
+		}
+		if err != nil {
+			return written, err
 		}
 	}
-	return nil
+	return written, nil
 }
 
 // writeSeedSecret writes a static credential to the per-slug secret file
