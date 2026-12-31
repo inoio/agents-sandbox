@@ -144,7 +144,7 @@ func (f ManagedConfigFacts) withoutEmptiedObjects(
 	for _, change := range changes {
 		value := valueAt(change)
 		if value != nil && value.Kind == configdecode.TransferObject && len(value.Members) == 0 &&
-			(holdsMembers(existing, change) || layers.others != nil && holdsMembers(layers.others, change)) {
+			(holdsMembers(existing, change) || holdsMembers(layers.others, change)) {
 			emptied = append(emptied, change)
 		} else {
 			kept = append(kept, change)

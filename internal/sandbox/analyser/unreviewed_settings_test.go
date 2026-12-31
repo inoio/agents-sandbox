@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -289,6 +291,30 @@ func TestWithoutDroppedUnreviewedSettingsKeepsOnlyEligibleSelectableLines(t *tes
 	require.Contains(t, ui.WarnCalls[0], "project's agent config")
 }
 
+func TestWithoutDroppedUnreviewedSettingsDoesNotMergeWithoutPaths(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{}`))
+	require.True(t, ok)
+	substituteProvisionedMerge(t, configmerge.MergedConfig{}, errors.New("merge failed"))
+	model := transfer.ImportSetting{Name: "model", Paths: [][]string{{"model"}}, Selectable: true}
+	//exhaustruct:ignore // only the rendered settings matter
+	result := transfer.WriteBackResult{Settings: []transfer.ImportSetting{model}}
+
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	//exhaustruct:ignore // only the per-slug document matters
+	filtered := facts.withoutDroppedUnreviewedSettings(
+		policy, &snippetLayers{}, existing, "opencode.jsonc", nil, nil, result, policy.SpellingPairs(),
+	)
+
+	want := []transfer.ImportSetting{model}
+	if diff := cmp.Diff(want, filtered.Settings); diff != "" {
+		t.Errorf("filtered settings (-want +got):\n%s", diff)
+	}
+	require.Empty(t, ui.WarnCalls)
+}
+
 func TestStrictWriteBackDoesNotReportAnUnselectableUnreviewedSettingTheProjectSets(t *testing.T) {
 	const secret = "sk-ant-api03-hidden-unselectable-project-123456"
 	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"}}`)
@@ -387,6 +413,50 @@ func TestStrictWriteBackWarnsAboutAnUnreviewedOpenCode2MCPServer(t *testing.T) {
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "`mcp.servers.docs`")
+}
+
+func TestWithoutEmptiedObjectsKeepsAValueThatIsNotAnObject(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{"foo":{"a":1}}`))
+	require.True(t, ok)
+	effect, ok := parseManagedConfig("opencode.jsonc", []byte(`{"foo":"plain"}`))
+	require.True(t, ok)
+	valueAt := func(change []string) *configdecode.TransferValue {
+		return transfer.LookupTransferPath(effect, change)
+	}
+	changes := [][]string{{"foo"}}
+
+	//exhaustruct:ignore // only the per-slug document matters
+	kept := facts.withoutEmptiedObjects(&snippetLayers{}, existing, valueAt, changes)
+
+	if diff := cmp.Diff(changes, kept); diff != "" {
+		t.Errorf("kept changes (-want +got):\n%s", diff)
+	}
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestWithoutEmptiedObjectsKeepsANewEmptyObjectNoDocumentHolds(t *testing.T) {
+	ui := &termiotest.Mock{}
+	facts := ManagedConfigFacts{Logger: ui}
+	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{}`))
+	require.True(t, ok)
+	other, ok := parseManagedConfig("opencode.jsonc", []byte(`{"unrelated":{"a":1}}`))
+	require.True(t, ok)
+	effect, ok := parseManagedConfig("opencode.jsonc", []byte(`{"foo":{}}`))
+	require.True(t, ok)
+	valueAt := func(change []string) *configdecode.TransferValue {
+		return transfer.LookupTransferPath(effect, change)
+	}
+	changes := [][]string{{"foo"}}
+
+	//exhaustruct:ignore // only the per-slug and other-snippet documents matter
+	kept := facts.withoutEmptiedObjects(&snippetLayers{others: other}, existing, valueAt, changes)
+
+	if diff := cmp.Diff(changes, kept); diff != "" {
+		t.Errorf("kept changes (-want +got):\n%s", diff)
+	}
+	require.Empty(t, ui.WarnCalls)
 }
 
 func TestWithoutReplacedSettingsKeepsAChangeWithoutAValue(t *testing.T) {

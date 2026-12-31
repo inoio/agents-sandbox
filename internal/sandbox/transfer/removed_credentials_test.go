@@ -39,6 +39,28 @@ func TestABareReferenceInARemovedEntryIsNoCredential(t *testing.T) {
 	require.NotContains(t, found, "${ACME_KEY}")
 }
 
+func TestASecretNamedListReadsNestedValuesOfEveryElement(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"apiKeys":[{"note":"plainvaluefirst"},{"note":"plainvaluesecond"}]}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"apiKeys"}})
+
+	require.Subset(t, found, []string{"plainvaluefirst", "plainvaluesecond"})
+}
+
+func TestABareEnvReferenceUnderASecretKeyIsNoCredential(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"apiKey":"PLAINENVVALUE"}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"apiKey"}})
+
+	require.Empty(t, found)
+}
+
 func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {
 	t.Parallel()
 

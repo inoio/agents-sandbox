@@ -1391,6 +1391,79 @@ func TestLeftOutPartsWithoutOfferedSkipsAPartWithoutValue(t *testing.T) {
 	require.Empty(t, kept)
 }
 
+func TestLeftOutPartsWithoutOfferedKeepsOnlyChangedUnreviewedPartsUnderParent(t *testing.T) {
+	t.Parallel()
+	type partCase struct {
+		paths      [][]string
+		unreviewed bool
+	}
+	for name, test := range map[string]struct {
+		baseline, original string
+		parent             []string
+		parts              []partCase
+		selectable         [][]string
+		want               [][]string
+	}{
+		"reviewed single-path part": {
+			baseline: `{}`, original: `{"model":"x"}`, parent: []string{"model"},
+			parts: []partCase{{paths: [][]string{{"model"}}}},
+		},
+		"unreviewed part with several paths": {
+			baseline: `{}`, original: `{"a":1,"b":2}`, parent: []string{"a"},
+			parts: []partCase{{paths: [][]string{{"a"}, {"b"}}, unreviewed: true}},
+		},
+		"part outside parent": {
+			baseline: `{}`, original: `{"foo":1}`, parent: []string{"other"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part unchanged from baseline": {
+			baseline: `{"foo":{"a":1}}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part missing from original while baseline holds it": {
+			baseline: `{"foo":{"a":1}}`, original: `{}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part covered by selectable setting": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts:      []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+			selectable: [][]string{{"foo"}},
+		},
+		"changed unreviewed part": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+			want:  [][]string{{"foo"}},
+		},
+		"continues past a skipped part": {
+			baseline: `{}`, original: `{"model":"x","foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{
+				{paths: [][]string{{"model"}}},
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+			},
+			want: [][]string{{"foo"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			//exhaustruct:ignore // only the baseline matters
+			comparison := &writeBackComparison{baseline: fingerprintOf(t, test.baseline)}
+			parts := make([]settingPart, 0, len(test.parts))
+			for _, part := range test.parts {
+				//exhaustruct:ignore // only the part paths and review state matter
+				parts = append(parts, settingPart{paths: part.paths, unreviewed: part.unreviewed})
+			}
+
+			kept := comparison.leftOutPartsWithoutOffered(
+				test.parent, parts, parsedEffect(t, test.original), test.selectable,
+			)
+
+			if diff := cmp.Diff(test.want, kept); diff != "" {
+				t.Errorf("kept left-out parts (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestLeftOutPathsCoveredBySelectableUnreviewedSettings(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
