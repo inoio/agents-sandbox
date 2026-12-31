@@ -350,7 +350,7 @@ func persistRaiseUnlessHigher(
 			return "", configuredMiB, false, nil
 		}
 	}
-	writtenDir, err := persistSettingInDir(dir, paths, checkoutSlug, key, setting, setByFlag)
+	writtenDir, err := persistSettingInDir(dir, paths, slug, checkoutSlug, key, setting, setByFlag)
 	if err != nil {
 		return "", 0, false, err
 	}

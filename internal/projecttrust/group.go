@@ -1,6 +1,8 @@
 package projecttrust
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -8,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // ComputeGroup reads the project-group inputs consumed in this slice — its
@@ -24,7 +27,7 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 	identity := projectguard.CaptureGroupDir(groupDir)
 	collector := inputCollector{byKey: map[string]Input{}, reads: map[string]projectguard.Approval{}}
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: resolvedPath(groupDir)}
-	manifest, err := collector.addConfigFile(scope.Dir)
+	manifest, err := collector.addGroupLauncherConfigFile(scope.Dir)
 	if err != nil {
 		return Projection{}, err
 	}
@@ -62,6 +65,30 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 	projection.groupDirIdentity = &identity
 	projection.groupHomeSources = groupHomeSources
 	return projection, nil
+}
+
+// addGroupLauncherConfigFile adds the keys of the group's first existing
+// config file as one launcher config input and its home: manifest, both parsed
+// from one read. A group without a config file adds nothing; read and parse
+// errors are returned unchanged.
+func (c inputCollector) addGroupLauncherConfigFile(groupDir string) (homeconfig.Manifest, error) {
+	return c.addConfigFileWith(groupDir, viperconfig.ParseGroupLayerSettings, groupSettingEntries)
+}
+
+// groupSettingEntries renders a group launcher config projection: its resolved
+// values and explicit nulls plus one raw-key entry per leaf of the decoded
+// document, keyed by its JSON-encoded key-segment path. Every raw leaf,
+// shadowed values and nulls included, is bound into the approval digest, and a
+// literal dotted key stays distinct from the nested path with the same spelling.
+func groupSettingEntries(settings viperconfig.LayerSettings) []string {
+	entries := settingEntries(settings)
+	for _, leaf := range settings.RawLeaves {
+		keyPath, _ := json.Marshal(leaf.KeyPath)
+		value, _ := json.Marshal(leaf.Value)
+		entries = append(entries, fmt.Sprintf("raw-key %s: %s", keyPath, value))
+	}
+	slices.Sort(entries)
+	return entries
 }
 
 // GroupGuardLayer guards the group inputs ComputeGroup consumes: the launcher

@@ -256,6 +256,17 @@ func (c inputCollector) recordRead(path string, approval projectguard.Approval) 
 // addConfigFile adds the launcher config file's keys and its home: manifest,
 // both parsed from one read, and returns the manifest.
 func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, error) {
+	return c.addConfigFileWith(projectDir, viperconfig.ParseLayerSettings, settingEntries)
+}
+
+// addConfigFileWith adds the launcher config file's keys rendered by
+// renderSettings and its home: manifest, both parsed from one read, and returns
+// the manifest.
+func (c inputCollector) addConfigFileWith(
+	projectDir string,
+	parseSettings func(path string, data []byte) (viperconfig.LayerSettings, error),
+	renderSettings func(viperconfig.LayerSettings) []string,
+) (homeconfig.Manifest, error) {
 	path, _, found := configpaths.FindConfigFile(projectDir)
 	if !found {
 		return homeconfig.Manifest{}, nil
@@ -264,7 +275,7 @@ func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, e
 	if err != nil {
 		return nil, err
 	}
-	settings, err := viperconfig.ParseLayerSettings(path, data)
+	settings, err := parseSettings(path, data)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +283,7 @@ func (c inputCollector) addConfigFile(projectDir string) (homeconfig.Manifest, e
 	if err != nil {
 		return nil, err
 	}
-	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: settingEntries(settings)})
+	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: renderSettings(settings)})
 	c.add(Input{Path: path, Kind: KindHomeManifest, Entries: manifestEntries(manifest)})
 	return manifest, nil
 }
@@ -606,11 +617,15 @@ func contentLines(data []byte) []string {
 	return lines
 }
 
-// settingEntries flattens the launcher config settings into sorted
-// "key.path: <JSON value>" entries.
-func settingEntries(settings map[string]any) []string {
+// settingEntries renders a launcher config layer as sorted "key.path: <JSON
+// value>" entries for its resolved values, plus one "key.path: null" entry per
+// explicit null path beside them.
+func settingEntries(settings viperconfig.LayerSettings) []string {
 	var entries []string
-	appendSettingEntries("", settings, &entries)
+	appendSettingEntries("", settings.Values, &entries)
+	for _, nullPath := range settings.NullPaths {
+		entries = append(entries, nullPath+": null")
+	}
 	slices.Sort(entries)
 	return entries
 }

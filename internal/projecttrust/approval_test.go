@@ -233,7 +233,7 @@ func TestApproveSettingWriteKeepsTheLaunchersOwnChangeApproved(t *testing.T) {
 	}
 
 	f.write(t, "config.yaml", "network:\n  profile: public\nmemory: 6144M\n")
-	if _, err := ApproveSettingWrite("checkout-a", "memory", "6144M"); err != nil {
+	if _, err := ApproveSettingWrite("checkout-a", "memory", "6144M", false); err != nil {
 		t.Fatalf("ApproveSettingWrite: %v", err)
 	}
 	approval, found, err := LoadApproval("checkout-a")
@@ -245,7 +245,7 @@ func TestApproveSettingWriteKeepsTheLaunchersOwnChangeApproved(t *testing.T) {
 	}
 
 	f.write(t, "config.yaml", "network:\n  profile: public\nmemory: 8G\nmounts:\n  /host: /\n")
-	if _, err := ApproveSettingWrite("checkout-a", "memory", "8G"); err != nil {
+	if _, err := ApproveSettingWrite("checkout-a", "memory", "8G", false); err != nil {
 		t.Fatalf("ApproveSettingWrite: %v", err)
 	}
 	approval, _, _ = LoadApproval("checkout-a")
@@ -260,9 +260,33 @@ func TestApproveSettingWriteKeepsTheLaunchersOwnChangeApproved(t *testing.T) {
 	}
 }
 
+// TestApproveSettingWriteKeepsInertLiteralNull pins that a nested project
+// write beside an explicit literal dotted null keeps that null in the recorded
+// approval, so the launcher's own edit does not ask for approval again.
+func TestApproveSettingWriteKeepsInertLiteralNull(t *testing.T) {
+	f := newProjectFixture(t)
+	f.write(t, "config.yaml", "network.profile: null\nnetwork:\n  profile: public\n")
+	if err := RecordApproval("checkout-a", f.compute(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The nested writer updates the nested leaf and leaves the literal null.
+	f.write(t, "config.yaml", "network.profile: null\nnetwork:\n  profile: none\n")
+	if _, err := ApproveSettingWrite("checkout-a", "network.profile", "none", true); err != nil {
+		t.Fatalf("ApproveSettingWrite: %v", err)
+	}
+	approval, found, err := LoadApproval("checkout-a")
+	if err != nil || !found {
+		t.Fatalf("LoadApproval = %v, %v", found, err)
+	}
+	if got := Evaluate(f.compute(t), approval); !got.Approved {
+		t.Fatalf("after the launcher's nested write: %+v, want approved", got)
+	}
+}
+
 func TestApproveSettingWriteWithoutAnApprovalRecordsNothing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	restore, err := ApproveSettingWrite("checkout-a", "memory", "8G")
+	restore, err := ApproveSettingWrite("checkout-a", "memory", "8G", false)
 	if err != nil {
 		t.Fatalf("ApproveSettingWrite: %v", err)
 	}
@@ -282,7 +306,7 @@ func TestApproveSettingWriteRestoresThePreviousApproval(t *testing.T) {
 	}
 	before, _, _ := LoadApproval("checkout-a")
 
-	restore, err := ApproveSettingWrite("checkout-a", "memory", "6144M")
+	restore, err := ApproveSettingWrite("checkout-a", "memory", "6144M", false)
 	if err != nil {
 		t.Fatalf("ApproveSettingWrite: %v", err)
 	}
@@ -397,6 +421,7 @@ func TestApprovalStateFailuresAreReported(t *testing.T) {
 		"checkout-a",
 		"memory",
 		"8G",
+		false,
 	); !errors.Is(
 		err,
 		state.ErrStateUnparsable,

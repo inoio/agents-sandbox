@@ -1526,7 +1526,9 @@ func planHomeFile(home *analyser.HomeFileWrite, dir string, opts ApplyOptions) *
 			}
 		}
 	}
-	if err := viperconfig.ValidateSettingAt(dir, []string{"home", home.Target}, homeFileSetting(home)); err != nil {
+	if err := viperconfig.ValidateSettingAtForTarget(
+		opts.Paths, opts.Slug, dir, []string{"home", home.Target}, homeFileSetting(home),
+	); err != nil {
 		return &refusal{note: fmt.Sprintf("%s cannot be edited: %v", dir, err), err: err.Error()}
 	}
 	return nil
@@ -1725,7 +1727,7 @@ func executeWrite(plan plannedWrite, opts ApplyOptions) (string, error) {
 	case *analyser.ManagedConfigWrite:
 		return plan.dir, executeManagedConfig(plan)
 	case *analyser.HomeFileWrite:
-		return plan.dir, executeHomeFile(plan)
+		return plan.dir, executeHomeFile(plan, opts)
 	case *analyser.ConfigKeyWrite:
 		return plan.dir, executeConfigKey(plan, action, opts)
 	case *analyser.Reference:
@@ -1742,16 +1744,17 @@ func executeConfigKey(plan plannedWrite, setting *analyser.ConfigKeyWrite, opts 
 	if plan.write.Scope == analyser.ScopeProject {
 		return executeProjectSetting(plan.dir, setting, opts)
 	}
-	return writeSetting(plan.dir, setting)
+	return writeSetting(opts.Paths, opts.Slug, plan.dir, setting)
 }
 
 // writeSetting writes setting's key to its value in dir's launcher config, or
-// removes the key.
-func writeSetting(dir string, setting *analyser.ConfigKeyWrite) error {
+// removes the key, using the literal override shape when a lower layer's
+// winning key would shadow a nested write.
+func writeSetting(paths configpaths.ConfigPaths, slug, dir string, setting *analyser.ConfigKeyWrite) error {
 	if setting.Remove {
-		return viperconfig.RemoveSetting(dir, setting.Key)
+		return viperconfig.RemoveSettingForTarget(paths, slug, dir, setting.Key)
 	}
-	return viperconfig.WriteSetting(dir, setting.Key, setting.Value)
+	return viperconfig.WriteSettingForTarget(paths, slug, dir, setting.Key, setting.Value)
 }
 
 // secretFilePath returns the env.secret.yaml path a file-mode write targets in
@@ -1761,15 +1764,23 @@ func secretFilePath(dir string) string {
 }
 
 // executeHomeFile writes the home file under the scope's home/ directory and
-// maps its target to it with keep-login in the scope's config.
-func executeHomeFile(plan plannedWrite) error {
+// maps its target to it with keep-login in the scope's config. The config target
+// is checked for a group config alias before the home file is written, so a
+// refused write leaves the shared group directory untouched.
+func executeHomeFile(plan plannedWrite, opts ApplyOptions) error {
 	home := plan.write.HomeFile()
 	source := filepath.Join(configpaths.HomeFileDirName, home.Name)
+	keyPath := []string{"home", home.Target}
+	if err := viperconfig.ValidateSettingAtForTarget(
+		opts.Paths, opts.Slug, plan.dir, keyPath, homeFileSetting(home),
+	); err != nil {
+		return err
+	}
 	if err := atomicwrite.WriteFileMode(filepath.Join(plan.dir, source), home.Content, 0o600); err != nil {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the applier reports the error only as ApplyResult.Err text, where %w and %v render the same"
 		return fmt.Errorf("write home file %s: %w", source, err)
 	}
-	return viperconfig.WriteSettingAt(plan.dir, []string{"home", home.Target}, homeFileSetting(home))
+	return viperconfig.WriteSettingAtForTarget(opts.Paths, opts.Slug, plan.dir, keyPath, homeFileSetting(home))
 }
 
 func homeFileSetting(home *analyser.HomeFileWrite) map[string]any {
@@ -1858,11 +1869,21 @@ func executeProjectSecret(plan plannedWrite, opts ApplyOptions) error {
 // project trust gate: the approval is extended before the write, and restored
 // when the write fails, so the launcher's own change never needs re-approval.
 func executeProjectSetting(dir string, setting *analyser.ConfigKeyWrite, opts ApplyOptions) error {
-	restore, err := projecttrust.ApproveSettingWrite(opts.CheckoutSlug, setting.Key, setting.Value)
+	keepLiteralNull := false
+	if !setting.Remove {
+		leavesNull, probeErr := viperconfig.SettingWriteLeavesNull(
+			opts.Paths, opts.Slug, dir, setting.Key, setting.Value,
+		)
+		if probeErr != nil {
+			return probeErr
+		}
+		keepLiteralNull = leavesNull
+	}
+	restore, err := projecttrust.ApproveSettingWrite(opts.CheckoutSlug, setting.Key, setting.Value, keepLiteralNull)
 	if err != nil {
 		return err
 	}
-	if writeErr := writeSetting(dir, setting); writeErr != nil {
+	if writeErr := writeSetting(opts.Paths, opts.Slug, dir, setting); writeErr != nil {
 		restore()
 		return writeErr
 	}

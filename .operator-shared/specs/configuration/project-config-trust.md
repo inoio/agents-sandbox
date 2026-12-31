@@ -315,6 +315,20 @@ still reaches the host run:
 - An input is identified by its path **and** kind: a file read two ways (an `env` file that `home:` also
   copies) is two inputs, so a change to its raw content is gated even when its parsed form is unchanged. A
   project secret file copied by `home:` is gated by digest only, so no secret value reaches the projection.
+- A structured launcher config input projects the resolved values the resolver sees, plus one explicit
+  `null` entry per explicit null path rendered beside them: both the resolved nested value and the null's
+  clearing effect on lower layers stay in the approval digest, so changing the resolved value or removing
+  the null requires re-approval.
+- A project group launcher config input additionally records one `raw-key <JSON key-segment array>: <JSON value>`
+  entry per raw leaf of the decoded document, keyed by its lowercased mapping-key path from the root
+  (`raw-key ["network","profile"]: "none"`): shadowed values and nulls stay in the digest, and a
+  literal dotted key (`["network.profile"]`) stays distinct from the nested path (`["network","profile"]`),
+  so neither an edit to a shadowed leaf nor a nested-to-literal rewrite can keep the group approval.
+  Project config inputs do not add these entries, so existing project approvals stay valid.
+- A group launcher config whose sibling keys collide after viper's lowercasing — including
+  stringified non-string keys and mappings inside sequences — is refused when its projection is
+  computed, naming the file and conflicting keys, instead of letting approval and resolution select
+  different values from the same bytes.
 - An input's path is **canonical** (symlink-resolved), and the guard verifies every read under the same
   resolution, so one physical layer reached through a different spelling — a symlinked checkout, or a `$PWD`
   that keeps the symlink — projects and is verified alike. The approval is keyed by the checkout slug

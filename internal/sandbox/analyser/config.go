@@ -741,7 +741,9 @@ func inlineConfigFinding(
 
 // ownerScope returns the scope harden writes a launcher-config key to: the
 // project scope when the project layer owns the key (the write then goes through
-// the trust gate), and the per-slug user scope otherwise (where the applier
+// the trust gate), and the per-slug user scope otherwise, including for a group
+// owner whose shared file is never written directly (the applier picks the
+// literal override shape when the group's winning key is literal dotted, and
 // reports and skips a key the project shadows).
 func (f ConfigFacts) ownerScope(key string) Scope {
 	if owner, owned := viperconfig.LayerSettingOwner(
