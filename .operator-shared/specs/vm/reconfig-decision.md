@@ -1,5 +1,5 @@
 ---
-description: 'Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon (and that a restart applies only to a VM that was already running), how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, and the #183 seeding fix that closes the state-write race, plus the per-project creation lock that also covers the recreate destroy (#397).'
+description: 'Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon (and that a restart applies only to a VM that was already running), how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, the #183 seeding fix that closes the state-write race, the under-lock client deferral that keeps a VM when a client attaches before recreate, plus the per-project creation lock that also covers the recreate destroy (#397).'
 read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt; startup hooks or dockerd missing after a boot whose plan asked for a daemon restart.'
 ---
 
@@ -74,6 +74,30 @@ recreate.
 Fingerprints are written by `persistConfigHashes`, which runs only when the VM was created this run (`boot ==
 VMBootCreated`). A fresh home volume's state is additionally seeded with the desired fingerprints at creation
 (`volume.Manager.EnsureNewHome`), so a `HomeState` is never fingerprint-less while a VM exists (see Resolution below).
+
+## Under-lock recreate client deferral
+
+`vm.recreateHeldVM` calls `state.CountActiveClientsChecked` under the exclusive project-VM lock for every recreate. Because
+client lease acquisition takes the same lock shared, no lease can appear between the count and the destroy/create. Any
+attached client or incomplete count fails closed and keeps the current VM: an ordinary recreate resolves the held existing
+VM without destroying it, calls `ProjectVMCreation.OnRecreateDeferred` to reconcile the run's plan to the kept VM
+(`Recreate` cleared, `HomeAction` cleared, `serveHostPort` reset to the existing binding, `ServePortDeferred` recomputed),
+and warns `project VM config change deferred: <n> active client(s) attached before recreate; keeping the current VM and
+deferring the change` (or `cannot confirm no active clients`).
+
+When a VM is kept (connected, started, or a deferred recreate), `prepare.ensureVMStage` records its readable named home
+mount separately from the persisted home volume; the returned `Session.HomeVolume` reports that mounted volume so the
+host opener and notification watchers follow the running VM, while persisted state checks keep using the persisted home
+volume so the next launch completes an interrupted replacement.
+
+The home-volume action is applied inside the exclusive lock, through `ProjectVMCreation.ApplyHomeAction`, only after
+the client count confirms a recreate and before the old VM is destroyed. A deferred recreate therefore runs no
+`ApplyHomeAction`: a migrate/reset creates and commits no new volume, and an image-change `ActionKeep` does not advance
+`ImageDigest`, so the persisted image/fingerprint state still differs from the desired config and the next launch
+re-detects and retries the recreate without any durable recreate marker. A failed home action aborts the recreate while
+the held VM is still running. `resolveReconfigDecision`'s `ActionQuit` still exits during `plan-reconfig` with no side
+effects; `--dry-run-vm` (`skipVM`) never enters `ensure-vm` and keeps applying its no-VM action during `plan-reconfig`
+(a migrate or reset stays uncommitted; `ActionKeep` records the digest).
 
 ## Change visibility (#230)
 

@@ -32,8 +32,8 @@ reverse.
 | 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt → build version |
 | 6 | `ensure-image`     | `prepare.ensureImageStage` → `image.EnsureImage`       | build plan, Docker → runner image, `ImageInfo` with content ref   |
 | 7 | `ensure-home`      | `prepare.ensureHomeStage` → `volume.ResolveHomeVolume` | state, live VM mounts → home volume, `HomeState`, agent version   |
-| 8 | `plan-reconfig`    | `prepare.planReconfigStage`                            | fingerprints, live VM config → recreate/restart, home action      |
-| 9 | `ensure-vm`        | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → image loaded in msb, VM up |
+| 8 | `plan-reconfig`    | `prepare.planReconfigStage`                            | fingerprints, live VM config → recreate/restart, planned home action |
+| 9 | `ensure-vm`        | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → client-checked recreate, applied home action, image loaded in msb, VM up |
 | 10 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
 | 11 | `attach`          | `session.runAttach` / `session.runServeOnlySession`    | VM, target → interactive session or serve-only keeper that holds the VM with `Touch` |
 
@@ -147,17 +147,20 @@ would-be name and an in-memory, fingerprint-seeded state, so the first run with 
 (#429). A concurrent first run that loses the state commit adopts the winner's volume and removes its own (#431). See
 `specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`, `specs/volumes/runtime-home-decoupling.md`.
 
-**`plan-reconfig`.** Reads the live VM once (`readLiveProjectVM`: lookup, persisted config, agent config files),
+**`plan-reconfig`.** Reads the live VM once (`readLiveProjectVM`: lookup, persisted config, agent config files) and
 compares the desired fingerprints and image with the persisted ones and those facts to decide recreate vs daemon restart
-vs nothing (`resolveReconfigDecision`), then applies the resulting home-volume action (keep/migrate/reset) separately
-(`applyReconfigHomeAction`). Guarantees `ensure-vm` a decision whose home volume is final, and the VM handle the
-decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a migrate or reset action is left uncommitted.
-See `specs/vm/reconfig-decision.md`.
+vs nothing (`resolveReconfigDecision`). For a real run it resolves the home-volume action (keep/migrate/reset) without
+applying it; `ensure-vm` applies it under the exclusive project lock only after the recreate's attached-client check
+confirms the recreate proceeds. Guarantees `ensure-vm` a decision, the VM handle the decision was read from
+(`reconfigPlan.existingVM`), and a deferred recreate that leaves the persisted home state untouched for the next launch.
+Under `--dry-run-vm` a migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
 
 **`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, using the handle `plan-reconfig` read instead
-of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock` exclusively; starting or
-reconnecting to an existing VM takes it shared for the connect-or-start (`resolveExistingVMUnderStartLock`), so
-concurrent starters never wait on each other but a prune cannot destroy a VM mid-start. The post-lock re-check already
+of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock` exclusively; a recreate counts
+active clients under that lock, applies its home action only when the count confirms no client attached, and defers
+otherwise without mutating state. Starting or reconnecting to an existing VM takes the lock shared for the
+connect-or-start (`resolveExistingVMUnderStartLock`), so concurrent starters never wait on each other but a prune
+cannot destroy a VM mid-start. The post-lock re-check already
 holds the lock exclusively and must not take it shared again: a second flock on another file description would wait on
 itself. The shared acquire waits, without honoring cancellation, while another process creates or recreates the same
 key's VM, including that creation's image load; this is the accepted cost of excluding a prune. A VM gone or replaced by the time
@@ -224,8 +227,8 @@ Each value has one writer of record. A reader never re-derives it from a second 
 - **Runner image ref.** Content-addressed; the authority is the Docker image ID, which equals the msb config digest.
   Writer: `ensure-image`. The Docker tag is a stable name, never an identity. (`specs/runner-image/image-build.md`)
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
-  `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
-  `specs/state/state-model.md`)
+  `ensure-home`, changed later only by the home action `ensure-vm` applies under its recreate lock.
+  (`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`)
 - **Fingerprints.** Written once when a VM is created (`ensure-vm`), seeded into a fresh state by `ensure-home`; every
   other state rewrite carries them forward unchanged. Read by `plan-reconfig`. (`specs/vm/reconfig-decision.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.

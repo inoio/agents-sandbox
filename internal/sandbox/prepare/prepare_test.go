@@ -260,7 +260,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planReconfigStage: %v", err)
 	}
-	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, plan, false, opts, &ui)
+	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui)
 	if err != nil {
 		t.Fatalf("ensureVMStage: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		image.ImageInfo{},
 		preparedHome{client: client, homeVolume: "vol"},
-		reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
+		&reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
 		false,
 		options.RunOptions{Agent: "opencode", Memory: "4G"},
 		&ui,
@@ -342,7 +342,7 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 		sessionIdentity{key: k},
 		image.ImageInfo{},
 		preparedHome{client: &msbtest.MockMsbClient{}},
-		reconfigPlan{homeVolume: "home-vol"},
+		&reconfigPlan{homeVolume: "home-vol"},
 		false,
 		options.RunOptions{Seams: seams},
 		&ui,
@@ -1049,6 +1049,84 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 	}
 }
 
+// TestKeptVMMountedHome pins the readable named home mount lookup a kept VM's
+// session reports, including every way the mount can be unknown.
+func TestKeptVMMountedHome(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		handle msb.SandboxHandle
+		want   string
+	}{
+		"nil handle":        {handle: nil, want: ""},
+		"unreadable mounts": {handle: &msbtest.MockSandboxHandle{MountsErr: errors.New("mounts boom")}, want: ""},
+		"no home mount": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			"/data": msb.Mount.Named("data", msb.MountOptions{}),
+		}}, want: ""},
+		"named home": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			mounts.VMHomeDir: msb.Mount.Named("mounted-home", msb.MountOptions{}),
+		}}, want: "mounted-home"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := keptVMMountedHome(testCase.handle); got != testCase.want {
+				t.Errorf("keptVMMountedHome() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestPlanReconfigStageSkipVMKeepsTheHomeVolume pins that a dry run applies its
+// migrate action without replacing the volume, logging the deferral instead.
+func TestPlanReconfigStageSkipVMKeepsTheHomeVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     "vm",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: &msbtest.MockSandbox{},
+		Cfg:       &msb.SandboxConfig{Image: "img:old"},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	ui := termiotest.NewTestMock(t)
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent:                   "opencode",
+		HomeVolumeOnImageChange: "migrate",
+		ProvisionHostConfig:     &provisionHostConfig,
+	}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"},
+	}
+
+	plan, err := planReconfigStage(
+		context.Background(),
+		configpaths.Get(),
+		session,
+		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
+		home,
+		true,
+		opts,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigStage: %v", err)
+	}
+	if plan.homeVolume != "vol" {
+		t.Errorf("plan homeVolume = %q, want the skipped dry run's vol", plan.homeVolume)
+	}
+	if plan.decision.HomeAction == nil || *plan.decision.HomeAction != volume.ActionMigrate {
+		t.Errorf("plan HomeAction = %v, want migrate", plan.decision.HomeAction)
+	}
+	if !contains(joinStrings(ui.InfoCalls), "dry-run-vm: migrate deferred") {
+		t.Errorf("infos = %v, want the migrate deferral notice", ui.InfoCalls)
+	}
+}
+
 func TestLiveHomeVolumeNoVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
@@ -1263,7 +1341,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
 	)
@@ -1286,7 +1363,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
@@ -1302,7 +1378,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
@@ -1315,7 +1390,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
@@ -1336,7 +1410,6 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
@@ -1376,10 +1449,6 @@ func TestSessionGuestCWD(t *testing.T) {
 // AppliedLimits, and the two differ after a same-run raise.
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
-	opts := options.RunOptions{
-		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
-		ServeHostPort: 4096,
-	}
 	plan := reconfigPlan{limits: plannedLimits{
 		memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
 		autogrowEnabled: true,
@@ -1390,7 +1459,6 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
 		"sha256:runner",
-		opts,
 		plan,
 		vm.VMBootConnected,
 	)
