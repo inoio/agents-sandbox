@@ -55,13 +55,15 @@ func TestASecretNamedListReadsNestedValuesOfEveryElement(t *testing.T) {
 
 func TestABareEnvReferenceUnderASecretKeyIsNoCredential(t *testing.T) {
 	t.Parallel()
-	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
-		`{"apiKey":"PLAINENVVALUE"}`)})
-	require.Nil(t, refusal)
+	for _, reference := range []string{"PLAINENVVALUE", "{file:/run/acme}", "!op read acme"} {
+		document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+			`{"apiKey":"` + reference + `"}`)})
+		require.Nil(t, refusal)
 
-	found := credentialsAt(document, [][]string{{"apiKey"}})
+		found := credentialsAt(document, [][]string{{"apiKey"}})
 
-	require.Empty(t, found)
+		require.Empty(t, found, reference)
+	}
 }
 
 func TestACredentialStoreSelectorIsNoRemovedCredential(t *testing.T) {

@@ -94,7 +94,8 @@ var upgradeJourney = Journey{
 		And(StepAssertReplyShown()),
 		When(StepChangeReviewedAndUnreviewedSettingsInGuest()),
 		And(StepQuit()),
-		And(StepChooseExit(exitSaveAllKey)),
+		// Save all opens the selection for an unreviewed setting; accepting keeps it left out.
+		And(StepChooseExitWithSaveSelection(exitSaveAllKey, "", "Leave out:", upgradeUnreviewedSetting)),
 		Then(StepAssertScopeWritten(uc4Scope)),
 		And(StepAssertCompactionSavedOff()),
 		And(StepAssertUnreviewedSettingLeftOut()),
