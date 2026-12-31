@@ -196,6 +196,59 @@ func TestLayerSettingOwnerPicksGroupLayer(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerInfoReportsLiteralOrNestedOwner pins that owner info
+// distinguishes a literal dotted winning key from a nested mapping for both
+// non-group and group owners, and reports a missing key as unowned.
+func TestLayerSettingOwnerInfoReportsLiteralOrNestedOwner(t *testing.T) {
+	t.Run("non-group owner", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		cp := configpaths.Get()
+		testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml",
+			"memory: 4G\nmemory-autogrow:\n  max: 8G\nmemory-autogrow.enabled: false\n")
+
+		for _, tc := range []struct {
+			key, wantDir      string
+			wantLiteral, want bool
+		}{
+			{"memory", cp.UserConfigDir(), false, true},
+			{"memory-autogrow.max", cp.UserConfigDir(), false, true},
+			{"memory-autogrow.enabled", cp.UserConfigDir(), true, true},
+			{"missing", "", false, false},
+		} {
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != tc.wantDir || literal != tc.wantLiteral || ok != tc.want {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, %v, %v)",
+					tc.key, dir, literal, ok, tc.wantDir, tc.wantLiteral, tc.want,
+				)
+			}
+		}
+	})
+
+	t.Run("group owner", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupDir, "config.yaml",
+			"memory-autogrow:\n  enabled: false\nmemory-autogrow.max: 8G\n")
+
+		for _, tc := range []struct {
+			key         string
+			wantLiteral bool
+		}{
+			{"memory-autogrow.enabled", false},
+			{"memory-autogrow.max", true},
+		} {
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != groupDir || literal != tc.wantLiteral || !ok {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, %v, true)",
+					tc.key, dir, literal, ok, groupDir, tc.wantLiteral,
+				)
+			}
+		}
+	})
+}
+
 // TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug pins the layer
 // precedence with a group present: project > per-slug > group > generic.
 func TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug(t *testing.T) {
