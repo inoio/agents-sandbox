@@ -2405,29 +2405,48 @@ func TestShellMatch(t *testing.T) {
 	}
 }
 
-func TestBuildPlanFetchUsesInteractiveGit(t *testing.T) {
-	repository := newFakeRepository(t)
-	runner := &interactiveRepository{fakeRepository: repository}
-	options := testOptions()
-	options.DryRun = false
-	options.NoFetch = false
-	options.NoGH = true
+func TestBuildPlanRefreshRemoteUsesInteractiveGit(t *testing.T) {
+	const setHead = "remote set-head origin -a"
+	cases := []struct {
+		name            string
+		noFetch         bool
+		wantInteractive []string
+	}{
+		{
+			name:            "fetch and set-head",
+			noFetch:         false,
+			wantInteractive: []string{"fetch --prune --quiet origin", setHead},
+		},
+		{
+			name:            "no-fetch still sets head interactively",
+			noFetch:         true,
+			wantInteractive: []string{setHead},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := newFakeRepository(t)
+			runner := &interactiveRepository{fakeRepository: repository}
+			options := testOptions()
+			options.DryRun = false
+			options.NoFetch = tc.noFetch
+			options.NoGH = true
 
-	result := runBuildPlanWithDeps(t, repository, newFakeGH(), options, func(deps *Deps) {
-		deps.Git = runner
-	})
-	if !result.ok || result.status != 0 {
-		t.Fatalf("BuildPlan result = %+v, want success", result)
-	}
-	wantInteractive := []string{"fetch --prune --quiet origin"}
-	if !slices.Equal(runner.interactive, wantInteractive) {
-		t.Fatalf("interactive calls = %q, want %q", runner.interactive, wantInteractive)
-	}
-	if slices.Contains(runner.regular, wantInteractive[0]) {
-		t.Fatalf("regular calls = %q, want fetch only on the interactive path", runner.regular)
-	}
-	if !slices.Contains(runner.regular, "remote set-head origin -a") {
-		t.Fatalf("regular calls = %q, want remote set-head", runner.regular)
+			result := runBuildPlanWithDeps(t, repository, newFakeGH(), options, func(deps *Deps) {
+				deps.Git = runner
+			})
+			if !result.ok || result.status != 0 {
+				t.Fatalf("BuildPlan result = %+v, want success", result)
+			}
+			if !slices.Equal(runner.interactive, tc.wantInteractive) {
+				t.Fatalf("interactive calls = %q, want %q", runner.interactive, tc.wantInteractive)
+			}
+			for _, command := range tc.wantInteractive {
+				if slices.Contains(runner.regular, command) {
+					t.Fatalf("regular calls = %q, want %q only on the interactive path", runner.regular, command)
+				}
+			}
+		})
 	}
 }
 

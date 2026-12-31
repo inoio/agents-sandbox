@@ -191,7 +191,7 @@ func (p *planner) refreshRemote() {
 	if p.ctx.Err() != nil {
 		return
 	}
-	_, _ = p.deps.Git.Run(p.ctx, p.repo, "remote", "set-head", "origin", "-a")
+	_, _ = git.RunInteractive(p.ctx, p.deps.Git, p.repo, "remote", "set-head", "origin", "-a")
 }
 
 func (p *planner) resolveTargets() (int, bool) {
