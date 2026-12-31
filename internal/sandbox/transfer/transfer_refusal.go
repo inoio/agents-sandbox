@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // FileRefusal refuses a whole file for reason: it names no location and no
@@ -210,7 +211,7 @@ func collisionClause(refusal TransferRefusal) string {
 	}
 	return "the " + occurrence + " at `" + strings.Join(refusal.Location, ".") +
 		"` has the same value as the credential at `" + strings.Join(collision.SourcePath, ".") +
-		"` in `" + escapeReportName(collision.SourceFile) + "`"
+		"` in `" + termio.EscapeControl(collision.SourceFile) + "`"
 }
 
 func renderPrimaryRefusal(
@@ -240,7 +241,7 @@ func renderPrimaryRefusal(
 				"not taken either."
 		}
 		if refusal.Reason == ReasonExcludedPath && refusal.Collision != nil {
-			return "Did not copy `" + escapeReportName(file) + "`: " + collisionClause(refusal) +
+			return "Did not copy `" + termio.EscapeControl(file) + "`: " + collisionClause(refusal) +
 				". Credentials reach the VM only as secrets (`env.secret.yaml`), and no path pattern can admit it. " +
 				next + unchanged
 		}
@@ -311,7 +312,7 @@ func howToAllow(refusals []TransferRefusal) string {
 // unblock it. It never suggests a path pattern: the tier is a seed-time offer.
 func renderWriteBack(file, agentName string, refusal TransferRefusal) string {
 	if refusal.Reason == ReasonExcludedPath && refusal.Collision != nil {
-		return "Did not update the managed `" + escapeReportName(file) + "`: " + collisionClause(refusal) +
+		return "Did not update the managed `" + termio.EscapeControl(file) + "`: " + collisionClause(refusal) +
 			". It stays as it was. To unblock it, " + reasonFix(refusal.Reason, agentName) + "."
 	}
 	if refusal.Reason == ReasonMCPHeaderUnsupported {

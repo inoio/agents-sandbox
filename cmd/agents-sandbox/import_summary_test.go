@@ -44,7 +44,11 @@ func summaryOffer(t *testing.T, agentName, path, content string) firstrun.Summar
 	}
 	return firstrun.SummaryOffer{
 		Agent: agentName, HostPaths: []string{path}, Hidden: nil,
-		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
+		},
 	}
 }
 
@@ -83,6 +87,30 @@ func scripted(answers ...string) *dialog {
 	return d
 }
 
+func withConfirms(ui *dialog, answers ...bool) {
+	ui.ConfirmFn = func(string) bool {
+		if len(answers) == 0 {
+			return false
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer
+	}
+}
+
+// takeEveryAdvice treats every listed setting as recommended, so a dialog test
+// reaches the collision questions without asking about each undecided setting.
+func takeEveryAdvice(offer *firstrun.SummaryOffer) {
+	review := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := review(leftOut, approvals)
+		for index := range result.Settings {
+			result.Settings[index].Advice = transfer.AdviseTakeOver
+		}
+		return result
+	}
+}
+
 func renderedChoices(prompt string, choices []termio.Choice, defaultKey string) string {
 	var lines strings.Builder
 	lines.WriteString(prompt)
@@ -97,7 +125,7 @@ func renderedChoices(prompt string, choices []termio.Choice, defaultKey string) 
 }
 
 func namesOf(offer firstrun.SummaryOffer, indexes []int) []string {
-	review := offer.Review(nil)
+	review := offer.Review(nil, nil)
 	names := make([]string, 0, len(indexes))
 	for _, index := range indexes {
 		names = append(names, review.Settings[index].Name)
@@ -258,6 +286,11 @@ func TestImportSummaryImportsNothingWhenAQuestionFails(t *testing.T) {
 		"the numbers":       {`{"model":"opus"}`, []string{"c"}, nil},
 		"one setting":       {`{"fooPolicy":1}`, []string{"a"}, nil},
 		"leave all of them": {six, []string{"a"}, errors.New("closed")},
+		"the collision question": {
+			`{"env":{"ANTHROPIC_API_KEY":"plainvalue42"},"model":"plainvalue42"}`,
+			[]string{"a"},
+			errors.New("closed"),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -296,8 +329,8 @@ func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
 	offer := claudeOffer(t, `{"model":"opus","theme":"dark"}`)
 	review := offer.Review
 	offer.Hidden = map[int]bool{1: true}
-	offer.Review = func(leftOut []int) transfer.ImportReview {
-		result := review(leftOut)
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := review(leftOut, approvals)
 		result.Settings[0].Missing = []transfer.MissingSecret{{EnvVar: "ACME_KEY"}}
 		return result
 	}
@@ -395,7 +428,11 @@ func opencode2Offer(t *testing.T, pathsAndContents ...string) firstrun.SummaryOf
 	}
 	return firstrun.SummaryOffer{
 		Agent: "opencode2", HostPaths: paths, Hidden: nil,
-		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
+		},
 	}
 }
 
@@ -413,6 +450,167 @@ func TestImportSummaryNotesAProviderWhoseKeyEqualsItsName(t *testing.T) {
 	require.Contains(t, ui.questions[0], "lm-studio")
 	require.Contains(t, ui.questions[0], "clear text")
 	require.Equal(t, 1, strings.Count(ui.questions[0], "clear text"), "one note line per provider")
+	require.Empty(t, ui.ConfirmCalls, "a provider-name key needs no collision question")
+}
+
+func TestImportSummaryDefaultsToNoOnACollidingValueAndShowsTheHint(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "a")
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	takeEveryAdvice(&offer)
+	offer.ConfigDir = "/home/u/.config/agents-sandbox/slugs/widget/opencode2"
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1)
+	requireInPrompt(t, ui.ConfirmCalls[0],
+		"plainvalue42", "provider.lm-studio.name", "provider.lm-studio.options.apiKey",
+		"No leaves them out")
+	require.Equal(t, []string{"provider.lm-studio"}, namesOf(offer, answer.LeftOut))
+	require.True(t, answer.DeclinedPlainText)
+	require.Empty(t, answer.PlainTextApprovals)
+	require.NotContains(t, ui.questions[0], "plainvalue42", "the summary never shows the value")
+	require.Len(t, ui.questions, 2)
+	requireInPrompt(t, ui.questions[1],
+		"Left out settings whose value collides with a secret", offer.ConfigDir,
+		"env.secret.yaml", "${NAME}", "Leave out:")
+	require.NotContains(t, ui.questions[1], "plainvalue42")
+}
+
+func TestImportSummaryLeavesOutAHiddenCollisionSetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "a")
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	takeEveryAdvice(&offer)
+	review := offer.Review(nil, nil)
+	hidden := slices.IndexFunc(review.Settings, func(setting transfer.ImportSetting) bool {
+		return setting.Name == "provider.lm-studio"
+	})
+	require.GreaterOrEqual(t, hidden, 0)
+	offer.Hidden = map[int]bool{hidden: true}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.Equal(t, []int{hidden}, answer.LeftOut)
+	require.True(t, answer.DeclinedPlainText)
+}
+
+func TestImportSummaryAsksOncePerCollidingValueAndListsEveryOccurrence(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	withConfirms(ui, true)
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}},"plainvalue42":"x"}`)
+	takeEveryAdvice(&offer)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1, "one question for the one colliding value")
+	requireInPrompt(t, ui.ConfirmCalls[0],
+		"plainvalue42", "provider.lm-studio.name", "provider.lm-studio.options.apiKey", "`plainvalue42`")
+	require.Len(t, answer.PlainTextApprovals, 2)
+	require.Empty(t, answer.LeftOut)
+	require.False(t, answer.DeclinedPlainText)
+}
+
+func TestImportSummaryHidesAShortCollidingValueBeforeTheQuestion(t *testing.T) {
+	t.Parallel()
+	ui := scripted("v", "a", "a")
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"corp":{"options":{"apiKey":"zq7"}}},"note":"zq7","zq7":"x"}`)
+	takeEveryAdvice(&offer)
+	withConfirms(ui, false)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.Contains(t, ui.ConfirmCalls[0], "`zq7`")
+	for _, question := range ui.questions[:2] {
+		require.NotContains(t, question, "zq7", "the summary and Show values hide the short colliding value")
+	}
+	require.Len(t, answer.LeftOut, 3)
+	require.Contains(t, namesOf(offer, answer.LeftOut), "note")
+	require.Contains(t, namesOf(offer, answer.LeftOut), "entry 1")
+	require.True(t, answer.DeclinedPlainText)
+}
+
+func TestImportSummaryRefusesWhenADeclinedCollisionCoversNoSetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	confirms := 0
+	ui.ConfirmFn = func(string) bool {
+		confirms++
+		if confirms > 1 {
+			panic("the collision question was asked again")
+		}
+		return false
+	}
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{advised("a", transfer.AdviseTakeOver)}
+	})
+	base := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		review := base(leftOut, approvals)
+		review.PlainTextCollisions = []transfer.ImportPlainTextCollision{{
+			Value: "plainvalue42",
+			Occurrences: []transfer.ImportPlainTextOccurrence{{
+				Occurrence: transfer.PlainTextOccurrence{
+					File: "/h/settings.json", Path: []string{"a"}, Member: false,
+				},
+				SourceFile: "/h/settings.json",
+			}},
+		}}
+		return review
+	}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, 1, confirms)
+	require.NotEmpty(t, answer.Refusal)
+	require.NotContains(t, answer.Refusal, "plainvalue42")
+}
+
+func TestImportSummaryLeavesOutDependantsAfterACollisionNo(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"corp\"\n[model_providers.corp]\nname = \"plainvalue42\"\n"+
+			"base_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = \"plainvalue42\"\n")
+	takeEveryAdvice(&offer)
+	offer.ConfigDir = "/home/u/.config/agents-sandbox/slugs/widget/codex"
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.Contains(t, ui.questions[1],
+		"`model_provider` cannot stay without `model_providers.corp`, so it is left out too.")
+	require.Contains(t, ui.questions[1], offer.ConfigDir)
+	require.ElementsMatch(t, []string{"model_provider", "model_providers.corp"}, namesOf(offer, answer.LeftOut))
+}
+
+func TestImportSummaryEscapesACollidingValueInTheQuestion(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "a")
+	offer := claudeOffer(t, `{"env":{"ANTHROPIC_API_KEY":"plain\u001bvalue42"},"fooPolicy":{"x":"plain\u001bvalue42"}}`)
+	takeEveryAdvice(&offer)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Len(t, ui.ConfirmCalls, 1)
+	require.NotContains(t, ui.ConfirmCalls[0], "\x1b")
+	require.Contains(t, ui.ConfirmCalls[0], `plain\x1bvalue42`)
+	require.True(t, answer.DeclinedPlainText)
+	require.NotContains(t, strings.Join(ui.questions, "\n"), "\x1b")
 }
 
 func TestReportLeftOutSettingsNotesAProviderNameValue(t *testing.T) {
@@ -422,6 +620,16 @@ func TestReportLeftOutSettingsNotesAProviderNameValue(t *testing.T) {
 	reportLeftOutSettings(ui, "opencode2", false, firstrun.SeedResult{PlainTextProviders: []string{"lm-studio"}})
 
 	require.Contains(t, ui.InfoCalls, "first-run setup: "+transfer.ProviderNameNote("lm-studio"))
+}
+
+func TestReportLeftOutSettingsShowsTheCollisionHint(t *testing.T) {
+	t.Parallel()
+	ui := &termiotest.Mock{}
+	hint := firstrun.PlainTextLeftOutHint("/home/u/.config/agents-sandbox/slugs/widget/opencode2")
+
+	reportLeftOutSettings(ui, "opencode2", false, firstrun.SeedResult{PlainTextLeftOutHint: hint})
+
+	require.Contains(t, ui.InfoCalls, "first-run setup: "+hint)
 }
 
 func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
@@ -457,10 +665,18 @@ func TestImportSummarySaysWhatAppliesWithoutASetting(t *testing.T) {
 
 func TestImportSummarySaysWhenNothingCanBeImportedAsChosen(t *testing.T) {
 	t.Parallel()
-	ui := scripted("a", "l", "n")
+	ui := scripted("n")
+	offer := claudeOffer(t, `{"model":"opus"}`)
+	base := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := base(leftOut, approvals)
+		result.Refusals = []transfer.UnitRefusal{{
+			File: "/home/u/.claude/settings.json", Refusal: transfer.FileRefusal(transfer.ReasonExcludedPath),
+		}}
+		return result
+	}
 
-	answer := chooseImportSettings(ui, claudeOffer(t,
-		`{"permissions":{"allow":["Bash(echo q7Rk2mZp9xLt4vBn)"]},"fooPolicy":{"apiKey":"q7Rk2mZp9xLt4vBn"}}`))
+	answer := chooseImportSettings(ui, offer)
 
 	require.True(t, answer.ImportNothing)
 	require.Contains(t, ui.questions[len(ui.questions)-1], "As chosen, nothing can be imported: ")
@@ -573,7 +789,11 @@ func TestImportSummaryRepeatsAnEndpointWarningOfASavedPattern(t *testing.T) {
 
 	chooseImportSettings(ui, firstrun.SummaryOffer{
 		Agent: "claude-code", HostPaths: []string{"/home/u/.claude/settings.json"}, Hidden: nil,
-		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
+		},
 	})
 
 	require.Equal(t, []string{
@@ -600,8 +820,11 @@ func TestOnlyASettingWithNothingToSayShowsAsItsNameAlone(t *testing.T) {
 func reviewedOffer(review func(leftOut []int) []transfer.ImportSetting) firstrun.SummaryOffer {
 	return firstrun.SummaryOffer{
 		Agent: "claude-code", HostPaths: []string{"/h/settings.json"}, Hidden: nil,
-		Review: func(leftOut []int) transfer.ImportReview {
-			return transfer.ImportReview{Settings: review(leftOut), LeftOutPaths: nil, Refusals: nil}
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			return transfer.ImportReview{
+				Settings: review(leftOut), LeftOutPaths: nil, Refusals: nil,
+				PlainTextProviders: nil, PlainTextCollisions: nil,
+			}
 		},
 	}
 }

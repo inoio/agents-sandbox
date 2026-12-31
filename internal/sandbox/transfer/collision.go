@@ -18,41 +18,101 @@ type Collision struct {
 	SourcePath []string
 }
 
+// PlainTextOccurrence identifies one exact occurrence of a credential value in
+// a config file: the file and decoded path, and whether the match is a member
+// name or a scalar value.
+type PlainTextOccurrence struct {
+	File   string
+	Path   []string
+	Member bool
+}
+
+// PlainTextCollision is one occurrence of a credential value beside the
+// credential itself. Value is held in memory for the interactive question only
+// and never rendered in a refusal or log.
+type PlainTextCollision struct {
+	Occurrence PlainTextOccurrence
+	SourceFile string
+	SourcePath []string
+	Value      string
+}
+
 // collisionOccurrence is one place a credential value appears in a document.
 type collisionOccurrence struct {
 	path   []string
 	member bool
 }
 
-// firstCollision returns the first scalar or member name in node that contains
-// value, in document order. Every scalar keeps its source text in the output,
-// so a number, boolean, or null can carry a literal key too.
-func firstCollision(node *configdecode.TransferValue, value string, path []string) (collisionOccurrence, bool) {
+// collisionMatches reports whether text matches value: a value shorter than
+// minSecretLength matches only whole, while a longer one matches anywhere.
+func collisionMatches(text, value string) bool {
+	if value == "" {
+		return false
+	}
+	if len(value) < minSecretLength {
+		return text == value
+	}
+	return strings.Contains(text, value)
+}
+
+// containsValue reports whether any scalar or member name in node contains
+// value. Every scalar keeps its source text in the output, so a number,
+// boolean, or null can carry a literal key too.
+func containsValue(node *configdecode.TransferValue, value string) bool {
+	// Every kind but the two containers is a scalar.
+	//exhaustive:ignore
+	switch node.Kind {
+	case configdecode.TransferObject:
+		for _, member := range node.Members {
+			if strings.Contains(member.Key, value) || containsValue(member.Value, value) {
+				return true
+			}
+		}
+	case configdecode.TransferArray:
+		for _, element := range node.Elements {
+			if containsValue(element, value) {
+				return true
+			}
+		}
+	default:
+		return strings.Contains(node.Scalar, value)
+	}
+	return false
+}
+
+// collisionsIn returns every scalar or member name in node that matches value,
+// in document order.
+func collisionsIn(node *configdecode.TransferValue, value string, path []string) []collisionOccurrence {
+	var occurrences []collisionOccurrence
 	// Every kind but the two containers is a scalar.
 	//exhaustive:ignore
 	switch node.Kind {
 	case configdecode.TransferObject:
 		for _, member := range node.Members {
 			memberPath := append(slices.Clone(path), member.Key)
-			if strings.Contains(member.Key, value) {
-				return collisionOccurrence{path: memberPath, member: true}, true
+			if collisionMatches(member.Key, value) {
+				occurrences = append(occurrences, collisionOccurrence{path: memberPath, member: true})
 			}
-			if occurrence, found := firstCollision(member.Value, value, memberPath); found {
-				return occurrence, true
-			}
+			occurrences = append(occurrences, collisionsIn(member.Value, value, memberPath)...)
 		}
 	case configdecode.TransferArray:
 		for _, element := range node.Elements {
-			if occurrence, found := firstCollision(element, value, path); found {
-				return occurrence, true
-			}
+			occurrences = append(occurrences, collisionsIn(element, value, path)...)
 		}
 	default:
-		if strings.Contains(node.Scalar, value) {
-			return collisionOccurrence{path: slices.Clone(path), member: false}, true
+		if collisionMatches(node.Scalar, value) {
+			occurrences = append(occurrences, collisionOccurrence{path: slices.Clone(path), member: false})
 		}
 	}
-	return collisionOccurrence{}, false
+	return occurrences
+}
+
+// approvedPlainText reports whether approvals contain the exact occurrence.
+func approvedPlainText(approvals []PlainTextOccurrence, file string, occurrence collisionOccurrence) bool {
+	return slices.ContainsFunc(approvals, func(approval PlainTextOccurrence) bool {
+		return approval.File == file && approval.Member == occurrence.member &&
+			slices.Equal(approval.Path, occurrence.path)
+	})
 }
 
 // renderCollisionPath renders decoded path for a collision refusal: policy-named
@@ -66,7 +126,7 @@ func renderCollisionPath(policy TransferPolicy, credentials []string, path []str
 		if (policy != nil && policy.StaticSegment(segmentPath)) ||
 			((shownSegment(policy, segmentPath) && !holdsOpaqueRun(segment) || PrintableName(segment)) &&
 				!holdsAny(segment, credentials)) {
-			rendered = append(rendered, escapeReportName(segment))
+			rendered = append(rendered, termio.EscapeControl(segment))
 			continue
 		}
 		unnamed++
@@ -80,10 +140,4 @@ func renderCollisionPath(policy TransferPolicy, credentials []string, path []str
 func ProviderNameNote(provider string) string {
 	return "The key of provider `" + termio.EscapeControl(provider) +
 		"` equals the provider name; the value stands in the config in clear text."
-}
-
-// escapeReportName escapes control and format characters, so a name cannot send
-// terminal escape sequences, reorder text, or add lines to a report.
-func escapeReportName(name string) string {
-	return termio.EscapeControl(name)
 }

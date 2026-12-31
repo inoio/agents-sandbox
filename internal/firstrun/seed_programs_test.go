@@ -21,7 +21,7 @@ func takePrograms(offers *[]SummaryOffer, names ...string) func(SummaryOffer) Su
 	return func(offer SummaryOffer) SummaryAnswer {
 		*offers = append(*offers, offer)
 		answer := takeEverySetting(offer)
-		for index, setting := range offer.Review(nil).Settings {
+		for index, setting := range offer.Review(nil, nil).Settings {
 			if len(setting.Commands) > 0 && !slices.Contains(names, setting.Name) {
 				answer.LeftOut = append(answer.LeftOut, index)
 			}
@@ -34,7 +34,7 @@ func takePrograms(offers *[]SummaryOffer, names ...string) func(SummaryOffer) Su
 func programCheck(t *testing.T, offers []SummaryOffer, name string) ProgramCheck {
 	t.Helper()
 	require.Len(t, offers, 1)
-	for index, setting := range offers[0].Review(nil).Settings {
+	for index, setting := range offers[0].Review(nil, nil).Settings {
 		if setting.Name == name {
 			return offers[0].Programs[index]
 		}
@@ -196,7 +196,7 @@ func TestSeedRefusesAProgramWhoseCommandHoldsASecret(t *testing.T) {
 		statusLine("status --token=ghp_0123456789abcdefghijklmnopqrstuvwxyz"),
 		SeedOptions{ChooseSettings: takePrograms(&offers, "statusLine")})
 
-	require.NotNil(t, offers[0].Review(nil).Settings[0].Refusal)
+	require.NotNil(t, offers[0].Review(nil, nil).Settings[0].Refusal)
 	require.Equal(t, "{}", strings.TrimSpace(managedClaudeSettings(t, slugDir)))
 }
 

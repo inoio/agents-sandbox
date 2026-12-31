@@ -98,8 +98,8 @@ func TestReviewImportHidesRecognisedSecrets(t *testing.T) {
 		"apiKeyHelper": "print-the-key"
 	}`))
 
-	// The copy of the credential refuses the unit, and its line still hides it.
-	require.NotEmpty(t, result.Refusals)
+	// The copy of the credential asks as a collision, and its line still hides it.
+	require.NotEmpty(t, result.PlainTextCollisions)
 	apiKey := namedSetting(t, result, "env.ANTHROPIC_API_KEY+env.ANTHROPIC_AUTH_TOKEN")
 	require.Equal(t, "env.ANTHROPIC_API_KEY = (hidden)\nenv.ANTHROPIC_AUTH_TOKEN = (hidden)", apiKey.Value)
 	require.NotContains(t, apiKey.Shown, "short")

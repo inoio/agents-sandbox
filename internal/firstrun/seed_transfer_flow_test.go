@@ -1547,7 +1547,7 @@ func TestSeedKeepsAnEmptyDirectoryItDidNotCreate(t *testing.T) {
 func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 	var offered []transfer.HeaderSecret
 	choose := func(offer SummaryOffer) SummaryAnswer {
-		for _, setting := range offer.Review(nil).Settings {
+		for _, setting := range offer.Review(nil, nil).Settings {
 			offered = append(offered, setting.Secrets...)
 		}
 		return takeEverySetting(offer)

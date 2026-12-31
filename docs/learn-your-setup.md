@@ -56,10 +56,14 @@ Before the menu, agents-sandbox shows one consent sentence:
 Either learning choice runs the session described on this page. "Learn from my host setup" copies your host config as
 placeholders, never credentials it recognises. A file that still holds something that looks like a credential it
 cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
-`headers` table) is left out whole. So is a file with a recognised credential whose value also appears somewhere the copy does not replace; the message
-names the colliding setting and where the secret comes from, never the value. A provider key whose value equals the
-provider name is no collision: its own location still becomes a placeholder, the name stays in the config in clear text
-everywhere else it occurs, and a note names the provider. So is a file
+`headers` table) is left out whole. When a recognised credential's value also stands in a setting, the interactive import
+asks once per value whether to copy those listed occurrences as plain text, defaulting to No. Yes copies exactly those
+occurrences as plain text; No leaves the colliding setting and what depends on it out and says where to configure it
+yourself in the per-slug agent config, with the secret in `env.secret.yaml` and a placeholder in the config. The
+question shows the value in clear text; the summary, warnings, logs, refusals and non-interactive runs never show it,
+only the colliding setting and where the secret comes from. Values shorter than eight characters are compared only as
+whole values. A provider key whose value equals the provider name is no collision: its own location still becomes a
+placeholder, the name stays in the config in clear text everywhere else it occurs, and a note names the provider. So is a file
 automatic transfer cannot read unambiguously: one with a duplicate
 key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
 automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
@@ -154,6 +158,11 @@ A setting that runs a program runs in the sandbox without asking you, with acces
   not declared.
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
   it, and the summary says so before you accept.
+- A value that also stands in another setting as a credential is asked about after you accept, one question per value,
+  defaulting to No and showing the value only there. Yes copies exactly the occurrences listed as plain text. No leaves
+  them out, rechecks what depends on them, asks again if removing them exposes another collision, and shows the hint for
+  the per-slug agent config and `env.secret.yaml` with a `${NAME}` placeholder. Without a terminal the import refuses
+  and names the colliding setting and secret source.
 - Before the import writes, it repeats each choice that loosens the agent, runs a program, takes an unreviewed setting or
   endpoint, or drops a restriction.
 - Line numbers are shown for JSON files; codex's `config.toml` gets none.

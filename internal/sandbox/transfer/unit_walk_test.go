@@ -210,6 +210,59 @@ func TestWalkUnitResidueChecksEveryMemberPastANilInstalledOrAMiss(t *testing.T) 
 	require.Equal(t, []string{"provider", "y", "name"}, residue.Refusal.Location)
 }
 
+func TestUnitWalkWithPlainTextApprovalsCarriesTheApprovals(t *testing.T) {
+	t.Parallel()
+	approvals := []PlainTextOccurrence{{File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false}}
+	policy := opencode2TransferPolicy()
+
+	walk := UnitWalk{}.WithPlainTextApprovals(approvals).WithPolicy(policy)
+
+	require.Equal(t, approvals, walk.plainTextApprovals)
+	require.Equal(t, policy, walk.policy)
+}
+
+func TestWalkUnitResidueSkipsOnlyApprovedOccurrences(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`)},
+	}
+	walk := func(approvals []PlainTextOccurrence) *UnitRefusal {
+		return WalkUnit(UnitWalkRequest{
+			Policy: opencode2TransferPolicy(), Direction: TransferSeed, Files: files, Shared: seedShared(),
+			Adjust: nil, LeftOut: nil, PlainTextApprovals: approvals,
+		}).Residue()
+	}
+
+	require.Nil(t, walk([]PlainTextOccurrence{{
+		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false,
+	}}))
+	require.NotNil(t, walk([]PlainTextOccurrence{{
+		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: true,
+	}}))
+	require.NotNil(t, walk([]PlainTextOccurrence{{
+		File: unitJSONC, Path: []string{"provider", "y"}, Member: false,
+	}}))
+}
+
+func TestWalkUnitResidueComparesAShortLeftOutCredentialWholeOnly(t *testing.T) {
+	t.Parallel()
+	shared := seedShared()
+	shared.UserPatterns = patterns(t, "note")
+	for name, want := range map[string]bool{"abc": true, "xabcx": false, "ab": false} {
+		walk := WalkUnit(UnitWalkRequest{
+			Policy: opencode2TransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+			Files: []UnitFile{{Path: unitJSON, Content: []byte(
+				`{"provider":{"acme":{"options":{"baseURL":"https://llm.example.com/v1","apiKey":"abc"}}},` +
+					`"note":"` + name + `"}`)}},
+			LeftOut: map[string][][]string{unitJSON: {{"provider", "acme"}}},
+		})
+		require.Empty(t, walk.Copied()[0].Result.Refusals, name)
+		require.Equal(t, want, walk.Residue() != nil, name)
+	}
+}
+
 func TestResidueNameCredentialsIncludeCopiedOriginalsAndUncopiedDocuments(t *testing.T) {
 	t.Parallel()
 	copied, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(`{"apiKey":"JiraServer"}`)})
@@ -243,6 +296,25 @@ func TestWalkUnitResidueIgnoresAProviderNameValue(t *testing.T) {
 
 	require.Nil(t, walk.Residue())
 	require.Equal(t, []string{"lm-studio"}, walk.Copied()[0].Result.PlainTextProviders)
+}
+
+func TestWalkUnitResidueChecksEverySourcePastAProviderNameValue(t *testing.T) {
+	t.Parallel()
+	walk := walkOf(t, TransferSeed, []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{` +
+				`"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}},` +
+				`"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`)},
+	}, seedShared())
+
+	require.Equal(t, []string{"lm-studio"}, walk.Copied()[0].Result.PlainTextProviders)
+	refusal := walk.Residue()
+
+	require.NotNil(t, refusal)
+	if diff := cmp.Diff([]string{"provider", "y", "name"}, refusal.Refusal.Location); diff != "" {
+		t.Errorf("residue location (-want +got):\n%s", diff)
+	}
 }
 
 func TestWalkUnitResidueIsNilWhenNoMemberHoldsTheLiteral(t *testing.T) {

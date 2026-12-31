@@ -59,6 +59,14 @@ type importSummary struct {
 	selection *transfer.SelectionList
 	// fixed are the indexes of the settings left out in any case.
 	fixed []int
+	// extraLeftOut are unnumbered settings left out after a declined plain-text
+	// collision.
+	extraLeftOut []int
+	// approvals are the exact occurrences the user approved as plain text.
+	approvals []transfer.PlainTextOccurrence
+	// declinedPlainText is true when the user left out a setting whose value
+	// collides with a credential.
+	declinedPlainText bool
 	// notes are shown once above the next summary.
 	notes []string
 }
@@ -94,13 +102,12 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 		}
 		switch answer {
 		case summaryAccept:
-			if err := summary.askUndecided(ui); err != nil {
+			accepted, again, err := summary.accept(ui)
+			if err != nil {
 				return nothing
 			}
-			if !summary.settle() {
-				summary.repeatChoices(ui)
-				//exhaustruct:ignore // the settings left out are the answer
-				return firstrun.SummaryAnswer{LeftOut: summary.leftOut()}
+			if !again {
+				return accepted
 			}
 		case summaryChange:
 			ui.DiscardTypeAhead()
@@ -117,14 +124,40 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 	}
 }
 
+// accept answers the per-setting and collision questions after Accept and
+// reports whether the summary must be shown again first.
+func (s *importSummary) accept(ui importSummaryUI) (firstrun.SummaryAnswer, bool, error) {
+	//exhaustruct:ignore // nothing is chosen on error
+	var nothing firstrun.SummaryAnswer
+	if err := s.askUndecided(ui); err != nil {
+		return nothing, false, err
+	}
+	changed, refusal, err := s.askPlainTextCollisions(ui)
+	if err != nil {
+		return nothing, false, err
+	}
+	if refusal != "" {
+		//exhaustruct:ignore // a refusal imports nothing
+		return firstrun.SummaryAnswer{Refusal: refusal}, false, nil
+	}
+	if changed {
+		return nothing, true, nil
+	}
+	s.repeatChoices(ui)
+	return firstrun.SummaryAnswer{
+		LeftOut: s.leftOut(), ImportNothing: false, Refusal: "",
+		PlainTextApprovals: s.approvals, DeclinedPlainText: s.declinedPlainText,
+	}, false, nil
+}
+
 func tooLongToRead(listed string) bool {
 	return transfer.SelectionTextTooLong(listed)
 }
 
 func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 	summary := &importSummary{
-		offer: offer, review: offer.Review(nil), advised: map[int]transfer.ImportAdvice{},
-		selection: nil, fixed: nil, notes: nil,
+		offer: offer, review: offer.Review(nil, nil), advised: map[int]transfer.ImportAdvice{},
+		selection: nil, fixed: nil, extraLeftOut: nil, approvals: nil, declinedPlainText: false, notes: nil,
 	}
 	// The numbers follow the order in which the first summary lists the settings.
 	var taken, byName, left, undecided []int
@@ -176,6 +209,7 @@ func collapses(setting transfer.ImportSetting) bool {
 // still counts as taken over.
 func (s *importSummary) leftOut() []int {
 	leftOut := slices.Clone(s.fixed)
+	leftOut = append(leftOut, s.extraLeftOut...)
 	for _, index := range s.selection.Numbered() {
 		if s.selection.State(index) == stateLeave {
 			leftOut = append(leftOut, index)
@@ -183,7 +217,7 @@ func (s *importSummary) leftOut() []int {
 	}
 	// The import names the settings it left out in the order of the file.
 	slices.Sort(leftOut)
-	return leftOut
+	return slices.Compact(leftOut)
 }
 
 // settle judges the settings against the current choice: one the user has not
@@ -194,7 +228,7 @@ func (s *importSummary) settle() bool {
 	changed := false
 	for again := true; again; {
 		again = false
-		s.review = s.offer.Review(s.leftOut())
+		s.review = s.offer.Review(s.leftOut(), s.approvals)
 		for _, index := range s.selection.Numbered() {
 			setting := s.review.Settings[index]
 			if setting.Advice != s.advised[index] {
@@ -497,6 +531,84 @@ func (s *importSummary) offerToLeaveOut(ui termio.Confirmer, undecided []int) (b
 		s.selection.Choose(index, stateLeave)
 	}
 	return true, nil
+}
+
+// askPlainTextCollisions asks once per colliding value, defaulting to No, and
+// recomputes after every answer so a declined setting's dependants and new
+// collisions are handled too. It reports whether any setting or collision
+// choice changed.
+func (s *importSummary) askPlainTextCollisions(ui termio.Confirmer) (bool, string, error) {
+	changed := false
+	for {
+		if s.settle() {
+			changed = true
+		}
+		collisions := s.review.PlainTextCollisions
+		if len(collisions) == 0 {
+			return changed, "", nil
+		}
+		collision := collisions[0]
+		accepted, err := ui.Confirm(s.collisionQuestion(collision), false)
+		if err != nil {
+			return false, "", err
+		}
+		if accepted {
+			for _, occurrence := range collision.Occurrences {
+				s.approvals = append(s.approvals, occurrence.Occurrence)
+			}
+			continue
+		}
+		if len(collision.Settings) == 0 {
+			return false, "Did not copy the transfer unit: a colliding value stands in no listed setting, " +
+				"so it cannot be left out. Run it again.", nil
+		}
+		for _, index := range collision.Settings {
+			s.leaveOutCollision(index)
+		}
+		s.declinedPlainText = true
+		changed = true
+		hint := firstrun.PlainTextLeftOutHint(s.offer.ConfigDir)
+		if !slices.Contains(s.notes, hint) {
+			s.notes = append(s.notes, hint)
+		}
+	}
+}
+
+func (s *importSummary) leaveOutCollision(index int) {
+	if slices.Contains(s.selection.Numbered(), index) {
+		s.selection.Choose(index, stateLeave)
+		return
+	}
+	if !slices.Contains(s.extraLeftOut, index) {
+		s.extraLeftOut = append(s.extraLeftOut, index)
+	}
+}
+
+// collisionQuestion names every occurrence and its credential source, and
+// shows the colliding value in clear text for this interactive question only.
+func (s *importSummary) collisionQuestion(collision transfer.ImportPlainTextCollision) string {
+	lines := []string{
+		"The value `" + termio.EscapeControl(collision.Value) + "` also stands in these settings:",
+	}
+	for _, occurrence := range collision.Occurrences {
+		kind := "value"
+		if occurrence.Occurrence.Member {
+			kind = "member name"
+		}
+		lines = append(
+			lines,
+			fmt.Sprintf("  the %s at `%s` in `%s` has the same value as the credential at `%s` in `%s`",
+				kind, strings.Join(occurrence.QuestionLocation, "."),
+				termio.EscapeControl(occurrence.Occurrence.File),
+				strings.Join(occurrence.QuestionSourcePath, "."),
+				termio.EscapeControl(occurrence.SourceFile)),
+		)
+	}
+	lines = append(lines,
+		"Copy these settings with the value as plain text? Yes copies exactly these occurrences as plain text; "+
+			"No leaves them out. To use a secret another way, declare it in `env.secret.yaml` and reference it by a "+
+			"`${NAME}` placeholder.")
+	return strings.Join(lines, "\n")
 }
 
 func (s *importSummary) askSetting(ui termio.Prompter, index int) error {

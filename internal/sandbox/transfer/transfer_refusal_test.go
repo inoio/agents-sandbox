@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 const refusedFile = "~/.config/opencode/opencode.jsonc"
@@ -657,7 +658,11 @@ func TestRenderAWriteBackCollisionEscapesTheFileNameAndStaysExcludedOnly(t *test
 
 	text := Render(file, "opencode2", TransferWriteBack, []TransferRefusal{excluded})
 
-	require.Contains(t, text, "Did not update the managed `"+escapeReportName(file)+"`: "+collisionClause(excluded)+".")
+	require.Contains(
+		t,
+		text,
+		"Did not update the managed `"+termio.EscapeControl(file)+"`: "+collisionClause(excluded)+".",
+	)
 	require.NotContains(t, text, "\x1b")
 
 	other := TransferRefusal{

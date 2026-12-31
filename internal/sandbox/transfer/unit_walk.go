@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"path"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -25,6 +26,9 @@ type UnitWalkRequest struct {
 	// reference is resolved.
 	//exhaustruct:optional
 	LeftOut map[string][][]string
+	// PlainTextApprovals approve exact occurrences to copy as plain text.
+	//exhaustruct:optional
+	PlainTextApprovals []PlainTextOccurrence
 }
 
 // WalkedMember is one member's outcome, at its index in the request's Files.
@@ -59,6 +63,9 @@ type UnitWalk struct {
 	// policy renders the names of a residue refusal.
 	//exhaustruct:optional
 	policy TransferPolicy
+	// plainTextApprovals are the occurrences approved to stand as plain text.
+	//exhaustruct:optional
+	plainTextApprovals []PlainTextOccurrence
 }
 
 // WalkUnit walks every member the same way for the seed and the write-back:
@@ -77,7 +84,7 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 			}
 		}
 	}
-	walk := UnitWalk{Members: nil, policy: req.Policy}
+	walk := UnitWalk{Members: nil, policy: req.Policy, plainTextApprovals: req.PlainTextApprovals}
 	for index, file := range req.Files {
 		member := WalkedMember{
 			File: file, Copied: false, Result: emptyResult(), Document: nil, Refusal: nil,
@@ -92,6 +99,7 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 		request.Policy, request.Direction = req.Policy, req.Direction
 		request.UnitDocuments = documentsBesides(documents, index)
 		request.LeftOut = req.LeftOut[file.Path]
+		request.PlainTextApprovals = req.PlainTextApprovals
 		if req.Adjust != nil {
 			req.Adjust(index, &request)
 		}
@@ -150,6 +158,19 @@ func checkUncopiedMember(req UnitWalkRequest, file UnitFile) (*configdecode.Tran
 	return document, nil
 }
 
+// WithPlainTextApprovals returns the walk with the occurrences approved to
+// copy as plain text, for a caller assembling a walk from walked members.
+func (walk UnitWalk) WithPlainTextApprovals(approvals []PlainTextOccurrence) UnitWalk {
+	walk.plainTextApprovals = approvals
+	return walk
+}
+
+// WithPolicy returns the walk with policy rendering its residue refusals.
+func (walk UnitWalk) WithPolicy(policy TransferPolicy) UnitWalk {
+	walk.policy = policy
+	return walk
+}
+
 // Copied returns the members the transfer copies.
 func (walk UnitWalk) Copied() []WalkedMember {
 	var copied []WalkedMember
@@ -202,10 +223,59 @@ func (walk UnitWalk) Installed() []UnitDocument {
 // source without printing the literal. The check reads decoded values, so an
 // escaped character does not hide the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
+	collisions := walk.residueCollisions()
+	if len(collisions) == 0 {
+		return nil
+	}
+	first := collisions[0]
+	nameCredentials := walk.residueNameCredentials(walk.residueSources())
+	refusal := FileRefusal(ReasonExcludedPath)
+	refusal.Location = renderCollisionPath(walk.policy, nameCredentials, first.Occurrence.Path)
+	refusal.Collision = &Collision{
+		Member:     first.Occurrence.Member,
+		SourceFile: first.SourceFile,
+		SourcePath: renderCollisionPath(walk.policy, nameCredentials, first.SourcePath),
+	}
+	return &UnitRefusal{File: first.Occurrence.File, Refusal: refusal}
+}
+
+// PlainTextCollisions returns every unapproved occurrence of a credential's
+// value beside its source: the static walks' occurrences and the residue's,
+// deduplicated by value and occurrence.
+func (walk UnitWalk) PlainTextCollisions() []PlainTextCollision {
+	var collisions []PlainTextCollision
+	add := func(collision PlainTextCollision) {
+		for _, existing := range collisions {
+			if existing.Value == collision.Value && existing.Occurrence.File == collision.Occurrence.File &&
+				existing.Occurrence.Member == collision.Occurrence.Member &&
+				slices.Equal(existing.Occurrence.Path, collision.Occurrence.Path) {
+				return
+			}
+		}
+		collisions = append(collisions, collision)
+	}
+	for _, member := range walk.Copied() {
+		for _, collision := range member.Result.PlainTextCollisions {
+			add(collision)
+		}
+	}
+	for _, collision := range walk.residueCollisions() {
+		add(collision)
+	}
+	return collisions
+}
+
+// residueCollisions are the unapproved occurrences of a residue source in the
+// installed documents.
+func (walk UnitWalk) residueCollisions() []PlainTextCollision {
 	sources := walk.residueSources()
-	nameCredentials := walk.residueNameCredentials(sources)
-	policy := walk.policy
-	plainText := walk.providerNameValues()
+	plainText := map[string]bool{}
+	for _, member := range walk.Copied() {
+		for _, provider := range member.Result.PlainTextProviders {
+			plainText[provider] = true
+		}
+	}
+	var collisions []PlainTextCollision
 	for _, source := range sources {
 		if plainText[source.value] {
 			continue
@@ -214,21 +284,20 @@ func (walk UnitWalk) Residue() *UnitRefusal {
 			if member.Result.Installed == nil {
 				continue
 			}
-			occurrence, found := firstCollision(member.Result.Installed.Root, source.value, nil)
-			if !found {
-				continue
+			for _, occurrence := range collisionsIn(member.Result.Installed.Root, source.value, nil) {
+				if approvedPlainText(walk.plainTextApprovals, member.File.Path, occurrence) {
+					continue
+				}
+				collisions = append(collisions, PlainTextCollision{
+					Occurrence: PlainTextOccurrence{
+						File: member.File.Path, Path: occurrence.path, Member: occurrence.member,
+					},
+					SourceFile: source.file, SourcePath: slices.Clone(source.path), Value: source.value,
+				})
 			}
-			refusal := FileRefusal(ReasonExcludedPath)
-			refusal.Location = renderCollisionPath(policy, nameCredentials, occurrence.path)
-			refusal.Collision = &Collision{
-				Member:     occurrence.member,
-				SourceFile: source.file,
-				SourcePath: renderCollisionPath(policy, nameCredentials, source.path),
-			}
-			return &UnitRefusal{File: member.File.Path, Refusal: refusal}
 		}
 	}
-	return nil
+	return collisions
 }
 
 // residueSources are the credentials and possible credentials Residue looks
@@ -251,24 +320,10 @@ func (walk UnitWalk) residueSources() []locatedCredential {
 	return sources
 }
 
-// providerNameValues are the credential literals equal to their provider's
-// name: they stay in the config as plain text wherever else they occur.
-func (walk UnitWalk) providerNameValues() map[string]bool {
-	values := map[string]bool{}
-	for _, member := range walk.Copied() {
-		for _, credential := range member.Result.Credentials {
-			if credential.Provider != "" && credential.Value == credential.Provider {
-				values[credential.Value] = true
-			}
-		}
-	}
-	return values
-}
-
 // residueNameCredentials are the values that may hide a name in a residue
 // refusal, from the sources and from every member's document.
 func (walk UnitWalk) residueNameCredentials(sources []locatedCredential) []string {
-	credentials := credentialValues(sources)
+	credentials := collisionValues(sources)
 	for _, member := range walk.Members {
 		document := member.Document
 		if member.Copied {
@@ -279,12 +334,6 @@ func (walk UnitWalk) residueNameCredentials(sources []locatedCredential) []strin
 		}
 	}
 	return credentials
-}
-
-// checkedOnlyCredentials are the possible credentials of the members that are
-// checked but never installed.
-func (walk UnitWalk) checkedOnlyCredentials() []string {
-	return credentialValues(walk.checkedOnlyLocatedCredentials())
 }
 
 // checkedOnlyLocatedCredentials are the possible credentials of the members

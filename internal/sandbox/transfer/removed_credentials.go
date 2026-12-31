@@ -35,6 +35,9 @@ type locatedCredential struct {
 	file  string
 	path  []string
 	value string
+	// short marks a value below minSecretLength, compared only as a whole.
+	//exhaustruct:optional
+	short bool
 	// provider is the credential binding's provider, empty for an unclassified
 	// possible credential.
 	//exhaustruct:optional
@@ -75,17 +78,30 @@ func locatedCredentialsAt(document *configdecode.TransferDocument, paths [][]str
 func credentialValues(found []locatedCredential) []string {
 	values := make([]string, 0, len(found))
 	for _, credential := range found {
+		if credential.short {
+			continue
+		}
+		values = append(values, credential.value)
+	}
+	return values
+}
+
+// collisionValues returns every value, also one below minSecretLength, for
+// collision matching and path hiding that compares short values whole.
+func collisionValues(found []locatedCredential) []string {
+	values := make([]string, 0, len(found))
+	for _, credential := range found {
 		values = append(values, credential.value)
 	}
 	return values
 }
 
 // documentCredentials returns every value that may be a credential anywhere in
-// documents.
+// documents, also a short one: callers match short values whole.
 func documentCredentials(documents ...*configdecode.TransferDocument) []string {
 	var found []string
 	for _, document := range documents {
-		found = append(found, credentialValues(locatedDocumentCredentials("", document))...)
+		found = append(found, collisionValues(locatedDocumentCredentials("", document))...)
 	}
 	return found
 }
@@ -208,16 +224,17 @@ func isVariableReference(value string) bool {
 	return (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name)
 }
 
-// add counts a possible credential of eight characters or more. A value that is,
-// as a whole, a ${NAME} or {env:NAME} reference names a declared variable and is
-// no literal, so a member may use the same reference.
+// add records a possible credential. A value that is, as a whole, a ${NAME} or
+// {env:NAME} reference names a declared variable and is no literal, so a member
+// may use the same reference. A short value is marked, so only whole-value
+// collision matching and path hiding use it.
 func (v *removedValues) add(value string, path []string) {
-	if isVariableReference(value) {
+	if value == "" || isVariableReference(value) {
 		return
 	}
-	if len(value) >= minSecretLength {
-		*v = append(*v, locatedCredential{file: "", path: slices.Clone(path), value: value})
-	}
+	*v = append(*v, locatedCredential{
+		file: "", path: slices.Clone(path), value: value, short: len(value) < minSecretLength,
+	})
 }
 
 // addPairValues adds the value of each name=value pair in text, as a cookie, a

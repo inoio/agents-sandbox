@@ -254,6 +254,7 @@ func (run seedRun) seedHeuristic(
 		HeaderSecrets:          nil,
 		LeftOutSettings:        nil,
 		PlainTextProviders:     nil,
+		PlainTextLeftOutHint:   "",
 		ImportDeclined:         false,
 		DroppedState:           nil,
 		LeftOutHooks:           nil,
@@ -296,6 +297,7 @@ func (run seedRun) seedStrict(
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var leftOutSettings, plainTextProviders []string
+	var plainTextLeftOutHint string
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins, nodeSettings []string
@@ -334,6 +336,7 @@ func (run seedRun) seedStrict(
 			if len(admitted) > 0 {
 				leftOutSettings = decl.leftOutNames
 				plainTextProviders = plainTextProvidersOf(admitted)
+				plainTextLeftOutHint = plainTextLeftOutHintOf(decl, run.targetDir)
 			}
 			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
@@ -354,6 +357,7 @@ func (run seedRun) seedStrict(
 		HeaderSecrets:          headerSecrets,
 		LeftOutSettings:        leftOutSettings,
 		PlainTextProviders:     plainTextProviders,
+		PlainTextLeftOutHint:   plainTextLeftOutHint,
 		ImportDeclined:         decl.importNothing,
 		DroppedState:           droppedState,
 		CreatedSecrets:         created,
@@ -652,6 +656,9 @@ type SeedResult struct {
 	// PlainTextProviders names the providers whose key equals the provider name
 	// and therefore stands in the imported config in clear text.
 	PlainTextProviders []string
+	// PlainTextLeftOutHint names where settings left out because their value
+	// collides with a credential can be configured by hand, empty when none was.
+	PlainTextLeftOutHint string
 	// ImportDeclined is true when the user chose to import nothing of the config.
 	ImportDeclined bool
 	// DroppedState names the settings the import left out because the agent

@@ -66,18 +66,17 @@ func bindingOf(decision Decision) CredentialBinding {
 }
 
 // replaceStaticCredentials replaces each accepted literal with its secret's
-// placeholder and returns the credentials. A literal that still appears
-// anywhere else in the document after the replacement would leak there, so it
-// refuses the candidate and names the collision and the literal's source.
+// placeholder and returns the credentials and the unapproved occurrences of a
+// literal beside the credential itself. A literal that still appears anywhere
+// else in the document after the replacement would leak there, so it refuses
+// the candidate and names the collision and the literal's source; with
+// collect set the collisions are only reported.
 // hideCredentials are the unit's credential values that hide a path segment.
 func replaceStaticCredentials(
 	policy TransferPolicy, document *configdecode.TransferDocument, source string,
 	statics []staticLocation, hideCredentials []string,
-) ([]readback.Credential, TransferRefusal, bool) {
-	nameCredentials := slices.Clone(hideCredentials)
-	for _, static := range statics {
-		nameCredentials = append(nameCredentials, static.value)
-	}
+	approvals []PlainTextOccurrence, collect bool,
+) ([]readback.Credential, []PlainTextCollision, TransferRefusal, bool) {
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
 		value := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
@@ -85,7 +84,7 @@ func replaceStaticCredentials(
 			value = static.binding.EnvVar
 		}
 		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, value) {
-			return nil, FileRefusal(ReasonCredentialUnclassified), false
+			return nil, nil, FileRefusal(ReasonCredentialUnclassified), false
 		}
 		if static.binding.RenamedTo != "" {
 			renameMember(document, static.path, static.binding.RenamedTo)
@@ -93,22 +92,33 @@ func replaceStaticCredentials(
 		credentials = append(credentials, credentialForNode(static, source))
 	}
 	plainText := providerNameValues(statics)
+	var collisions []PlainTextCollision
 	for _, static := range statics {
 		if plainText[static.value] {
 			continue
 		}
-		if occurrence, found := firstCollision(document.Root, static.value, nil); found {
-			refusal := FileRefusal(ReasonExcludedPath)
-			refusal.Location = renderCollisionPath(policy, nameCredentials, occurrence.path)
-			refusal.Collision = &Collision{
-				Member:     occurrence.member,
-				SourceFile: source,
-				SourcePath: renderCollisionPath(policy, nameCredentials, static.path),
+		for _, occurrence := range collisionsIn(document.Root, static.value, nil) {
+			if approvedPlainText(approvals, source, occurrence) {
+				continue
 			}
-			return nil, refusal, false
+			collisions = append(collisions, PlainTextCollision{
+				Occurrence: PlainTextOccurrence{File: source, Path: occurrence.path, Member: occurrence.member},
+				SourceFile: source, SourcePath: slices.Clone(static.path), Value: static.value,
+			})
 		}
 	}
-	return credentials, TransferRefusal{}, true
+	if len(collisions) > 0 && !collect {
+		first := collisions[0]
+		refusal := FileRefusal(ReasonExcludedPath)
+		refusal.Location = renderCollisionPath(policy, hideCredentials, first.Occurrence.Path)
+		refusal.Collision = &Collision{
+			Member:     first.Occurrence.Member,
+			SourceFile: first.SourceFile,
+			SourcePath: renderCollisionPath(policy, hideCredentials, first.SourcePath),
+		}
+		return nil, collisions, refusal, false
+	}
+	return credentials, collisions, TransferRefusal{}, true
 }
 
 // providerNameValues are the credential literals that equal their provider's
@@ -179,8 +189,7 @@ func DocumentContains(document *configdecode.TransferDocument, value string) boo
 	if document == nil {
 		return false
 	}
-	_, found := firstCollision(document.Root, value, nil)
-	return found
+	return containsValue(document.Root, value)
 }
 
 // cloneTransferDocument deep-copies a document so the replacement leaves the

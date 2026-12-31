@@ -64,6 +64,63 @@ func TestReviewImportReportsProviderNameValuesOfTakenSettings(t *testing.T) {
 	require.Empty(t, left.PlainTextProviders, "a left-out provider keeps no value in plain text")
 }
 
+func TestReviewImportGroupsCollisionsByValueAndHonoursApprovals(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"provider":{"lm-studio":{"name":"plainvalue42","options":{"baseURL":"http://localhost:1234/v1",` +
+			`"apiKey":"plainvalue42"}}},"plainvalue42":"x"}`)}}
+	request := UnitWalkRequest{
+		Policy: opencode2TransferPolicy(), Direction: TransferSeed, Files: files, Shared: seedShared(),
+	}
+
+	result := ReviewImport(request, nil)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.PlainTextProviders)
+	require.Len(t, result.PlainTextCollisions, 1)
+	collision := result.PlainTextCollisions[0]
+	require.Equal(t, "plainvalue42", collision.Value)
+	require.Len(t, collision.Occurrences, 2)
+	require.Equal(t, []string{"provider", "lm-studio", "name"}, collision.Occurrences[0].QuestionLocation)
+	require.Equal(t, []string{"plainvalue42"}, collision.Occurrences[1].QuestionLocation)
+	require.True(t, collision.Occurrences[1].Occurrence.Member)
+	require.Equal(t, []int{
+		settingNamed(t, result, "provider.lm-studio"), settingNamed(t, result, "plainvalue42"),
+	}, collision.Settings)
+
+	request.PlainTextApprovals = []PlainTextOccurrence{
+		{File: unitJSONC, Path: []string{"provider", "lm-studio", "name"}, Member: false},
+		{File: unitJSONC, Path: []string{"plainvalue42"}, Member: true},
+	}
+	approved := ReviewImport(request, nil)
+	require.Empty(t, approved.PlainTextCollisions)
+}
+
+func TestReviewImportReportsAShortLeftOutCredentialWholeOnly(t *testing.T) {
+	t.Parallel()
+	for name, wantCollision := range map[string]bool{"abc": true, "xabcx": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := []UnitFile{{Path: unitJSON, Content: []byte(
+				`{"provider":{"acme":{"options":{"baseURL":"https://llm.example.com/v1","apiKey":"abc"}}},` +
+					`"note":"` + name + `"}`)}}
+			request := UnitWalkRequest{
+				Policy: opencode2TransferPolicy(), Direction: TransferSeed, Files: files, Shared: seedShared(),
+			}
+			provider := settingNamed(t, ReviewImport(request, nil), "provider.acme")
+
+			result := ReviewImport(request, []int{provider})
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, wantCollision, len(result.PlainTextCollisions) > 0)
+			if wantCollision {
+				require.Equal(t, "abc", result.PlainTextCollisions[0].Value)
+				require.Equal(t, []int{settingNamed(t, result, "note")}, result.PlainTextCollisions[0].Settings)
+			}
+		})
+	}
+}
+
 func TestReviewImportListsEverySettingWithItsAdvice(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
@@ -347,13 +404,19 @@ func TestALeftOutCredentialDoesNotStayInAnotherSetting(t *testing.T) {
 
 // The credential check needs a walk that passes, which it does only once what
 // is refused in any case is out.
-func TestReviewImportRefusesACredentialThatStandsInAnotherSetting(t *testing.T) {
+func TestReviewImportReturnsACredentialThatStandsInAnotherSettingAsCollision(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
 		`{"apiKeyHelper":"x","env":{"ANTHROPIC_API_KEY":"opaque-value-1"},"model":"opaque-value-1"}`))
 
-	require.Len(t, result.Refusals, 1)
-	require.Equal(t, ".claude/settings.json", result.Refusals[0].File)
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.PlainTextCollisions, 1)
+	collision := result.PlainTextCollisions[0]
+	require.Equal(t, "opaque-value-1", collision.Value)
+	require.Equal(t, []int{settingNamed(t, result, "model")}, collision.Settings)
+	require.Len(t, collision.Occurrences, 1)
+	require.Equal(t, []string{".claude/settings.json"}, []string{collision.Occurrences[0].Occurrence.File})
+	require.Equal(t, []string{"model"}, collision.Occurrences[0].QuestionLocation)
 }
 
 func TestLeavingOutKeepsTheRestOfATable(t *testing.T) {
@@ -451,8 +514,10 @@ func TestReviewImportChecksTheSelectionAcrossFiles(t *testing.T) {
 
 	result := review(t, opencode2TransferPolicy(), files, settingNamed(t, complete, "provider.acme"))
 
-	require.Len(t, result.Refusals, 1)
-	require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.PlainTextCollisions, 1)
+	require.Equal(t, []int{settingNamed(t, result, "note")}, result.PlainTextCollisions[0].Settings)
+	require.Equal(t, []string{unitJSONC}, []string{result.PlainTextCollisions[0].Occurrences[0].Occurrence.File})
 }
 
 func TestReviewImportLeavesWhatNeedsConsentUndecided(t *testing.T) {
@@ -570,8 +635,10 @@ func TestANameValueRecordIsACredential(t *testing.T) {
 
 			provider := namedSetting(t, result, "provider.acme")
 			require.NotContains(t, provider.Name+provider.Shown+provider.Value, "plainvalue42")
-			require.Len(t, result.Refusals, 1)
-			require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+			require.Empty(t, result.Refusals)
+			require.Len(t, result.PlainTextCollisions, 1)
+			require.Equal(t, "plainvalue42", result.PlainTextCollisions[0].Value)
+			require.Contains(t, result.PlainTextCollisions[0].Settings, settingNamed(t, result, "provider.acme"))
 		})
 	}
 }
@@ -806,7 +873,7 @@ func TestReviewImportAuthorizesEachServerNotTheTableAboveThem(t *testing.T) {
 	}
 }
 
-func TestReviewImportHidesAndRefusesACredentialOfACheckedOnlyFile(t *testing.T) {
+func TestReviewImportHidesAndReportsACredentialOfACheckedOnlyFile(t *testing.T) {
 	t.Parallel()
 	result := review(t, opencode2TransferPolicy(), []UnitFile{
 		{Path: unitConfig, Content: []byte(`{"apiKey":"rosebudpass"}`)},
@@ -815,8 +882,10 @@ func TestReviewImportHidesAndRefusesACredentialOfACheckedOnlyFile(t *testing.T) 
 
 	note := namedSetting(t, result, "note")
 	require.NotContains(t, note.Name+note.Shown+note.Value, "rosebudpass")
-	require.Len(t, result.Refusals, 1)
-	require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.PlainTextCollisions, 1)
+	require.Equal(t, "rosebudpass", result.PlainTextCollisions[0].Value)
+	require.Equal(t, []int{settingNamed(t, result, "note")}, result.PlainTextCollisions[0].Settings)
 }
 
 func TestConsentForAMemberDoesNotAdmitItsEmptyTable(t *testing.T) {

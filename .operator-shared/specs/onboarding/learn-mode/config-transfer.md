@@ -556,15 +556,21 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 - A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
   refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
   offer to store does not count: the setting names it instead.
-- A file that does not parse, an ambiguous spelling, a setting split across files, a refusal no part accounts for and a
-  removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
-  once every member passes, so a member still waiting for a secret is checked by the import's own walk. Such a refusal
-  names the colliding setting's file and key path, whether the match is a value or a member name, and the credential's
-  source file and key path, never the value. A credential literal equal to its provider's name is no collision: its own
-  location still becomes a secret reference or placeholder, the value stays in clear text everywhere else it occurs,
-  including other settings and member names, and the review names the provider (`ImportReview.PlainTextProviders`) for
-  one note. This applies across the unit and to a value recurring in a left-out credential; a value that differs from
-  its provider's name still refuses.
+- A file that does not parse, an ambiguous spelling, a setting split across files, and a refusal no part accounts for
+  refuse the unit. A credential value that also stands in a setting, or a possible credential of a left-out setting or a
+  checked-only file that does, is not a unit refusal: it is checked for the selection once every member passes, with a
+  member still waiting for a secret checked by the import's own walk, and returned grouped by value as
+  `ImportReview.PlainTextCollisions` with every occurrence (file, key path, value or member name, rendered display
+  paths, source file and key path) and the settings it covers. The value is held in memory and shown in clear text only
+  in the interactive question; refusals, warnings, logs and non-interactive output never carry it, and rendered paths
+  hide every credential including the colliding value. A credential literal equal to its provider's name is no
+  collision: its own location still becomes a secret reference or placeholder, the value stays in clear text
+  everywhere else it occurs, including other settings and member names, and the review names the provider
+  (`ImportReview.PlainTextProviders`) for one note. A value that differs from its provider's name still collides.
+  Values shorter than 8 characters are compared as whole scalars or member names only; longer values also match a
+  substring, as before.
+- `UnitWalkRequest.PlainTextApprovals` approves exact occurrences (file, decoded path, member or value), never a bare
+  value. An approved static or residue occurrence is skipped; any unapproved occurrence still refuses.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
@@ -599,8 +605,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 
 - **What it does not list.** A hook table the hook question decided (declined hooks are pruned), a plugin list the plugin
   questions cover, and a plugin list the policy admits without a question.
-- **No summary.** Nothing to list, a managed copy that exists, or a refusal of the unit as a whole. The walk reports
-  that refusal; a split across files is reported ahead of it, since an unauthorized path would hide it.
+- **No summary.** Nothing to list, a unit whose every setting the hook or plugin questions cover, a managed copy that
+  exists, or a refusal of the unit as a whole. The walk reports that refusal; a split across files is reported ahead of
+  it, since an unauthorized path would hide it. A collision in a unit with no summary is not asked about and refuses as
+  without a terminal.
 - **Choice.** Numbers are stable. `c` switches numbers and ranges; an undecided setting switched is not asked about
   again. A setting the user has not chosen follows its recommendation when another choice changes it, and the summary
   is shown again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
@@ -622,6 +630,11 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   missing.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
+- **Collisions.** After the per-setting questions, the dialog asks one confirmation per colliding value, default No,
+  listing every occurrence and the credential's source path and showing the value in clear text only there. Yes approves
+  exactly the listed occurrences; No leaves their settings out, rechecks dependants, repeats for collisions that removal
+  exposes, and shows the hint naming the per-slug agent config directory and `env.secret.yaml` with a `${NAME}`
+  placeholder. Without `ChooseSettings` a collision refuses with the setting and source, naming no value.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.
 - **Consent.** A taken unreviewed setting saves its exact path, with `.**` for a container, to `learn.safe-key-patterns`
   when the unit installs.
@@ -631,20 +644,22 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   installs only when every listed setting is recommended for taking over; otherwise the
   refusal names the others and `--setup`.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
-  taken over (`takeEverySetting`).
+  taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
 ### Removed credentials
 
-What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
-possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
-(`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
-entry of an env, header or query table its rule does not clear. Text beside a `${NAME}` or `{env:NAME}` reference may hold
-a secret, so such a value counts; a value that is only the reference is no literal and does not count, so another setting may use
-the same reference. Values below 8 characters never count, since they stand in any config. The refusal names the
-colliding setting's file and key path, whether the match is a value or a member name, and the credential's source file
-and key path, never the value. A credential literal equal to its provider's name is no collision and stays in clear text
-everywhere it occurs, so it leaves no residue and needs no refusal.
+What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` reports when a possible
+credential of it, or of a checked-only file, stands in a copied setting; without approval it refuses the unit. It reads
+the removed values by key and shape (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot
+classify counts: a secret-named key, a credential shape, the argument of a secret-named flag, the value of a name/value
+record whose name marks it, and any entry of an env, header or query table its rule does not clear. Text beside a
+`${NAME}` or `{env:NAME}` reference may hold a secret, so such a value counts; a value that is only the reference is no
+literal and does not count, so another setting may use the same reference. Values below 8 characters count too, compared
+only as whole scalars or member names; the copied-file screen, which compares substrings, keeps them out, while the
+summary hides them where they stand as a whole scalar or member name. The refusal names the colliding setting's file
+and key path, whether the match is a value or a member name, and the credential's source file and key path, never the
+value. A credential literal equal to its provider's name is no
+collision and stays in clear text everywhere it occurs, so it leaves no residue and needs no refusal.
 
 ### claude-code `settings.json`
 
@@ -1025,14 +1040,16 @@ A classified credential carries its exact source location and endpoint associati
 Transformation changes only authorized credential locations. Equal text in another setting is not a
 reason to replace it. A native-indirection rewrite that conflicts with a sibling setting is refused.
 Known raw credential values remaining anywhere in output, including keys, cause refusal rather than
-document-wide replacement. If such a value also equals an unrelated required setting literal, refusal
-is preferable to changing that setting. Such a refusal names the colliding setting's file and key path,
-whether the match is a value or a member name, and the credential's source file and key path, never the
-value. A credential whose literal equals its provider's name is the exception: its own location is
-transformed as usual, the value stays in clear text wherever else it occurs, and the seed notes the
-provider. The write-back shares this collision check by construction, so it likewise accepts that
-literal equal to its provider's name; every other remaining credential value refuses it as before.
-Renewing login stores remain excluded.
+document-wide replacement. If such a value also equals an unrelated required setting literal, the
+write-back refuses and names the colliding setting's file and key path, whether the match is a value or
+a member name, and the credential's source file and key path, never the value. The strict host seed
+instead asks once per colliding value in its import summary (see Import summary) and copies only the
+exact occurrences the user approved as plain text; non-interactive runs and write-back ask nothing and
+refuse as before. Values shorter than 8 characters are compared whole, not as substrings. A credential
+whose literal equals its provider's name is the exception: its own location is transformed as usual,
+the value stays in clear text wherever else it occurs, and the seed notes the provider. The write-back
+shares this collision check by construction, so it likewise accepts that literal equal to its provider's
+name; every other remaining credential value refuses it as before. Renewing login stores remain excluded.
 
 An env-var name or generated placeholder is an output binding, not a credential identity. Different
 credential values cannot share that binding. Source ids collapsed by normalization cannot silently
@@ -1119,8 +1136,9 @@ configs; auditing/remediation of those is explicit and must not silently delete 
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
 conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A credential
-collision names both the colliding setting's file and key path, saying whether the match is a value or a
-member name, and the credential's source file and key path. A key segment the policy
+collision refused without approval names both the colliding setting's file and key path, saying whether the match is a
+value or a member name, and the credential's source file and key path; only the interactive question shows the value. A
+key segment the policy
 does not name statically is shown only when the policy shows it or it is a plain name (`transfer.PrintableName`), it
 holds no run that reads as a token, and it holds no value of the unit that may be a credential, including one in a
 removed or set-aside setting; any other renders as `<key N>`. Every refusal names a next step, with the agent's

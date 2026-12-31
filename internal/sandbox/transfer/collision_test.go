@@ -38,6 +38,35 @@ func TestCollisionPathsEscapeAndHideNames(t *testing.T) {
 	require.Equal(t, "<key 1>", render([]string{"plainvalue42"}))
 }
 
+func TestCollisionsInListsEveryScalarAndMemberNameInDocumentOrder(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{
+		Path: unitJSON, Content: []byte(`{"plainvalue42":"x","a":["plainvalue42",{"plainvalue42":"plainvalue42"}]}`),
+	})
+	require.Nil(t, refusal)
+
+	got := collisionsIn(document.Root, "plainvalue42", nil)
+
+	want := []collisionOccurrence{
+		{path: []string{"plainvalue42"}, member: true},
+		{path: []string{"a"}, member: false},
+		{path: []string{"a", "plainvalue42"}, member: true},
+		{path: []string{"a", "plainvalue42"}, member: false},
+	}
+	require.Len(t, got, len(want))
+	for index := range want {
+		require.Equal(t, want[index], got[index])
+	}
+
+	short := collisionsIn(document.Root, "plainva", nil)
+	require.Empty(t, short, "a short value only matches whole")
+	whole := collisionsIn(document.Root, "x", nil)
+	require.Len(t, whole, 1)
+	require.Equal(t, []string{"plainvalue42"}, whole[0].path, "a short value matches the whole scalar")
+	require.False(t, collisionMatches("plainvalue42", ""), "an empty value matches nothing")
+	require.Empty(t, collisionsIn(document.Root, "", nil))
+}
+
 func TestCollisionPathShowsStaticAndPlainNamesAndHidesUnshownOrOpaqueOnes(t *testing.T) {
 	t.Parallel()
 	render := func(policy TransferPolicy, segment string) string {

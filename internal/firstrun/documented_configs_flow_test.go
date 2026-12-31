@@ -756,7 +756,7 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 		},
 		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
 			answer := takeEverySetting(offer)
-			review := offer.Review(answer.LeftOut)
+			review := offer.Review(answer.LeftOut, answer.PlainTextApprovals)
 			for index, setting := range review.Settings {
 				switch {
 				case offer.Hidden[index]:

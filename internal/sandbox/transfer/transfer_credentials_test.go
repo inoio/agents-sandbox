@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -417,6 +418,44 @@ func TestTransferAcceptsAProviderNameKeyAsPlainTextElsewhere(t *testing.T) {
 	}
 }
 
+func TestTransferComparesAShortCredentialByItsWholeValueOnly(t *testing.T) {
+	t.Parallel()
+	seed := func(name string) TransferResult {
+		return opencode2Seed(t,
+			`{"provider":{"lm-studio":{"name":"`+name+`",`+
+				`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"abc"}}}}`)
+	}
+
+	require.Empty(t, seed("xabcx").Refusals, "a substring match of a short value is no collision")
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(seed("abc").Refusals))
+}
+
+func TestTransferCopiesOnlyAnApprovedOccurrenceAsPlainText(t *testing.T) {
+	t.Parallel()
+	content := `{"provider":{"lm-studio":{"name":"plainvalue42",` +
+		`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`
+	request := TransferRequest{
+		Path: opencode2ConfigPath, Content: []byte(content), Policy: opencode2TransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: false,
+		}},
+	}
+
+	result := Transfer(request)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.PlainTextCollisions)
+	require.Contains(t, string(result.Content), `"name": "plainvalue42"`)
+	require.Contains(t, string(result.Content), `"apiKey": "${LM_STUDIO_API_KEY}"`)
+
+	request.PlainTextApprovals = []PlainTextOccurrence{{
+		File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: true,
+	}}
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(Transfer(request).Refusals),
+		"an approval names the exact kind of occurrence")
+}
+
 func TestTransferStillRefusesADifferentValueElsewhere(t *testing.T) {
 	t.Parallel()
 
@@ -426,6 +465,37 @@ func TestTransferStillRefusesADifferentValueElsewhere(t *testing.T) {
 
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
 	require.Empty(t, result.PlainTextProviders)
+}
+
+func TestTransferChecksEveryStaticPastAProviderNameValue(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t,
+		`{"provider":{`+
+			`"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}},`+
+			`"x":{"name":"plainvalue42","options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+}
+
+func TestProviderNameHelpersRequireANamedProviderAndReportItOnce(t *testing.T) {
+	t.Parallel()
+	statics := []staticLocation{
+		{value: "", binding: CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "lm-studio", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "lm-studio", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "other-value", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "orphan-value", binding: CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}},
+	}
+
+	values := providerNameValues(statics)
+	if diff := cmp.Diff(map[string]bool{"lm-studio": true}, values); diff != "" {
+		t.Errorf("provider name values (-want +got):\n%s", diff)
+	}
+	providers := plainTextProviders(statics)
+	if diff := cmp.Diff([]string{"lm-studio"}, providers); diff != "" {
+		t.Errorf("plain text providers (-want +got):\n%s", diff)
+	}
 }
 
 // A member-level collision refusal hides a name holding another member's

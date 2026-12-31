@@ -250,6 +250,9 @@ func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seede
 	for _, provider := range seeded.PlainTextProviders {
 		ui.Infof("first-run setup: %s", transfer.ProviderNameNote(provider))
 	}
+	if seeded.PlainTextLeftOutHint != "" {
+		ui.Infof("first-run setup: %s", seeded.PlainTextLeftOutHint)
+	}
 	if seeded.ImportDeclined {
 		ui.Infof("first-run setup: imported nothing of your %s config; it stays on your host", agentName)
 		if !setup {
