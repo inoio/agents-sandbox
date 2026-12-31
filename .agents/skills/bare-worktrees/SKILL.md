@@ -66,9 +66,8 @@ myproject/
 - Agent worktrees and occasional human worktrees share the same flat namespace; nothing distinguishes them but who
   created them.
 - Every worktree lives directly under the bare checkout root, inside the directory bound at `/workspace`. A path outside
-  it — `/tmp/opencode` included — is not a worktree location for this checkout: it becomes its own checkout, and a path
-  under `/tmp` with `worktree.useRelativePaths` leaves the shared git dir unmountable, so git inside the VM cannot
-  resolve the repository.
+  it — `/tmp/opencode` included — is not a worktree location for this checkout: agents-sandbox refuses to launch from
+  it and points back to this recipe.
 
 ## Project config in git
 
@@ -129,12 +128,9 @@ agents-sandbox
 - Project config is read from the **bare root**, next to `.git` — not from the worktree you launched from. A
   `.agents-sandbox/` inside a worktree is ignored, and agents-sandbox warns and names it. With the config tracked on
   `main`, every worktree carries one, so that warning is expected.
-- A worktree that lives *outside* its checkout runs as its own checkout: agents-sandbox binds the worktree directory and
-  gives it its own project VM and home volume rather than sharing the checkout's. The checkout's shared git dir sits outside
-  that bind, so agents-sandbox also mounts it read-write at the same path inside the VM, where the worktree's `.git`
-  file points. The sandbox can therefore write to the whole shared git dir, including the refs of every other worktree.
-  If that mount is impossible — the `.git` file records a relative path (`worktree.useRelativePaths`), or the path lies
-  under `/workspace` or `/tmp` — agents-sandbox warns, and git commands inside the VM fail to resolve the repository.
+- A worktree that lives *outside* its checkout is refused at launch: its shared git dir sits outside the bind, and
+  mounting that git dir read-write inside the VM would expose the checkout's hooks, config, and refs. Move the worktree
+  under the bare checkout root (or, for a non-bare checkout, inside its checkout) to work on it.
 
 Your IDE can attach to the stable checkout, to any worktree, or hop between them; that is a local choice and does not
 change the layout.

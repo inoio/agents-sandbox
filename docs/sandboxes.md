@@ -215,8 +215,8 @@ Project identity splits into two slugs, each governing the artifacts whose unit 
 - **checkout slug** — derived from the checkout's resolved git common directory. It keys the state directory, the
   sandbox name, the home volume, the locks, and the runner image tag. Two clones of one remote therefore get separate
   sandboxes and home volumes, while a checkout and the worktrees **inside** it share one. A worktree **outside** its
-  checkout hashes its own root, so it gets its own identity — state, sandbox, home volume, and image tag — rather than
-  being refused.
+  checkout hashes its own root, so it keeps its own identity — state, sandbox, home volume, and image tag — for
+  non-launch commands, but launching from it is refused.
 - **repo slug** — derived from the origin remote URL. It keys the per-slug user config dir
   (`~/.config/agents-sandbox/<repo-slug>/`, see [Per-slug configuration]({% link configuration/launcher.md %}#per-slug-configuration))
   and the `org.agents-sandbox.project` grouping label, so `list --label project=<repo-slug>` and that config dir are
@@ -230,10 +230,9 @@ the same folder name but different hashes. Runner images are built per checkout,
 Dockerfiles each build their own tag; the second build is a cache hit against the shared BuildKit cache.
 
 The `/workspace` bind follows the identity: a run from inside a checkout, a worktree nested in it, or a subdirectory of
-either binds the enclosing checkout root, and an outside worktree binds its own root. An outside worktree's shared git
-dir is also mounted read-write at its host path, so git resolves the repository inside the sandbox; when that path is
-relative or collides with `/workspace` or `/tmp`, agents-sandbox warns instead. The agent still starts in
-the subdirectory the run was invoked from.
+either binds the enclosing checkout root; a launch from a worktree outside its checkout is refused and points to the
+[Bare Checkout with Worktrees Inside]({% link recipes/bare-worktrees.md %}) layout. The agent still starts in the
+subdirectory the run was invoked from.
 
 The sandbox is per checkout and agent, not per invocation. Subsequent runs connect to the existing sandbox (or start it
 if stopped) rather than creating a new one. When the Docker image's Dockerfile has changed, the existing sandbox has to

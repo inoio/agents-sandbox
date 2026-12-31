@@ -29,6 +29,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
@@ -71,6 +72,31 @@ func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
 	session, err := PrepareSandbox(reservation.Context(context.Background()), opts, false, &ui)
 	require.ErrorContains(t, err, "setup reservation does not match the prepared session")
 	require.Nil(t, session)
+	require.Equal(t, []lifecycle.StageID{lifecycle.ResolveIdentity}, trace.Stages())
+}
+
+// TestPrepareSandboxRefusesOutsideWorktreeBeforeVMWork pins that an outside
+// worktree aborts in resolve-identity without creating state, a home volume, or
+// a VM, and points at the bare-worktree layout recipe.
+func TestPrepareSandboxRefusesOutsideWorktreeBeforeVMWork(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	checkout, worktree := outsideWorktreeDir(t)
+	t.Chdir(worktree)
+
+	trace := &lifecycle.Trace{}
+	ui := termiotest.NewTestMock(t)
+	session, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Trace: trace}),
+		false,
+		&ui,
+	)
+	require.Error(t, err)
+	require.Nil(t, session)
+	require.Contains(t, err.Error(), "outside its checkout")
+	require.Contains(t, err.Error(), worktree)
+	require.Contains(t, err.Error(), checkout)
+	require.Contains(t, err.Error(), docslink.PageURL("recipes/bare-worktrees"))
 	require.Equal(t, []lifecycle.StageID{lifecycle.ResolveIdentity}, trace.Stages())
 }
 
@@ -1243,9 +1269,8 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 // state, report a mount change and recreate the VM on every startup.
 //
 // The workspace is pinned to a plain temp checkout: resolve-identity reads the
-// process CWD, and an outside worktree whose .git records an absolute shared git
-// dir would add the shared-git-dir bind, so the recorded mount set would depend
-// on where the suite runs.
+// process CWD, and an outside worktree is refused, so the recorded mount set
+// would depend on where the suite runs.
 func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(testutil.InitRepo(t))

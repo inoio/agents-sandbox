@@ -24,11 +24,10 @@ msb` (or any direct test command) bypasses the lock; only the make targets take 
 - The lock is a directory at `<git-common-dir>/.run.lock` — the one path every worktree of a checkout shares. A plain
   checkout binds the checkout root (so the lock is `<repo>/.git/.run.lock`); a bare layout binds either the bare git
   dir itself (`<repo>.git/.run.lock`) or the checkout root holding its `.git` (`<root>/.git/.run.lock`), so every
-  worktree of that bare checkout still names one lock; and an outside linked worktree mounts its shared git dir at its
-  host path. A host run and the sandbox's `/workspace` run therefore contend on the same directory.
-- When the common directory cannot be resolved (for example because the VM cannot resolve the gitdir mount), the
-  script refuses to run (`exit 2`) instead of falling back to the current directory, where the two sides would take
-  different locks. `RUN_LOCK` is the deliberate absolute-path override and then owns the sharing guarantee.
+  worktree of that bare checkout still names one lock. A host run and the sandbox's `/workspace` run therefore contend
+  on the same directory.
+- When the common directory cannot be resolved, the script refuses to run (`exit 2`) instead of falling back to the
+  current directory, where the two sides would take different locks. `RUN_LOCK` is the deliberate absolute-path override and then owns the sharing guarantee.
 - The lock holds an `owner` line and a per-owner `heartbeat.<id>` file refreshed every `RUN_LOCK_HEARTBEAT_SECONDS`
   (30 s). A run that finds it held is refused with `exit 75` from the lock script (through `make`, `Error 75` and make
   exits `2`) and names the owner and lock path. With `RUN_LOCK_WAIT_SECONDS` set it reports the holder, polls once a
