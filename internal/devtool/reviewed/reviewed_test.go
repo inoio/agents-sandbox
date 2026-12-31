@@ -229,6 +229,16 @@ type stubProfile struct {
 
 const stubProfileName = "reviewed-stub"
 
+func TestAppendSummaryReportsAFailedWrite(t *testing.T) {
+	const fullDevice = "/dev/full"
+	if _, err := os.Stat(fullDevice); err != nil {
+		t.Skipf("no %s on this platform", fullDevice)
+	}
+
+	if err := appendSummary(fullDevice, "table"); err == nil {
+		t.Fatal("appendSummary on a full device reported no error")
+	}
+}
 func (*stubProfile) Name() string               { return stubProfileName }
 func (*stubProfile) ConfigDirName() string      { return stubProfileName }
 func (*stubProfile) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }

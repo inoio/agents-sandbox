@@ -4,6 +4,7 @@ package reviewed
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -121,13 +122,18 @@ func emitActions(rows []Row, stepSummary string, stdout io.Writer) {
 			row.Agent, row.Latest, row.Reviewed,
 		)
 	}
-	file, err := os.OpenFile(stepSummary, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	if err := appendSummary(stepSummary, "## Reviewed vs latest releases\n\n"+formatTable(rows)); err != nil {
 		fmt.Fprintf(stdout, "::warning::cannot append the step summary: %v\n", err)
-		return
 	}
-	defer file.Close()
-	fmt.Fprintf(file, "## Reviewed vs latest releases\n\n%s", formatTable(rows))
+}
+
+func appendSummary(path, text string) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(text)
+	return errors.Join(err, file.Close())
 }
 
 // formatTable renders the rows as the Markdown table the report prints and the
