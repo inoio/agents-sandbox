@@ -25,6 +25,9 @@ type PlainTextOccurrence struct {
 	File   string
 	Path   []string
 	Member bool
+	// Value is the colliding credential value, held in memory for matching
+	// only and never rendered.
+	Value string
 }
 
 // PlainTextCollision is one occurrence of a credential value beside the
@@ -107,10 +110,12 @@ func collisionsIn(node *configdecode.TransferValue, value string, path []string)
 	return occurrences
 }
 
-// approvedPlainText reports whether approvals contain the exact occurrence.
-func approvedPlainText(approvals []PlainTextOccurrence, file string, occurrence collisionOccurrence) bool {
+// approvedPlainText reports whether approvals contain the exact occurrence of value.
+func approvedPlainText(
+	approvals []PlainTextOccurrence, file, value string, occurrence collisionOccurrence,
+) bool {
 	return slices.ContainsFunc(approvals, func(approval PlainTextOccurrence) bool {
-		return approval.File == file && approval.Member == occurrence.member &&
+		return approval.File == file && approval.Value == value && approval.Member == occurrence.member &&
 			slices.Equal(approval.Path, occurrence.path)
 	})
 }

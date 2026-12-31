@@ -89,8 +89,8 @@ func TestReviewImportGroupsCollisionsByValueAndHonoursApprovals(t *testing.T) {
 	}, collision.Settings)
 
 	request.PlainTextApprovals = []PlainTextOccurrence{
-		{File: unitJSONC, Path: []string{"provider", "lm-studio", "name"}, Member: false},
-		{File: unitJSONC, Path: []string{"plainvalue42"}, Member: true},
+		{File: unitJSONC, Path: []string{"provider", "lm-studio", "name"}, Member: false, Value: "plainvalue42"},
+		{File: unitJSONC, Path: []string{"plainvalue42"}, Member: true, Value: "plainvalue42"},
 	}
 	approved := ReviewImport(request, nil)
 	require.Empty(t, approved.PlainTextCollisions)

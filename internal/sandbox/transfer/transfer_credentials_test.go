@@ -439,6 +439,7 @@ func TestTransferCopiesOnlyAnApprovedOccurrenceAsPlainText(t *testing.T) {
 		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
 		PlainTextApprovals: []PlainTextOccurrence{{
 			File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: false,
+			Value: "plainvalue42",
 		}},
 	}
 
@@ -451,9 +452,49 @@ func TestTransferCopiesOnlyAnApprovedOccurrenceAsPlainText(t *testing.T) {
 
 	request.PlainTextApprovals = []PlainTextOccurrence{{
 		File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: true,
+		Value: "plainvalue42",
 	}}
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(Transfer(request).Refusals),
 		"an approval names the exact kind of occurrence")
+}
+
+// An approval names the colliding value too: two values at one path need
+// separate approvals, and a changed value is not approved.
+func TestTransferApprovesAPlainTextOccurrenceOnlyForItsValue(t *testing.T) {
+	t.Parallel()
+	const content = `{"provider":{` +
+		`"x":{"name":"plainvalue42-othervalue99",` +
+		`"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}},` +
+		`"y":{"options":{"baseURL":"https://api.y.example/v1","apiKey":"othervalue99"}}}}`
+	request := TransferRequest{
+		Path: opencode2ConfigPath, Content: []byte(content), Policy: opencode2TransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "plainvalue42",
+		}},
+	}
+	refusals := func() []TransferReason {
+		return reasons(Transfer(request).Refusals)
+	}
+
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for one approved value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals[0].Value = "changedvalue99"
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for a changed value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals[0].Value = "othervalue99"
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for the other value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals = []PlainTextOccurrence{
+		{File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "plainvalue42"},
+		{File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "othervalue99"},
+	}
+	if diff := cmp.Diff([]TransferReason{}, refusals()); diff != "" {
+		t.Errorf("refusals for both approved values (-want +got):\n%s", diff)
+	}
 }
 
 func TestTransferStillRefusesADifferentValueElsewhere(t *testing.T) {

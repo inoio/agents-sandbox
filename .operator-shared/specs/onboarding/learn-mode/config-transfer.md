@@ -569,8 +569,9 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
   (`ImportReview.PlainTextProviders`) for one note. A value that differs from its provider's name still collides.
   Values shorter than 8 characters are compared as whole scalars or member names only; longer values also match a
   substring, as before.
-- `UnitWalkRequest.PlainTextApprovals` approves exact occurrences (file, decoded path, member or value), never a bare
-  value. An approved static or residue occurrence is skipped; any unapproved occurrence still refuses.
+- `UnitWalkRequest.PlainTextApprovals` approves exact occurrences of a value (file, decoded path, member or value, and the
+  colliding credential value), never a bare value alone; a value that changed is no longer approved. An approved static
+  or residue occurrence is skipped; any unapproved occurrence still refuses.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
@@ -632,7 +633,7 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   warning, is repeated in one warning line.
 - **Collisions.** After the per-setting questions, the dialog asks one confirmation per colliding value, default No,
   listing every occurrence and the credential's source path and showing the value in clear text only there. Yes approves
-  exactly the listed occurrences; No leaves their settings out, rechecks dependants, repeats for collisions that removal
+  exactly the listed occurrences for that value; No leaves their settings out, rechecks dependants, repeats for collisions that removal
   exposes, and shows the hint naming the per-slug agent config directory and `env.secret.yaml` with a `${NAME}`
   placeholder. Without `ChooseSettings` a collision refuses with the setting and source, naming no value.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.

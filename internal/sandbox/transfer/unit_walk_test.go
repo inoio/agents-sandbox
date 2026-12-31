@@ -212,7 +212,9 @@ func TestWalkUnitResidueChecksEveryMemberPastANilInstalledOrAMiss(t *testing.T) 
 
 func TestUnitWalkWithPlainTextApprovalsCarriesTheApprovals(t *testing.T) {
 	t.Parallel()
-	approvals := []PlainTextOccurrence{{File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false}}
+	approvals := []PlainTextOccurrence{{
+		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false, Value: "plainvalue42",
+	}}
 	policy := opencode2TransferPolicy()
 
 	walk := UnitWalk{}.WithPlainTextApprovals(approvals).WithPolicy(policy)
@@ -236,13 +238,13 @@ func TestWalkUnitResidueSkipsOnlyApprovedOccurrences(t *testing.T) {
 	}
 
 	require.Nil(t, walk([]PlainTextOccurrence{{
-		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false,
+		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false, Value: "plainvalue42",
 	}}))
 	require.NotNil(t, walk([]PlainTextOccurrence{{
-		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: true,
+		File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: true, Value: "plainvalue42",
 	}}))
 	require.NotNil(t, walk([]PlainTextOccurrence{{
-		File: unitJSONC, Path: []string{"provider", "y"}, Member: false,
+		File: unitJSONC, Path: []string{"provider", "y"}, Member: false, Value: "plainvalue42",
 	}}))
 }
 

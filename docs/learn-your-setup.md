@@ -58,7 +58,7 @@ placeholders, never credentials it recognises. A file that still holds something
 cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
 `headers` table) is left out whole. When a recognised credential's value also stands in a setting, the interactive import
 asks once per value whether to copy those listed occurrences as plain text, defaulting to No. Yes copies exactly those
-occurrences as plain text; No leaves the colliding setting and what depends on it out and says where to configure it
+occurrences for that value as plain text, not another value at the same path; No leaves the colliding setting and what depends on it out and says where to configure it
 yourself in the per-slug agent config, with the secret in `env.secret.yaml` and a placeholder in the config. The
 question shows the value in clear text; the summary, warnings, logs, refusals and non-interactive runs never show it,
 only the colliding setting and where the secret comes from. Values shorter than eight characters are compared only as
@@ -159,7 +159,7 @@ A setting that runs a program runs in the sandbox without asking you, with acces
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
   it, and the summary says so before you accept.
 - A value that also stands in another setting as a credential is asked about after you accept, one question per value,
-  defaulting to No and showing the value only there. Yes copies exactly the occurrences listed as plain text. No leaves
+  defaulting to No and showing the value only there. Yes copies exactly the occurrences listed for that value as plain text. No leaves
   them out, rechecks what depends on them, asks again if removing them exposes another collision, and shows the hint for
   the per-slug agent config and `env.secret.yaml` with a `${NAME}` placeholder. Without a terminal the import refuses
   and names the colliding setting and secret source.

@@ -98,11 +98,13 @@ func replaceStaticCredentials(
 			continue
 		}
 		for _, occurrence := range collisionsIn(document.Root, static.value, nil) {
-			if approvedPlainText(approvals, source, occurrence) {
+			if approvedPlainText(approvals, source, static.value, occurrence) {
 				continue
 			}
 			collisions = append(collisions, PlainTextCollision{
-				Occurrence: PlainTextOccurrence{File: source, Path: occurrence.path, Member: occurrence.member},
+				Occurrence: PlainTextOccurrence{
+					File: source, Path: occurrence.path, Member: occurrence.member, Value: static.value,
+				},
 				SourceFile: source, SourcePath: slices.Clone(static.path), Value: static.value,
 			})
 		}

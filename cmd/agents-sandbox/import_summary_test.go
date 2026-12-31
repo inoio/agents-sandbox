@@ -565,7 +565,7 @@ func TestImportSummaryRefusesWhenADeclinedCollisionCoversNoSetting(t *testing.T)
 			Value: "plainvalue42",
 			Occurrences: []transfer.ImportPlainTextOccurrence{{
 				Occurrence: transfer.PlainTextOccurrence{
-					File: "/h/settings.json", Path: []string{"a"}, Member: false,
+					File: "/h/settings.json", Path: []string{"a"}, Member: false, Value: "plainvalue42",
 				},
 				SourceFile: "/h/settings.json",
 			}},

@@ -285,12 +285,12 @@ func (walk UnitWalk) residueCollisions() []PlainTextCollision {
 				continue
 			}
 			for _, occurrence := range collisionsIn(member.Result.Installed.Root, source.value, nil) {
-				if approvedPlainText(walk.plainTextApprovals, member.File.Path, occurrence) {
+				if approvedPlainText(walk.plainTextApprovals, member.File.Path, source.value, occurrence) {
 					continue
 				}
 				collisions = append(collisions, PlainTextCollision{
 					Occurrence: PlainTextOccurrence{
-						File: member.File.Path, Path: occurrence.path, Member: occurrence.member,
+						File: member.File.Path, Path: occurrence.path, Member: occurrence.member, Value: source.value,
 					},
 					SourceFile: source.file, SourcePath: slices.Clone(source.path), Value: source.value,
 				})

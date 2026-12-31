@@ -26,8 +26,8 @@ func TestPlainTextCollisionRefusalWithoutOccurrencesIsEmpty(t *testing.T) {
 
 func TestApproveEveryPlainTextCollisionApprovesEveryOccurrence(t *testing.T) {
 	t.Parallel()
-	first := transfer.PlainTextOccurrence{File: "f", Path: []string{"theme"}, Member: false}
-	second := transfer.PlainTextOccurrence{File: "f", Path: []string{"note"}, Member: true}
+	first := transfer.PlainTextOccurrence{File: "f", Path: []string{"theme"}, Member: false, Value: "abc"}
+	second := transfer.PlainTextOccurrence{File: "f", Path: []string{"note"}, Member: true, Value: "abc"}
 	review := transfer.ImportReview{
 		Settings: nil, LeftOutPaths: nil, Refusals: nil,
 		PlainTextProviders: nil,
