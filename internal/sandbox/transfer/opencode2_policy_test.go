@@ -490,7 +490,9 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 	_, ok := opencode2Spelling([]string{"share"})
 	require.False(t, ok)
 	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 6)
-	require.True(t, opencode2TransferPolicy().UnitMember(".config/opencode/config.json"))
+	// config.json is the v1 name opencode2 no longer reads (see the transfer
+	// spec's v2.6.6 record): it is outside the unit.
+	require.False(t, opencode2TransferPolicy().UnitMember(".config/opencode/config.json"))
 	require.False(t, opencode2TransferPolicy().UnitMember(".config/opencode/opencode-model.json"))
 }
 
@@ -1148,9 +1150,12 @@ func TestOpencode2UnitMembership(t *testing.T) {
 	t.Parallel()
 	policy := opencode2TransferPolicy()
 
-	for _, name := range []string{"opencode.json", "opencode.jsonc", "config.json"} {
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		require.True(t, policy.UnitMember(".config/opencode/"+name), name)
 	}
+	// config.json is the v1 name opencode2 does not read (see the transfer
+	// spec's v2.6.6 record): it is outside the unit like every other name.
+	require.False(t, policy.UnitMember(".config/opencode/config.json"))
 	require.False(t, policy.UnitMember(".config/opencode/tui.json"))
 }
 

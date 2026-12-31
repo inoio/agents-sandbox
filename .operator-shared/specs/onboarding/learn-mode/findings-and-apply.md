@@ -68,7 +68,10 @@ a finding that cannot produce a provisionable spec writes nothing.
 With `experimental.strict-config-transfer` on, Codex, opencode2 and Claude Code use their reviewed strict write-back
 policies, rather than the heuristic behavior described below. An agent without a write-back policy, and any agent with
 the strict switch off, still uses that heuristic. A declaration's `placeholder:` and host/header scope are not checked
-against the config's use; only the declaration's presence is verified.
+against the config's use; only the declaration's presence is verified. A static secret the read-back finds outside the
+strict unit's files — such as one in opencode2's v1 `config.json`, which a `home:` mapping or a bind mount places in
+the session home — is proposed as an observation finding and saveable like any other, since only a unit member's
+credentials stay reserved for the write-back.
 
 A learned per-slug secret addition checks project declarations with `secretbinding.ProjectDeclaration`, then uses
 `secretbinding.Decide` against the user scopes (generic and per-slug), under the per-slug `learn-apply.lock` when the

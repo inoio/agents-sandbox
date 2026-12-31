@@ -151,7 +151,7 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   the expected credential explicitly: recording a request alone does not authenticate it.
 - **Provider config.** The harness adapter's `Stub.HomeFiles(addr)` returns the VM-home-relative config manifest
   (`driver.SeedLauncherConfig`'s target→content map); for opencode2 it is one target, opencode2's `.config/opencode/opencode.json`
-  (the file opencode2 actually reads; `config.json < opencode.json < opencode.jsonc`), holding an
+  (a file opencode2 reads, before `opencode.jsonc`), holding an
   OpenAI-compatible provider `stub` whose `options.baseURL` is `<advertised>/v1` plus the top-level
   `model: stub/stub`. `StepSeedStub` provisions it through the launcher's `home:` manifest. That path
   matters: seeding a launcher snippet under `XDG_CONFIG_HOME/agents-sandbox/<agent dir>` makes

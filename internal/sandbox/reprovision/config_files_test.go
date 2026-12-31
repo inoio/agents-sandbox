@@ -379,8 +379,9 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	)
 
 	// Host files the drop-in copy would pick up: opencode.jsonc is the merged
-	// config filename, opencode.json and config.json are its siblings, which
-	// opencode2 would read beside it, and other.json is unrelated.
+	// config filename, opencode.json is a unit sibling opencode2 reads beside
+	// it, config.json is a family sibling opencode2 no longer reads, and
+	// other.json is unrelated.
 	ocConfig := filepath.Join(hostHome, ".config/opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
@@ -426,6 +427,88 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	otherPath := filepath.Join(vmHome, ".config", "opencode", "other.json")
 	if _, ok := cf.Provisioned[otherPath]; !ok {
 		t.Errorf("unrelated host config %s should still be provisioned, got %v", otherPath, cf.Provisioned)
+	}
+}
+
+// TestLoadConfigFilesNeverProvisionsAHostConfigJSON pins that opencode2's
+// config.json, which opencode2 no longer reads, is never copied into the VM —
+// with or without snippets — and that a stale VM copy is still removed as the
+// merged config's family sibling outside configured bind mounts.
+func TestLoadConfigFilesNeverProvisionsAHostConfigJSON(t *testing.T) {
+	for name, withSnippets := range map[string]bool{"without snippets": false, "with snippets": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			hostHome := t.TempDir()
+			vmHome := t.TempDir()
+			a, _ := agent.Lookup("opencode2")
+			if withSnippets {
+				testutil.WriteFile(
+					t,
+					configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
+					"opencode-detail.json",
+					`{"model":"detail"}`,
+				)
+			}
+			ocConfig := filepath.Join(hostHome, ".config/opencode")
+			if err := os.MkdirAll(ocConfig, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, ocConfig, "config.json", `{"model":"host"}`)
+
+			ui := termiotest.NewTestMock(t)
+			cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, true)
+			if err != nil {
+				t.Fatalf("LoadConfigFilesForHost: %v", err)
+			}
+
+			want := filepath.Join(vmHome, ".config", "opencode", "config.json")
+			if _, ok := cf.Provisioned[want]; ok {
+				t.Errorf("host config.json reached Provisioned: %v", cf.Provisioned)
+			}
+			if _, ok := cf.Mirror[want]; ok {
+				t.Errorf("host config.json reached Mirror: %v", cf.Mirror)
+			}
+			if _, ok := cf.Modes[want]; ok {
+				t.Errorf("host config.json reached Modes: %v", cf.Modes)
+			}
+			if !slices.Contains(cf.Remove, want) {
+				t.Errorf("stale VM config.json is not removed: %v", cf.Remove)
+			}
+		})
+	}
+}
+
+// TestLoadConfigFilesNeverMirrorsAConfigJSON pins that a config.json in the
+// agents-sandbox config dir for opencode2 is not mirrored into the VM: the
+// name stays a config-file family one reserved for cleanup even though the
+// agent does not read the file.
+func TestLoadConfigFilesNeverMirrorsAConfigJSON(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	hostHome := t.TempDir()
+	vmHome := t.TempDir()
+	a, _ := agent.Lookup("opencode2")
+
+	dir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName()))
+	testutil.WriteFile(t, dir, "config.json", `{"model":"agents-sandbox"}`)
+	testutil.WriteFile(t, dir, "tui.json", `{"theme":"dark"}`)
+
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, true)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+
+	want := filepath.Join(vmHome, ".config", "opencode", "config.json")
+	if _, ok := cf.Mirror[want]; ok {
+		t.Errorf("config.json was mirrored: %v", cf.Mirror)
+	}
+	if !bytes.Equal(cf.Mirror[filepath.Join(vmHome, ".config", "opencode", "tui.json")], []byte(`{"theme":"dark"}`)) {
+		t.Errorf("the mirrored control file is missing from %+v", cf.Mirror)
+	}
+	if !slices.Contains(cf.Remove, want) {
+		t.Errorf("stale VM config.json is not removed: %v", cf.Remove)
 	}
 }
 

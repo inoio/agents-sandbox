@@ -451,20 +451,22 @@ func TestSelectHostPathsNarrowsBroadGlobToTopLevel(t *testing.T) {
 
 func TestHostFilesKeepsEveryTransferUnitMember(t *testing.T) {
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"permission":{"edit":"deny"}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json",
+		`{"permission":{"edit":"deny"}}`)
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
 		`{"x":"`+strings.Repeat("a", readback.MaxHashedBytes)+`"}`)
-	writeHostFile(t, hostHome, ".config/opencode/opencode.json", `{"share":"disabled"}`)
+	// A host config.json shares the agent's config directory but is no longer a
+	// unit member: opencode2 (v2.6.6) does not read it.
+	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"permission":{"edit":"deny"}}`)
 	a, ok := agent.Lookup("opencode2")
 	require.True(t, ok)
 
 	files, digest := HostFiles(a, hostHome, true)
 
 	require.Equal(t, []string{
-		filepath.Join(hostHome, ".config/opencode/config.json"),
 		filepath.Join(hostHome, ".config/opencode/opencode.json"),
 		filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
-	}, files, "a check-only and an over-cap member stay in the unit")
+	}, files, "an over-cap member stays in the unit")
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
 		`{"y":"`+strings.Repeat("a", readback.MaxHashedBytes)+`"}`)
 	_, again := HostFiles(a, hostHome, true)
@@ -472,8 +474,9 @@ func TestHostFilesKeepsEveryTransferUnitMember(t *testing.T) {
 }
 
 // TestHostFilesWithoutTheStrictSwitchSelectsOnlySeedableFiles pins that the
-// transfer unit exists only on the strict path: with the switch off, opencode2's
-// config.json, which its merge never reads, is not a host file.
+// transfer unit exists only on the strict path: with the switch off,
+// opencode2's config.json, a family name the unit excludes on every path, is
+// not a host file.
 func TestHostFilesWithoutTheStrictSwitchSelectsOnlySeedableFiles(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"permission":{"edit":"deny"}}`)
@@ -504,7 +507,7 @@ func TestHostFilesKeepsOnlyTheUnitBesideTheSeedableFiles(t *testing.T) {
 func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
-	fifo := filepath.Join(hostHome, ".config/opencode/config.json")
+	fifo := filepath.Join(hostHome, ".config/opencode/opencode.json")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 	a, ok := agent.Lookup("opencode2")
 	require.True(t, ok)
