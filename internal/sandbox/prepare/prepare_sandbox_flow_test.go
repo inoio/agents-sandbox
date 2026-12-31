@@ -2777,6 +2777,15 @@ func newPrepareTestFS(files map[string][]byte) *msbtest.TestFS {
 	return msbtest.NewTestFS(contents)
 }
 
+const prepareBootSetupDonePath = "/tmp/agents-sandbox-boot-setup-done"
+
+// newConnectedPrepareTestFS builds a sandbox filesystem whose boot-setup marker
+// is present, as on a running VM whose boot setup already finished, so setup
+// takes the ordinary connect path.
+func newConnectedPrepareTestFS() *msbtest.TestFS {
+	return newPrepareTestFS(map[string][]byte{prepareBootSetupDonePath: []byte("done\n")})
+}
+
 func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *backgroundImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
@@ -6264,7 +6273,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			ID_:       "vm-stale-env",
 			Status_:   msb.SandboxStatusRunning,
 			Cfg:       &msb.SandboxConfig{},
-			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newConnectedPrepareTestFS()},
 		}
 		pre := &msbtest.MockSandboxHandle{
 			Name_:   name,
@@ -6274,7 +6283,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		}
 		wantSB := &msbtest.MockSandbox{
 			Name_:    "vm",
-			FSValue_: newPrepareTestFS(nil),
+			FSValue_: newConnectedPrepareTestFS(),
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 			},
@@ -6336,12 +6345,12 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			ID_:       "vm-stale-mount",
 			Status_:   msb.SandboxStatusRunning,
 			Cfg:       &msb.SandboxConfig{},
-			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newConnectedPrepareTestFS()},
 		}
 		daemonCalls := &[]msbtest.MockDetachedCall{}
 		wantSB := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          newPrepareTestFS(nil),
+			FSValue_:          newConnectedPrepareTestFS(),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -7651,7 +7660,7 @@ func TestPrepareSandboxFailedProvisioningLeavesPendingRecordAndOldFingerprint(t 
 
 	name := vm.ProjectVMName(f.key)
 	daemonCalls := &[]msbtest.MockDetachedCall{}
-	fs := newPrepareTestFS(nil)
+	fs := newConnectedPrepareTestFS()
 	fs.WriteErr = errors.New("write denied")
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
@@ -7726,7 +7735,7 @@ func TestPrepareSandboxFailedDaemonRestartLeavesPendingRecordAndOldFingerprint(t
 	daemonErr := errors.New("daemon launch failed")
 	wantSB := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: newPrepareTestFS(nil),
+		FSValue_: newConnectedPrepareTestFS(),
 		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
 			return nil, daemonErr
 		},

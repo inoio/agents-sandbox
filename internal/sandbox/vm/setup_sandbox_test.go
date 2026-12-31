@@ -80,12 +80,13 @@ func TestSetupProjectVMLockSeamResolution(t *testing.T) {
 func TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning(t *testing.T) {
 	fs := removeFailingFS{newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte("{}")})}
 	setup := SandboxSetup{
-		Key:         testVMKey(),
-		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
-		Agent:       opencodeResolved(t),
-		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
-		Boot:        VMBootStarted,
-		Seams:       SetupSeams{ProjectVMLock: noProjectVMLock},
+		Key:           testVMKey(),
+		Sandbox:       &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:         opencodeResolved(t),
+		ConfigFiles:   &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		Boot:          VMBootStarted,
+		bootSetupOwed: true,
+		Seams:         SetupSeams{ProjectVMLock: noProjectVMLock},
 	}
 	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
 	if !errors.Is(err, errRemoveBoom) {
