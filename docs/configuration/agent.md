@@ -96,21 +96,27 @@ removed `opencode` name reports its removal in 0.9.0 and names `opencode2` as th
 Each agent owns its config directories, one subdir per agent under the tool's config base, in precedence order:
 
 - **Generic user:** `~/.config/agents-sandbox/<agent>/` (e.g. `~/.config/agents-sandbox/opencode2/`)
+- **Project group:** `<group>/.agents-sandbox/<agent>/` (e.g. `~/projects/.agents-sandbox/opencode2/`, outer to inner for nested groups; see [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups))
 - **Per-slug user:** `~/.config/agents-sandbox/<slug>/<agent>/` (repo slug, shared by every clone; e.g. `~/.config/agents-sandbox/myproject-<hash>/opencode2/`)
 - **Project:** `.agents-sandbox/<agent>/` (e.g. `.agents-sandbox/opencode2/`)
 
 While no dir exists in any scope (and no legacy fallback applies), every `run` and `shell` prints an info line naming the
 paths, so a fresh install shows where launcher config goes. Creating one silences it.
 
+Group agent config dirs are approved by content per group directory, separately from project-config approval, and are
+never written by the launcher: changing, adding, or removing a file under a consumed group agent config dir requires
+re-approving that group, and `run`/`shell` list the approved and changed group inputs before reading them (`config agent`
+and fallback warnings label those dirs `group:` rather than `user:`; an unapproved group is warned about and omitted).
+
 > **Note:** Legacy fallback, migrating from an older version — the `opencode2` launcher config dir is new. While **no**
 > `opencode2` dir exists in **any** scope, `opencode2` reads the legacy `opencode` dir and warns on every run while it
 > falls back. To migrate, **copy** everything you want `opencode2` to read from `~/.config/agents-sandbox/opencode/`
-> into `~/.config/agents-sandbox/opencode2/` (and the per-slug user and project equivalents). The three scopes switch
-> together: as soon as an `opencode2` dir exists in **any** of the generic user, per-slug user, or project scope,
-> **all three** scopes read their `opencode2/` dir and the warning stops — so copy everything in one go, because a
+> into `~/.config/agents-sandbox/opencode2/` (and the group, per-slug user, and project equivalents). The scopes switch
+> together: as soon as an `opencode2` dir exists in **any** of the generic user, group, per-slug user, or project scope,
+> **all** scopes read their `opencode2/` dir and the warning stops — so copy everything in one go, because a
 > partial `opencode2/` dir disables the fallback for the other scopes too and silently ignores the leftovers. One
-> consequence: a per-slug `opencode2/` dir suppresses a generic `opencode/` fallback, because the single namespace
-> choice spans every scope. The guest `~/.config/opencode/` path is never affected.
+> consequence: a group or per-slug `opencode2/` dir suppresses a generic `opencode/` fallback, because the single
+> namespace choice spans every scope. The guest `~/.config/opencode/` path is never affected.
 
 VMs, home volumes, and state are also scoped per agent: the sandbox name, home volume, and state file all carry the agent, so
 switching agents no longer tears down the project sandbox and multiple agents can serve the same project concurrently
@@ -137,7 +143,7 @@ started outside the worktree) still asks.
 
 agents-sandbox provisions a single agent config into the VM. No embedded provider or permission config is shipped.
 Instead, the agent config is assembled from **snippet files** that match the agent's snippet pattern, collected from the
-agent config directories (generic user, per-slug user, project), and written to the agent's VM config path:
+agent config directories (generic user, project groups outer to inner, per-slug user, project), and written to the agent's VM config path:
 
 > **Warning:** never put an API key or token into a snippet, or any other file in these config directories: everything
 > there is copied into the VM as plain text — snippets merged, and the [verbatim mirror](#verbatim-config-directory-mirror)
@@ -167,9 +173,9 @@ agent config directories (generic user, per-slug user, project), and written to 
 - **mistral-vibe** — snippets match `config*.toml` in the `mistral-vibe/` subdir (e.g. `config-model.toml`); merged to
   `/home/dev/.vibe/config.toml`, written as TOML.
 
-Matching files are parsed and **deep-merged** into one config document. The generic user directory is merged first, then
-the per-slug user directory, then the project directory; within each directory files are merged in alphabetical order,
-so later files override earlier ones.
+Matching files are parsed and **deep-merged** into one config document. The generic user directory is merged first,
+then project group directories outer to inner, then the per-slug user directory, then the project directory; within
+each directory files are merged in alphabetical order, so later files override earlier ones.
 JSON-family snippets keep their object member order, which matters for opencode's `permission` object, where the last matching rule wins. A
 key that a later file sets again moves after the earlier file's other keys, and a later file's new keys follow in that
 file's order, so a later file overrides a rule the way opencode 2.x (`opencode2`) does when it layers its own config files.
@@ -214,8 +220,8 @@ See the [permissions example](#example-permissions) for a concrete snippet.
 ## Verbatim config directory mirror
 
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,
-`~/.config/agents-sandbox/<slug>/<agent>/`, and `.agents-sandbox/<agent>/`) act as a **1:1 verbatim mirror** of the
-agent's VM config directory. Every file and
+`<group>/.agents-sandbox/<agent>/`, `~/.config/agents-sandbox/<slug>/<agent>/`, and `.agents-sandbox/<agent>/`) act as
+a **1:1 verbatim mirror** of the agent's VM config directory. Every file and
 subdirectory in them is copied verbatim into the VM, preserving its relative path (for opencode2: `tui.json`, `AGENTS.md`,
 `agents/`, `commands/`, `themes/`, `plugins/`, `skills/`, `tools/`, …). This makes your whole agent setup available in
 the VM without extra configuration.
@@ -312,7 +318,7 @@ override the merged snippets. For opencode2 that includes a host `opencode.json`
 and `config.yaml`. Non-config files — e.g. plugins, custom commands, themes — are still copied.
 
 To switch from your agent's own config to `agents-sandbox/<agent>` snippet provisioning, create snippet files in the
-user or project snippet directories (see [Config snippet merge](#config-snippet-merge)). Once a snippet matching the
+user, group, or project snippet directories (see [Config snippet merge](#config-snippet-merge)). Once a snippet matching the
 agent's pattern exists, it wins over the host config for the merged config path.
 
 To turn the drop-in copy on (config **and** credentials), set `provision-host-config: true` in the launcher config:

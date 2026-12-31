@@ -125,8 +125,9 @@ Group rules:
   again. Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and
   other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope
   stays.
-- Project groups are currently read for the launcher config file, `env`, `env.secret`, and `env.secret.yaml`; group
-  agent config and group `home:` content are not read yet.
+- Project groups are currently read for the launcher config file, `env`, `env.secret`, `env.secret.yaml`, and the
+  agent config directories (`<group>/.agents-sandbox/<agent>/`, approved per group like the launcher config);
+  group `home:` content is not read yet.
 
 ## Precedence
 

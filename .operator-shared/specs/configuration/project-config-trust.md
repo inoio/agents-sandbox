@@ -44,12 +44,17 @@ host-side gate on the project layer.
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
-  recorded in `RootState.group_trust` keyed by canonical group config dir. The projection binds the group's first
-  existing launcher config file (`config.{yaml,yml,json,jsonc,json5}`), while the guard covers every launcher config
-  candidate as exact file roots so a file added, changed, or removed after approval is refused; together with the
-  three consumed group env/secret files, approved group reads verify only those consumed files (not their shared
-  directory) through `projectguard`, so an unrelated file sharing a group directory stays readable. They are never
-  part of the project layer's projection; see `specs/configuration/config-scopes.md`.
+  recorded in `RootState.group_trust` keyed by canonical group config dir, and never in
+  `RootState.project_trust`. The projection binds the group's first existing launcher config file
+  (`config.{yaml,yml,json,jsonc,json5}`), the three consumed group env/secret files (structure only, never secret
+  values), and every file under each registered agent config dir tree (`agent.RegisteredConfigDirNames`, primary
+  plus aliases joined with `ConfigScope.AgentConfigDir`) as a `KindFile` input with the project layer's
+  digest/line-display rules. The guard covers every launcher config candidate and the three env/secret files as exact
+  file roots plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group directory — so an
+  added, removed, or replaced file under a consumed agent-config tree is refused while unrelated files in a shared
+  group directory stay readable. Approved group reads verify only those consumed inputs through `projectguard`.
+  Malformed or unreadable agent config content keeps the existing read, parse-skip, and warning behavior. They are
+  never part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated
 
