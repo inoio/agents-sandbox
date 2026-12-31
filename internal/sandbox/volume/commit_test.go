@@ -93,7 +93,7 @@ func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
 		RetainedHomeVolumes: []string{"other-retained", "new"},
 	}))
 
-	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil))
+	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, ""))
 
 	persisted, err := state.ReadState(key)
 	require.NoError(t, err)
