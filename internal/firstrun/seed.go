@@ -399,17 +399,25 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 	}
 }
 
-// writeSeedSecrets writes each static credential to the per-slug secret file
-// through the shared secret writer, so the value lands exactly where the VM
-// build reads it. The value is never logged; only env.secret.yaml holds it.
+// writeSeedSecrets writes each static credential to the per-slug secret file.
 func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 	for _, credential := range credentials {
-		err := envsecret.WriteSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
-		if err != nil {
-			return fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+		if _, err := writeSeedSecret(dir, credential); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// writeSeedSecret writes a static credential to the per-slug secret file
+// through the shared secret writer, so the value lands exactly where the VM
+// build reads it. The value is never logged; only env.secret.yaml holds it.
+func writeSeedSecret(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+	edit, err := envsecret.EditSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
+	if err != nil {
+		err = fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+	}
+	return edit, err
 }
 
 // placeholderStaticValues replaces every static credential value in content with
