@@ -41,7 +41,7 @@ func TestRunNewChangelogFragmentHelp(t *testing.T) {
 				return "", nil
 			})
 			var stdout, stderr bytes.Buffer
-			status := runNewChangelogFragment(args, &stdout, &stderr)
+			status := runNewChangelogFragment(context.Background(), args, &stdout, &stderr)
 			if status != 0 {
 				t.Fatalf("status = %d, want 0", status)
 			}
@@ -80,7 +80,7 @@ func TestRunNewChangelogFragmentUsageErrors(t *testing.T) {
 				return "", nil
 			})
 			var stdout, stderr bytes.Buffer
-			status := runNewChangelogFragment(tc.args, &stdout, &stderr)
+			status := runNewChangelogFragment(context.Background(), tc.args, &stdout, &stderr)
 			if status != 2 {
 				t.Fatalf("status = %d, want 2", status)
 			}
@@ -101,7 +101,7 @@ func TestRunNewChangelogFragmentInvalidType(t *testing.T) {
 		return t.TempDir(), nil
 	})
 	var stdout, stderr bytes.Buffer
-	status := runNewChangelogFragment([]string{"bogus", "Text."}, &stdout, &stderr)
+	status := runNewChangelogFragment(context.Background(), []string{"bogus", "Text."}, &stdout, &stderr)
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
@@ -134,6 +134,8 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			var gotOptions changelog.Options
 			var gotGitRunner git.Runner
 			var gotGHRunner gh.Runner
@@ -146,8 +148,12 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 				options changelog.Options,
 				stdout, stderr io.Writer,
 			) int {
-				if callCtx != context.Background() {
-					t.Errorf("context = %v, want context.Background()", callCtx)
+				if callCtx != ctx {
+					t.Errorf("context = %v, want caller context %v", callCtx, ctx)
+				}
+				cancel()
+				if !errors.Is(callCtx.Err(), context.Canceled) {
+					t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
 				}
 				gotOptions = options
 				gotGitRunner = gitRunner
@@ -160,7 +166,7 @@ func TestRunNewChangelogFragmentParsesOptionsAndForwardsSeam(t *testing.T) {
 				return "/default/cwd", nil
 			})
 			var stdout, stderr bytes.Buffer
-			status := runNewChangelogFragment(tc.args, &stdout, &stderr)
+			status := runNewChangelogFragment(ctx, tc.args, &stdout, &stderr)
 			if status != 17 {
 				t.Fatalf("status = %d, want 17", status)
 			}
@@ -195,7 +201,7 @@ func TestRunNewChangelogFragmentWorkingDirectoryFailure(t *testing.T) {
 		return "", errors.New("cwd unavailable")
 	})
 	var stdout, stderr bytes.Buffer
-	status := runNewChangelogFragment([]string{"fixed", "Fix."}, &stdout, &stderr)
+	status := runNewChangelogFragment(context.Background(), []string{"fixed", "Fix."}, &stdout, &stderr)
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}

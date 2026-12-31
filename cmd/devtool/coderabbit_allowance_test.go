@@ -119,8 +119,11 @@ func TestRunCoderabbitAllowance(t *testing.T) {
 		if !capture.called {
 			t.Fatal("coderabbit.Allowance was not called")
 		}
-		if capture.deps.GH == nil || capture.deps.Clock == nil {
-			t.Errorf("deps = %+v, want default gh and clock", capture.deps)
+		if capture.deps.GH == nil || capture.deps.Clock == nil || capture.deps.Sleeper == nil {
+			t.Errorf("deps = %+v, want default gh, clock, and sleeper", capture.deps)
+		}
+		if capture.deps.RepoRoot != "" {
+			t.Errorf("RepoRoot = %q, want empty when DEVTOOL_REPO_ROOT is unset", capture.deps.RepoRoot)
 		}
 		if stdout.String() != "allowance-out\n" || stderr.String() != "allowance-err\n" {
 			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())
@@ -162,6 +165,34 @@ func TestRunCoderabbitAllowance(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunCoderabbitAllowanceRepoRoot(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		getenv func(string) string
+		want   string
+	}{
+		{
+			name:   "set",
+			getenv: envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted"}),
+			want:   "/trusted",
+		},
+		{name: "unset", getenv: envMap(), want: ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var capture allowanceCapture
+			stubAllowance(t, &capture)
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"coderabbit-allowance"}, &stdout, &stderr, testCase.getenv)
+			if status != capture.status {
+				t.Fatalf("status = %d, want %d", status, capture.status)
+			}
+			if capture.deps.RepoRoot != testCase.want {
+				t.Errorf("RepoRoot = %q, want %q", capture.deps.RepoRoot, testCase.want)
+			}
+		})
+	}
 }
 
 func TestRunCoderabbitAllowanceUnknownFlag(t *testing.T) {

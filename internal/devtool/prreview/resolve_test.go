@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -223,7 +224,7 @@ func TestResolveFailures(t *testing.T) {
 	t.Run("failed submit reports the reply is hidden", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.submitErr = &gh.CommandError{Stderr: "HTTP 422: Unprocessable Entity\n", ExitCode: 1}
+		ghFake.submitErr = &proc.Error{Stderr: "HTTP 422: Unprocessable Entity\n", ExitCode: 1}
 		gitFake := &fakeResolveGit{result: "abc1234 fix", err: nil}
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed in abc123.", PrintFixingCommit: false,
@@ -302,7 +303,7 @@ func TestResolveFailures(t *testing.T) {
 	t.Run("refuses a thread it cannot read", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.scopeErr = &gh.CommandError{Stderr: "HTTP 404: Not Found\n", ExitCode: 1}
+		ghFake.scopeErr = &proc.Error{Stderr: "HTTP 404: Not Found\n", ExitCode: 1}
 		gitFake := &fakeResolveGit{result: "", err: nil}
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_unreadable", Reply: "Fixed.", PrintFixingCommit: false,
@@ -319,7 +320,7 @@ func TestResolveFailures(t *testing.T) {
 	t.Run("refuses when the repository cannot be read", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.repoErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+		ghFake.repoErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 		gitFake := &fakeResolveGit{result: "", err: nil}
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.", PrintFixingCommit: false,
@@ -352,7 +353,7 @@ func TestResolveFailures(t *testing.T) {
 	t.Run("unreadable owning review reports the hidden reply", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.reviewOwnerErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+		ghFake.reviewOwnerErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 		gitFake := &fakeResolveGit{result: "", err: nil}
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.", PrintFixingCommit: false,
@@ -405,7 +406,7 @@ func TestResolveFailures(t *testing.T) {
 	t.Run("failed resolve still submits a pending review then fails", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.resolveErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+		ghFake.resolveErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 		gitFake := &fakeResolveGit{result: "", err: nil}
 		code, stdout, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.", PrintFixingCommit: false,
@@ -565,7 +566,7 @@ func TestResolveScopeAndReplyEdges(t *testing.T) {
 	t.Run("reply post failure reports the thread", func(t *testing.T) {
 		t.Parallel()
 		ghFake := newFakeResolveGH()
-		ghFake.replyErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+		ghFake.replyErr = &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1}
 		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
 		})

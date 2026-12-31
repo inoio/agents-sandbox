@@ -1,9 +1,9 @@
 package scripts
 
-// Go port of scripts/test-cleanup-merged-branches.sh. It builds throwaway bare
+// End-to-end cleanup-merged-branches tests. They build throwaway bare
 // checkouts - a config worktree bridged into the bare root with .agents-sandbox
 // symlinks, main advanced past the config branch, and a merged worktree plus
-// merged local branch to remove - and asserts the printed plan. The fixtures
+// merged local branch to remove - and assert the printed plan. The fixtures
 // need real git porcelain the tool itself drives (worktree add, clone --bare,
 // cherry-pick/merge), so they run through the exec-git helpers in
 // gitporcelain_helpers_test.go rather than go-git.
@@ -11,9 +11,12 @@ package scripts
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // Knobs the cleanup-merged-branches fake gh reads from the re-executed test
@@ -238,6 +241,161 @@ func TestCleanupMergedBranches(t *testing.T) {
 		assertNotContains(t, "gh: non-target base not deleted", remLb, "unique (was")
 		assertContains(t, "gh: non-target base kept", keepLb, "unique")
 	})
+
+	t.Run("CLI help and usage contract", func(t *testing.T) {
+		t.Parallel()
+		wantHelp := `devtool cleanup-merged-branches - prune merged branches and their worktrees, then report what is left.
+
+Usage:
+  devtool cleanup-merged-branches [options]
+
+Options:
+  -n, --dry-run            Print the plan and change nothing. Skips the remote
+                           refresh too, so remote-tracking refs stay untouched.
+  -f, --force              Remove worktrees that have uncommitted/untracked changes.
+  -y, --yes                Skip the interactive confirmation. Required when stdin
+                           or stdout is not a terminal, or the run aborts.
+  --older-than <dur>       Only act on entries whose tip is at least this old
+                           (default 0 = no age filter). Suffixes: s m h d w.
+  --stale <dur>            Age at/after which a remaining entry is stale (default 14d).
+  --fresh <dur>            Window for keeping a just-created worktree with no commits
+                           of its own (default 30m; 0 disables just this check). A
+                           worktree at the local default branch or newer is always kept.
+  --local-only             Do not delete origin branches.
+  --remote-only            Do not touch worktrees or local branches.
+  --exclude <glob>         Keep matching branches/worktrees (repeatable).
+  --no-gh                  Do not use the GitHub CLI to detect merged PRs.
+  --no-fetch               Do not run ` + "`git fetch --prune origin`" + ` first.
+  --color <when>           auto (default), always, never. Also honours NO_COLOR.
+  --format <kind>          text (default) or json.
+  -q, --quiet              Print only the destructive-action plan and the summary;
+                           omit the remaining inventory.
+  --configure              Set fetch.prune=true in this repo and exit.
+  -h, --help               Show this help.
+
+Exit status: 0 on success (or after --configure); 1 on a runtime error; 2 on a
+usage error; git and gh failures propagate their stderr and exit status.
+`
+		for _, testCase := range []struct {
+			name            string
+			args            []string
+			wantStatus      int
+			wantExactStdout string
+			wantStdout      []string
+			wantStderr      []string
+		}{
+			{
+				name:            "--help",
+				args:            []string{"--help"},
+				wantStatus:      0,
+				wantExactStdout: wantHelp,
+			},
+			{
+				name:       "unknown flag",
+				args:       []string{"--bogus"},
+				wantStatus: 2,
+				wantStderr: []string{"error: unknown argument: --bogus", "Usage:"},
+			},
+			{
+				name:       "invalid color",
+				args:       []string{"--color", "bogus"},
+				wantStatus: 2,
+				wantStderr: []string{"error: invalid --color value: bogus"},
+			},
+			{
+				name:       "invalid format",
+				args:       []string{"--format", "xml"},
+				wantStatus: 2,
+				wantStderr: []string{"error: invalid --format value: xml"},
+			},
+			{
+				name:       "missing duration value",
+				args:       []string{"--older-than"},
+				wantStatus: 2,
+				wantStderr: []string{"error: option --older-than requires a value"},
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				t.Parallel()
+				result := RunDevtool(
+					t,
+					t.TempDir(),
+					nil,
+					append([]string{"cleanup-merged-branches"}, testCase.args...)...,
+				)
+				assertStatus(t, result, testCase.wantStatus)
+				if testCase.wantExactStdout != "" && result.Stdout != testCase.wantExactStdout {
+					t.Errorf(
+						"%s: stdout = %q, want %q",
+						testCase.name,
+						result.Stdout,
+						testCase.wantExactStdout,
+					)
+				}
+				for _, want := range testCase.wantStdout {
+					assertContains(t, testCase.name+": stdout", result.Stdout, want)
+				}
+				for _, want := range testCase.wantStderr {
+					assertContains(t, testCase.name+": stderr", result.Stderr, want)
+				}
+				if testCase.wantStatus == 0 && result.Stderr != "" {
+					t.Errorf("%s: stderr = %q, want empty", testCase.name, result.Stderr)
+				}
+				if testCase.wantStatus != 0 && result.Stdout != "" {
+					t.Errorf("%s: stdout = %q, want empty", testCase.name, result.Stdout)
+				}
+			})
+		}
+	})
+
+	t.Run("failing git propagates stderr and status", func(t *testing.T) {
+		t.Parallel()
+		proj := newCleanupFixture(t, "config", "agents-sandbox-config", "relative", false, false)
+		shimDir := writeFailingWorktreeListGitShim(t)
+		env := map[string]string{
+			//testenv:allow the failing git shim must extend the caller's PATH
+			"PATH": shimDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		}
+		result := RunDevtool(
+			t,
+			filepath.Join(proj, "main"),
+			env,
+			"cleanup-merged-branches",
+			"--dry-run",
+			"--no-fetch",
+			"--no-gh",
+			"--fresh",
+			"0",
+			"--color",
+			"never",
+		)
+		assertStatus(t, result, 7)
+		assertContains(t, "git stderr propagated", result.Stderr, "fatal: simulated worktree list failure")
+	})
+}
+
+// writeFailingWorktreeListGitShim writes a `git` that fails `worktree list`
+// with a fixed stderr and exit status while delegating every other call to the
+// real git, returning the shim directory.
+func writeFailingWorktreeListGitShim(tb testing.TB) string {
+	tb.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		tb.Fatalf("locate git: %v", err)
+	}
+	shimDir := tb.TempDir()
+	shim := "#!/usr/bin/env bash\n" +
+		"previous=''\n" +
+		"for argument in \"$@\"; do\n" +
+		"  if [[ \"$previous\" == worktree && \"$argument\" == list ]]; then\n" +
+		"    printf 'fatal: simulated worktree list failure\\n' >&2\n" +
+		"    exit 7\n" +
+		"  fi\n" +
+		"  previous=\"$argument\"\n" +
+		"done\n" +
+		"exec " + realGit + " \"$@\"\n"
+	testutil.WriteExecutable(tb, filepath.Join(shimDir, "git"), []byte(shim))
+	return shimDir
 }
 
 // cleanupSection returns the lines under the exact header line, up to the next
@@ -260,25 +418,40 @@ func cleanupSection(output, header string) string {
 	return strings.Join(lines, "\n")
 }
 
-// cleanupRunCleanup runs the tool the way the bash harness's run_cleanup does:
-// as a dry run inside the main worktree.
+// cleanupRunCleanup runs the command the way the bash harness's run_cleanup
+// did: as a dry run inside the main worktree.
 func cleanupRunCleanup(t *testing.T, proj string, extra ...string) ScriptResult {
 	t.Helper()
 	args := append([]string{"--dry-run", "--no-fetch", "--no-gh", "--fresh", "0", "--color", "never"}, extra...)
-	return RunScript(t, filepath.Join(proj, "main"), nil, repositoryScript(t, "cleanup-merged-branches.sh"), args...)
+	return RunDevtool(
+		t,
+		filepath.Join(proj, "main"),
+		nil,
+		append([]string{"cleanup-merged-branches"}, args...)...,
+	)
 }
 
-// cleanupRunConfirmless runs the tool without --dry-run and without a terminal,
-// so the confirm gate sees a non-TTY stdin/stdout. RunScript leaves stdin nil,
-// which is the condition the abort cases need.
+// cleanupRunConfirmless runs the command without --dry-run and without a
+// terminal, so the confirm gate sees a non-TTY stdin/stdout. RunDevtool leaves
+// stdin nil, which is the condition the abort cases need.
 func cleanupRunConfirmless(t *testing.T, proj string) ScriptResult {
 	t.Helper()
-	return RunScript(t, filepath.Join(proj, "main"), nil, repositoryScript(t, "cleanup-merged-branches.sh"),
-		"--no-fetch", "--no-gh", "--fresh", "0", "--color", "never")
+	return RunDevtool(
+		t,
+		filepath.Join(proj, "main"),
+		nil,
+		"cleanup-merged-branches",
+		"--no-fetch",
+		"--no-gh",
+		"--fresh",
+		"0",
+		"--color",
+		"never",
+	)
 }
 
-// cleanupRunGh runs the tool with the fake gh on PATH (no --no-gh), serving the
-// canned PR record line(s).
+// cleanupRunGh runs the command with the fake gh on PATH (no --no-gh),
+// serving the canned PR record line(s).
 func cleanupRunGh(t *testing.T, proj, records string) ScriptResult {
 	t.Helper()
 	binDir := BinDir(t, "gh")
@@ -288,8 +461,18 @@ func cleanupRunGh(t *testing.T, proj, records string) ScriptResult {
 		//testenv:allow the fake gh on PATH must extend the caller's PATH
 		"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
-	return RunScript(t, filepath.Join(proj, "main"), env, repositoryScript(t, "cleanup-merged-branches.sh"),
-		"--dry-run", "--no-fetch", "--fresh", "0", "--color", "never")
+	return RunDevtool(
+		t,
+		filepath.Join(proj, "main"),
+		env,
+		"cleanup-merged-branches",
+		"--dry-run",
+		"--no-fetch",
+		"--fresh",
+		"0",
+		"--color",
+		"never",
+	)
 }
 
 // cleanupCheckProtection asserts the config worktree is kept with its

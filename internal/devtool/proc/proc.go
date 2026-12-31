@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,9 +46,14 @@ type Options struct {
 	Dir   string
 	Env   []string
 	Stdin []byte
-	// Grace is the wait between SIGTERM and SIGKILL when ending a process
-	// group. Zero uses the default one-second grace.
+	// Grace is the wait between SIGTERM and SIGKILL when terminating a
+	// process group or, for interactive commands, the child. Zero uses the
+	// default one-second grace.
 	Grace time.Duration
+	// Interactive starts the child in the caller's process group so it can
+	// read credentials from the terminal. Cancellation signals the child and
+	// its descendants.
+	Interactive bool
 }
 
 // Output is the captured output of a finished child.
@@ -56,12 +62,32 @@ type Output struct {
 	Stderr string
 }
 
+// Runner executes a command, in its own process group unless Options.Interactive
+// keeps it in the caller's group.
+type Runner interface {
+	Run(ctx context.Context, argv []string, opts Options) (Output, error)
+}
+
+// RunnerFunc adapts a function to a Runner.
+type RunnerFunc func(context.Context, []string, Options) (Output, error)
+
+// Run executes the adapted function.
+func (f RunnerFunc) Run(ctx context.Context, argv []string, opts Options) (Output, error) {
+	return f(ctx, argv, opts)
+}
+
+// Default returns the production runner.
+func Default() Runner { return RunnerFunc(Run) }
+
 // Error is a failed child invocation carrying stderr, exit status, and
 // whether the child was terminated by a signal.
 type Error struct {
 	Stderr   string
 	ExitCode int
 	Signaled bool
+	// Name labels the command in the status fallback message; empty uses
+	// "command".
+	Name string
 }
 
 // Error returns the captured stderr, or the exit status when none was written.
@@ -69,14 +95,50 @@ func (e *Error) Error() string {
 	if message := strings.TrimSpace(e.Stderr); message != "" {
 		return message
 	}
-	return fmt.Sprintf("command exited with status %d", e.ExitCode)
+	name := e.Name
+	if name == "" {
+		name = "command"
+	}
+	return fmt.Sprintf("%s exited with status %d", name, e.ExitCode)
 }
 
-// Run executes argv in its own process group, capturing stdout and stderr to
-// temporary files so a descendant that outlives the child cannot hold the
-// caller. When ctx ends, the group receives SIGTERM followed by SIGKILL after
-// the grace period; after a normal exit, any remaining group members are
-// cleaned up the same way.
+// Stderr returns the stderr a failed command wrote.
+func Stderr(err error) string {
+	if procErr, ok := errors.AsType[*Error](err); ok {
+		return procErr.Stderr
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return string(exitErr.Stderr)
+	}
+	return ""
+}
+
+// ExitStatus maps a command error to the process exit status it should carry.
+func ExitStatus(err error) int {
+	if procErr, ok := errors.AsType[*Error](err); ok {
+		return max(procErr.ExitCode, 1)
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return max(exitErr.ExitCode(), 1)
+	}
+	return 1
+}
+
+// Signaled reports whether err is a command error caused by termination through
+// a signal.
+func Signaled(err error) bool {
+	procErr, ok := errors.AsType[*Error](err)
+	return ok && procErr.Signaled
+}
+
+// Run executes argv, capturing stdout and stderr to temporary files so a
+// descendant that outlives the child cannot hold the caller. Non-interactive
+// commands run in their own process group: when ctx ends, the group receives
+// SIGTERM followed by SIGKILL after the grace period; after a normal exit, any
+// remaining group members are cleaned up the same way. Interactive commands
+// stay in the caller's process group so they can read the terminal; when ctx
+// ends, the child and its descendants receive SIGTERM followed by SIGKILL, and
+// no group cleanup runs.
 func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	if len(argv) == 0 {
 		return Output{}, newError("proc: empty command", 1, false)
@@ -103,13 +165,15 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	pid := command.Process.Pid
 	verify, release := pinProcess(command.Process)
 	defer release()
-	canceled, termination, waitErr := waitForCommand(ctx, command, pid, grace)
-	finishGroup(pid, grace, termination, verify)
+	canceled, termination, waitErr := waitForCommand(ctx, command, pid, grace, opts.Interactive)
+	if !opts.Interactive {
+		finishGroup(pid, grace, termination, verify)
+	}
 	return collectOutput(files, waitErr, canceled)
 }
 
 func newError(message string, exitCode int, signaled bool) *Error {
-	return &Error{Stderr: message, ExitCode: exitCode, Signaled: signaled}
+	return &Error{Stderr: message, ExitCode: exitCode, Signaled: signaled, Name: ""}
 }
 
 type processFiles struct {
@@ -167,7 +231,7 @@ func createProcessFiles(stdin []byte) (processFiles, error) {
 }
 
 func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cmd {
-	//nolint:gosec,noctx // starts the caller-supplied command in its own process group
+	//nolint:gosec,noctx // starts the caller-supplied command, in its own group unless interactive
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = opts.Dir
 	if opts.Env != nil {
@@ -178,8 +242,10 @@ func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cm
 	}
 	command.Stdout = files.stdout
 	command.Stderr = files.stderr
-	//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if !opts.Interactive {
+		//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	return command
 }
 
@@ -194,6 +260,7 @@ func waitForCommand(
 	command *exec.Cmd,
 	pid int,
 	grace time.Duration,
+	interactive bool,
 ) (bool, groupTermination, error) {
 	done := make(chan error)
 	go func() { done <- command.Wait() }()
@@ -201,6 +268,10 @@ func waitForCommand(
 	case waitErr := <-done:
 		return false, groupTermination{termSent: false, deadline: time.Time{}, killSent: false}, waitErr
 	case <-ctx.Done():
+		if interactive {
+			waitErr := cancelInteractive(done, pid, grace)
+			return true, groupTermination{termSent: true, deadline: time.Time{}, killSent: false}, waitErr
+		}
 		deadline := procClock.Now().Add(grace)
 		_ = kill(-pid, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
@@ -213,6 +284,114 @@ func waitForCommand(
 			return true, groupTermination{termSent: true, deadline: deadline, killSent: true}, <-done
 		}
 	}
+}
+
+type processIdentity struct {
+	pid   int
+	token string
+}
+
+var loadProcessChildren = processChildren
+
+func descendantProcesses(root int) []processIdentity {
+	children := loadProcessChildren()
+	var descendants []processIdentity
+	queue := []int{root}
+	seen := map[int]bool{root: true}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		for _, child := range children[parent] {
+			if seen[child.pid] {
+				continue
+			}
+			seen[child.pid] = true
+			descendants = append(descendants, child)
+			queue = append(queue, child.pid)
+		}
+	}
+	return descendants
+}
+
+func mergeProcesses(tracked, additional []processIdentity) []processIdentity {
+	seen := make(map[int]bool, len(tracked))
+	for _, process := range tracked {
+		seen[process.pid] = true
+	}
+	for _, process := range additional {
+		if seen[process.pid] {
+			continue
+		}
+		seen[process.pid] = true
+		tracked = append(tracked, process)
+	}
+	return tracked
+}
+
+func cancelInteractive(done <-chan error, pid int, grace time.Duration) error {
+	deadline := procClock.Now().Add(grace)
+	tracked := descendantProcesses(pid)
+	signalProcesses(tracked, syscall.SIGTERM)
+	_ = kill(pid, syscall.SIGTERM)
+	timeout, stopTimer := procClock.NewTimer(grace)
+	var waitErr error
+	select {
+	case waitErr = <-done:
+		stopTimer()
+	case <-timeout:
+		tracked = mergeProcesses(tracked, descendantProcesses(pid))
+		signalProcesses(tracked, syscall.SIGKILL)
+		_ = kill(pid, syscall.SIGKILL)
+		waitErr = <-done
+	}
+	finishProcesses(tracked, deadline, grace)
+	return waitErr
+}
+
+func finishProcesses(processes []processIdentity, deadline time.Time, grace time.Duration) {
+	if len(processes) == 0 {
+		return
+	}
+	if remaining := deadline.Sub(procClock.Now()); remaining > 0 {
+		if waitForProcessesGone(processes, remaining) {
+			return
+		}
+	}
+	signalProcesses(processes, syscall.SIGKILL)
+	_ = waitForProcessesGone(processes, grace)
+}
+
+func signalProcesses(processes []processIdentity, signal syscall.Signal) {
+	for _, process := range processes {
+		current, ok := processToken(process.pid)
+		if ok && current == process.token {
+			_ = kill(process.pid, signal)
+		}
+	}
+}
+
+func waitForProcessesGone(processes []processIdentity, timeout time.Duration) bool {
+	deadline := procClock.Now().Add(timeout)
+	for {
+		if processesGone(processes) {
+			return true
+		}
+		remaining := deadline.Sub(procClock.Now())
+		if remaining <= 0 {
+			return false
+		}
+		procClock.Sleep(min(10*time.Millisecond, remaining))
+	}
+}
+
+func processesGone(processes []processIdentity) bool {
+	for _, process := range processes {
+		current, ok := processToken(process.pid)
+		if ok && current == process.token {
+			return false
+		}
+	}
+	return true
 }
 
 func collectOutput(files processFiles, waitErr error, canceled bool) (Output, error) {
@@ -247,17 +426,28 @@ func exitDetails(waitErr error) (int, bool) {
 	return exitCode, signaled
 }
 
-// parseProcStatStartTime returns field 22 of a Linux /proc/<pid>/stat line.
-func parseProcStatStartTime(data []byte) (string, bool) {
+// parseProcStat returns field 4 (parent pid) and field 22 (start time) of a
+// Linux /proc/<pid>/stat line.
+func parseProcStat(data []byte) (int, string, bool) {
 	_, after, found := bytes.CutLast(data, []byte(")"))
 	if !found {
-		return "", false
+		return 0, "", false
 	}
 	fields := strings.Fields(string(after))
 	if len(fields) <= 19 {
-		return "", false
+		return 0, "", false
 	}
-	return fields[19], true
+	parent, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, "", false
+	}
+	return parent, fields[19], true
+}
+
+// parseProcStatStartTime returns field 22 of a Linux /proc/<pid>/stat line.
+func parseProcStatStartTime(data []byte) (string, bool) {
+	_, start, ok := parseProcStat(data)
+	return start, ok
 }
 
 func readCaptured(file *os.File) ([]byte, error) {

@@ -22,7 +22,7 @@ Exit status: 0 on success; 2 on a usage or repository error; unexpected
 git failures propagate their stderr and non-zero exit status.
 `
 
-func runRebaseStatus(args []string, stdout, stderr io.Writer) int {
+func runRebaseStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	repo := ""
 	remaining := args
 	for len(remaining) > 0 {
@@ -52,5 +52,5 @@ func runRebaseStatus(args []string, stdout, stderr io.Writer) int {
 		}
 		repo = workdir
 	}
-	return rebaseStatus(context.Background(), git.DefaultRunner(), rebase.Options{Repo: repo}, stdout, stderr)
+	return rebaseStatus(ctx, git.DefaultRunner(), rebase.Options{Repo: repo}, stdout, stderr)
 }

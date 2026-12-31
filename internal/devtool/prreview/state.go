@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 const (
@@ -526,7 +527,7 @@ func unresolvedThreads(threads []stateThread) []stateUnresolvedThread {
 }
 
 func firstLineError(err error) string {
-	text := strings.TrimSpace(gh.Stderr(err))
+	text := strings.TrimSpace(proc.Stderr(err))
 	if text == "" {
 		text = err.Error()
 	}
@@ -535,7 +536,7 @@ func firstLineError(err error) string {
 }
 
 func writeGHStderr(stderr io.Writer, err error) {
-	text := gh.Stderr(err)
+	text := proc.Stderr(err)
 	if text == "" {
 		return
 	}

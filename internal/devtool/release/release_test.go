@@ -1,6 +1,7 @@
 package release
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,15 +12,28 @@ import (
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
-func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
-	t.Helper()
-	previous := devtoolgit.SetCommand(handler)
-	t.Cleanup(func() { devtoolgit.SetCommand(previous) })
+type fakeGitRunner struct {
+	run func(repo string, args []string) (string, error)
 }
 
-func stubReleaseRefs(t *testing.T, output string, err error) {
+func (runner fakeGitRunner) Run(_ context.Context, repo string, args ...string) (string, error) {
+	return runner.run(repo, args)
+}
+
+func (fakeGitRunner) RunInput(context.Context, string, string, ...string) (string, error) {
+	panic("unexpected RunInput call")
+}
+
+func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) devtoolgit.Runner {
 	t.Helper()
-	stubGit(t, func(repo string, args ...string) (string, error) {
+	return fakeGitRunner{run: func(repo string, args []string) (string, error) {
+		return handler(repo, args...)
+	}}
+}
+
+func stubReleaseRefs(t *testing.T, output string, err error) devtoolgit.Runner {
+	t.Helper()
+	return stubGit(t, func(repo string, args ...string) (string, error) {
 		want := []string{
 			"for-each-ref",
 			"--format=%(refname)",
@@ -48,8 +62,8 @@ func TestBranchLine(t *testing.T) {
 
 func TestLatestBranch(t *testing.T) {
 	t.Run("no release branch", func(t *testing.T) {
-		stubReleaseRefs(t, "", nil)
-		branch, ok, err := LatestBranch("repo")
+		runner := stubReleaseRefs(t, "", nil)
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -60,8 +74,8 @@ func TestLatestBranch(t *testing.T) {
 
 	t.Run("git failure is reported", func(t *testing.T) {
 		gitErr := errors.New("git failed")
-		stubReleaseRefs(t, "ignored", gitErr)
-		branch, ok, err := LatestBranch("repo")
+		runner := stubReleaseRefs(t, "ignored", gitErr)
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if !errors.Is(err, gitErr) {
 			t.Fatalf("err = %v, want git failure", err)
 		}
@@ -71,14 +85,14 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("highest numeric version ignores malformed branches", func(t *testing.T) {
-		stubReleaseRefs(t, strings.Join([]string{
+		runner := stubReleaseRefs(t, strings.Join([]string{
 			"refs/heads/release/9unversioned",
 			"refs/heads/release/0.2",
 			"refs/heads/release/0.10",
 			"refs/remotes/origin/release/0.9",
 			"refs/heads/release/unversioned",
 		}, "\n")+"\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -92,9 +106,9 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("remote ref wins a version tie", func(t *testing.T) {
-		stubReleaseRefs(t,
+		runner := stubReleaseRefs(t,
 			"refs/heads/release/0.1\nrefs/remotes/origin/release/0.1\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -113,8 +127,8 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("remote-only branch is returned with its branch name", func(t *testing.T) {
-		stubReleaseRefs(t, "refs/remotes/origin/release/1.4\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		runner := stubReleaseRefs(t, "refs/remotes/origin/release/1.4\n", nil)
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -133,9 +147,9 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("major versions sort numerically", func(t *testing.T) {
-		stubReleaseRefs(t,
+		runner := stubReleaseRefs(t,
 			"refs/heads/release/0.9\nrefs/heads/release/1.0\nrefs/heads/release/0.10\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -148,9 +162,9 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("numeric tie uses full line lexical order", func(t *testing.T) {
-		stubReleaseRefs(t,
+		runner := stubReleaseRefs(t,
 			"refs/heads/release/1.01\nrefs/heads/release/1.1\nrefs/heads/release/1.001\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -164,13 +178,13 @@ func TestLatestBranch(t *testing.T) {
 
 	t.Run("overflow-sized numeric refs sort by magnitude", func(t *testing.T) {
 		hugeMinor := strings.Repeat("9", 400)
-		stubReleaseRefs(t, strings.Join([]string{
+		runner := stubReleaseRefs(t, strings.Join([]string{
 			"refs/heads/release/1.2",
 			"refs/heads/release/1." + strings.Repeat("8", 200),
 			"refs/heads/release/2.0",
 			"refs/heads/release/2." + hugeMinor,
 		}, "\n")+"\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -183,9 +197,9 @@ func TestLatestBranch(t *testing.T) {
 	})
 
 	t.Run("leading zeros compare numerically", func(t *testing.T) {
-		stubReleaseRefs(t,
+		runner := stubReleaseRefs(t,
 			"refs/heads/release/0.010\nrefs/heads/release/0.2\n", nil)
-		branch, ok, err := LatestBranch("repo")
+		branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 		if err != nil {
 			t.Fatalf("LatestBranch: %v", err)
 		}
@@ -232,8 +246,8 @@ func TestLatestBranchSortNParity(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			stubReleaseRefs(t, strings.Join(tt.refs, "\n")+"\n", nil)
-			branch, ok, err := LatestBranch("repo")
+			runner := stubReleaseRefs(t, strings.Join(tt.refs, "\n")+"\n", nil)
+			branch, ok, err := LatestBranch(context.Background(), runner, "repo")
 			if err != nil {
 				t.Fatalf("LatestBranch: %v", err)
 			}
