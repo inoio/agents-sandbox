@@ -218,6 +218,14 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 	return writeSetting(dir, keyPath, value, true)
 }
 
+// WriteLiteralSetting writes key as one literal dotted entry in the config in
+// dir, matching an existing entry case-insensitively. A redirect from a group
+// owner uses it so the per-slug override is not nested under a path a group's
+// literal dotted key would keep shadowing.
+func WriteLiteralSetting(dir, key string, value any) error {
+	return writeSetting(dir, []string{key}, value, false)
+}
+
 // ValidateSettingAt checks the same document edit as WriteSettingAt without
 // writing anything. Filesystem failures during the later write remain possible.
 func ValidateSettingAt(dir string, keyPath []string, value any) error {

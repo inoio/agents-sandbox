@@ -608,6 +608,44 @@ func TestPersistSettingWritesPerSlugOverrideWhenGroupOwnsKey(t *testing.T) {
 	}
 }
 
+// TestPersistSettingOverridesGroupLiteralDottedKey pins that a per-slug
+// override of a group-owned literal dotted key is written as a literal dotted
+// entry, so viper resolves it ahead of the group's literal key instead of
+// shadowing a nested per-slug mapping.
+func TestPersistSettingOverridesGroupLiteralDottedKey(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	cp := configpaths.Get()
+	const groupConfig = "memory-autogrow.enabled: false\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	value, ok := viperconfig.SettingValue(cp, testSlug, autogrowEnabledKey)
+	if !ok || value != true {
+		t.Errorf("%s = %v, %v; want true", autogrowEnabledKey, value, ok)
+	}
+	resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if !resolver.Config().MemoryAutogrow.Enabled {
+		t.Error("resolved memory-autogrow.enabled = false; want the persisted true")
+	}
+}
+
 // TestPersistSettingStillWritesProjectWhenProjectOverridesGroup pins that a
 // project layer setting the key still owns the write even when a group sets it
 // too: the project file is edited and the group file is left alone.
