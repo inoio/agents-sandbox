@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -26,24 +27,128 @@ type slotAcquirer interface {
 	Acquire() (release func(), err error)
 }
 
-// runHarnessCell schedules one harness within its journey: it takes a slot from
-// the memory-gated pool, so a cell only starts a VM when the host can hold it.
-// A serial journey finishes each cell, including its subtest cleanup, before
-// the next starts, and the cell holds its slot for its whole life: the release
-// is registered before the cell's body, so the body's own cleanups (a launcher
-// close, image and worktree cleanup) run first under cleanups' last-in-first-out
-// order, and only then does the slot free.
-func runHarnessCell(journey Journey, parallel func(), slots slotAcquirer, tb journeyTB, run func()) {
-	if !journey.SerialHarnesses {
-		parallel()
-	}
+// cellDurationLogPrefix labels the runner's per-cell duration line, which the
+// journeys report reads instead of go test's elapsed time so the duration
+// excludes the wait for a predecessor or a VM slot.
+const cellDurationLogPrefix = "journey cell duration"
+
+// runHarnessCell takes a slot from the memory-gated pool, so a cell only starts
+// a VM when the host can hold it. The cell holds its slot for its whole life:
+// the release is registered before the cell's body, so the body's own cleanups
+// (a launcher close, image and worktree cleanup) run first under cleanups'
+// last-in-first-out order, and only then does the slot free. The duration is
+// measured once the slot is held and logged by the cell's last cleanup.
+func runHarnessCell(slots slotAcquirer, tb journeyTB, now func() time.Time, run func()) {
 	release, err := slots.Acquire()
+	started := now()
+	tb.Cleanup(func() {
+		tb.Logf("%s: %s", cellDurationLogPrefix, now().Sub(started).Round(time.Millisecond))
+	})
 	if err != nil {
 		tb.Fatalf("acquire a harness slot: %v", err)
 		return
 	}
 	tb.Cleanup(release)
 	run()
+}
+
+// journeyCell is one TestHarnessJourneys/<journey>/<harness> cell and the
+// earlier cells it must follow: every earlier cell on the same project (the
+// shared VM home volume) and every earlier login/OAuth callback cell (the fixed
+// host callback ports).
+type journeyCell struct {
+	journey      Journey
+	harness      string
+	project      string
+	hostCallback bool
+	predecessors []int
+}
+
+// scheduleJourneyCells flattens the journey table into cells in table order and
+// links each cell to its predecessors, so a cell waits for them before taking a
+// go test slot or a VM slot.
+func scheduleJourneyCells(journeys []Journey) []journeyCell {
+	var cells []journeyCell
+	for _, journey := range journeys {
+		for _, harness := range journey.Harnesses {
+			cells = append(cells, journeyCell{
+				journey:      journey,
+				harness:      harness,
+				project:      journeyProjectKey(journey, harness),
+				hostCallback: journeyUsesHostCallback(journey),
+			})
+		}
+	}
+	lastProject := map[string]int{}
+	lastCallback := -1
+	for index := range cells {
+		if previous, ok := lastProject[cells[index].project]; ok {
+			cells[index].predecessors = append(cells[index].predecessors, previous)
+		}
+		if cells[index].hostCallback && lastCallback >= 0 &&
+			!slices.Contains(cells[index].predecessors, lastCallback) {
+			cells[index].predecessors = append(cells[index].predecessors, lastCallback)
+		}
+		lastProject[cells[index].project] = index
+		if cells[index].hostCallback {
+			lastCallback = index
+		}
+	}
+	return cells
+}
+
+// journeyProjectKey is the project directory identity a cell runs in: the
+// harness's shared project unless a project-selection step gives it its own.
+func journeyProjectKey(journey Journey, harness string) string {
+	for _, step := range journey.Steps {
+		if step.projectLabel == "" {
+			continue
+		}
+		if step.projectForProviderConfig && !providerConfigInVM(harness) {
+			continue
+		}
+		return harness + "-" + step.projectLabel
+	}
+	return harness
+}
+
+func providerConfigInVM(harness string) bool {
+	adapter, ok := Harnesses[harness]
+	return ok && adapter.Learn != nil && adapter.Learn.ProviderConfigInVM
+}
+
+// journeyUsesHostCallback reports whether a journey's cells use fixed host
+// callback ports, either through SerialHarnesses or a login/OAuth callback step.
+func journeyUsesHostCallback(journey Journey) bool {
+	if journey.SerialHarnesses {
+		return true
+	}
+	return slices.ContainsFunc(journey.Steps, func(step Step) bool {
+		return step.hostCallback
+	})
+}
+
+// runScheduledCells starts every cell concurrently as soon as all its
+// predecessors finish. The waiting happens before start, so a waiting cell
+// holds neither a go test token nor a VM slot; an omitted cell (a -run filter
+// makes its subtest return without running) still finishes its predecessors'
+// waiters because start returns.
+func runScheduledCells(cells []journeyCell, start func(journeyCell)) {
+	done := make([]chan struct{}, len(cells))
+	for index := range done {
+		done[index] = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	for index := range cells {
+		wg.Go(func() {
+			defer close(done[index])
+			for _, predecessor := range cells[index].predecessors {
+				<-done[predecessor]
+			}
+			start(cells[index])
+		})
+	}
+	wg.Wait()
 }
 
 // skipJourneyError is the error a step returns to skip the rest of its journey,
