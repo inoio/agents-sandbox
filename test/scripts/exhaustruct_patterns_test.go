@@ -248,6 +248,7 @@ func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			writeFixtureFile(t, filepath.Join(root, "go.mod"), "module example.com/mod\n\ngo 1.27\n")
 			writeFixtureFile(t, filepath.Join(root, "pkg", "decls.go"), "package pkg\n\n"+test.decls)
@@ -473,6 +474,7 @@ func TestStaleExhaustructPatterns(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if got := len(staleExhaustructPatterns(test.patterns, directives)); got != test.want {
 				t.Fatalf("stale patterns = %d, want %d", got, test.want)
 			}
@@ -677,9 +679,7 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 	slots := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	for index, path := range paths {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			content, err := os.ReadFile(path)
@@ -696,7 +696,7 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 				return
 			}
 			results[index] = found
-		}()
+		})
 	}
 	wg.Wait()
 	for _, err := range errs {
