@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -325,10 +328,21 @@ func TestParseCleanupDuration(t *testing.T) {
 				tc.value, got, ok, tc.want)
 		}
 	}
-	for _, value := range []string{"", "abc", "-1s", "1x", "1.5h", "1h ", " 1h", "s"} {
+	for _, value := range []string{
+		"", "abc", "-1s", "1x", "1.5h", "1h ", " 1h", "s",
+		"99999999999999999999999999999999", "999999999999999999w",
+	} {
 		if got, ok := parseCleanupDuration(value); ok {
 			t.Errorf("parseCleanupDuration(%q) = (%s, true), want false", value, got)
 		}
+	}
+}
+
+func TestDefaultCleanupStdoutIsTerminal(t *testing.T) {
+	got := defaultCleanupStdoutIsTerminal()
+	want := term.IsTerminal(int(os.Stdout.Fd()))
+	if got != want {
+		t.Fatalf("defaultCleanupStdoutIsTerminal() = %v, want %v", got, want)
 	}
 }
 
@@ -561,6 +575,11 @@ func TestCleanupMergedBranchesUsageErrors(t *testing.T) {
 			name:   "missing color value",
 			args:   []string{"--color"},
 			stderr: "error: option --color requires a value\n",
+		},
+		{
+			name:   "missing format value",
+			args:   []string{"--format"},
+			stderr: "error: option --format requires a value\n",
 		},
 	}
 	for _, tc := range exactCases {

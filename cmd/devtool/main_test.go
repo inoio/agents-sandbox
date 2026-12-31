@@ -1026,6 +1026,18 @@ func TestRunChangedHandlersCancelSilently(t *testing.T) {
 		seams func(context.CancelFunc) testSeams
 	}{
 		{
+			name: "changed-files branch during repository check",
+			args: []string{"changed-files", "--repo", "/repo", "--base", "main", "branch"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool {
+						cancel()
+						return true
+					},
+				}
+			},
+		},
+		{
 			name: "changed-files branch during file discovery",
 			args: []string{"changed-files", "--repo", "/repo", "--base", "main", "branch"},
 			seams: func(cancel context.CancelFunc) testSeams {
@@ -1034,6 +1046,18 @@ func TestRunChangedHandlersCancelSilently(t *testing.T) {
 					files: func(context.Context, devtoolgit.Runner, changed.Options) ([]string, error) {
 						cancel()
 						return nil, changed.ErrUnresolvableBase
+					},
+				}
+			},
+		},
+		{
+			name: "changed-packages branch during repository check",
+			args: []string{"changed-packages", "--repo", "/repo", "--base", "main", "branch"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool {
+						cancel()
+						return true
 					},
 				}
 			},
@@ -1054,6 +1078,31 @@ func TestRunChangedHandlersCancelSilently(t *testing.T) {
 					) ([]string, error) {
 						cancel()
 						return []string{"./..."}, nil
+					},
+				}
+			},
+		},
+		{
+			name: "changed-targets local during repository check",
+			args: []string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool {
+						cancel()
+						return true
+					},
+				}
+			},
+		},
+		{
+			name: "changed-targets local during full target listing",
+			args: []string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			seams: func(cancel context.CancelFunc) testSeams {
+				return testSeams{
+					isRepository: func(context.Context, devtoolgit.Runner, string) bool { return true },
+					fullTargets: func(context.Context, proc.Runner, string, string) ([]string, error) {
+						cancel()
+						return []string{"lint"}, nil
 					},
 				}
 			},

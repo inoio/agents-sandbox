@@ -63,11 +63,7 @@ func Execute(
 
 	var wroteOutput bool
 	if isJSON {
-		output, err := renderJSONReport(plan, options, result)
-		if err != nil {
-			fmt.Fprintf(stderr, "error: could not render json: %v\n", err)
-			return 1
-		}
+		output := renderJSONReport(plan, options, result)
 		wroteOutput = writeOutput(stdout, stderr, output)
 	} else {
 		wroteOutput = writeOutput(

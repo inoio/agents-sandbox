@@ -1,6 +1,7 @@
 package cleanup
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -218,6 +219,33 @@ func TestRenderTextColors(t *testing.T) {
 			t.Fatalf("RenderText(auto) = %q, want colorless output", got)
 		}
 	})
+
+	t.Run("json format is colorless even with color always", func(t *testing.T) {
+		options := renderTestOptions()
+		options.Format = "json"
+		options.Color = "always"
+		if got, want := RenderText(plan, options), RenderText(plan, renderTestOptions()); got != want {
+			t.Fatalf("RenderText(json, color always) = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestFormatAge(t *testing.T) {
+	cases := []struct {
+		age  time.Duration
+		want string
+	}{
+		{age: 42 * time.Second, want: "42s"},
+		{age: 5 * time.Minute, want: "5m"},
+		{age: 3 * time.Hour, want: "3h"},
+		{age: 2 * 24 * time.Hour, want: "2d"},
+		{age: 2 * 7 * 24 * time.Hour, want: "2w"},
+	}
+	for _, tc := range cases {
+		if got := formatAge(tc.age); got != tc.want {
+			t.Errorf("formatAge(%s) = %q, want %q", tc.age, got, tc.want)
+		}
+	}
 }
 
 func TestRenderJSON(t *testing.T) {
@@ -305,10 +333,7 @@ func TestRenderJSON(t *testing.T) {
   "failures": 0
 }
 `
-	got, err := RenderJSON(plan, options)
-	if err != nil {
-		t.Fatalf("RenderJSON() error = %v", err)
-	}
+	got := RenderJSON(plan, options)
 	if string(got) != want {
 		t.Fatalf("RenderJSON() =\n%s\nwant:\n%s", got, want)
 	}
@@ -335,11 +360,35 @@ func TestRenderJSONEmptyPlanUsesEmptyArrays(t *testing.T) {
   "failures": 0
 }
 `
-	got, err := RenderJSON(Plan{}, options)
-	if err != nil {
-		t.Fatalf("RenderJSON() error = %v", err)
-	}
+	got := RenderJSON(Plan{}, options)
 	if string(got) != want {
 		t.Fatalf("RenderJSON() =\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRenderJSONFallsBackToAlternateEntryNames(t *testing.T) {
+	options := renderTestOptions()
+	options.DryRun = false
+	options.Format = "json"
+	plan := Plan{
+		Local: []Entry{
+			{Kind: kindLocal, Path: "/removed-local", Remove: true},
+			{Kind: kindLocal, Path: "/remaining-local", Reason: "kept"},
+		},
+		Remote: []Entry{
+			{Kind: kindRemote, Path: "removed-remote", Remove: true},
+			{Kind: kindRemote, Branch: "remaining-remote", Reason: "kept"},
+		},
+	}
+	output := string(RenderJSON(plan, options))
+	for _, want := range []string{
+		`"name": "/removed-local"`,
+		`"name": "removed-remote"`,
+		`"name": "/remaining-local"`,
+		`"name": "remaining-remote"`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("RenderJSON() = %s, want entry name %s", output, want)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -190,11 +191,27 @@ func TestExecuteDryRunNeverMutates(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
-		want, err := RenderJSON(plan, options)
-		if err != nil {
-			t.Fatalf("RenderJSON() error = %v", err)
-		}
+		want := RenderJSON(plan, options)
 		if stdout.String() != string(want) {
+			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), want)
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	})
+
+	t.Run("nil context and stdin use defaults", func(t *testing.T) {
+		options := executeTestOptions()
+		options.DryRun = true
+		git := &executeGit{t: t, failAll: true}
+		deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+		var stdout, stderr bytes.Buffer
+		//nolint:staticcheck // nil context and stdin exercise the command's defaults
+		status := Execute(nil, plan, options, deps, nil, &stdout, &stderr)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if want := RenderText(plan, options); stdout.String() != want {
 			t.Fatalf("stdout =\n%s\nwant:\n%s", stdout.String(), want)
 		}
 		if stderr.Len() != 0 {
@@ -478,6 +495,31 @@ func TestExecuteInteractiveConfirmation(t *testing.T) {
 	}
 }
 
+func TestExecuteConfirmationCanceled(t *testing.T) {
+	plan := executeTestPlan()
+	options := executeTestOptions()
+	options.AssumeYes = false
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	git := &executeGit{t: t, failAll: true}
+	deps := Deps{Git: git, IsTerminal: func() bool { return true }}
+	reader, writer := io.Pipe()
+	var stdout, stderr bytes.Buffer
+	status := Execute(ctx, plan, options, deps, reader, &stdout, &stderr)
+	_ = writer.Close()
+	_ = reader.Close()
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	const prompt = "About to remove 2 worktree(s), delete 1 local and 1 origin branch(es). Continue? [y/N] "
+	if stdout.String() != executePlanOnly(plan)+prompt {
+		t.Fatalf("stdout = %q, want plan plus prompt", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
 func TestExecuteAssumeYesRunsMutations(t *testing.T) {
 	plan := executeTestPlan()
 	options := executeTestOptions()
@@ -728,6 +770,73 @@ func (g *cancelingGit) Run(ctx context.Context, repo string, args ...string) (st
 
 func (g *cancelingGit) RunInput(ctx context.Context, repo, _ string, args ...string) (string, error) {
 	return g.Run(ctx, repo, args...)
+}
+
+func TestExecuteSkipsRemainingRemovalGroupsOnCanceledContext(t *testing.T) {
+	cases := []struct {
+		name string
+		plan Plan
+	}{
+		{
+			name: "local branches",
+			plan: Plan{
+				Local: []Entry{{
+					Kind: kindLocal, Path: "stale", Branch: "stale", Remove: true,
+				}},
+			},
+		},
+		{
+			name: "origin branches",
+			plan: Plan{
+				Remote: []Entry{{
+					Kind: kindRemote, Path: "origin/stale", Branch: "stale", Remove: true,
+				}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := executeTestOptions()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			git := &executeGit{t: t, failAll: true}
+			deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+			var stdout, stderr bytes.Buffer
+			status := Execute(
+				ctx, tc.plan, options, deps, strings.NewReader(""), &stdout, &stderr,
+			)
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
+func TestExecuteCancelsLocalBranchPreflight(t *testing.T) {
+	plan := Plan{
+		Local: []Entry{{
+			Kind: kindLocal, Path: "stale", Branch: "stale", Remove: true,
+		}},
+	}
+	options := executeTestOptions()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	git := &cancelingGit{t: t, cancel: cancel}
+	deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+	var stdout, stderr bytes.Buffer
+	status := Execute(ctx, plan, options, deps, strings.NewReader(""), &stdout, &stderr)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if len(git.calls) != 1 || git.calls[0] != ".|rev-parse --short stale" {
+		t.Fatalf("calls = %q, want only the in-flight preflight", git.calls)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
 }
 
 func TestExecuteStopsRemovalsOnCancel(t *testing.T) {

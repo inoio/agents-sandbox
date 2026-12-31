@@ -31,7 +31,7 @@ func RenderText(plan Plan, options Options) string {
 
 // RenderJSON returns the script's JSON report for plan, assuming every planned
 // removal succeeds.
-func RenderJSON(plan Plan, options Options) ([]byte, error) {
+func RenderJSON(plan Plan, options Options) []byte {
 	return renderJSONReport(plan, options, allRemovedResult(plan))
 }
 
@@ -281,7 +281,7 @@ type jsonRemainingOrigin struct {
 	Note       string `json:"note"`
 }
 
-func renderJSONReport(plan Plan, options Options, result removalResult) ([]byte, error) {
+func renderJSONReport(plan Plan, options Options, result removalResult) []byte {
 	targets := make([]string, len(plan.Targets))
 	copy(targets, plan.Targets)
 
@@ -364,8 +364,6 @@ func renderJSONReport(plan Plan, options Options, result removalResult) ([]byte,
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(report); err != nil {
-		return nil, err
-	}
-	return buffer.Bytes(), nil
+	_ = encoder.Encode(report)
+	return buffer.Bytes()
 }

@@ -415,10 +415,6 @@ func (p *planner) collectProtectedPathCandidate(candidate string) {
 }
 
 func (p *planner) addProtectedConfigPath(entryPath string) {
-	info, err := os.Lstat(entryPath)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return
-	}
 	target, err := os.Readlink(entryPath)
 	if err != nil {
 		return
@@ -1128,27 +1124,24 @@ type shellBracketAtom struct {
 	class   string
 }
 
-func nextShellBracketAtom(pattern string, index int) (shellBracketAtom, int, bool) {
-	if index >= len(pattern) {
-		return shellBracketAtom{}, index, false
-	}
+func nextShellBracketAtom(pattern string, index int) (shellBracketAtom, int) {
 	if pattern[index] == '\\' {
 		if index+1 < len(pattern) {
 			literal, size := utf8.DecodeRuneInString(pattern[index+1:])
-			return shellBracketAtom{literal: literal, class: ""}, index + 1 + size, true
+			return shellBracketAtom{literal: literal, class: ""}, index + 1 + size
 		}
-		return shellBracketAtom{literal: '\\', class: ""}, index + 1, true
+		return shellBracketAtom{literal: '\\', class: ""}, index + 1
 	}
 	if pattern[index] == '[' && index+1 < len(pattern) && pattern[index+1] == ':' {
 		if end := strings.Index(pattern[index+2:], ":]"); end >= 0 {
 			name := pattern[index+2 : index+2+end]
 			if isShellPOSIXClass(name) {
-				return shellBracketAtom{literal: 0, class: name}, index + 2 + end + 2, true
+				return shellBracketAtom{literal: 0, class: name}, index + 2 + end + 2
 			}
 		}
 	}
 	literal, size := utf8.DecodeRuneInString(pattern[index:])
-	return shellBracketAtom{literal: literal, class: ""}, index + size, true
+	return shellBracketAtom{literal: literal, class: ""}, index + size
 }
 
 func matchShellClass(pattern string, start int, char rune) (int, bool) {
@@ -1178,10 +1171,7 @@ func matchShellClassAtoms(pattern string, index int, char rune) (int, bool, bool
 		if pattern[index] == ']' && !first {
 			return index + 1, matched, true
 		}
-		low, next, ok := nextShellBracketAtom(pattern, index)
-		if !ok {
-			return index, false, false
-		}
+		low, next := nextShellBracketAtom(pattern, index)
 		first = false
 		rangeEnd, rangeMatched, isRange := matchShellBracketRange(pattern, next, low, char)
 		if isRange {
@@ -1209,8 +1199,8 @@ func matchShellBracketRange(
 		pattern[next] != '-' || pattern[next+1] == ']' {
 		return 0, false, false
 	}
-	high, highNext, ok := nextShellBracketAtom(pattern, next+1)
-	if !ok || high.class != "" {
+	high, highNext := nextShellBracketAtom(pattern, next+1)
+	if high.class != "" {
 		return 0, false, false
 	}
 	return highNext, low.literal <= char && char <= high.literal, true

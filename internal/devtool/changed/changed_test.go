@@ -654,6 +654,9 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: "internal/devtool/classify/rules.go", want: true},
 		{path: "cmd/devtool/classify_changes.go", want: true},
 		{path: "cmd/devtool/classify_changes_test.go", want: true},
+		{path: "internal/devtool/cleanup/eligibility.go", want: true},
+		{path: "cmd/devtool/cleanup_merged_branches.go", want: true},
+		{path: "cmd/devtool/cleanup_merged_branches_test.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {

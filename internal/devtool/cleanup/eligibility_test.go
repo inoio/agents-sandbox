@@ -333,6 +333,23 @@ func (f *fakeRepository) RunInput(
 	return f.Run(ctx, repo, args...)
 }
 
+type cancelingGH struct {
+	*fakeGH
+
+	cancel    context.CancelFunc
+	trigger   string
+	triggered bool
+}
+
+func (g *cancelingGH) Run(ctx context.Context, args ...string) (string, error) {
+	output, err := g.fakeGH.Run(ctx, args...)
+	if !g.triggered && len(args) > 0 && args[0] == g.trigger {
+		g.triggered = true
+		g.cancel()
+	}
+	return output, err
+}
+
 type cancelingCommandGit struct {
 	*fakeRepository
 
@@ -1505,6 +1522,47 @@ func TestBuildPlan(t *testing.T) {
 }
 
 func TestBuildPlanCancellation(t *testing.T) {
+	t.Run("nil context uses background", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		options := testOptions()
+		options.NoGH = true
+		deps := Deps{
+			Git:        repository,
+			GH:         newFakeGH(),
+			Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+			IsTerminal: func() bool { return false },
+		}
+		var stdout, stderr bytes.Buffer
+		//nolint:staticcheck // nil context exercises the default background context
+		plan, status, ok := BuildPlan(nil, options, deps, &stdout, &stderr)
+		if !ok || status != 0 {
+			t.Fatalf(
+				"BuildPlan = (plan %+v, status %d, ok %v), want success",
+				plan,
+				status,
+				ok,
+			)
+		}
+	})
+
+	t.Run("pre-canceled context fails silently", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var stdout, stderr bytes.Buffer
+		plan, status, ok := BuildPlan(ctx, testOptions(), Deps{}, &stdout, &stderr)
+		if ok || status != 1 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf(
+				"BuildPlan = (plan %+v, status %d, ok %v, stdout %q, stderr %q), "+
+					"want silent failure status 1",
+				plan,
+				status,
+				ok,
+				stdout.String(),
+				stderr.String(),
+			)
+		}
+	})
+
 	cases := []struct {
 		name    string
 		command string
@@ -1524,6 +1582,33 @@ func TestBuildPlanCancellation(t *testing.T) {
 		{
 			name:    "during planning",
 			command: "for-each-ref --format=%(refname:short) refs/heads",
+			options: func() Options {
+				options := testOptions()
+				options.NoGH = true
+				return options
+			},
+		},
+		{
+			name:    "during git dir check",
+			command: "rev-parse --git-dir",
+			options: func() Options {
+				options := testOptions()
+				options.NoGH = true
+				return options
+			},
+		},
+		{
+			name:    "during origin head lookup",
+			command: "symbolic-ref --quiet --short refs/remotes/origin/HEAD",
+			options: func() Options {
+				options := testOptions()
+				options.NoGH = true
+				return options
+			},
+		},
+		{
+			name:    "during release refs lookup",
+			command: "for-each-ref --format=%(refname:short) refs/remotes/origin/release/*",
 			options: func() Options {
 				options := testOptions()
 				options.NoGH = true
@@ -1677,6 +1762,455 @@ func TestBuildPlanCancellationStopsPlanningLoops(t *testing.T) {
 	}
 }
 
+func TestBuildPlanCancellationDuringPullRequests(t *testing.T) {
+	for _, trigger := range []string{"repo", "pr"} {
+		t.Run(trigger, func(t *testing.T) {
+			repository := newFakeRepository(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ghRunner := &cancelingGH{
+				fakeGH:  newFakeGH(),
+				cancel:  cancel,
+				trigger: trigger,
+			}
+			deps := Deps{
+				Git:        repository,
+				GH:         ghRunner,
+				Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+				IsTerminal: func() bool { return false },
+			}
+			var stdout, stderr bytes.Buffer
+			plan, status, ok := BuildPlan(
+				ctx, testOptions(), deps, &stdout, &stderr,
+			)
+			if ok || status != 1 {
+				t.Fatalf(
+					"BuildPlan = (plan %+v, status %d, ok %v), want silent failure status 1",
+					plan,
+					status,
+					ok,
+				)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"BuildPlan stdout=%q stderr=%q, want no diagnostics",
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+}
+
+func TestBuildPlanCancellationAfterCommands(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		setup   func(*fakeRepository)
+	}{
+		{
+			name:    "after common dir lookup",
+			command: "rev-parse --git-common-dir",
+			setup:   func(*fakeRepository) {},
+		},
+		{
+			name:    "after final worktree",
+			command: "log -1 --format=%ct HEAD",
+			setup:   func(*fakeRepository) {},
+		},
+		{
+			name:    "after final local branch",
+			command: "for-each-ref --format=%(upstream:track) refs/heads/last",
+			setup: func(repository *fakeRepository) {
+				repository.addLocalBranch("last")
+			},
+		},
+		{
+			name:    "after final remote branch",
+			command: "cherry origin/main origin/last",
+			setup: func(repository *fakeRepository) {
+				repository.addRemoteBranch("last")
+			},
+		},
+		{
+			name:    "during target candidate loop",
+			command: "rev-parse --verify --quiet origin/main",
+			setup:   func(*fakeRepository) {},
+		},
+		{
+			name:    "after target candidate loop",
+			command: "rev-parse --verify --quiet origin/trunk",
+			setup: func(repository *fakeRepository) {
+				repository.defaultRef = "origin/trunk"
+				repository.targets = append(repository.targets, "origin/trunk")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := newFakeRepository(t)
+			tc.setup(repository)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			git := &cancelingAfterCommandGit{
+				fakeRepository: repository,
+				cancel:         cancel,
+				command:        tc.command,
+			}
+			deps := Deps{
+				Git:        git,
+				GH:         newFakeGH(),
+				Clock:      fixedClock{now: time.Unix(nowUnix, 0)},
+				IsTerminal: func() bool { return false },
+			}
+			options := testOptions()
+			options.NoGH = true
+			var stdout, stderr bytes.Buffer
+			plan, status, ok := BuildPlan(ctx, options, deps, &stdout, &stderr)
+			if ok || status != 1 {
+				t.Fatalf(
+					"BuildPlan = (plan %+v, status %d, ok %v), want silent failure status 1",
+					plan,
+					status,
+					ok,
+				)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf(
+					"BuildPlan stdout=%q stderr=%q, want no diagnostics",
+					stdout.String(),
+					stderr.String(),
+				)
+			}
+		})
+	}
+}
+
+func TestPlannerBuildRejectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	planner := &planner{ctx: ctx, options: testOptions()}
+	if _, status, ok := planner.build(); ok || status != 1 {
+		t.Fatalf("build() = ok %v status %d, want false/1", ok, status)
+	}
+}
+
+func TestBuildPlanWorktreeEdgeCases(t *testing.T) {
+	t.Run("missing origin HEAD defaults to origin/main", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.defaultRef = ""
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		if !slices.Contains(plan.Targets, originMain) {
+			t.Fatalf("plan.Targets = %q, want origin/main", plan.Targets)
+		}
+	})
+
+	t.Run("bare worktree is skipped", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		barePath := filepath.Join(repository.root, "bare.git")
+		repository.worktrees = append(repository.worktrees, fakeWorktree{
+			path: barePath,
+			bare: true,
+		})
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		for _, entry := range plan.Worktrees {
+			if entry.Path == barePath {
+				t.Fatalf("bare worktree appeared in plan: %+v", entry)
+			}
+		}
+	})
+
+	t.Run("worktree with missing directory becomes prunable", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		missingPath := filepath.Join(repository.root, "missing-worktree")
+		repository.worktrees = append(repository.worktrees, fakeWorktree{
+			path:   missingPath,
+			branch: "missing",
+			head:   shaOld,
+		})
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findWorktreeEntry(t, plan, missingPath)
+		if entry.Remove || entry.Reason != reasonPrunable {
+			t.Fatalf("missing worktree = %+v, want retained prunable", entry)
+		}
+	})
+
+	t.Run("detached worktree without directory is retained", func(t *testing.T) {
+		planner := &planner{options: testOptions()}
+		entry := planner.planWorktree(worktree{
+			path: filepath.Join(t.TempDir(), "missing"),
+		})
+		if entry.Remove || entry.Reason != reasonDetached || entry.Ref != "" {
+			t.Fatalf("detached missing worktree = %+v, want retained detached", entry)
+		}
+	})
+
+	t.Run("current worktree falls back to working directory", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.currentWorktree = ""
+		options := testOptions()
+		options.NoGH = true
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+		mainEntry := findWorktreeEntry(
+			t, result.plan, filepath.Join(repository.root, "main"),
+		)
+		if mainEntry.Reason == reasonCurrentWorktree {
+			t.Fatalf("main worktree = %+v, want non-current fallback", mainEntry)
+		}
+	})
+
+	t.Run("empty git common dir skips config paths", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.commonDir = ""
+		options := testOptions()
+		options.NoGH = true
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+	})
+
+	t.Run("relative git common dir resolves against working directory", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.commonDir = ".git"
+		options := testOptions()
+		options.NoGH = true
+		result := runBuildPlan(t, repository, newFakeGH(), options)
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+	})
+
+	t.Run("release worktree is kept", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addWorktree("release-wt", "release/2.0", shaOld)
+		repository.setWorktreeTime(path, 20*24*60*60)
+		repository.markMerged("release/2.0")
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findWorktreeEntry(t, plan, path)
+		if entry.Remove || entry.Reason != reasonReleaseBranch {
+			t.Fatalf("release worktree = %+v, want retained release branch", entry)
+		}
+	})
+
+	t.Run("merged worktree younger than older-than is kept", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addWorktree("young-wt", "young-wt", shaOld)
+		repository.setWorktreeTime(path, 3599)
+		repository.markMerged("young-wt")
+		options := testOptions()
+		options.NoGH = true
+		options.OlderThan = time.Hour
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findWorktreeEntry(t, plan, path)
+		if entry.Remove || entry.Reason != reasonYoungerOlderThan {
+			t.Fatalf("young worktree = %+v, want retained younger", entry)
+		}
+	})
+
+	t.Run("fresh detached worktree merged via PR is kept", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addDetachedWorktree("detached-pr-fresh", shaUnique)
+		repository.setWorktreeTime(path, 20*24*60*60)
+		repository.setReflogAge(path, 60)
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{
+			fmt.Sprintf("77 MERGED main feature %s", shaUnique),
+		}
+		options := testOptions()
+		options.FreshAfter = 30 * time.Minute
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findWorktreeEntry(t, plan, path)
+		if entry.Remove || entry.Reason != reasonFreshSession || !entry.Fresh {
+			t.Fatalf("fresh detached PR worktree = %+v, want retained fresh", entry)
+		}
+	})
+}
+
+func TestBuildPlanBranchDecisions(t *testing.T) {
+	t.Run("local branch reasons", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.currentBranch = "work-branch"
+		for _, branch := range []string{"main", "work-branch", "release/1.0"} {
+			repository.addLocalBranch(branch)
+			repository.setBranchTime(branch, 20*24*60*60)
+			repository.markMerged(branch)
+		}
+		checkedOutPath := repository.addWorktree(
+			"checked-wt", "checked-out", shaOld,
+		)
+		repository.setWorktreeTime(checkedOutPath, 20*24*60*60)
+		repository.markMerged("checked-out")
+		repository.setStatus(checkedOutPath, "?? dirty.txt\n")
+		repository.addLocalBranch("checked-out")
+		repository.setBranchTime("checked-out", 20*24*60*60)
+		repository.markMerged("checked-out")
+
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		wants := map[string]string{
+			"main":        reasonDefaultBranch,
+			"work-branch": reasonCurrentBranch,
+			"release/1.0": reasonReleaseBranch,
+			"checked-out": reasonCheckedOut,
+		}
+		for branch, wantReason := range wants {
+			entry := findLocalEntry(t, plan, branch)
+			if entry.Remove || entry.Reason != wantReason {
+				t.Fatalf(
+					"local branch %s = %+v, want retained reason %q",
+					branch,
+					entry,
+					wantReason,
+				)
+			}
+		}
+	})
+
+	t.Run("remote branch reasons", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addRemoteBranch("HEAD")
+		repository.addRemoteBranch("main")
+		repository.setRemoteTime("main", 20*24*60*60)
+		repository.markRemoteMerged("main")
+		repository.addRemoteBranch("too-young-remote")
+		repository.setRemoteTime("too-young-remote", 3599)
+		repository.markRemoteMerged("too-young-remote")
+
+		options := testOptions()
+		options.NoGH = true
+		options.OlderThan = time.Hour
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		for _, entry := range plan.Remote {
+			if entry.Branch == "HEAD" {
+				t.Fatalf("origin HEAD appeared in plan: %+v", entry)
+			}
+		}
+		mainEntry := findRemoteEntry(t, plan, "main")
+		if mainEntry.Remove || mainEntry.Reason != reasonDefaultBranch {
+			t.Fatalf("main remote = %+v, want retained default branch", mainEntry)
+		}
+		young := findRemoteEntry(t, plan, "too-young-remote")
+		if young.Remove || young.Reason != reasonYoungerOlderThan {
+			t.Fatalf("young remote = %+v, want retained younger", young)
+		}
+	})
+}
+
+func TestBuildPlanPullRequestEdgeCases(t *testing.T) {
+	t.Run("malformed PR record is skipped", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("pr-branch")
+		repository.setBranchTime("pr-branch", 20*24*60*60)
+		repository.setRev("pr-branch", shaUnique)
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{
+			"short record",
+			fmt.Sprintf("42 MERGED main pr-branch %s", shaUnique),
+		}
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findLocalEntry(t, plan, "pr-branch")
+		if !entry.Remove {
+			t.Fatalf("merged PR branch = %+v, want planned removal", entry)
+		}
+	})
+
+	t.Run("PR list failure warns and continues", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		ghRunner := newFakeGH()
+		ghRunner.prErr = errors.New("pr list failed")
+		result := runBuildPlan(t, repository, ghRunner, testOptions())
+		if !result.ok || result.status != 0 {
+			t.Fatalf("BuildPlan result = %+v, want success", result)
+		}
+		if result.stderr != ghUnavailableWarning+"\n" {
+			t.Fatalf("stderr = %q, want gh unavailable warning", result.stderr)
+		}
+	})
+
+	t.Run("detached worktree matches PR record by oid", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addDetachedWorktree("detached-pr", shaUnique)
+		repository.setWorktreeTime(path, 20*24*60*60)
+		repository.setCherry(shaUnique, "+ aaa\n")
+		ghRunner := newFakeGH()
+		ghRunner.prRecords = []string{
+			fmt.Sprintf("10 CLOSED main other-branch %s", shaShared),
+			fmt.Sprintf("11 CLOSED main yet-another %s", shaUnique),
+		}
+		options := testOptions()
+		plan := mustBuildPlan(t, repository, ghRunner, options)
+		entry := findWorktreeEntry(t, plan, path)
+		want := "detached; 1 commit not in origin/main; PR #11 closed, not merged"
+		if entry.Remove || entry.Reason != want {
+			t.Fatalf("detached PR worktree = %+v, want reason %q", entry, want)
+		}
+	})
+}
+
+func TestBuildPlanAutoMergeParsing(t *testing.T) {
+	t.Run("blank merge line is skipped", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("blank-merge")
+		repository.setBranchTime("blank-merge", 20*24*60*60)
+		repository.setCherry("blank-merge", "- aaa\n")
+		repository.merges["origin/main..blank-merge"] = []string{"", "merge-auto"}
+		repository.mergeTrees["merge-auto"] = "tree-auto"
+		repository.trees["merge-auto"] = "tree-auto"
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findLocalEntry(t, plan, "blank-merge")
+		if !entry.Remove {
+			t.Fatalf("blank merge line branch = %+v, want planned removal", entry)
+		}
+	})
+
+	t.Run("merge-tree failure keeps branch unmerged", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		repository.addLocalBranch("bad-merge")
+		repository.setBranchTime("bad-merge", 20*24*60*60)
+		repository.setCherry("bad-merge", "- bbb\n")
+		repository.merges["origin/main..bad-merge"] = []string{"merge-error"}
+		options := testOptions()
+		options.NoGH = true
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+		entry := findLocalEntry(t, plan, "bad-merge")
+		if entry.Remove || entry.Reason != "unmerged" {
+			t.Fatalf("merge-tree failure branch = %+v, want retained unmerged", entry)
+		}
+	})
+}
+
+func TestUnmergedNoteWithEmptyDefaultRef(t *testing.T) {
+	repository := newFakeRepository(t)
+	repository.setCherry("feature", "+ aaa\n")
+	planner := &planner{
+		ctx:        context.Background(),
+		deps:       Deps{Git: repository},
+		repo:       ".",
+		defaultRef: "",
+	}
+	got := planner.unmergedNote("feature", "feature")
+	const want = "1 commit not in origin/main"
+	if got != want {
+		t.Fatalf("unmergedNote() = %q, want %q", got, want)
+	}
+}
+
 func TestWithGoneUpstream(t *testing.T) {
 	cases := []struct {
 		reason string
@@ -1735,6 +2269,27 @@ func newConfigFixture(
 	if err := os.MkdirAll(targetDir, 0o750); err != nil {
 		t.Fatalf("create target .agents-sandbox: %v", err)
 	}
+	if err := os.MkdirAll(filepath.Join(targetDir, "nested"), 0o750); err != nil {
+		t.Fatalf("create nested .agents-sandbox dir: %v", err)
+	}
+	sourceDir := filepath.Join(configPath, "src")
+	if err := os.MkdirAll(sourceDir, 0o750); err != nil {
+		t.Fatalf("create source dir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(agentsDir, ".hidden"),
+		[]byte("hidden"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write hidden config entry: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(agentsDir, "notes.txt"),
+		[]byte("notes"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write regular config entry: %v", err)
+	}
 	var target string
 	switch symlink {
 	case "relative":
@@ -1744,8 +2299,22 @@ func newConfigFixture(
 	default:
 		t.Fatalf("unknown symlink mode %q", symlink)
 	}
-	if err := os.Symlink(target, filepath.Join(agentsDir, "Dockerfile")); err != nil {
-		t.Fatalf("symlink %s: %v", target, err)
+	symlinks := []struct {
+		name   string
+		target string
+	}{
+		{name: "Dockerfile", target: target},
+		{
+			name:   "Nested",
+			target: filepath.Join("..", dir, ".agents-sandbox", "nested", "Dockerfile"),
+		},
+		{name: "Broken", target: filepath.Join("..", dir, "missing", "Dockerfile")},
+		{name: "Outside", target: filepath.Join("..", dir, "src", "Dockerfile")},
+	}
+	for _, link := range symlinks {
+		if err := os.Symlink(link.target, filepath.Join(agentsDir, link.name)); err != nil {
+			t.Fatalf("symlink %s: %v", link.target, err)
+		}
 	}
 	return repository, configPath
 }
@@ -1795,6 +2364,14 @@ func TestShellMatch(t *testing.T) {
 		{pattern: "feature-[à-é]", name: "feature-ç", want: true},
 		{pattern: "feature-[à-é]", name: "feature-z", want: false},
 		{pattern: `feature-\é`, name: "feature-é", want: true},
+		{pattern: "a[", name: "a[", want: true},
+		{pattern: "a[", name: "ab", want: false},
+		{pattern: `feature-[\`, name: `feature-[\`, want: true},
+		{pattern: `feature-[\`, name: "feature-[", want: false},
+		{pattern: `keep-\`, name: `keep-\`, want: true},
+		{pattern: `keep-\`, name: "keep-a", want: false},
+		{pattern: "feature-[a-[:digit:]]", name: "feature-5", want: true},
+		{pattern: "feature-[a-[:digit:]]", name: "feature-b", want: false},
 	}
 	for _, tc := range cases {
 		if got := shellMatch(tc.pattern, tc.name); got != tc.want {
@@ -1808,4 +2385,125 @@ func TestDefaultDeps(t *testing.T) {
 	if deps.Git == nil || deps.GH == nil || deps.Clock == nil || deps.IsTerminal == nil {
 		t.Fatalf("DefaultDeps() = %+v, want all seams populated", deps)
 	}
+	filled := Deps{}.withDefaults()
+	if filled.Git == nil || filled.GH == nil || filled.Clock == nil ||
+		filled.IsTerminal == nil || filled.readBirthTime == nil {
+		t.Fatalf("Deps{}.withDefaults() = %+v, want all seams populated", filled)
+	}
+	_ = defaultIsTerminal()
+}
+
+func TestShellPOSIXClasses(t *testing.T) {
+	cases := []struct {
+		name string
+		yes  rune
+		no   rune
+	}{
+		{name: "alnum", yes: 'a', no: '-'},
+		{name: "alpha", yes: 'a', no: '5'},
+		{name: "blank", yes: ' ', no: 'a'},
+		{name: "cntrl", yes: '\n', no: 'a'},
+		{name: "digit", yes: '5', no: 'a'},
+		{name: "graph", yes: '!', no: ' '},
+		{name: "lower", yes: 'a', no: 'A'},
+		{name: "print", yes: ' ', no: '\n'},
+		{name: "punct", yes: '!', no: 'a'},
+		{name: "space", yes: ' ', no: 'a'},
+		{name: "upper", yes: 'A', no: 'a'},
+		{name: "xdigit", yes: 'a', no: 'g'},
+	}
+	for _, tc := range cases {
+		if !isShellPOSIXClass(tc.name) {
+			t.Errorf("isShellPOSIXClass(%q) = false, want true", tc.name)
+		}
+		if !matchShellPOSIXClass(tc.name, tc.yes) {
+			t.Errorf("matchShellPOSIXClass(%q, %q) = false, want true", tc.name, tc.yes)
+		}
+		if matchShellPOSIXClass(tc.name, tc.no) {
+			t.Errorf("matchShellPOSIXClass(%q, %q) = true, want false", tc.name, tc.no)
+		}
+	}
+	if isShellPOSIXClass("bogus") {
+		t.Error("isShellPOSIXClass(bogus) = true, want false")
+	}
+	if matchShellPOSIXClass("bogus", 'a') {
+		t.Error("matchShellPOSIXClass(bogus, a) = true, want false")
+	}
+}
+
+func TestCanonicalDir(t *testing.T) {
+	dir := t.TempDir()
+	if got, ok := canonicalDir(dir); !ok || got == "" {
+		t.Fatalf("canonicalDir(%q) = (%q, %v), want resolved directory", dir, got, ok)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if got, ok := canonicalDir(file); ok || got != "" {
+		t.Fatalf("canonicalDir(file) = (%q, %v), want rejected", got, ok)
+	}
+	if got, ok := canonicalDir(filepath.Join(dir, "missing")); ok || got != "" {
+		t.Fatalf("canonicalDir(missing) = (%q, %v), want rejected", got, ok)
+	}
+
+	t.Run("rejects relative path without working directory", func(t *testing.T) {
+		removed := t.TempDir()
+		t.Chdir(removed)
+		if err := os.Remove(removed); err != nil {
+			t.Fatalf("remove working directory: %v", err)
+		}
+		if got, ok := canonicalDir("relative"); ok || got != "" {
+			t.Fatalf("canonicalDir(relative) = (%q, %v), want rejected", got, ok)
+		}
+	})
+}
+
+func TestFileBirthTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "created")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	birth, ok := fileBirthTime(path)
+	if !ok || birth <= 0 {
+		t.Fatalf("fileBirthTime(%q) = (%d, %v), want positive timestamp", path, birth, ok)
+	}
+	if _, ok := fileBirthTime(filepath.Join(t.TempDir(), "missing")); ok {
+		t.Fatal("fileBirthTime(missing) = ok, want false")
+	}
+	if _, ok := fileBirthTime("/proc/self/stat"); ok {
+		t.Fatal("fileBirthTime(/proc/self/stat) = ok, want false")
+	}
+}
+
+func TestCollectProtectedPathCandidateGuards(t *testing.T) {
+	candidatePlanner := &planner{options: testOptions()}
+	candidatePlanner.collectProtectedPathCandidate("")
+	candidatePlanner.collectProtectedPathCandidate(filepath.Join(t.TempDir(), "missing"))
+	if len(candidatePlanner.configProtectedPaths) != 0 {
+		t.Fatalf(
+			"configProtectedPaths = %q, want none",
+			candidatePlanner.configProtectedPaths,
+		)
+	}
+
+	t.Run("unreadable sandbox directory is ignored", func(t *testing.T) {
+		root := t.TempDir()
+		sandbox := filepath.Join(root, ".agents-sandbox")
+		if err := os.Mkdir(sandbox, 0o750); err != nil {
+			t.Fatalf("create .agents-sandbox: %v", err)
+		}
+		if err := os.Chmod(sandbox, 0); err != nil {
+			t.Fatalf("make .agents-sandbox unreadable: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sandbox, 0o750) })
+		planner := &planner{options: testOptions()}
+		planner.collectProtectedPathCandidate(root)
+		if len(planner.configProtectedPaths) != 0 {
+			t.Fatalf(
+				"configProtectedPaths = %q, want none",
+				planner.configProtectedPaths,
+			)
+		}
+	})
 }
