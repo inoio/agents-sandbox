@@ -6,6 +6,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -167,4 +168,8 @@ func TestNamedCredentialsIncludeTheValuesNestedUnderASecretName(t *testing.T) {
 	} {
 		require.NotContains(t, found, plain)
 	}
+}
+
+func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []string {
+	return credentialValues(locatedCredentialsAt(document, paths))
 }

@@ -57,15 +57,10 @@ func providerOfPath(policy TransferPolicy, keyPath []string) string {
 	return ""
 }
 
-// credentialsAt returns the values that may be credentials at or below paths in
-// document. It reads them by key and shape, not by the policy, so that a value
-// the walk refuses or cannot classify counts too.
-func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []string {
-	return credentialValues(locatedCredentialsAt(document, paths))
-}
-
-// locatedCredentialsAt is credentialsAt with each value's key path. The file
-// is left empty; the caller that knows it fills it in.
+// locatedCredentialsAt returns the values that may be credentials at or below
+// paths in document, each with its key path; the file is left empty for the
+// caller that knows it. It reads them by key and shape, not by the policy, so
+// that a value the walk refuses or cannot classify counts too.
 func locatedCredentialsAt(document *configdecode.TransferDocument, paths [][]string) []locatedCredential {
 	var found removedValues
 	for _, path := range paths {
