@@ -807,7 +807,11 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: testConfigSlug}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(
+		context.Background(),
+		options.RunOptions{ConfigSlug: testConfigSlug},
+		&ui,
+	)
 	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {

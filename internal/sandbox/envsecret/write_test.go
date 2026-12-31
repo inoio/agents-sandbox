@@ -43,7 +43,6 @@ func TestWriteSecretSpecCreatesFileMode0600(t *testing.T) {
 	assert.Equal(t, want, readBackSpecs(t, dir))
 }
 
-
 // TestEditSecretSpecReportsTheVersionItReplaced pins the edit record a seed
 // uses to tell its own write from a competing one: whether the file existed and
 // the exact bytes before and after the write.

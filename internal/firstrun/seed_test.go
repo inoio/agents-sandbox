@@ -536,7 +536,6 @@ func TestSeedSkipsNamesBothAConflictAndTheChangedSecretFile(t *testing.T) {
 	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
 }
 
-
 // TestWriteSeedSecretReturnsTheEditAndWrapsAFailure pins the seed's wrapper
 // around the shared editor: success returns the edit and failure keeps the
 // secret name and the underlying cause reachable.

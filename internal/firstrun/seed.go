@@ -96,6 +96,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 	outcome, failed := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
 	instructions := seedInstructions(profile, hostHome, targetDir)
+	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstall/addInstructions
 	skips := seedSkips{
 		unseedable:              append(unseedable, instructions.unseedable...),
 		unbound:                 unbound,
