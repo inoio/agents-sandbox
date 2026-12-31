@@ -547,15 +547,16 @@ func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
 
 // TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline pins that a
 // build waiting for a concurrency slot is bounded by its own deadline, not by
-// the run's makespan. Eight builds at two at a time outlast one 600ms budget
-// together, so a deadline shared across the prebuild would expire on the last
-// wave; each image's own 600ms covers its 150ms build with room to spare.
+// the run's makespan. Eight builds at two at a time make four 200ms waves, an
+// ~800ms makespan that outlasts one 600ms budget, so a deadline shared across
+// the prebuild would expire on the last wave; each image's own 600ms covers its
+// 200ms build with room to spare.
 func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "invocation log")
 	script := filepath.Join(t.TempDir(), "fake-build")
 	source := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
-		"sleep 0.15\n" +
+		"sleep 0.2\n" +
 		"exit 0\n"
 	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
 		t.Fatalf("write fake build: %v", err)
