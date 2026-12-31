@@ -18,12 +18,12 @@ import (
 
 // ConfigLayers returns the launcher-config layers from lowest to highest
 // precedence, matching NewResolver's merge order and its documented precedence
-// (generic user dir, per-slug user dir when slug is non-empty, project dir,
-// env, flags). The file layers are a projection of the config scopes, so the
-// order shown to the user and the order actually merged cannot drift.
-// NewResolver merges the file layers from this slice.
+// (generic user dir, groups outer to inner, per-slug user dir when slug is
+// non-empty, project dir, env, flags). The file layers are a projection of the
+// config scopes, so the order shown to the user and the order actually merged
+// cannot drift. NewResolver merges the file layers from this slice.
 func ConfigLayers(paths configpaths.ConfigPaths, slug string) []ConfigLayer {
-	scopes := configpaths.ConfigScopes(paths, slug)
+	scopes := configpaths.ConfigScopesWithGroups(paths, slug)
 	var layers []ConfigLayer
 	for _, scope := range scopes {
 		layers = append(layers, fileLayer(layerNameForScope(scope.Kind), scope.Dir))
@@ -88,10 +88,11 @@ func removedAgentSelectorError(cmd *cobra.Command) error {
 
 // NewResolver builds a Resolver, loading config files, configuring the
 // AGENTS_SANDBOX_ env prefix, binding config-backed flags on cmd, and
-// validating. Config precedence (lowest to highest): generic user dir,
-// per-slug user dir (when slug is non-empty), project dir, env, flags. The
-// file layers and their order come from ConfigLayers so the merged order
-// matches the order ConfigLayers reports. cmd may be nil to skip flag binding.
+// validating. Config precedence (lowest to highest): generic user dir, groups
+// outer to inner, per-slug user dir (when slug is non-empty), project dir, env,
+// flags. The file layers and their order come from ConfigLayers so the merged
+// order matches the order ConfigLayers reports. cmd may be nil to skip flag
+// binding.
 // A removed environment variable in the process environment fails the
 // resolution with a migration error rather than being ignored, except on a
 // command annotated with AnnotationAllowsRemovedEnv (stop and kill, so a running
@@ -175,6 +176,8 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 		return nil, err
 	}
 
+	// Group home content is staged for the home slice: home layers stay on the
+	// group-free scopes while the launcher file layers read groups.
 	homeLayers, hasHome, err := homeconfig.LoadLayers(
 		configpaths.ScopeDirs(configpaths.ConfigScopes(paths, slug)),
 	)

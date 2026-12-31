@@ -77,6 +77,181 @@ func TestConfigLayersOrderAndPaths(t *testing.T) {
 	}
 }
 
+// withGroupLauncherConfig builds a real-path layout with one project group
+// enclosing a project: pinned HOME/XDG directories, a group .agents-sandbox
+// under home, and a project root beneath the group whose workspace-root
+// locator reports the project root. It returns the group config directory and
+// the project root.
+func withGroupLauncherConfig(t *testing.T) (groupDir, projectRoot string) {
+	t.Helper()
+	isolateLauncherEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	homePath, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	home, err := filepath.EvalSymlinks(homePath)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", homePath, err)
+	}
+	groupDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot = filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupDir, projectRoot
+}
+
+// TestConfigLayersIncludesGroupLauncherConfig pins that the layer list carries
+// the enclosing project-group config between the generic user and per-slug
+// layers, present or absent.
+func TestConfigLayersIncludesGroupLauncherConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		writeGroup    bool
+		wantGroupSeen bool
+	}{
+		{name: "group config present", writeGroup: true, wantGroupSeen: true},
+		{name: "group config absent", writeGroup: false, wantGroupSeen: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, _ := withGroupLauncherConfig(t)
+			cp := configpaths.Get()
+			if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"cpus": 2})
+			if tc.writeGroup {
+				testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"cpus": 4})
+			}
+
+			layers := ConfigLayers(cp, "widget-bbb")
+
+			wantNames := []string{
+				"generic user config",
+				"group config",
+				"per-project user config",
+				"project config",
+				"env",
+				"flags",
+			}
+			if len(layers) != len(wantNames) {
+				t.Fatalf("ConfigLayers returned %d layers, want %d: %+v", len(layers), len(wantNames), layers)
+			}
+			for i, want := range wantNames {
+				if layers[i].Name != want {
+					t.Errorf("layer %d name = %q, want %q", i, layers[i].Name, want)
+				}
+			}
+
+			wantPaths := []string{
+				cp.UserConfigDir(),
+				groupDir,
+				cp.UserSlugConfigDir("widget-bbb"),
+				cp.ProjectConfigDir(),
+				"",
+				"",
+			}
+			for i, want := range wantPaths {
+				if layers[i].Path != want {
+					t.Errorf("layer %d path = %q, want %q", i, layers[i].Path, want)
+				}
+			}
+
+			wantPresent := []bool{true, tc.wantGroupSeen, false, false, false, false}
+			for i, want := range wantPresent {
+				if layers[i].Present != want {
+					t.Errorf("layer %d present = %v, want %v", i, layers[i].Present, want)
+				}
+			}
+		})
+	}
+}
+
+// TestNewResolverMergesGroupLauncherConfigInPrecedenceOrder pins that the
+// launcher merge reads group config after generic user config and before the
+// per-slug and project layers.
+func TestNewResolverMergesGroupLauncherConfigInPrecedenceOrder(t *testing.T) {
+	groupDir, projectRoot := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"cpus": 2, "tmp-size": "1G"})
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"cpus": 4, "tmp-size": "4G"})
+
+	assertResolved := func(t *testing.T, wantCPUs uint8, wantTmpSize string) {
+		t.Helper()
+		r, err := NewResolver(nil, cp, "widget-bbb")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		cfg := r.Config()
+		if cfg.CPUs != wantCPUs || cfg.TmpSize != wantTmpSize {
+			t.Errorf("resolved cpus=%d tmp-size=%q, want cpus=%d tmp-size=%q",
+				cfg.CPUs, cfg.TmpSize, wantCPUs, wantTmpSize)
+		}
+	}
+
+	assertResolved(t, 4, "4G")
+
+	if err := os.MkdirAll(cp.UserSlugConfigDir("widget-bbb"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteYAML(t, cp.UserSlugConfigDir("widget-bbb"), "config.yaml", map[string]any{"cpus": 6})
+	assertResolved(t, 6, "4G")
+
+	testutil.WriteYAML(
+		t,
+		filepath.Join(projectRoot, configpaths.ProjectConfigDir),
+		"config.yaml",
+		map[string]any{"cpus": 8},
+	)
+	assertResolved(t, 8, "4G")
+}
+
+// TestNewResolverKeepsGroupHomeLayersGroupFree pins that the group launcher
+// config contributes merged settings while its home: manifest stays staged for
+// the home slice: no home layer points at the group dir.
+func TestNewResolverKeepsGroupHomeLayersGroupFree(t *testing.T) {
+	groupDir, _ := withGroupLauncherConfig(t)
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{
+		"cpus": 4,
+		"home": map[string]any{".group-only": "source"},
+	})
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	cfg := r.Config()
+	if cfg.CPUs != 4 {
+		t.Errorf("resolved cpus = %d, want 4 from the group config", cfg.CPUs)
+	}
+	for _, layer := range cfg.Home {
+		if layer.Dir == groupDir {
+			t.Errorf(
+				"cfg.Home contains the group layer %q, want group home content staged for the home slice",
+				groupDir,
+			)
+		}
+		if _, ok := layer.Manifest[".group-only"]; ok {
+			t.Errorf("cfg.Home layer %q carries the group home entry .group-only", layer.Dir)
+		}
+	}
+}
+
 func TestResolverQuietAndProvisionHostConfigFalse(t *testing.T) {
 	if NewResolverWithConfig(Config{Quiet: false}).Quiet() {
 		t.Error("Quiet() = true, want false")
