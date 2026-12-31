@@ -1413,3 +1413,51 @@ func TestInstallHostFileReportsOnlyTheSecretsAConflictLeft(t *testing.T) {
 	require.NotContains(t, warning.Error(), "B_API_KEY")
 	require.NotContains(t, warning.Error(), "user-secret-value")
 }
+
+// TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict pins that a
+// secret-file conflict stops the installed files and reports every remaining
+// admitted host file as unseedable without attempting its install.
+func TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	writes := 0
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		writes++
+		return envsecret.SecretEdit{}, fmt.Errorf(
+			"firstrun: write secret X_API_KEY: %w",
+			envsecret.ErrSecretFileChanged,
+		)
+	}
+	admitted := []admittedFile{
+		{
+			hostPath:      "/host/first.yaml",
+			path:          "first.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/third.yaml",
+			path:          "third.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+	}
+
+	outcome, failed := run.installAdmitted(admitted)
+
+	require.Equal(t, 1, writes, "the conflict stops the remaining installs")
+	require.True(t, outcome.secretWriteConflict)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.Equal(t, []string{"/host/first.yaml", "/host/second.yaml", "/host/third.yaml"}, failed)
+	require.NoDirExists(t, run.targetDir, "no managed copy is installed")
+}
