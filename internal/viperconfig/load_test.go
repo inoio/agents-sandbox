@@ -84,6 +84,50 @@ func TestConfigLayersOrderAndPaths(t *testing.T) {
 // the project root.
 func withGroupLauncherConfig(t *testing.T) (groupDir, projectRoot string) {
 	t.Helper()
+	home := isolateGroupLauncherHome(t)
+	groupDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot = filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupDir, projectRoot
+}
+
+// withNestedGroupLauncherConfigs builds the same real-path layout with two
+// nested groups enclosing the project: outer home/group and inner
+// home/group/inner. It returns both group config dirs and the project root.
+func withNestedGroupLauncherConfigs(t *testing.T) (outerDir, innerDir, projectRoot string) {
+	t.Helper()
+	home := isolateGroupLauncherHome(t)
+	outerDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	innerDir = filepath.Join(home, "group", "inner", configpaths.ProjectConfigDir)
+	projectRoot = filepath.Join(home, "group", "inner", "project")
+	for _, dir := range []string{
+		outerDir,
+		innerDir,
+		filepath.Join(projectRoot, configpaths.ProjectConfigDir),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return outerDir, innerDir, projectRoot
+}
+
+// isolateGroupLauncherHome pins and returns the canonical host home used by
+// group launcher-config tests.
+func isolateGroupLauncherHome(t *testing.T) string {
+	t.Helper()
 	isolateLauncherEnv(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -99,18 +143,7 @@ func withGroupLauncherConfig(t *testing.T) (groupDir, projectRoot string) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks(%q): %v", homePath, err)
 	}
-	groupDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
-	projectRoot = filepath.Join(home, "group", "project")
-	for _, dir := range []string{groupDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			t.Fatalf("MkdirAll(%q): %v", dir, err)
-		}
-	}
-	t.Chdir(projectRoot)
-	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
-		return projectRoot, true
-	})
-	return groupDir, projectRoot
+	return home
 }
 
 // TestConfigLayersIncludesGroupLauncherConfig pins that the layer list carries
@@ -221,17 +254,57 @@ func TestNewResolverMergesGroupLauncherConfigInPrecedenceOrder(t *testing.T) {
 	assertResolved(t, 8, "4G")
 }
 
+// TestNewResolverRanksNestedGroupsOuterToInner pins that when several groups
+// enclose the project, the inner group's launcher config overrides the outer
+// group's values and still sits below the per-slug layer.
+func TestNewResolverRanksNestedGroupsOuterToInner(t *testing.T) {
+	outerDir, innerDir, _ := withNestedGroupLauncherConfigs(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, outerDir, "config.yaml", map[string]any{"cpus": 2, "tmp-size": "3G"})
+	testutil.WriteYAML(t, innerDir, "config.yaml", map[string]any{"cpus": 4})
+
+	assertResolved := func(t *testing.T, wantCPUs uint8, wantTmpSize string) {
+		t.Helper()
+		r, err := NewResolver(nil, cp, "widget-bbb")
+		if err != nil {
+			t.Fatalf("NewResolver: %v", err)
+		}
+		cfg := r.Config()
+		if cfg.CPUs != wantCPUs || cfg.TmpSize != wantTmpSize {
+			t.Errorf("resolved cpus=%d tmp-size=%q, want cpus=%d tmp-size=%q",
+				cfg.CPUs, cfg.TmpSize, wantCPUs, wantTmpSize)
+		}
+	}
+
+	assertResolved(t, 4, "3G")
+
+	if err := os.MkdirAll(cp.UserSlugConfigDir("widget-bbb"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteYAML(t, cp.UserSlugConfigDir("widget-bbb"), "config.yaml", map[string]any{"cpus": 6})
+	assertResolved(t, 6, "3G")
+}
+
 // TestNewResolverKeepsGroupHomeLayersGroupFree pins that the group launcher
-// config contributes merged settings while its home: manifest stays staged for
-// the home slice: no home layer points at the group dir.
+// config contributes merged settings while its home: manifest is not loaded:
+// no home layer points at the group dir, and ordinary user home layers still
+// load.
 func TestNewResolverKeepsGroupHomeLayersGroupFree(t *testing.T) {
 	groupDir, _ := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"cpus": 2,
+		"home": map[string]any{".generic-only": ""},
+	})
 	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{
 		"cpus": 4,
 		"home": map[string]any{".group-only": "source"},
 	})
 
-	r, err := NewResolver(nil, configpaths.Get(), "")
+	r, err := NewResolver(nil, cp, "")
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
@@ -239,16 +312,25 @@ func TestNewResolverKeepsGroupHomeLayersGroupFree(t *testing.T) {
 	if cfg.CPUs != 4 {
 		t.Errorf("resolved cpus = %d, want 4 from the group config", cfg.CPUs)
 	}
+	genericHomeSeen := false
 	for _, layer := range cfg.Home {
+		if layer.Dir == cp.UserConfigDir() {
+			if _, ok := layer.Manifest[".generic-only"]; ok {
+				genericHomeSeen = true
+			}
+		}
 		if layer.Dir == groupDir {
 			t.Errorf(
-				"cfg.Home contains the group layer %q, want group home content staged for the home slice",
+				"cfg.Home contains the group layer %q, want group home content excluded in this slice",
 				groupDir,
 			)
 		}
 		if _, ok := layer.Manifest[".group-only"]; ok {
 			t.Errorf("cfg.Home layer %q carries the group home entry .group-only", layer.Dir)
 		}
+	}
+	if !genericHomeSeen {
+		t.Errorf("cfg.Home = %+v, want the generic user home layer .generic-only still loaded", cfg.Home)
 	}
 }
 

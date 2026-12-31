@@ -215,6 +215,54 @@ func TestConfigPathsQuietStillPrintsGroupHint(t *testing.T) {
 	}
 }
 
+// TestConfigPathsOmitsUnapprovedGroup pins that config paths is non-applying:
+// an unapproved group is warned about and left out of both the layer rows and
+// the hint.
+func TestConfigPathsOmitsUnapprovedGroup(t *testing.T) {
+	_, groupConfig := newGroupGateFixture(t)
+	if err := os.WriteFile(filepath.Join(groupConfig, "config.yaml"), []byte("cpus: 4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slug := git.MustRepoSlug()
+	cp := configpaths.Get()
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdPaths}, ui); err != nil {
+		t.Fatalf("config paths: %v", err)
+	}
+
+	perSlug := filepath.Join(cp.UserConfigDir(), slug)
+	want := []string{
+		"config layers (lowest to highest precedence):",
+		"  generic user config  " + cp.UserConfigDir() + "  (missing)",
+		"  per-project user config  " + perSlug + "  (missing)",
+		"  project config  " + cp.ProjectConfigDir() + "  (missing)",
+		"  env  AGENTS_SANDBOX_*",
+		"  flags",
+		"repo slug:  " + slug,
+	}
+	if len(ui.OutCalls) != len(want) {
+		t.Fatalf(
+			"config paths wrote %d stdout lines, want %d:\n%s",
+			len(ui.OutCalls),
+			len(want),
+			strings.Join(ui.OutCalls, "\n"),
+		)
+	}
+	for i, line := range want {
+		if ui.OutCalls[i] != line {
+			t.Errorf("stdout line %d = %q, want %q", i, ui.OutCalls[i], line)
+		}
+	}
+	if !slices.Contains(ui.InfoCalls, wantConfigPathsHint(false)) {
+		t.Errorf("unapproved group must not add the group hint; InfoCalls=%q", ui.InfoCalls)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, groupConfig) || !strings.Contains(warnings, "not approved yet") {
+		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
+	}
+}
+
 // TestEnvLayerGlobCoversConfigLayers walks the layers the command prints and
 // proves the env-column mapping cannot silently blank: every layer name is one
 // of the exported LayerName* constants, each env layer has a glob, and the flags

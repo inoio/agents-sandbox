@@ -1069,17 +1069,28 @@ func TestGuardLayersVerifiesGroupLauncherConfigRead(t *testing.T) {
 }
 
 func TestGuardLayersRefusesGroupLauncherConfigAddedAfterApproval(t *testing.T) {
-	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
-	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
-	require.NoError(t, err)
-	t.Cleanup(projectguard.Install(nil, nil))
-	GuardLayers(GroupGuardLayer(groupDir, projection))
+	for _, tc := range []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{name: "yaml", file: "config.yaml", content: "memory: 8G\n"},
+		{name: "json5", file: "config.json5", content: "{memory: \"8G\"}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+			projection, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			t.Cleanup(projectguard.Install(nil, nil))
+			GuardLayers(GroupGuardLayer(groupDir, projection))
 
-	configPath := filepath.Join(groupDir, "config.yaml")
-	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
-	_, err = projectguard.ReadFile(configPath, os.ReadFile)
-	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+			configPath := filepath.Join(groupDir, tc.file)
+			writeGroupFile(t, groupDir, tc.file, tc.content)
+			_, err = projectguard.ReadFile(configPath, os.ReadFile)
+			require.ErrorIs(t, err, projectguard.ErrNotApproved)
+		})
+	}
 }
 
 func TestGuardLayersRefusesRemovedGroupLauncherConfig(t *testing.T) {

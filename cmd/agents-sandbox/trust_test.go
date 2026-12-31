@@ -483,9 +483,10 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); err != nil {
 		t.Fatalf("gate: %v", err)
 	}
-	if !groupApprovalRecorded(t, groupConfig) || !slices.Contains(groupDirsInEffect(), groupConfig) {
+	recorded := groupApprovalRecorded(t, groupConfig)
+	if !recorded || !slices.Contains(groupDirsInEffect(), groupConfig) {
 		t.Fatalf("approved group not recorded or in effect: recorded %v, dirs %v",
-			groupApprovalRecorded(t, groupConfig), groupDirsInEffect())
+			recorded, groupDirsInEffect())
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
 	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
