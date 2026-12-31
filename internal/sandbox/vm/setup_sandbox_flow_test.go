@@ -4761,3 +4761,46 @@ func TestSetUpSandboxAbortsOnBootSetupMarkerRecheckError(t *testing.T) {
 		)
 	}
 }
+
+// An attach owes no boot setup, so an ordinary provisioning failure only warns.
+// A refusal that leaves the VM unjudged against the mounts stops it all the
+// same, with its own text.
+func TestProvisionSandboxRefusalsAreFatalWithoutABootSetup(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"an outdated guest helper": reprovision.ErrHelperOutdated,
+		"a mount conflict":         reprovision.ErrMountConflict,
+		"a failed path resolution": reprovision.ErrPathResolution,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !refusesProvisioning(fmt.Errorf("provisioning: %w", refusal)) {
+				t.Errorf("refusesProvisioning(%v) = false, want true", refusal)
+			}
+		})
+	}
+	if refusesProvisioning(errors.New("write failed")) {
+		t.Error("refusesProvisioning(an ordinary failure) = true, want false")
+	}
+}
+
+func TestProvisionSandboxStopsAnAttachOnAMountConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	sb := &symlinkedResolutionSandbox{
+		MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(map[string][]byte{})},
+		resolutions: map[string]string{
+			"/workspace":               "/workspace\x00",
+			homeFile:                   "/workspace/host-data/cfg.toml\x00/home/dev/.config/tool",
+			"/home/dev/.config/tool":   "/workspace\x00/home/dev/.config/tool",
+			writtenHomeFilesRecordPath: writtenHomeFilesRecordPath + "\x00",
+			"/tmp":                     "/tmp\x00",
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	_, _, err := provisionSandbox(context.Background(), sb,
+		&reprovision.ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}}, &ui, nil, false)
+
+	if !errors.Is(err, reprovision.ErrMountConflict) {
+		t.Fatalf("provisionSandbox error = %v, want the mount conflict", err)
+	}
+}
