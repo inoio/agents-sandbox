@@ -704,9 +704,11 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   the unit.
   The shell screen classifies its finds (`transfer.ScriptSecretOf`). For a `${…:+…}` operand find it cuts the operand
   at the first `;`, `|` or `&`: a token-shaped word (eight or more characters with a letter and a digit) before the
-  cut is certain as on main, and one only after it is unsure, with nothing else deciding. Certain finds — a known token
-  shape, a literal under a secret-named name, a webhook URL, and a `${…:+…}` find with a token before the cut
-  (`PASSWORD="${TOKEN:+on}<literal>"`, also across a backslash continuation) — keep hook and script out without a
+  cut is certain as on main, one only after it is certain when the part after the cut assigns to a secret-named
+  variable (plain, `export` or `local`), and one only after it is unsure, with nothing else deciding. Certain finds —
+  a known token shape, a literal under a secret-named name, a webhook URL, and a `${…:+…}` find with a token before
+  the cut (`PASSWORD="${TOKEN:+on}<literal>"`, also across a backslash continuation) or one only after the cut with a
+  secret-named assignment after it — keep hook and script out without a
   question, and name their line in the hooks question and left-out report when a single line holds the find, never
   the line's content, and name no line when only the whole script matches. Unsure finds — a
   token only after the cut (`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`), and any command-substitution fallback of a

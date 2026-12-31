@@ -237,7 +237,7 @@ The dialog does not show what the script contains.
 
 A script stays out if it is missing, links out of the directory, is not a text file, is very large, or holds a
 credential your settings name. A line the screen is unsure of — a word that could be a token behind a secret-named
-`${VAR:+…` only after the first `;`, `|` or `&` in its operand, or any command-substitution fallback of a key-like
+`${VAR:+…` only after the first `;`, `|` or `&` in its operand with no secret-named assignment after it, or any command-substitution fallback of a key-like
 variable, quoted or nested alike, such as `${API_TOKEN:-$(cat secrets-v2/token)}` — does not keep the script out by
 itself: the hook question names the line it starts on (`from line N`), and asks whether to copy the script anyway, with
 `no` as the default and the line shown only on request. `no` leaves out the hook and its script, and the report names
@@ -246,7 +246,8 @@ line.
 
 A script whose check is certain — a known token shape, a literal under a secret-named name, a webhook URL, or a
 `${…:+…}` find whose operand holds a word that could be a token before the first `;`, `|` or `&`, including an
-assignment form such as `PASSWORD="${TOKEN:+on}abc123def"` — still keeps hook and script out, with no question; the
+assignment form such as `PASSWORD="${TOKEN:+on}abc123def"`, or holds one only after the cut when the rest assigns to
+a secret-named variable (plain, `export` or `local`) — still keeps hook and script out, with no question; the
 hooks question and the report name its line without showing its content when a single line holds the find, and name
 no line when only the whole script matches. `--yes` and runs without a terminal never copy
 a script the screen is unsure of. The status line's script copies without a question and keeps the plain screen, so a

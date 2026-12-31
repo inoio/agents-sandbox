@@ -47,6 +47,12 @@ type ScriptSecret struct {
 var secretFallback = regexp.MustCompile(
 	`(?i)\$\{([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*):?[-=]\s*['"]?\$\(`)
 
+// secretNamedAssignment matches an assignment to a secret-named variable,
+// plain or behind export or local.
+var secretNamedAssignment = regexp.MustCompile(
+	`(?i)(?:^|[^A-Za-z0-9_$])(?:(?:export|local)[ \t]+)?` +
+		`[A-Za-z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Za-z0-9_]*=`)
+
 // ScriptSecretOf applies the screen's rules to a script's content. The shell
 // rules split the finds by certainty as the issue decided; the code rules find
 // what they found before, all of it certain.
@@ -109,9 +115,10 @@ func codeFind(text string) SecretCertainty {
 }
 
 // shellFind classifies the shell screen's finds: a known shape is certain, an
-// alternate find's token before the first statement separator is certain and
-// one only after it is unsure; a command-substitution fallback of a key-like
-// variable is unsure. An unsure find reports its match offset.
+// alternate find's token before the first statement separator is certain, one
+// only after it is certain when the rest of the operand assigns to a
+// secret-named variable and unsure otherwise; a command-substitution fallback
+// of a key-like variable is unsure. An unsure find reports its match offset.
 func shellFind(text string) (SecretCertainty, string, int) {
 	if secretshape.TextLeaksSecret([]byte(text)) || secretAssignment.MatchString(text) ||
 		holdsExpansionSecret(text) || holdsWebhook(text) {
@@ -126,7 +133,12 @@ func shellFind(text string) (SecretCertainty, string, int) {
 		if !alternateOperandHoldsToken(operand) {
 			continue
 		}
-		if alternateOperandHoldsToken(beforeStatementCut(operand)) {
+		cut := statementCut(operand)
+		if alternateOperandHoldsToken(operand[:cut]) {
+			// gomutants:disable-next-line INTEGER_INCREMENT,RETURN_ZERO reason="the caller reads the offset only for an unsure find"
+			return SecretCertain, "", match[0]
+		}
+		if secretNamedAssignment.MatchString(operand[cut:]) {
 			// gomutants:disable-next-line INTEGER_INCREMENT,RETURN_ZERO reason="the caller reads the offset only for an unsure find"
 			return SecretCertain, "", match[0]
 		}
@@ -143,12 +155,13 @@ func shellFind(text string) (SecretCertainty, string, int) {
 	return certainty, variable, offset
 }
 
-// beforeStatementCut is the operand up to the first statement separator.
-func beforeStatementCut(operand string) string {
+// statementCut is the offset of the operand's first statement separator, or
+// its length if it holds none.
+func statementCut(operand string) int {
 	if cut := strings.IndexAny(operand, ";|&"); cut >= 0 {
-		return operand[:cut]
+		return cut
 	}
-	return operand
+	return len(operand)
 }
 
 // alternateOperandHoldsToken reports whether an alternate operand holds a word

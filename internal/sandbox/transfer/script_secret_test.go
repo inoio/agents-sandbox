@@ -271,6 +271,65 @@ func TestScriptSecretOfShellClassifiesTheFindings(t *testing.T) {
 	}
 }
 
+// TestScriptSecretOfShellKeepsAnAfterCutSecretAssignmentCertain pins the cut's
+// exception: a token only after the statement cut is still certain when the
+// part after the cut assigns to a secret-named variable, plain or behind
+// export/local.
+func TestScriptSecretOfShellKeepsAnAfterCutSecretAssignmentCertain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		content string
+		want    ScriptSecret
+	}{
+		{
+			name:    "a secret-named assignment after a semicolon keeps an after-cut token certain",
+			content: `echo "${TOKEN:+$TOKEN}"; PASSWORD="${X:+abc123def}"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "a secret-named assignment after a pipe keeps an after-cut token certain",
+			content: `echo "${TOKEN:+$TOKEN}" | PASSWORD="${X:+abc123def}"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "a secret-named assignment after && keeps an after-cut token certain",
+			content: `echo "${TOKEN:+$TOKEN}" && PASSWORD="${X:+abc123def}"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "an export of a secret-named assignment after the cut is certain",
+			content: `echo "${TOKEN:+$TOKEN}"; export PASSWORD="${X:+abc123def}"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "a local secret-named assignment after the cut is certain",
+			content: `echo "${TOKEN:+$TOKEN}"; local PASSWORD="${X:+abc123def}"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "an after-cut token with no secret-named assignment after the cut stays unsure",
+			content: `echo "${TOKEN:+$TOKEN}"; OUTPUT="${X:+abc123def}"`,
+			want: ScriptSecret{
+				Certainty: SecretUnsure, Line: 1,
+				Text: `echo "${TOKEN:+$TOKEN}"; OUTPUT="${X:+abc123def}"`, Variable: "TOKEN",
+			},
+		},
+		{
+			name:    "a secret-named assignment continued by a backslash stays certain as on main",
+			content: "PASSWORD=\\\n\"${X:+abc123def}\"",
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.want, ScriptSecretOf([]byte(test.content), true)); diff != "" {
+				t.Errorf("ScriptSecretOf() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestScriptSecretOfCodeAppliesTheCodeRules pins that the code rules find what
 // they found yesterday, without an unsure class among them.
 func TestScriptSecretOfCodeAppliesTheCodeRules(t *testing.T) {
