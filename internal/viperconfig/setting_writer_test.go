@@ -751,6 +751,31 @@ func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
 	}
 }
 
+// TestWriteLiteralSettingWritesALiteralDottedEntry pins the group-redirect
+// helper: it writes the dotted key as one literal entry and matches an existing
+// literal spelling case-insensitively.
+func TestWriteLiteralSettingWritesALiteralDottedEntry(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := configpaths.Get().UserConfigDir()
+	testutil.WriteFile(t, dir, "config.yaml", "Memory-Autogrow.Enabled: false\n")
+
+	if err := WriteLiteralSetting(dir, "memory-autogrow.enabled", true); err != nil {
+		t.Fatalf("WriteLiteralSetting: %v", err)
+	}
+
+	got := readTestFile(t, filepath.Join(dir, "config.yaml"))
+	if !strings.Contains(got, "Memory-Autogrow.Enabled: true") {
+		t.Errorf("literal dotted key not replaced case-insensitively:\n%s", got)
+	}
+	if strings.Contains(got, "memory-autogrow:") {
+		t.Errorf("added a nested mapping beside the literal key:\n%s", got)
+	}
+	value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.enabled")
+	if !ok || value != true {
+		t.Errorf("SettingValue(memory-autogrow.enabled) = %v, %v; want true", value, ok)
+	}
+}
+
 // TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
 // the rest of the path under a real mapping is found too, e.g. `autogrow.max`
 // under `memory-autogrow:`.

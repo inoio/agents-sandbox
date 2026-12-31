@@ -161,6 +161,20 @@ func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
 	require.ErrorIs(t, err, configread.ErrTooLarge)
 }
 
+// TestComputeGroupRejectsOversizedLauncherConfig pins that a group config file
+// past the read bound fails the projection instead of being read partially.
+func TestComputeGroupRejectsOversizedLauncherConfig(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	file, err := os.Create(filepath.Join(groupDir, "config.yaml"))
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(configread.MaxBytes+1))
+	require.NoError(t, file.Close())
+
+	_, err = ComputeGroup(groupDir)
+	require.ErrorIs(t, err, configread.ErrTooLarge)
+}
+
 // TestComputeGroupPropagatesStatErrors pins that an unsearchable group config
 // dir is an error rather than an empty projection.
 func TestComputeGroupPropagatesStatErrors(t *testing.T) {

@@ -729,6 +729,38 @@ func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.
 	}
 }
 
+// TestParseLayerSettingsHandlesNullsUnderNonStringKeyMappings pins that a YAML
+// mapping with a non-string key, which decodes to map[any]any, still contributes
+// its explicit null leaves with stringified keys.
+func TestParseLayerSettingsHandlesNullsUnderNonStringKeyMappings(t *testing.T) {
+	data := []byte("memory-autogrow:\n  1: null\n  max: null\n")
+	settings, err := ParseLayerSettings("config.yaml", data)
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	want := map[string]any{
+		"memory-autogrow": map[string]any{"1": nil, "max": nil},
+	}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+}
+
+// TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath pins that an
+// explicit null under a mapping with no effective leaf still projects its
+// intermediate mapping.
+func TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath(t *testing.T) {
+	data := []byte("a:\n  b: null\n")
+	settings, err := ParseLayerSettings("config.yaml", data)
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	want := map[string]any{"a": map[string]any{"b": nil}}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+}
+
 // TestNewResolverStillClearsALowerLayerWithAnExplicitNull pins that the
 // resolver's merge keeps clearing a lower layer's value when a higher layer
 // sets the key to null.
