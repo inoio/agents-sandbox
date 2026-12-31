@@ -442,11 +442,10 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	changes, dependent := comparison.withoutDependent(compared)
 	parts := writeBackParts(req.Policy, original, req.Baseline, req.Current)
 	markUnreviewedParts(parts, walked.unreviewedSettings)
-	mergeUnreviewedPartValues(parts, original, req.Current)
 	savedTogether := changedMembersSavedTogether(
 		parts, slices.Concat(renameChangePaths(walked.renames, compared), comparison.leftOut),
 	)
-	unreviewedParts := changedUnreviewedParts(req.Policy, parts, original, req.Baseline)
+	unreviewedParts := changedUnreviewedParts(req.Policy, parts, original, req.Current, req.Baseline)
 	settingsChanges := slices.Concat(slices.Clone(changes), unreviewedPaths(unreviewedParts,
 		func(part settingPart) [][]string { return part.paths },
 		func(settingPart) bool { return true }))
@@ -460,8 +459,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		selectedChanges = selectedWriteBackChanges(req.SelectedParts, parts, candidateChanges)
 	}
 	selectedChanges = renameChangePaths(walked.renames, selectedChanges)
-	unreviewedChanges := installSelectedUnreviewed(
-		installed, original, req.Current, selectedChanges, selectableUnreviewed)
+	unreviewedChanges := installSelectedUnreviewed(installed, original, selectedChanges, selectableUnreviewed)
 	leftOut := comparison.leftOutWithoutOffered(parts, original, selectableUnreviewed)
 	result := WriteBackResult{
 		Effect: installed, Changes: selectedChanges, Settings: settings,
@@ -498,59 +496,24 @@ func markUnreviewedParts(parts []settingPart, unreviewed [][]string) {
 	}
 }
 
-// mergeUnreviewedPartValues replaces each unreviewed part's displayed value
-// with the value selecting it saves: its candidate table merged into the current
-// one, so entries the session omitted stay visible.
-func mergeUnreviewedPartValues(
-	parts []settingPart, original, current *configdecode.TransferDocument,
-) {
-	for index := range parts {
-		if !parts[index].unreviewed {
-			continue
-		}
-		for nodeIndex, path := range parts[index].paths {
-			if node := mergedUnreviewedValue(current, original, path); node != nil {
-				parts[index].nodes[nodeIndex] = node
-			}
+// savingLosesATableEntry reports whether saving the candidate value would drop
+// a table entry current holds: a member current's table holds that the
+// candidate's lacks, at any depth, or a non-empty current table the candidate
+// replaces with a non-table. A list is one value, so no entry comes off it.
+func savingLosesATableEntry(current, candidate *configdecode.TransferValue) bool {
+	if current == nil || current.Kind != configdecode.TransferObject || len(current.Members) == 0 {
+		return false
+	}
+	if candidate == nil || candidate.Kind != configdecode.TransferObject {
+		return true
+	}
+	for _, member := range current.Members {
+		child := lookupChild(candidate, member.Key)
+		if child == nil || savingLosesATableEntry(member.Value, child) {
+			return true
 		}
 	}
-}
-
-// mergedUnreviewedValue is the value selecting path saves: candidate merged
-// into current with tables merging at every depth, so omitted entries stay,
-// while a list or scalar replaces the current value whole.
-func mergedUnreviewedValue(
-	current, original *configdecode.TransferDocument, path []string,
-) *configdecode.TransferValue {
-	candidate := lookupMember(original, path...)
-	if candidate == nil {
-		return nil
-	}
-	return mergeUnreviewedTable(lookupMember(current, path...), candidate)
-}
-
-func mergeUnreviewedTable(current, candidate *configdecode.TransferValue) *configdecode.TransferValue {
-	if current == nil || current.Kind != configdecode.TransferObject ||
-		candidate.Kind != configdecode.TransferObject {
-		if current != nil && current.Kind == configdecode.TransferObject && len(current.Members) > 0 {
-			return CloneTransferValue(current)
-		}
-		return CloneTransferValue(candidate)
-	}
-	merged := CloneTransferValue(current)
-	for _, member := range candidate.Members {
-		index := slices.IndexFunc(merged.Members, func(existing configdecode.TransferMember) bool {
-			return existing.Key == member.Key
-		})
-		if index < 0 {
-			merged.Members = append(merged.Members, configdecode.TransferMember{
-				Key: member.Key, KeyOffset: member.KeyOffset, Value: CloneTransferValue(member.Value),
-			})
-			continue
-		}
-		merged.Members[index].Value = mergeUnreviewedTable(merged.Members[index].Value, member.Value)
-	}
-	return merged
+	return false
 }
 
 // coveredBySelectableUnreviewed reports whether a selectable unreviewed setting
@@ -608,10 +571,11 @@ func (c *writeBackComparison) changedPart(partPath []string, original *configdec
 
 // changedUnreviewedParts are the changed or added unreviewed parts that may be
 // offered on their own line: a known program, a credential helper, and a value
-// the save deliberately leaves out are excluded.
+// the save deliberately leaves out are excluded, and so is a change whose save
+// would lose a table entry the current config holds.
 func changedUnreviewedParts(
 	policy WriteBackPolicy, parts []settingPart,
-	original *configdecode.TransferDocument, baseline EffectFingerprint,
+	original, current *configdecode.TransferDocument, baseline EffectFingerprint,
 ) []settingPart {
 	var changed []settingPart
 	for _, part := range parts {
@@ -622,6 +586,9 @@ func changedUnreviewedParts(
 		node := lookupMember(original, path...)
 		if node == nil || unreviewedForSave(policy, path, node) ||
 			partContainsCredentialHelper(policy, path, node) {
+			continue
+		}
+		if savingLosesATableEntry(lookupMember(current, path...), node) {
 			continue
 		}
 		// A value the baseline does not hold or holds differently was added or
@@ -690,23 +657,21 @@ func unreviewedPaths[T any](
 	return collected
 }
 
-// installSelectedUnreviewed installs each selected unreviewed setting's value
-// into effect, merged into the current table at depth, and returns the paths it
-// installed.
+// installSelectedUnreviewed copies each selected unreviewed setting's value from
+// the candidate into effect, and returns the paths it installed.
 func installSelectedUnreviewed(
-	effect, original, current *configdecode.TransferDocument,
-	changes [][]string, selectable [][]string,
+	effect, original *configdecode.TransferDocument, changes [][]string, selectable [][]string,
 ) [][]string {
 	var installed [][]string
 	for _, change := range changes {
 		if !slices.ContainsFunc(selectable, func(path []string) bool { return slices.Equal(path, change) }) {
 			continue
 		}
-		node := mergedUnreviewedValue(current, original, change)
+		node := lookupMember(original, change...)
 		if node == nil {
 			continue
 		}
-		SetTransferPath(effect.Root, change, node)
+		SetTransferPath(effect.Root, change, CloneTransferValue(node))
 		installed = append(installed, slices.Clone(change))
 	}
 	return installed

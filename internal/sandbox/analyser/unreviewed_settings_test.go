@@ -243,7 +243,8 @@ func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingThatReplacesASavedObject(
 
 			require.Empty(t, managedConfigFindings(t, facts))
 			require.Len(t, ui.WarnCalls, 1)
-			require.Contains(t, ui.WarnCalls[0], "would replace settings")
+			require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
+			require.Contains(t, ui.WarnCalls[0], "does not save this setting automatically")
 		})
 	}
 }
@@ -387,8 +388,8 @@ func TestStrictWriteBackDoesNotOfferAnEmptyObjectOverANonEmptyOne(t *testing.T) 
 
 			require.Empty(t, managedConfigFindings(t, facts))
 			require.Len(t, ui.WarnCalls, 1)
-			require.Contains(t, ui.WarnCalls[0], "would replace settings")
 			require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
+			require.Contains(t, ui.WarnCalls[0], "does not save this setting automatically")
 		})
 	}
 }

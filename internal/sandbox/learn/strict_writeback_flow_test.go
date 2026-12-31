@@ -1366,39 +1366,30 @@ func TestStrictSaveOffersUnreviewedSettingsAsChosenLines(t *testing.T) {
 	}
 }
 
-func TestStrictSaveKeepsTableEntriesOfAnUnreviewedSettingTheSessionOmitted(t *testing.T) {
-	const existing = `{"fooPolicy":{"kept":1,"changed":1,"list":[1,2],"replaced":{"kept":4},` +
-		`"nested":{"kept":2,"changed":1,"emptied":{"kept":3}}}}`
-	const candidate = `{"fooPolicy":{"changed":2,"added":3,"list":[1],"replaced":"plain",` +
-		`"nested":{"changed":2,"added":4,"emptied":{}}}}`
-	const want = `{"fooPolicy":{"kept":1,"changed":2,"added":3,"list":[1],"replaced":{"kept":4},` +
-		`"nested":{"kept":2,"changed":2,"added":4,"emptied":{"kept":3}}}}`
+// TestStrictSaveLeavesOutAnUnreviewedSettingWhoseSaveWouldLoseATableEntry:
+// saving the session's table would drop an entry the per-slug config holds, so
+// the setting is not offered: the config keeps its entry, the change is named
+// without its value, and no prompt ever prints what only the config holds.
+func TestStrictSaveLeavesOutAnUnreviewedSettingWhoseSaveWouldLoseATableEntry(
+	t *testing.T,
+) {
+	const existing = `{"fooPolicy":{"nested":{"kept":"config-held-only"}}}`
 	save := newStrictSave(t, "opencode2", existing, map[string]string{
-		openCodeJSONC: candidate,
+		openCodeJSONC: `{"fooPolicy":{"nested":{"changed":2}}}`,
 	})
 	require.NoError(t, os.MkdirAll(save.managedDir(), 0o700))
 	testutil.WriteFile(t, save.managedDir(), "opencode.jsonc", existing)
-	answers := []string{"v", "c", "a"}
-	var prompts []string
-	save.ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
-		prompts = append(prompts, prompt)
-		answer := answers[0]
-		answers = answers[1:]
-		return answer, nil
-	}
-	save.ui.InputFn = func(string, string) (string, error) { return "1", nil }
 
 	results := save.applyWithSelection(t, false)
 
-	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
-	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0])
-	require.Len(t, prompts, 3)
-	require.Contains(t, prompts[1], "Values:")
-	require.Contains(t, prompts[1], `"kept": 1`)
-	require.Contains(t, prompts[1], `"changed": 2`)
-	require.Contains(t, prompts[1], `"replaced": {"kept": 4}`)
-	require.Contains(t, prompts[1], `"emptied": {"kept": 3}`)
-	require.JSONEq(t, want, save.managed(t))
+	require.Empty(t, results, "%v", save.ui.WarnCalls)
+	for _, warning := range save.ui.WarnCalls {
+		require.NotContains(t, warning, "config-held-only")
+	}
+	require.True(t, warnContains(save.ui, "Did not save the changed setting(s) `fooPolicy`"), "%v", save.ui.WarnCalls)
+	require.True(t, warnContains(save.ui, "does not save this setting automatically"), "%v", save.ui.WarnCalls)
+	require.Empty(t, save.secrets())
+	require.JSONEq(t, existing, save.managed(t))
 }
 
 func TestStrictSaveShowsAnUnreviewedSettingValueOnlyOnRequest(t *testing.T) {

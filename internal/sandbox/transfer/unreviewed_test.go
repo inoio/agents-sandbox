@@ -600,67 +600,99 @@ func TestWriteBackWritesAnUnreviewedSettingOnlyWhenSelected(t *testing.T) {
 	}
 }
 
-func TestWriteBackMergesASelectedUnreviewedTableIntoTheCurrentConfig(t *testing.T) {
+// TestWriteBackLeavesOutAnUnreviewedChangeThatWouldLoseATableEntry: saving the
+// candidate would drop a table entry the current config holds, at any depth,
+// so the change is not offered, left out without it, and never displayed.
+func TestWriteBackLeavesOutAnUnreviewedChangeThatWouldLoseATableEntry(t *testing.T) {
 	t.Parallel()
-	policy, ok := WriteBackPolicyFor("opencode2")
-	require.True(t, ok)
-	current := parsedEffect(t, `{"fooPolicy":{"kept":1,"changed":1,"list":[1,2],"replaced":{"kept":4},`+
-		`"nested":{"kept":2,"emptied":{"kept":3}}}}`)
-	baseline, err := FingerprintEffect(policy, current)
-	require.NoError(t, err)
-	result := WriteBack(WriteBackRequest{
-		Policy: policy, Baseline: baseline, Current: current,
-		Files: []UnitFile{{Path: unitJSONC, Content: []byte(
-			`{"fooPolicy":{"changed":2,"added":3,"list":[1],"replaced":"plain",` +
-				`"nested":{"changed":2,"added":4,"emptied":{}}}}`,
-		)}},
-		SelectedParts: &WriteBackSelection{Parts: []PartSelection{
-			{Paths: [][]string{{"fooPolicy"}}},
-		}},
-	})
+	const currentOnly = "value-only-the-config-holds"
+	for name, test := range map[string]struct{ current, candidate string }{
+		"an entry omitted at depth": {
+			`{"fooPolicy":{"nested":{"kept":"` + currentOnly + `"}}}`,
+			`{"fooPolicy":{"nested":{"changed":2}}}`,
+		},
+		"an emptied table": {
+			`{"fooPolicy":{"kept":"` + currentOnly + `"}}`,
+			`{"fooPolicy":{}}`,
+		},
+		"a table replaced by a scalar": {
+			`{"fooPolicy":{"kept":"` + currentOnly + `"}}`,
+			`{"fooPolicy":"plain"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			policy, ok := WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+			current := parsedEffect(t, test.current)
+			baseline, err := FingerprintEffect(policy, current)
+			require.NoError(t, err)
+			result := WriteBack(WriteBackRequest{
+				Policy: policy, Baseline: baseline, Current: current,
+				Files: []UnitFile{{Path: unitJSONC, Content: []byte(test.candidate)}},
+			})
 
-	require.Empty(t, result.Refusals)
-	require.Equal(t, [][]string{{"fooPolicy"}}, result.Changes)
-	encoded, err := configdecode.Encode(&configdecode.TransferDocument{
-		Format: configdecode.FormatJSON,
-		Root:   lookupMember(result.Effect, "fooPolicy"),
-	})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"kept":1,"changed":2,"added":3,"list":[1],"replaced":{"kept":4},`+
-		`"nested":{"kept":2,"changed":2,"added":4,"emptied":{"kept":3}}}`, string(encoded))
-	setting := settingByPath(result.Settings, "fooPolicy")
-	require.NotNil(t, setting)
-	require.Contains(t, setting.Value, `"kept": 1`)
-	require.Contains(t, setting.Value, `"changed": 2`)
-	require.Contains(t, setting.Value, `"replaced": {"kept": 4}`)
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Equal(t, []string{"fooPolicy"}, result.LeftOut)
+			require.Nil(t, lookupMember(result.Effect, "fooPolicy"))
+			require.Nil(t, settingByPath(result.Settings, "fooPolicy"))
+			// The displayed value is rendered from the session's document alone,
+			// so no entry the current config holds can appear in it.
+			for _, setting := range result.Settings {
+				require.NotContains(t, setting.Value, currentOnly)
+				require.NotContains(t, setting.Shown, currentOnly)
+			}
+		})
+	}
 }
 
-func TestWriteBackKeepsTheCurrentTableWhenAnUnreviewedTableIsEmptied(t *testing.T) {
+// TestWriteBackStillOffersAnUnreviewedChangeThatLosesNoTableEntry: additions,
+// changed values, and a shortened list lose no entry, so the line stays offered
+// and choosing it saves the candidate whole.
+func TestWriteBackStillOffersAnUnreviewedChangeThatLosesNoTableEntry(t *testing.T) {
 	t.Parallel()
-	policy, ok := WriteBackPolicyFor("opencode2")
-	require.True(t, ok)
-	current := parsedEffect(t, `{"fooPolicy":{"kept":1,"nested":{"kept":2}}}`)
-	baseline, err := FingerprintEffect(policy, current)
-	require.NoError(t, err)
-	result := WriteBack(WriteBackRequest{
-		Policy: policy, Baseline: baseline, Current: current,
-		Files:         []UnitFile{{Path: unitJSONC, Content: []byte(`{"fooPolicy":{}}`)}},
-		SelectedParts: &WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"fooPolicy"}}}}},
-		UserPatterns:  nil,
-		Held:          nil,
-	})
+	for name, test := range map[string]struct{ current, candidate, saved string }{
+		"additions and changes only": {
+			`{"fooPolicy":{"kept":1,"nested":{"kept":2}}}`,
+			`{"fooPolicy":{"kept":1,"nested":{"kept":2,"changed":3},"added":4}}`,
+			`{"kept":1,"nested":{"kept":2,"changed":3},"added":4}`,
+		},
+		"a list is saved as one value": {
+			`{"fooPolicy":{"list":[1,2]}}`,
+			`{"fooPolicy":{"list":[1]}}`,
+			`{"list":[1]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			policy, ok := WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+			current := parsedEffect(t, test.current)
+			baseline, err := FingerprintEffect(policy, current)
+			require.NoError(t, err)
+			result := WriteBack(WriteBackRequest{
+				Policy: policy, Baseline: baseline, Current: current,
+				Files: []UnitFile{{Path: unitJSONC, Content: []byte(test.candidate)}},
+				SelectedParts: &WriteBackSelection{Parts: []PartSelection{
+					{Paths: [][]string{{"fooPolicy"}}},
+				}},
+			})
 
-	require.Empty(t, result.Refusals)
-	require.Equal(t, [][]string{{"fooPolicy"}}, result.Changes)
-	encoded, err := configdecode.Encode(&configdecode.TransferDocument{
-		Format: configdecode.FormatJSON,
-		Root:   lookupMember(result.Effect, "fooPolicy"),
-	})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"kept":1,"nested":{"kept":2}}`, string(encoded))
-	setting := settingByPath(result.Settings, "fooPolicy")
-	require.NotNil(t, setting)
-	require.Contains(t, setting.Value, `"kept": 1`)
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.LeftOut)
+			require.Equal(t, [][]string{{"fooPolicy"}}, result.Changes)
+			encoded, err := configdecode.Encode(&configdecode.TransferDocument{
+				Format: configdecode.FormatJSON,
+				Root:   lookupMember(result.Effect, "fooPolicy"),
+			})
+			require.NoError(t, err)
+			require.JSONEq(t, test.saved, string(encoded))
+			setting := settingByPath(result.Settings, "fooPolicy")
+			require.NotNil(t, setting)
+			require.True(t, setting.Selectable)
+		})
+	}
 }
 
 func TestWriteBackNeverOffersAnUnreviewedSettingWithALiteralCredential(t *testing.T) {
