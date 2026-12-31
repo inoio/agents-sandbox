@@ -422,20 +422,30 @@ func TestComputeHomeSourceReadTwoWaysKeepsBothChecks(t *testing.T) {
 	f := newProjectFixture(t)
 	env := f.write(t, "env", "A=1\n")
 	secret := f.write(t, "env.secret.yaml", "TOKEN:\n  value: tokenvalue\n  hosts: [a.example.com]\n")
-	f.write(t, "config.yaml", "home:\n  .profile: {source: env, hook: startup}\n  .token: env.secret.yaml\n")
+	secretAlias := filepath.Join(f.projectDir, "secret-alias.yaml")
+	if err := os.Symlink(secret, secretAlias); err != nil {
+		t.Fatal(err)
+	}
+	f.write(
+		t,
+		"config.yaml",
+		"home:\n  .profile: {source: env, hook: startup}\n  .token: env.secret.yaml\n  .token-alias: secret-alias.yaml\n",
+	)
 	before := f.compute(t)
 
 	if got := inputAt(t, before, env, KindFile); !slices.Equal(got.Entries, []string{"A=1"}) {
 		t.Errorf("env as a home source = %q, want its raw content", got.Entries)
 	}
-	if got := inputAt(
-		t,
-		before,
-		secret,
-		KindFile,
-	); len(got.Entries) != 1 ||
-		!strings.HasPrefix(got.Entries[0], "sha256:") {
-		t.Errorf("secret file as a home source = %q, want a single digest", got.Entries)
+	for _, path := range []string{secret, secretAlias} {
+		if got := inputAt(
+			t,
+			before,
+			path,
+			KindFile,
+		); len(got.Entries) != 1 ||
+			!strings.HasPrefix(got.Entries[0], "sha256:") {
+			t.Errorf("secret file %s as a home source = %q, want a single digest", path, got.Entries)
+		}
 	}
 	assertNoSecretValues(t, before, "tokenvalue")
 
@@ -459,6 +469,41 @@ func TestComputeHomeSourceThroughASymlinkIntoTheCheckoutIsGated(t *testing.T) {
 	f.write(t, "config.yaml", "home:\n  hook.sh: "+link+"\n")
 	if got := inputAt(t, f.compute(t), link, KindFile); !slices.Equal(got.Entries, []string{"echo hook"}) {
 		t.Errorf("symlinked home source = %q, want the target's content", got.Entries)
+	}
+}
+
+// TestComputeDanglingSymlinkIntoTheCheckoutIsApprovedAbsent pins that a home
+// source spelled outside the checkout but linking to a missing path inside it
+// resolves into the checkout, so it is recorded as an approved absence instead
+// of an ungated host source the guest could later make readable.
+func TestComputeDanglingSymlinkIntoTheCheckoutIsApprovedAbsent(t *testing.T) {
+	f := newProjectFixture(t)
+	target := filepath.Join(f.checkout, "target.sh")
+	link := filepath.Join(t.TempDir(), "link.sh")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, "config.yaml", "home:\n  hook.sh: "+link+"\n")
+	projection := f.compute(t)
+	if hasInput(projection, link) || hasInput(projection, target) {
+		t.Fatalf("dangling in-checkout symlink became a content input: %+v", projection.Inputs)
+	}
+	approval, ok := projection.reads[filepath.Clean(link)]
+	if !ok {
+		t.Fatalf("dangling source %q was not recorded as approved-absent", link)
+	}
+	if approval != (projectguard.Approval{Absent: true}) {
+		t.Errorf("recorded approval = %+v, want approved-absent", approval)
+	}
+
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GuardLayer{Projection: projection, Roots: []string{f.projectDir}})
+	writeFile(t, target, "echo planted\n")
+	if _, err := projectguard.ReadFile(link, os.ReadFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("reading the created target through the approved-absent link = %v, want fs.ErrNotExist", err)
+	}
+	if err := projectguard.Missing(link); err != nil {
+		t.Errorf("Missing(approved-absent link) = %v, want nil", err)
 	}
 }
 
@@ -746,6 +791,17 @@ func TestGuestWritableComparesSpelledAndResolvedPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWithResolvedStopsOnASymlinkLoop pins that a symlink cycle degrades to
+// the spelled path instead of recursing forever.
+func TestWithResolvedStopsOnASymlinkLoop(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	second := filepath.Join(dir, "second")
+	require.NoError(t, os.Symlink(second, first))
+	require.NoError(t, os.Symlink(first, second))
+	require.Equal(t, []string{first}, withResolved(first))
 }
 
 // TestGuardVerifiesReadsAgainstTheProjection pins that the run reads the

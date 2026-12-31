@@ -446,6 +446,61 @@ func TestComputeGroupProjectsHomeManifestAndGuestWritableSources(t *testing.T) {
 	require.Equal(t, expectedSources, projection.groupHomeSources)
 }
 
+func TestComputeGroupSecretHomeSourceAliasIsDigestOnly(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	secretPath := filepath.Join(groupDir, "env.secret.yaml")
+	writeGroupFile(t, groupDir, "env.secret.yaml",
+		"GROUP_SECRET:\n  value: super-secret-value\n  host: api.example.com\n")
+	alias := filepath.Join(groupDir, "secret-alias.yaml")
+	require.NoError(t, os.Symlink(secretPath, alias))
+	spelled := groupDir + "/./env.secret.yaml"
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf(`home:
+  .alias: {source: %q}
+  .spelled: {source: %q}
+`, alias, spelled))
+
+	projection, err := ComputeGroup(groupDir, "")
+	require.NoError(t, err)
+
+	for _, source := range []string{alias, spelled} {
+		input := inputAt(t, projection, source, KindFile)
+		require.Len(t, input.Entries, 1)
+		require.Equal(t, input.Digest, input.Entries[0])
+		require.True(t, strings.HasPrefix(input.Entries[0], "sha256:"))
+	}
+	for _, input := range projection.Inputs {
+		for _, entry := range input.Entries {
+			require.NotContains(t, entry, "super-secret-value")
+		}
+	}
+}
+
+func TestComputeGroupDanglingSymlinkIntoWorkspaceIsApprovedAbsent(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	target := filepath.Join(workspaceRoot, "target.sh")
+	link := filepath.Join(t.TempDir(), "link.sh")
+	require.NoError(t, os.Symlink(target, link))
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .hook: {source: %q}\n", link))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.True(t, hasInput(projection, filepath.Join(groupDir, "config.yaml")))
+	require.False(t, hasInput(projection, link))
+	require.False(t, hasInput(projection, target))
+	approval, ok := projection.reads[filepath.Clean(link)]
+	require.True(t, ok, "dangling source %q was not recorded as approved-absent", link)
+	require.Equal(t, projectguard.Approval{Absent: true}, approval)
+	require.Contains(t, projection.groupHomeSources, link)
+
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+	writeFile(t, target, "echo planted\n")
+	_, err = projectguard.ReadFile(link, os.ReadFile)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.NoError(t, projectguard.Missing(link))
+}
+
 func TestComputeGroupHomeManifestChangesRequireApproval(t *testing.T) {
 	type fixture struct {
 		groupDir, workspaceRoot, workspaceFile, outsideFile string

@@ -51,7 +51,7 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 		if !guestWritable(source, scope.Dir, workspaceRoot) {
 			continue
 		}
-		if err := collector.addHomeSource(source, slices.Contains(secretFiles, source)); err != nil {
+		if err := collector.addHomeSource(source, isSecretHomeSource(source, secretFiles...)); err != nil {
 			return Projection{}, err
 		}
 		groupHomeSources = append(groupHomeSources, source)

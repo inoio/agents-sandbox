@@ -177,7 +177,7 @@ func Compute(sources Sources) (Projection, error) {
 		if !guestWritable(source, projectDir, sources.CheckoutRoot) {
 			continue
 		}
-		if err := collector.addHomeSource(source, slices.Contains(secretFiles, source)); err != nil {
+		if err := collector.addHomeSource(source, isSecretHomeSource(source, secretFiles...)); err != nil {
 			return Projection{}, err
 		}
 	}
@@ -351,6 +351,24 @@ func (c inputCollector) addTree(root string) error {
 	})
 }
 
+// isSecretHomeSource reports whether source names one of the scope's secret
+// files, comparing path identity rather than spelling so a symlink or cleaned
+// alias to env.secret is still represented digest-only.
+func isSecretHomeSource(source string, secretFiles ...string) bool {
+	for _, secret := range secretFiles {
+		if sameSourcePath(source, secret) {
+			return true
+		}
+		if sourceInfo, err := os.Stat(source); err == nil {
+			if secretInfo, secretErr := os.Stat(secret); secretErr == nil &&
+				os.SameFile(sourceInfo, secretInfo) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // addHomeSource adds a guest-writable home: source by content, or by digest
 // alone for a secret file, so its values stay out of the projection. Like home
 // provisioning, which copies single files and skips a source it cannot read, it
@@ -483,19 +501,71 @@ func guestWritable(path string, roots ...string) bool {
 }
 
 // withResolved returns path and, when it resolves, its symlink-free form. A
-// path that does not exist yet resolves through its parent, so a root still
-// covers a directory created later.
+// path that does not exist yet resolves through its parent and follows any
+// dangling symlink target, so a root still covers a directory created later
+// and a dangling link into a root stays classified inside it.
 func withResolved(path string) []string {
-	resolved, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		var parent string
-		parent, err = filepath.EvalSymlinks(filepath.Dir(path))
-		resolved = filepath.Join(parent, filepath.Base(path))
-	}
+	resolved, err := resolveSymlinks(path, 0)
 	if err != nil {
 		return []string{path}
 	}
 	return []string{path, resolved}
+}
+
+// maxSymlinkDepth bounds symlink traversal, matching the kernel's loop limit.
+const maxSymlinkDepth = 40
+
+// resolveSymlinks resolves path like filepath.EvalSymlinks, but also follows
+// symlinks whose target does not exist yet, returning the symlink-free path of
+// the missing target instead of treating the link as a leaf.
+func resolveSymlinks(path string, depth int) (string, error) {
+	if depth > maxSymlinkDepth {
+		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	info, lstatErr := os.Lstat(path)
+	if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return followSymlink(path, depth)
+	}
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if dir == path {
+		return "", err
+	}
+	resolvedDir, dirErr := resolveSymlinks(dir, depth)
+	if dirErr != nil {
+		return "", dirErr
+	}
+	candidate := filepath.Join(resolvedDir, name)
+	info, lstatErr = os.Lstat(candidate)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, fs.ErrNotExist) {
+			return candidate, nil
+		}
+		return "", lstatErr
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return followSymlink(candidate, depth)
+	}
+	return candidate, nil
+}
+
+// followSymlink resolves link's target relative to the link's directory; the
+// caller bounds the chain with depth.
+func followSymlink(link string, depth int) (string, error) {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	return resolveSymlinks(target, depth+1)
 }
 
 // resolvedPath returns path with symlinks resolved, or path as it is when it
