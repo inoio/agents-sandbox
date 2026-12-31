@@ -1,6 +1,7 @@
 package reprovision
 
 import (
+	"bytes"
 	"maps"
 	"path/filepath"
 
@@ -9,6 +10,22 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
+
+// resolutionReply encodes the guest helper's resolution answer: one location
+// and one symlink per pair, NUL-delimited.
+func resolutionReply(pairs ...[2]string) string {
+	var reply bytes.Buffer
+	for _, pair := range pairs {
+		reply.WriteString(pair[0] + "\x00" + pair[1] + "\x00")
+	}
+	return reply.String()
+}
+
+// resolutionExec reports whether the exec is the provisioning path resolution
+// (the guest helper's resolve verb).
+func resolutionExec(command string, args []string) bool {
+	return command == guest.HelperPath && len(args) == 1 && args[0] == msbtest.PathResolutionVerb
+}
 
 // newProvisionTestFS builds a sandbox filesystem with the guest helper
 // installed, so provisioning tests exercise the post-preflight path.

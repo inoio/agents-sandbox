@@ -42,7 +42,11 @@ are not merged.
 A `home:` entry whose VM target is at or beneath a configured [bind mount]({% link configuration/mounts.md %}) stops
 the run before any VM is stopped, recreated, or created and before any state is written, because provisioning would
 write into the host directory. The error names the config file declaring the mount, the entry's key and declaring
-config file, and the mount's guest target and host source. Mount a subdirectory instead, or remove the entry. A mount
+config file, and the mount's guest target and host source. A symlink in the home volume that redirects the entry's
+target into a bind mount or `/workspace` — with no lexical conflict — is caught when provisioning works in the VM,
+before its first write: the setup stops instead of warning about a provision failure, with the config file declaring
+the mount, the entry and the symlink named. A stale path that only reaches a mounted location through a symlink is
+skipped like the lexical case. Mount a subdirectory instead, or remove the entry. A mount
 with no provisioning write beneath it stays valid.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,

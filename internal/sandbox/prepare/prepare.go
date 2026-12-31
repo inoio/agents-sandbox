@@ -1165,7 +1165,7 @@ func assessReconfig(
 		}
 	}
 	bindMountTargets := mounts.MountTargets(session.mounts)
-	configFiles.BindMountTargets = bindMountTargets
+	configFiles.BindMounts = session.mounts
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, bindMountTargets, opts.ProvisionsHostConfig(), ui,
 	)

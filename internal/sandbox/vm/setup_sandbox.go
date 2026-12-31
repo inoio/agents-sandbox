@@ -566,6 +566,22 @@ func provisionSandbox(
 				// gomutants:disable-next-line RETURN_ZERO reason="the helper preflight fails before provisioning writes anything, so the outcome is the zero value"
 				return provOutcome
 			}
+			if errors.Is(provErr, reprovision.ErrHelperOutdated) {
+				// The error carries the recreation guidance itself, so the
+				// fatal text stays verbatim; a helper that predates the
+				// resolution cannot judge provisioning against the mounts.
+				fatalErr = provErr
+				// gomutants:disable-next-line RETURN_ZERO reason="the outdated-helper preflight fails before provisioning writes anything, so the outcome is the zero value"
+				return provOutcome
+			}
+			if errors.Is(provErr, reprovision.ErrMountConflict) {
+				// The error names the mount, the conflicting entry and the
+				// symlink, so the fatal error text stays verbatim; the launch
+				// must stop rather than carry the usual warning.
+				fatalErr = provErr
+				// gomutants:disable-next-line RETURN_ZERO reason="the mount conflict aborts before provisioning writes anything, so the outcome is the zero value"
+				return provOutcome
+			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)
 			provisioned = false
 		}

@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs (including `http --unix-socket` and `--json-array-count` for the Docker API probes), exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs or `http --unix-socket`/`--json-array-count`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnedToolPaths` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open`/`resolve` and filesystem verbs (including `http --unix-socket` and `--json-array-count` for the Docker API probes), exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open`/`resolve` or filesystem verbs or `http --unix-socket`/`--json-array-count`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnedToolPaths` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -224,7 +224,14 @@ provisioning, `ChownRecursive` owns provisioned paths and copied home volumes, `
 the protected path, copied and ancestor-hardened before the Docker merge block's dev probes and again after the user
 body for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`, `mkdir`, or `ln` for the
 runner's setup. The `open` verb needs no shell or guest coreutils for its spool directory, and `msb-trust chrome` runs
-`mkdir -p` when it creates a Chrome NSS store. The installed helper lives
+`mkdir -p` when it creates a Chrome NSS store. The `resolve` verb is the provisioning path resolution: absolute paths
+NUL-delimited on stdin, one canonical location and one redirecting symlink per path NUL-delimited on stdout in input
+order (reprovision sends them with `ExecRequest{User: guest.RootUser}` and wraps a usage exit — a helper predating the
+verb — as `ErrHelperOutdated` for setup to stop the launch with recreation guidance). The resolution walks each path's
+components through `Readlink`: a dangling target resolves to where the link points, likewise a tail the kernel cannot
+reach through a regular file (`ENOTDIR`), a chain stops at its 40-redirect
+bound, and only a path that cannot be probed at all exits `1` with `resolve failed: <cause>`; arguments, a non-absolute
+or empty path, and any other malformed stdin are `invalid request` failures of the same exit. The installed helper lives
 in the tool root's `libexec` directory, outside the agent-owned tool subtrees; the rendered runner chowns every helper
 ancestor (including `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`) to `root:root`, clears its group/other write
 bits, and adds execute bits for dev traversal while preserving its remaining mode bits after the user body, verifies the
@@ -236,7 +243,9 @@ an earlier path in a release, so an image built from an unreleased snapshot with
 selects a pre-helper current image is rejected before home prefill or VM work with rebuild guidance instead of silently
 overriding the flag. A VM retained across an upgrade keeps an image without the helper; provisioning probes the VM's
 helper path before removing or writing any config, so a retained pre-helper VM stops with recreation guidance rather
-than leaving partially provisioned files behind.
+than leaving partially provisioned files behind. A running VM whose image carries the helper but predates the
+`resolve` verb fails provisioning's resolution with the same `ErrHelperOutdated` stop (nothing is written), and a
+recreated VM adopts the current image's verb.
 Every image built before the helper verified `curl` in its final stage, so the host
 seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
@@ -277,9 +286,9 @@ force the synchronous rebuild described above, and under `--no-rebuild` their re
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,
-`sse.go`, `disk.go`, `open.go`, and the filesystem verbs in `fs.go` with the Linux descriptor traversal in
+`sse.go`, `disk.go`, `open.go`, the resolution verb in `resolve.go`, and the filesystem verbs in `fs.go` with the Linux descriptor traversal in
 `fs_linux.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
-checked in. It ships the `http`, `sse`, `disk`, `open`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
+checked in. It ships the `http`, `sse`, `disk`, `open`, `resolve`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
 
 **`open` verb and the `xdg-open` shim.** Invoking the helper under `xdg-open`, `x-www-browser`, or `sensible-browser`
 dispatches to `open`, and `agents-sandbox-guest open` exposes the same behavior explicitly. It preserves the historical

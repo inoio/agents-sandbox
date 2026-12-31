@@ -1,8 +1,10 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/signal"
@@ -176,6 +178,165 @@ func TestSetUpSandboxStopsBeforeProvisioningWhenGuestHelperIsMissing(t *testing.
 	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
 		t.Errorf("SetUpSandbox mutated state without the helper: writes %v, mkdirs %v, removed %v",
 			fs.Writes, fs.Mkdirs, fs.Removed)
+	}
+}
+
+// symlinkedResolutionSandbox answers the provisioning path-resolution exec from
+// resolutions (one "<resolved>\x00<symlink>" pair plus a terminator per path,
+// NUL-delimited like the guest helper's answer) and delegates every other call
+// to the underlying mock.
+type symlinkedResolutionSandbox struct {
+	*msbtest.MockSandbox
+
+	resolutions map[string]string
+}
+
+func (s *symlinkedResolutionSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) == 1 && args[0] == msbtest.PathResolutionVerb {
+		var reply bytes.Buffer
+		for _, path := range msbtest.PathResolutionPaths(req.StdinBytes) {
+			protocol, ok := s.resolutions[path]
+			if !ok {
+				return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+			}
+			reply.WriteString(protocol + "\x00")
+		}
+		return msbtest.NewTestResult(true, guest.ExitOK, reply.String(), "", nil), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+// TestSetUpSandboxStopsOnASymlinkedBindMountWrite pins that a provisioning
+// write resolving into the /workspace bind through a home symlink is a fatal
+// setup error with the conflict message — becoming not the "provision failed"
+// warning: the run must not start an agent on provisioned config whose host
+// bind mount was reached.
+func TestSetUpSandboxStopsOnASymlinkedBindMountWrite(t *testing.T) {
+	seams := healthyOpencodeDaemon(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	stale := "/home/dev/.config/opencode/stale.json"
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := newSetupTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &symlinkedResolutionSandbox{
+		MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		resolutions: map[string]string{
+			"/workspace":               "/workspace\x00",
+			stale:                      stale + "\x00",
+			homeFile:                   "/workspace/host-data/cfg.toml\x00/home/dev/.config/tool",
+			writtenHomeFilesRecordPath: writtenHomeFilesRecordPath + "\x00",
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Remove:    []string{stale},
+		HomeFiles: map[string][]byte{homeFile: []byte("new")},
+	}
+
+	target, outcome, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootConnected,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	)
+	if !errors.Is(err, reprovision.ErrMountConflict) {
+		t.Fatalf("SetUpSandbox error = %v, want the mount conflict", err)
+	}
+	if target != "" {
+		t.Errorf("SetUpSandbox target = %q, want none before the conflict", target)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("SetUpSandbox mutated the VM: writes %v, mkdirs %v, removed %v",
+			fs.Writes, fs.Mkdirs, fs.Removed)
+	}
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
+		t.Errorf("warnings = %v, want no provision-failed warning for a fatal conflict", ui.WarnCalls)
+	}
+	for _, want := range []string{
+		`mount "/workspace" contains files the launcher would write:`,
+		"via symlink /home/dev/.config/tool",
+		"Mount a subdirectory instead",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("SetUpSandbox error %q missing %q", err, want)
+		}
+	}
+}
+
+// TestSetUpSandboxStopsWhenTheGuestHelperLacksPathResolution pins the
+// running-VM case whose image predates the resolution verb: setup stops with
+// recreation guidance — not the provisioning warning and continued launch with
+// unjudged config — and writes nothing.
+func TestSetUpSandboxStopsWhenTheGuestHelperLacksPathResolution(t *testing.T) {
+	seams := healthyOpencodeDaemon(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	stale := "/home/dev/.config/opencode/stale.json"
+	fs := newSetupTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ExecOut: map[string]msb.ShellResult{
+			guest.HelperPath + " " + msbtest.PathResolutionVerb: msbtest.NewTestResult(
+				false, guest.ExitUsage, "", "usage: agents-sandbox-guest <verb> [flags] [arguments...]", nil,
+			),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Remove:     []string{stale},
+		HomeFiles:  map[string][]byte{"/home/dev/.config/opencode/new.json": []byte("new")},
+		MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
+	}
+
+	_, _, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootConnected,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	)
+	if !errors.Is(err, reprovision.ErrHelperOutdated) {
+		t.Fatalf("SetUpSandbox error = %v, want the outdated-helper failure", err)
+	}
+	if !strings.Contains(err.Error(), "recreate the VM to adopt the current runner image") {
+		t.Errorf("SetUpSandbox error = %v, want recreation guidance", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("SetUpSandbox mutated the VM: writes %v, mkdirs %v, removed %v",
+			fs.Writes, fs.Mkdirs, fs.Removed)
+	}
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
+		t.Errorf(
+			"warnings = %v, want no provision-failed warning for a helper that predates the resolution",
+			ui.WarnCalls,
+		)
 	}
 }
 
