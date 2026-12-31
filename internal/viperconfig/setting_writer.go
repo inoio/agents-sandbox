@@ -258,16 +258,66 @@ func WriteLiteralSetting(dir, key string, value any) error {
 // write to the owner's own directory where WriteSetting replaces an existing
 // literal key in place, keeps the nested write. A nested winner writes the
 // nested mapping path even when dir holds an inert literal dotted null, which
-// stays untouched rather than being promoted to a literal value.
+// stays untouched rather than being promoted to a literal value. A write whose
+// resolved target aliases a project group config file is refused, so a symlink
+// in a writable layer cannot make automation rewrite a shared group config.
 func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string, value any) error {
 	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
-	if ok && literal && owner != dir {
-		return WriteLiteralSetting(dir, key, value)
+	keyPath := strings.Split(key, ".")
+	mode := configKeyMatch
+	switch {
+	case ok && literal && owner != dir:
+		keyPath = []string{key}
+	case ok && !literal:
+		mode = nestedConfigKeyMatch
 	}
-	if ok && !literal {
-		return writeSetting(dir, strings.Split(key, "."), value, nestedConfigKeyMatch)
+	edit, err := prepareSetting(dir, keyPath, value, mode)
+	if err != nil {
+		return err
 	}
-	return WriteSetting(dir, key, value)
+	if err := rejectGroupConfigWriteTarget(paths, slug, edit.path); err != nil {
+		return err
+	}
+	return commitSetting(edit)
+}
+
+// rejectGroupConfigWriteTarget refuses an automatic config write whose resolved
+// target aliases any config file candidate of a project group layer for slug.
+func rejectGroupConfigWriteTarget(paths configpaths.ConfigPaths, slug, target string) error {
+	targetForms := pathAliasForms(target)
+	for _, layer := range ConfigLayers(paths, slug) {
+		if layer.Name != LayerNameGroupConfig || layer.Path == "" {
+			continue
+		}
+		for _, candidate := range configpaths.ConfigFileCandidates(layer.Path) {
+			if slices.ContainsFunc(pathAliasForms(candidate), func(form string) bool {
+				return slices.Contains(targetForms, form)
+			}) {
+				return fmt.Errorf(
+					"refusing automatic config write to %s: it resolves to project group config file %s, which is shared and read-only to automation; remove the link or write to the per-slug config file instead",
+					target,
+					candidate,
+				)
+			}
+		}
+	}
+	return nil
+}
+
+// pathAliasForms returns path's cleaned, absolute, and symlink-resolved forms,
+// so two spellings of one file compare equal.
+func pathAliasForms(path string) []string {
+	forms := []string{filepath.Clean(path)}
+	if absolute, err := filepath.Abs(path); err == nil {
+		forms = append(forms, filepath.Clean(absolute))
+	}
+	if resolved, err := evalSymlinks(path); err == nil {
+		forms = append(forms, filepath.Clean(resolved))
+		if absolute, absErr := filepath.Abs(resolved); absErr == nil {
+			forms = append(forms, filepath.Clean(absolute))
+		}
+	}
+	return slices.Compact(forms)
 }
 
 // ValidateSettingAt checks the same document edit as WriteSettingAt without
@@ -288,6 +338,10 @@ func writeSetting(dir string, keyPath []string, value any, mode keyMatchMode) er
 	if err != nil {
 		return err
 	}
+	return commitSetting(edit)
+}
+
+func commitSetting(edit settingEdit) error {
 	// An edit the next load would refuse is never published.
 	if len(edit.data) > configread.MaxBytes {
 		return fmt.Errorf("edit config file %s: %w", edit.path, configread.ErrTooLarge)

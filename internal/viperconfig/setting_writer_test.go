@@ -963,6 +963,95 @@ func TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner(t *test
 	}
 }
 
+// TestWriteSettingForTargetReportsPrepareError pins that a target edit that
+// cannot be prepared is returned before any write.
+func TestWriteSettingForTargetReportsPrepareError(t *testing.T) {
+	_, _ = withGroupLauncherConfig(t)
+	if err := WriteSettingForTarget(configpaths.Get(), settingSlug, "", "memory", "8G"); err == nil {
+		t.Fatal("WriteSettingForTarget accepted an empty config dir")
+	}
+}
+
+// TestWriteSettingForTargetRejectsGroupConfigSymlinkTarget pins that a symlink
+// in a writable layer pointing at a project group config file is refused before
+// any write, while a symlink to a user file outside group config still writes
+// through and a normal per-slug write still works.
+func TestWriteSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	t.Run("symlink to group config is refused", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M")
+		if err == nil {
+			t.Fatal("WriteSettingForTarget succeeded through a symlink to a group config file")
+		}
+		if !strings.Contains(err.Error(), "group config") {
+			t.Errorf("err = %v; want an actionable group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	})
+
+	t.Run("symlink to non-group user file writes through", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", cp.UserConfigDir(), err)
+		}
+		userTarget := filepath.Join(cp.UserConfigDir(), "personal.yaml")
+		testutil.WritePath(t, userTarget, "memory: 2G\n")
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		link := filepath.Join(perSlugDir, "config.yaml")
+		if err := os.Symlink(userTarget, link); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M"); err != nil {
+			t.Fatalf("WriteSettingForTarget through a non-group symlink: %v", err)
+		}
+		if got := readTestFile(t, userTarget); got != "memory: 6144M\n" {
+			t.Errorf("symlink target = %q, want the written value", got)
+		}
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("config.yaml link = %v, %v; want the symlink preserved", info, err)
+		}
+		if value, ok := SettingValue(cp, settingSlug, "memory"); !ok || value != "6144M" {
+			t.Errorf("SettingValue = %v, %v; want 6144M", value, ok)
+		}
+	})
+
+	t.Run("normal per-slug write still works", func(t *testing.T) {
+		_, _ = withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		testutil.WriteFile(t, perSlugDir, "config.yaml", "memory: 2G\n")
+
+		if err := WriteSettingForTarget(cp, settingSlug, perSlugDir, "memory", "6144M"); err != nil {
+			t.Fatalf("WriteSettingForTarget: %v", err)
+		}
+		if got := readTestFile(t, filepath.Join(perSlugDir, "config.yaml")); got != "memory: 6144M\n" {
+			t.Errorf("per-slug config = %q, want the written value", got)
+		}
+	})
+}
+
 // TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
 // the rest of the path under a real mapping is found too, e.g. `autogrow.max`
 // under `memory-autogrow:`.

@@ -739,6 +739,38 @@ func TestPersistSettingWritesNestedOverrideForNestedGroupKey(t *testing.T) {
 	})
 }
 
+// TestPersistSettingRejectsGroupConfigSymlinkTarget pins that a per-slug
+// config.yaml symlink pointing at a group config file cannot make an automatic
+// setting raise rewrite the shared group file.
+func TestPersistSettingRejectsGroupConfigSymlinkTarget(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	perSlugDir := cp.UserSlugConfigDir(testSlug)
+	if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+	}
+	if err := os.Symlink(
+		filepath.Join(groupConfigDir, "config.yaml"),
+		filepath.Join(perSlugDir, "config.yaml"),
+	); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a symlink to a group config file")
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+}
+
 // resolvedAutogrowEnabled reports the resolver's memory-autogrow.enabled value.
 func resolvedAutogrowEnabled(t *testing.T, cp configpaths.ConfigPaths) bool {
 	t.Helper()
