@@ -34,8 +34,9 @@ func plainTextCollisionRefusal(agentName string, collision transfer.ImportPlainT
 	return transfer.Render(first.Occurrence.File, agentName, transfer.TransferSeed, []transfer.TransferRefusal{{
 		Reason:   transfer.ReasonExcludedPath,
 		Location: first.Location,
-		Offset:   -1,
-		Meaning:  "",
+		// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="Render never reads the offset of a collision refusal, so every offset renders identically"
+		Offset:  -1,
+		Meaning: "",
 		Collision: &transfer.Collision{
 			Member:     first.Occurrence.Member,
 			SourceFile: first.SourceFile,

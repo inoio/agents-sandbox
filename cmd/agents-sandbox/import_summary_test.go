@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
@@ -301,6 +302,111 @@ func TestImportSummaryImportsNothingWhenAQuestionFails(t *testing.T) {
 				chooseImportSettings(ui, claudeOffer(t, test.content)))
 		})
 	}
+}
+
+func TestImportSummaryAcceptReportsAFailedSettingQuestionWithoutShowingAgain(t *testing.T) {
+	t.Parallel()
+	ui := scripted()
+	summary := newImportSummary(claudeOffer(t, `{"fooPolicy": true}`))
+
+	answer, again, err := summary.accept(ui)
+
+	require.Error(t, err)
+	require.False(t, again)
+	if diff := cmp.Diff(firstrun.SummaryAnswer{}, answer); diff != "" {
+		t.Errorf("answer (-want +got):\n%s", diff)
+	}
+}
+
+func TestImportSummaryAcceptReportsAFailedCollisionQuestionWithoutShowingAgain(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("closed")
+	ui := scripted()
+	ui.ConfirmErr = sentinel
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	takeEveryAdvice(&offer)
+	summary := newImportSummary(offer)
+
+	answer, again, err := summary.accept(ui)
+
+	require.ErrorIs(t, err, sentinel)
+	require.False(t, again)
+	if diff := cmp.Diff(firstrun.SummaryAnswer{}, answer); diff != "" {
+		t.Errorf("answer (-want +got):\n%s", diff)
+	}
+}
+
+func TestImportSummaryCollisionQuestionErrorDoesNotReportAChange(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("closed")
+	ui := scripted()
+	ui.ConfirmErr = sentinel
+	offer := opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	takeEveryAdvice(&offer)
+	summary := newImportSummary(offer)
+
+	changed, refusal, err := summary.askPlainTextCollisions(ui)
+
+	require.ErrorIs(t, err, sentinel)
+	require.False(t, changed)
+	require.Empty(t, refusal)
+}
+
+func TestImportSummaryCollisionRefusalDoesNotReportAChange(t *testing.T) {
+	t.Parallel()
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{advised("a", transfer.AdviseTakeOver)}
+	})
+	base := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		review := base(leftOut, approvals)
+		review.PlainTextCollisions = []transfer.ImportPlainTextCollision{{
+			Value: "plainvalue42",
+			Occurrences: []transfer.ImportPlainTextOccurrence{{
+				Occurrence: transfer.PlainTextOccurrence{
+					File: "/h/settings.json", Path: []string{"a"}, Member: false, Value: "plainvalue42",
+				},
+				SourceFile: "/h/settings.json",
+			}},
+		}}
+		return review
+	}
+	summary := newImportSummary(offer)
+	ui := scripted()
+	ui.ConfirmResult = false
+
+	changed, refusal, err := summary.askPlainTextCollisions(ui)
+
+	require.NoError(t, err)
+	require.NotEmpty(t, refusal)
+	require.False(t, changed)
+}
+
+func TestImportSummaryLabelsCollidingMemberNamesInTheQuestion(t *testing.T) {
+	t.Parallel()
+	summary := &importSummary{}
+
+	question := summary.collisionQuestion(transfer.ImportPlainTextCollision{
+		Value: "plainvalue42",
+		Occurrences: []transfer.ImportPlainTextOccurrence{{
+			Occurrence: transfer.PlainTextOccurrence{
+				File: "settings.json", Path: []string{"plainvalue42"}, Member: true, Value: "plainvalue42",
+			},
+			QuestionLocation:   []string{"plainvalue42"},
+			QuestionSourcePath: []string{"env", "ANTHROPIC_API_KEY"},
+			SourceFile:         "settings.json",
+		}},
+	})
+
+	require.Contains(t, question,
+		"the member name at `plainvalue42` in `settings.json` has the same value as the credential at "+
+			"`env.ANTHROPIC_API_KEY` in `settings.json`")
 }
 
 func TestImportSummaryLeavesOutWhatCannotStayAlone(t *testing.T) {

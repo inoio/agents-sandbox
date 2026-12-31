@@ -63,6 +63,65 @@ func TestTransferRefusesAnEqualValueElsewhere(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
 	require.Empty(t, result.Content)
 	require.Empty(t, result.Credentials)
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransferReportsCollisionsOnTheResultWhenCollecting(t *testing.T) {
+	t.Parallel()
+	const literal = "plainkey42"
+	document := `{"provider":{"x":{"name":"` + literal + `","options":{"baseURL":"https://api.x.example/v1",` +
+		`"apiKey":"` + literal + `"}}}}`
+
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed,
+		UserPatterns: nil, DeclaredEnvVars: map[string][]string{}, Content: []byte(document),
+		collectPlainTextCollisions: true,
+	})
+
+	require.Empty(t, result.Refusals)
+	require.NotEmpty(t, result.Content)
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransferStillRefusesPastAnApprovedOccurrence(t *testing.T) {
+	t.Parallel()
+	const literal = "plainvalue42"
+	document := `{"provider":{"x":{"name":"` + literal + `","options":{"baseURL":"https://api.x.example/v1",` +
+		`"apiKey":"` + literal + `"}},"y":{"name":"` + literal + `"}}}`
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed,
+		UserPatterns: nil, DeclaredEnvVars: map[string][]string{}, Content: []byte(document),
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		}},
+	})
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "y", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
 }
 
 func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {

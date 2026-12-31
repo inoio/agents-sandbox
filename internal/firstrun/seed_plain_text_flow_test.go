@@ -37,6 +37,8 @@ func TestSeedAsksPerCollidingValueListsEveryOccurrenceAndCopiesApprovedPlainText
 			for _, occurrence := range collision.Occurrences {
 				approvals = append(approvals, occurrence.Occurrence)
 			}
+			require.Empty(t, offer.Review(nil, approvals).PlainTextCollisions,
+				"the offer's review applies the approved plain-text occurrences")
 			return SummaryAnswer{
 				LeftOut: leavingOut(offer, nil, approvals), ImportNothing: false, Refusal: "",
 				PlainTextApprovals: approvals, DeclinedPlainText: false,

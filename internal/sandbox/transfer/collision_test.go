@@ -64,7 +64,30 @@ func TestCollisionsInListsEveryScalarAndMemberNameInDocumentOrder(t *testing.T) 
 	require.Len(t, whole, 1)
 	require.Equal(t, []string{"plainvalue42"}, whole[0].path, "a short value matches the whole scalar")
 	require.False(t, collisionMatches("plainvalue42", ""), "an empty value matches nothing")
+	require.False(t, collisionMatches("", ""), "an empty value does not match an empty scalar")
 	require.Empty(t, collisionsIn(document.Root, "", nil))
+}
+
+func TestCollisionMatchesAnEightCharacterValueAnywhere(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, collisionMatches("prefix-abcdefgh-suffix", "abcdefgh"),
+		"a value at the minimum secret length matches anywhere")
+	require.False(t, collisionMatches("prefix-abcdefg-suffix", "abcdefg"),
+		"a shorter value matches only whole")
+}
+
+func TestApprovedPlainTextRequiresTheSameFile(t *testing.T) {
+	t.Parallel()
+	occurrence := collisionOccurrence{path: []string{"note"}, member: false}
+	approvals := []PlainTextOccurrence{{
+		File: "other.json", Path: []string{"note"}, Member: false, Value: "plainvalue42",
+	}}
+
+	require.False(t, approvedPlainText(approvals, "settings.json", "plainvalue42", occurrence))
+
+	approvals[0].File = "settings.json"
+	require.True(t, approvedPlainText(approvals, "settings.json", "plainvalue42", occurrence))
 }
 
 func TestCollisionPathShowsStaticAndPlainNamesAndHidesUnshownOrOpaqueOnes(t *testing.T) {

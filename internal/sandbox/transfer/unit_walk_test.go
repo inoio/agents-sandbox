@@ -300,6 +300,70 @@ func TestWalkUnitResidueIgnoresAProviderNameValue(t *testing.T) {
 	require.Equal(t, []string{"lm-studio"}, walk.Copied()[0].Result.PlainTextProviders)
 }
 
+func TestPlainTextCollisionsDeduplicateOnlyTheExactOccurrence(t *testing.T) {
+	t.Parallel()
+	base := PlainTextCollision{
+		Occurrence: PlainTextOccurrence{
+			File: "f1", Path: []string{"x"}, Member: false, Value: "plainvalue42",
+		},
+		SourceFile: "f1", SourcePath: []string{"s"}, Value: "plainvalue42",
+	}
+	otherValue := base
+	otherValue.Value = "othervalue99"
+	otherValue.Occurrence.Value = "othervalue99"
+	otherFile := base
+	otherFile.Occurrence.File = "f2"
+	otherMember := base
+	otherMember.Occurrence.Member = true
+	otherPath := base
+	otherPath.Occurrence.Path = []string{"y"}
+	walk := UnitWalk{Members: []WalkedMember{
+		{
+			File: UnitFile{Path: "f1", Content: nil}, Copied: true,
+			Result: TransferResult{PlainTextCollisions: []PlainTextCollision{
+				base, base, otherValue,
+			}},
+		},
+		{
+			File: UnitFile{Path: "f2", Content: nil}, Copied: true,
+			Result: TransferResult{PlainTextCollisions: []PlainTextCollision{
+				otherMember, otherPath, otherFile,
+			}},
+		},
+	}}
+
+	got := walk.PlainTextCollisions()
+
+	want := []PlainTextCollision{base, otherValue, otherMember, otherPath, otherFile}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
+}
+
+func TestWalkUnitResidueReportsAnUnapprovedOccurrencePastAnApprovedOne(t *testing.T) {
+	t.Parallel()
+	walk := WalkUnit(UnitWalkRequest{
+		Policy: opencode2TransferPolicy(), Direction: TransferSeed,
+		Files: []UnitFile{
+			{Path: unitJSON, Content: []byte(
+				`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+			{Path: unitJSONC, Content: []byte(
+				`{"provider":{"y":{"name":"plainvalue42"},"z":{"name":"plainvalue42"}}}`)},
+		},
+		Shared: seedShared(), Adjust: nil, LeftOut: nil,
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: unitJSONC, Path: []string{"provider", "y", "name"}, Member: false, Value: "plainvalue42",
+		}},
+	})
+
+	refusal := walk.Residue()
+
+	require.NotNil(t, refusal)
+	if diff := cmp.Diff([]string{"provider", "z", "name"}, refusal.Refusal.Location); diff != "" {
+		t.Errorf("residue location (-want +got):\n%s", diff)
+	}
+}
+
 func TestWalkUnitResidueChecksEverySourcePastAProviderNameValue(t *testing.T) {
 	t.Parallel()
 	walk := walkOf(t, TransferSeed, []UnitFile{

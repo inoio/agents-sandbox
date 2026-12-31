@@ -271,6 +271,7 @@ func (walk UnitWalk) residueCollisions() []PlainTextCollision {
 	sources := walk.residueSources()
 	plainText := map[string]bool{}
 	for _, source := range sources {
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a credential value is never empty and collisionMatches matches nothing for an empty value, so dropping the provider guard changes no collision"
 		if source.provider != "" && source.value == source.provider {
 			plainText[source.value] = true
 		}

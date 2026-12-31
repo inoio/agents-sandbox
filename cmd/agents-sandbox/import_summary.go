@@ -130,10 +130,12 @@ func (s *importSummary) accept(ui importSummaryUI) (firstrun.SummaryAnswer, bool
 	//exhaustruct:ignore // nothing is chosen on error
 	var nothing firstrun.SummaryAnswer
 	if err := s.askUndecided(ui); err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="nothing is the zero SummaryAnswer, so *new returns the same value"
 		return nothing, false, err
 	}
 	changed, refusal, err := s.askPlainTextCollisions(ui)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="nothing is the zero SummaryAnswer, so *new returns the same value"
 		return nothing, false, err
 	}
 	if refusal != "" {
@@ -141,6 +143,7 @@ func (s *importSummary) accept(ui importSummaryUI) (firstrun.SummaryAnswer, bool
 		return firstrun.SummaryAnswer{Refusal: refusal}, false, nil
 	}
 	if changed {
+		// gomutants:disable-next-line RETURN_ZERO reason="nothing is the zero SummaryAnswer, so *new returns the same value"
 		return nothing, true, nil
 	}
 	s.repeatChoices(ui)

@@ -648,6 +648,30 @@ func TestLineTextsHideNothingForAnEmptyStoredValue(t *testing.T) {
 	require.True(t, texts.hides("tiny"))
 }
 
+func TestLineTextsHideARemovedMembersCredential(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the removed credential matters
+	member := WalkedMember{
+		Copied: true, Result: TransferResult{removedCredentials: []locatedCredential{{value: "plainvalue42"}}},
+	}
+	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}})
+
+	require.True(t, texts.hides("see plainvalue42"))
+}
+
+func TestLineTextsKeepEveryLocatedCredentialPastAShortOne(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	texts.addLocated([]locatedCredential{
+		{value: "zq7", short: true},
+		{value: "plainvalue42", short: false},
+	})
+
+	require.True(t, texts.hides("zq7"))
+	require.True(t, texts.hides("plainvalue42"))
+}
+
 func TestReviewImportNumbersANameWithATokenRun(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(`{"q7rk2mzp9xlt4vbn8yhd": true}`))

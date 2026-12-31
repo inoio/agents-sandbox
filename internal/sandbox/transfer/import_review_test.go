@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -771,6 +772,136 @@ func TestAPathThatMayBeACredentialStillCounts(t *testing.T) {
 			require.Nil(t, refusal)
 
 			require.Contains(t, credentialsAt(document, [][]string{{test.key}}), test.value)
+		})
+	}
+}
+
+func TestRefusedWithoutReportsAUnitRefusalFromAFileThatNoLongerParses(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the request matters
+	unit := importUnit{request: UnitWalkRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed,
+		Files:  []UnitFile{{Path: claudeSettingsPath, Content: []byte("{")}},
+		Shared: seedShared(),
+	}}
+
+	_, refusals, _, _ := unit.refusedWithout(map[int]bool{})
+
+	require.Len(t, refusals, 1)
+	require.Equal(t, ReasonInvalidSyntax, refusals[0].Refusal.Reason)
+}
+
+func TestPlainTextCollisionsShownInTheQuestionKeepOtherCredentialsHidden(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the request policy matters
+	u := &importUnit{request: UnitWalkRequest{Policy: nil}}
+	raw := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: "settings.json", Path: []string{"plainvalue42", "othervalue99"}, Member: false, Value: "plainvalue42",
+		},
+		SourceFile: "settings.json", SourcePath: []string{"provider", "x", "options", "apiKey"},
+		Value: "plainvalue42",
+	}}
+
+	groups := u.plainTextCollisions(raw, []string{"plainvalue42", "othervalue99"}, nil)
+
+	require.Len(t, groups, 1)
+	occurrence := groups[0].Occurrences[0]
+	if diff := cmp.Diff([]string{"<key 1>", "<key 2>"}, occurrence.Location); diff != "" {
+		t.Errorf("location (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"plainvalue42", "<key 1>"}, occurrence.QuestionLocation); diff != "" {
+		t.Errorf("question location (-want +got):\n%s", diff)
+	}
+}
+
+func TestPlainTextCollisionsKeepDistinctValuesInSeparateGroups(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the request policy matters
+	u := &importUnit{request: UnitWalkRequest{Policy: nil}}
+	raw := []PlainTextCollision{
+		{
+			Occurrence: PlainTextOccurrence{File: "settings.json", Path: []string{"a"}, Value: "plainvalue42"},
+			SourceFile: "settings.json", SourcePath: []string{"s"}, Value: "plainvalue42",
+		},
+		{
+			Occurrence: PlainTextOccurrence{File: "settings.json", Path: []string{"b"}, Value: "othervalue99"},
+			SourceFile: "settings.json", SourcePath: []string{"s"}, Value: "othervalue99",
+		},
+	}
+
+	groups := u.plainTextCollisions(raw, nil, nil)
+
+	require.Len(t, groups, 2)
+	if diff := cmp.Diff(
+		[]string{"plainvalue42", "othervalue99"}, []string{groups[0].Value, groups[1].Value},
+	); diff != "" {
+		t.Errorf("group values (-want +got):\n%s", diff)
+	}
+}
+
+func TestPlainTextCollisionsRecordOnlySettingsThatStayInTheSameFile(t *testing.T) {
+	t.Parallel()
+	raw := []PlainTextCollision{
+		{
+			Occurrence: PlainTextOccurrence{
+				File:  "settings.json",
+				Path:  []string{"collidingvalue"},
+				Value: "collidingvalue",
+			},
+			SourceFile: "settings.json",
+			SourcePath: []string{"provider", "x", "options", "apiKey"},
+			Value:      "collidingvalue",
+		},
+	}
+	settingIn := func(file, path string) unitSetting {
+		//exhaustruct:ignore // only the file and path decide whether it overlaps
+		return unitSetting{file: file, part: settingPart{paths: [][]string{{path}}}}
+	}
+	tests := []struct {
+		name     string
+		settings []unitSetting
+		gone     map[int]bool
+		want     []int
+	}{
+		{
+			name:     "the matching setting",
+			settings: []unitSetting{settingIn("settings.json", "collidingvalue")},
+			want:     []int{0},
+		},
+		{
+			name:     "a left-out setting",
+			settings: []unitSetting{settingIn("settings.json", "collidingvalue")},
+			gone:     map[int]bool{0: true},
+			want:     nil,
+		},
+		{
+			name: "a setting in another file",
+			settings: []unitSetting{
+				settingIn("settings.json", "collidingvalue"), settingIn("other.json", "collidingvalue"),
+			},
+			want: []int{0},
+		},
+		{
+			name: "a setting on another path",
+			settings: []unitSetting{
+				settingIn("settings.json", "collidingvalue"), settingIn("settings.json", "other"),
+			},
+			want: []int{0},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			//exhaustruct:ignore // only the settings matter
+			u := &importUnit{request: UnitWalkRequest{Policy: nil}, settings: test.settings}
+
+			groups := u.plainTextCollisions(raw, nil, test.gone)
+
+			require.Len(t, groups, 1)
+			if diff := cmp.Diff(test.want, groups[0].Settings); diff != "" {
+				t.Errorf("settings (-want +got):\n%s", diff)
+			}
 		})
 	}
 }
