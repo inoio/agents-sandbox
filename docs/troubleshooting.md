@@ -442,6 +442,7 @@ agents-sandbox run -c 4 -m 8G
 
 Or set defaults in config:
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 cpus: 4
@@ -457,6 +458,7 @@ If sessions keep being killed for running out of memory — because the agent, a
 VM has — you can let the launcher raise the live limit while a later session runs, instead of waiting for the
 after-session offer each time. Enable auto-grow in the project config:
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 memory-autogrow:
@@ -534,6 +536,7 @@ another account can create a name there first, and files left behind outlive a s
 The root disk is small by default — `disk-size` is about 4 GiB unless you set it — so a cache of tens of GiB fills it.
 Raise it for the project:
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 disk-size: 16G

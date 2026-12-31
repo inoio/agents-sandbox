@@ -95,6 +95,7 @@ echo "$wanted" > "$installed_from"
 
 Then add the package files and the hook to `~/.config/agents-sandbox/config.yaml`:
 
+<!-- doc-example: config -->
 ```yaml
 home:
   .config/opencode/package.json: ~/.config/opencode/package.json
@@ -163,6 +164,7 @@ grep -h 'failed to load plugin' ~/.local/share/opencode/log/*.log
 A [mount]({% link configuration/mounts.md %}) can make your machine's `node_modules` visible in the VM, and it also
 silences the warning:
 
+<!-- doc-example: config -->
 ```yaml
 mounts:
   /home/dev/node_modules:
