@@ -104,6 +104,12 @@ func TestAcquireSlugLockContextRejectsARelativeStateRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("AcquireSlugLockContext error = nil, want a relative-root rejection")
 	}
+	if !strings.Contains(err.Error(), "is not absolute") {
+		t.Fatalf("err = %v; want the absolute-path rejection, not a later flock failure", err)
+	}
+	if _, statErr := os.Stat("state"); !os.IsNotExist(statErr) {
+		t.Fatalf("relative state tree was created despite the rejection (stat err = %v)", statErr)
+	}
 }
 
 // TestAcquireSlugLockCreatesANarrowLockFile pins the lock file's mode and its
