@@ -95,6 +95,17 @@ func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
 	}
 }
 
+// TestWriteSettingAtReportsPrepareError pins that a segment-keyed write
+// returns the document-edit prepare error before touching the file.
+func TestWriteSettingAtReportsPrepareError(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WritePath(t, filepath.Join(dir, "config.json5"), "{home: {}}")
+	err := WriteSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json")
+	if !errors.Is(err, ErrUnsupportedConfigFormat) {
+		t.Fatalf("WriteSettingAt error = %v, want ErrUnsupportedConfigFormat", err)
+	}
+}
+
 func TestWriteSettingAtReportsAWriteFailure(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "not-a-directory")
 	testutil.WritePath(t, blocker, "unchanged")
