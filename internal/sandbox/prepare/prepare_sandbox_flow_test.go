@@ -37,6 +37,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hostenv"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -966,10 +967,11 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 }
 
 // TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults pins that the host
-// defaults are resolved from the same config scopes the env load reads, so a
-// scope that provisions a git config can suppress the identity default.
+// defaults are resolved from the same group-aware config scopes the env load
+// reads, so a group scope that provisions a git config can suppress the
+// identity default.
 func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
+	groupConfigDir, _ := withGroupConfigScopes(t)
 
 	var got []configpaths.ConfigScope
 	opts := options.RunOptions{
@@ -986,10 +988,44 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	_, _, err := loadEnvFingerprints(context.Background(), opts, opts.Mounts, &ui)
 	require.NoError(t, err)
 
-	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
+	want := configpaths.ConfigScopesWithGroups(configpaths.Get(), opts.ConfigSlug)
+	require.True(t, slices.ContainsFunc(got, func(scope configpaths.ConfigScope) bool {
+		return scope.Kind == configpaths.ScopeGroup && scope.Dir == groupConfigDir
+	}), "host defaults received scopes %#v without group %q", got, groupConfigDir)
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("host defaults received scopes %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
+}
+
+// TestLoadEnvFingerprintsGroupGitConfigSuppressesHostGitIdentity pins that a
+// group home: entry provisioning .gitconfig suppresses the host git identity
+// defaults, so host GIT_AUTHOR_*/GIT_COMMITTER_* cannot override the group's
+// git config.
+func TestLoadEnvFingerprintsGroupGitConfigSuppressesHostGitIdentity(t *testing.T) {
+	groupConfigDir, _ := withGroupConfigScopes(t)
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", "home:\n  .gitconfig: {source: missing-gitconfig}\n")
+
+	sources := hostenv.Sources{
+		Getenv:      func(string) string { return "" },
+		Readlink:    func(string) (string, error) { return "", errors.New("no localtime") },
+		GitIdentity: func() (string, string) { return "Ada", "ada@example.com" },
+	}
+	opts := options.RunOptions{
+		ConfigSlug: "widget-bbb",
+		Seams: options.Seams{
+			HostEnvDefaults: func(scopes []configpaths.ConfigScope) map[string]string {
+				return hostenv.Resolve(sources, hostenv.ProvisionedGitConfig(scopes))
+			},
+		},
+	}
+
+	ui := termiotest.NewTestMock(t)
+	env, _, err := loadEnvFingerprints(context.Background(), opts, opts.Mounts, &ui)
+	require.NoError(t, err)
+	require.NotContains(t, env.Vars, "GIT_AUTHOR_NAME")
+	require.NotContains(t, env.Vars, "GIT_AUTHOR_EMAIL")
+	require.NotContains(t, env.Vars, "GIT_COMMITTER_NAME")
+	require.NotContains(t, env.Vars, "GIT_COMMITTER_EMAIL")
 }
 
 // TestPrepareSandboxBakesHostEnvDefaults pins that a host-derived default

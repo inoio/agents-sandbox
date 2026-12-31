@@ -74,8 +74,9 @@ wins. The launcher writes no git config file.
 **Suppression.** The identity default is skipped entirely when any config scope's `home:` provision keys provisions a
 git global config (`.gitconfig` or `.config/git/config`). The rule is: provisioning a git config means the user owns
 the sandbox's git identity. The detection reads each scope's home manifest
-(`homeconfig.ReadHomeFromConfigDir` over `configpaths.ConfigScopes`); it does not inspect the file's contents, so an
-alias-only gitconfig suppresses the identity too.
+(`homeconfig.ReadHomeFromConfigDir` over `configpaths.ConfigScopesWithGroups`); it does not inspect the file's
+contents, so an alias-only gitconfig suppresses the identity too, and a group `home:` entry counts like any other
+scope's.
 
 ## Non-goals
 

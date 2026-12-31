@@ -2118,9 +2118,7 @@ func loadEnvFingerprints(
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, err
 	}
-	// Host defaults still read the group-free scopes: only envsecret consumes
-	// group scopes in this slice.
-	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(configpaths.ConfigScopes(paths, opts.ConfigSlug)))
+	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(scopes))
 	return env, desiredFingerprints(opts, env, configuredMounts), nil
 }
 
