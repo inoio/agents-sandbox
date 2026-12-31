@@ -102,6 +102,12 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 			after:        "memory: null\n",
 			wantEntry:    "memory: null",
 		},
+		{
+			name:         "nested value beside a literal null changes",
+			beforeConfig: "network.profile: null\nnetwork:\n  profile: none\n",
+			after:        "network.profile: null\nnetwork:\n  profile: public\n",
+			wantEntry:    `network.profile: "public"`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)

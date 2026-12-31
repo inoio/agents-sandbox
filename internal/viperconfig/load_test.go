@@ -687,6 +687,31 @@ func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
 	}
 }
 
+// TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull pins that a
+// literal dotted null does not hide the nested value the resolver sees: viper's
+// unmarked merge skips the nil literal and resolves the nested profile. A null
+// is added only where the merged view has no effective value.
+func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
+	want := map[string]any{
+		"network": map[string]any{"profile": "none"},
+		"other":   nil,
+	}
+	for ext, data := range map[string]string{
+		".yaml":  "network.profile: null\nnetwork:\n  profile: none\nother: null\n",
+		".json5": "{'network.profile': null, network: {profile: 'none'}, other: null}",
+	} {
+		t.Run(ext, func(t *testing.T) {
+			settings, err := ParseLayerSettings("config"+ext, []byte(data))
+			if err != nil {
+				t.Fatalf("ParseLayerSettings: %v", err)
+			}
+			if diff := cmp.Diff(want, settings); diff != "" {
+				t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+			}
+		})
+	}
+}
+
 // TestNewResolverStillClearsALowerLayerWithAnExplicitNull pins that the
 // resolver's merge keeps clearing a lower layer's value when a higher layer
 // sets the key to null.

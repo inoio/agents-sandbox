@@ -283,77 +283,96 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 
 // ParseLayerSettings parses the launcher config file data read from path like
 // a merged layer, and returns the settings it sets (keys normalized, nested
-// maps kept, explicit nulls preserved as nil).
+// maps kept, explicit nulls preserved as nil). The values come from the same
+// unmarked merge the resolver sees, so a literal dotted null does not hide the
+// nested value the resolver resolves; an explicit null is added only for a path
+// that has no effective value in that merged view.
 func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
 		return nil, err
 	}
+	nullPaths := nullSettingPaths(values)
 	v := viper.New()
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
-	// AllSettings drops nil values, so explicit nulls are marked before the
-	// merge and restored afterward.
-	_ = v.MergeConfigMap(markNullSettings(values))
+	// AllSettings drops nil values, which is the resolver's own view: a null
+	// literal key is skipped in favour of a nested value beneath it.
+	_ = v.MergeConfigMap(values)
 	settings := v.AllSettings()
-	restoreNullSettings(settings)
+	for _, nullPath := range nullPaths {
+		if _, ok := settingAtPath(settings, nullPath); ok {
+			continue
+		}
+		addNullSetting(settings, nullPath)
+	}
 	return settings, nil
 }
 
-// nullSettingSentinel marks an explicit null leaf while viper normalizes a
-// layer, so AllSettings keeps the key.
-type nullSettingSentinel struct{}
-
-func markNullSettings(values map[string]any) map[string]any {
-	marked := make(map[string]any, len(values))
-	for key, child := range values {
-		marked[key] = markNullSetting(child)
-	}
-	return marked
+// nullSettingPaths collects the dotted key paths of explicit null leaves in
+// decoded config values. Keys split on dots the way viper's key delimiter does,
+// so a literal dotted key and a nested mapping produce the same path.
+func nullSettingPaths(values map[string]any) [][]string {
+	var paths [][]string
+	collectNullSettingPaths(values, nil, &paths)
+	return paths
 }
 
-func markNullSetting(value any) any {
-	switch typed := value.(type) {
-	case nil:
-		return &nullSettingSentinel{}
-	case map[string]any:
-		return markNullSettings(typed)
-	case map[any]any:
-		marked := make(map[string]any, len(typed))
-		for key, child := range typed {
-			marked[fmt.Sprint(key)] = markNullSetting(child)
+func collectNullSettingPaths(values map[string]any, prefix []string, paths *[][]string) {
+	for key, value := range values {
+		segments := make([]string, 0, len(prefix)+1)
+		segments = append(segments, prefix...)
+		segments = append(segments, strings.Split(strings.ToLower(key), ".")...)
+		switch typed := value.(type) {
+		case nil:
+			*paths = append(*paths, segments)
+		case map[string]any:
+			collectNullSettingPaths(typed, segments, paths)
+		case map[any]any:
+			converted := make(map[string]any, len(typed))
+			for childKey, child := range typed {
+				converted[fmt.Sprint(childKey)] = child
+			}
+			collectNullSettingPaths(converted, segments, paths)
 		}
-		return marked
-	case []any:
-		marked := make([]any, len(typed))
-		for index, item := range typed {
-			marked[index] = markNullSetting(item)
-		}
-		return marked
-	default:
-		return value
 	}
 }
 
-func restoreNullSettings(settings map[string]any) {
-	for key, value := range settings {
-		settings[key] = restoreNullSetting(value)
+// settingAtPath returns the effective value at path in the merged settings map
+// and whether a non-nil value exists there.
+func settingAtPath(settings map[string]any, path []string) (any, bool) {
+	var current any = settings
+	for _, segment := range path {
+		mapping, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		value, exists := mapping[segment]
+		if !exists {
+			return nil, false
+		}
+		current = value
 	}
+	return current, current != nil
 }
 
-func restoreNullSetting(value any) any {
-	switch typed := value.(type) {
-	case *nullSettingSentinel:
-		return nil
-	case map[string]any:
-		restoreNullSettings(typed)
-		return typed
-	case []any:
-		for index, item := range typed {
-			typed[index] = restoreNullSetting(item)
+// addNullSetting records nil at path in settings, creating intermediate
+// mappings only where no effective value already occupies the path.
+func addNullSetting(settings map[string]any, path []string) {
+	current := settings
+	for _, segment := range path[:len(path)-1] {
+		next, ok := current[segment].(map[string]any)
+		if !ok {
+			if _, exists := current[segment]; exists {
+				return
+			}
+			next = map[string]any{}
+			current[segment] = next
 		}
-		return typed
-	default:
-		return value
+		current = next
+	}
+	last := path[len(path)-1]
+	if _, exists := current[last]; !exists {
+		current[last] = nil
 	}
 }
 
