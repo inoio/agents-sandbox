@@ -94,7 +94,13 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 	if fs.Writes[temporary] == nil {
 		t.Fatal("the state default was not written")
 	}
-	if !slices.Equal(exec, []string{"chmod 0600 " + temporary}) ||
+	var chmodCalls []string
+	for _, call := range exec {
+		if strings.HasPrefix(call, "chmod ") {
+			chmodCalls = append(chmodCalls, call)
+		}
+	}
+	if !slices.Equal(chmodCalls, []string{"chmod 0600 " + temporary}) ||
 		!slices.Equal(fs.Renames, []msbtest.MockRenameCall{{Source: temporary, Destination: claudeState}}) ||
 		len(shell) != 1 || !strings.HasSuffix(shell[0], " "+claudeState) {
 		t.Errorf(
@@ -193,7 +199,7 @@ func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 
 func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
-	writeErr, chmodErr := errors.New("write boom"), errors.New("chmod boom")
+	writeErr := errors.New("write boom")
 	writeFailing := msbtest.NewTestFS(nil)
 	writeFailing.WriteErr = writeErr
 	cases := map[string]struct {
@@ -209,13 +215,19 @@ func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 			"chown -R dev:dev /home",
 		},
 		"write": {writeFailing, nil, writeErr, "chown -R dev:dev /home /home/dev"},
-		"chmod": {msbtest.NewTestFS(nil), chmodErr, chmodErr, "chown -R dev:dev /home /home/dev"},
+		"chmod": {msbtest.NewTestFS(nil), nil, nil, "chown -R dev:dev /home /home/dev"},
 	}
 	for name, tc := range cases {
 		var shell []string
 		sb := &msbtest.MockSandbox{FSValue_: tc.fs, ShellCalls: &shell, ExecErr: tc.execErr}
+		if name == "chmod" {
+			sb.ExecOut = map[string]msb.ShellResult{
+				"chmod 0600 " + claudeState + stateTempSuffix: msbtest.NewTestResult(false, 1, "", "chmod boom", nil),
+			}
+		}
 		err := Provision(context.Background(), sb, cf, testLogger(t))
-		if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+		if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) ||
+			(name == "chmod" && !strings.Contains(err.Error(), "chmod boom")) {
 			t.Errorf("%s: Provision = %v, want the wrapped failure", name, err)
 		}
 		if len(shell) != 1 || shell[0] != tc.wantChown {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
 
@@ -113,7 +114,7 @@ func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
 		codexBase:       []byte(base),
 	})
 	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
-	cf.BindMountTargets = []string{filepath.Dir(codexMainConfig)}
+	cf.BindMounts = mounts.Mounts{filepath.Dir(codexMainConfig): {}}
 
 	provisionInto(t, fs, cf)
 
@@ -139,7 +140,7 @@ func TestProvisionLeavesMainConfigAloneWhenItsBaseIsInBindMount(t *testing.T) {
 		codexBase:       []byte(base),
 	})
 	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
-	cf.BindMountTargets = []string{filepath.Dir(codexBase)}
+	cf.BindMounts = mounts.Mounts{filepath.Dir(codexBase): {}}
 
 	provisionInto(t, fs, cf)
 

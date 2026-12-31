@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -341,7 +342,7 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 	})
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{
-		BindMountTargets: []string{bindMount},
+		BindMounts: mounts.Mounts{bindMount: {}},
 		Remove:           []string{sibling, nearby},
 		Retired:          []string{retired},
 	}
@@ -648,7 +649,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 		name      string
 		cf        *ConfigFiles
 		failPath  string
-		execErr   error
+		execOut   map[string]msb.ShellResult
 		wantChown string
 	}{
 		{
@@ -663,7 +664,9 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 				HomeFiles: map[string][]byte{"/home/dev/run.sh": []byte("#!/bin/sh\n")},
 				Modes:     map[string]os.FileMode{"/home/dev/run.sh": 0o755},
 			},
-			execErr:   errors.New("chmod boom"),
+			execOut: map[string]msb.ShellResult{
+				"chmod 0755 /home/dev/run.sh": msbtest.NewTestResult(false, 1, "", "chmod boom", nil),
+			},
 			wantChown: "chown -R dev:dev /home /home/dev /home/dev/run.sh",
 		},
 		{
@@ -694,7 +697,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 			sb := &msbtest.MockSandbox{
 				FSValue_:   pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: tc.failPath},
 				ShellCalls: &calls,
-				ExecErr:    tc.execErr,
+				ExecOut:    tc.execOut,
 			}
 			if err := Provision(context.Background(), sb, tc.cf, testLogger(t)); err == nil {
 				t.Fatal("Provision error = nil, want the failure")

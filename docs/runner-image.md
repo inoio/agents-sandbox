@@ -206,6 +206,7 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   node stage when one was emitted, otherwise from the tool base, and creates `/opt/agents-sandbox/bin` itself. npm agents
   (`pi`) install with `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; the rest copy the binary produced by
   their upstream installer into `/opt/agents-sandbox/bin`.
+
 - **`agents-sandbox-docker`** *(optional)* — installs the Docker static binaries into `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in.
@@ -284,6 +285,7 @@ base must meet these requirements:
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
   build naming the tool.
+
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin

@@ -1,11 +1,33 @@
 package reprovision
 
 import (
+	"bytes"
 	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
+
+// resolutionReply encodes the resolution answer: one location and one symlink
+// per pair, NUL-delimited.
+func resolutionReply(pairs ...[2]string) string {
+	var reply bytes.Buffer
+	for _, pair := range pairs {
+		reply.WriteString(pair[0] + "\x00" + pair[1] + "\x00")
+	}
+	return reply.String()
+}
+
+// resolutionExec reports whether the exec is the provisioning path resolution.
+func resolutionExec(command string, args []string) bool {
+	return msbtest.IsPathResolutionExec(command, args)
+}
+
+// newProvisionTestFS builds a sandbox filesystem for provisioning tests.
+func newProvisionTestFS(files map[string][]byte) *msbtest.TestFS {
+	return msbtest.NewTestFS(files)
+}
 
 // configBases serves fixed user and project config bases, so a test can place
 // the agent's config-dir candidates where os.Stat fails.

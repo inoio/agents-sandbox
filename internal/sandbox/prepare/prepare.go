@@ -748,7 +748,7 @@ func planReconfigStage(
 		}
 	}
 	bindMountTargets := mounts.MountTargets(opts.Mounts)
-	configFiles.BindMountTargets = bindMountTargets
+	configFiles.BindMounts = opts.Mounts
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, bindMountTargets, provisionHostConfig(opts), ui,
 	)

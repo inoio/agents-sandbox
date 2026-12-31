@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -29,9 +30,14 @@ const rootUser = "root"
 // Provision reconciles the agent's main config with the launcher's content
 // (reconcileMainConfig), and writes each home file (but a keep-login target
 // holding a renewing login), the drop-in copy, and the mirror into the
-// sandbox. Cleanup leaves paths at or beneath configured bind mounts alone.
-// For that it creates parent directories as needed, removes the marked stale
-// paths, then chowns every written path and
+// sandbox. Before its first write or removal it resolves every path it may
+// touch in one in-VM exec: a write that resolves into a configured bind mount
+// or /workspace fails the launch (ErrMountConflict, which the setup treats as
+// fatal), wherever the surrounding symlink points; a cleanup path that
+// resolves into one is skipped, and a failed resolution stops the writes.
+// Cleanup leaves paths at or beneath configured bind mounts alone. It creates
+// parent directories as needed, removes the marked stale paths, then chowns
+// every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and startup hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is
@@ -51,12 +57,23 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 			retErr = errors.Join(retErr, err)
 		}
 	}()
+	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
+	// Resolve every provisioning path once, before the first write or removal,
+	// so symlinks in the home volume are judged against the mounts before the
+	// launcher touches a file.
+	resolved, resolutionErr := resolveProvisioningPaths(ctx, sb, cf)
+	if resolutionErr != nil {
+		return resolutionErr
+	}
+	if err := validateResolvedMountWrites(cf, resolved); err != nil {
+		return err
+	}
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
-	removeStalePaths(ctx, fs, pathsOutsideBindMounts(slices.Concat(cf.Remove, cf.Retired), cf.BindMountTargets), ui)
-	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
-	if err := reconcileMainConfig(store, cf); err != nil {
+	stalePaths := pathsOutsideBindMounts(slices.Concat(cf.Remove, cf.Retired), cf.BindMounts, resolved)
+	removeStalePaths(ctx, fs, stalePaths, ui)
+	if err := reconcileMainConfig(store, cf, resolved); err != nil {
 		return fmt.Errorf("write the agent's main config: %w", err)
 	}
 	groups := []struct {
@@ -183,11 +200,16 @@ func removeStalePaths(ctx context.Context, fs msb.SandboxFS, remove []string, ui
 	}
 }
 
-// pathsOutsideBindMounts returns paths that are not at or below a configured
-// bind-mount target.
-func pathsOutsideBindMounts(paths, bindMountTargets []string) []string {
+// pathsOutsideBindMounts returns paths that are neither by resolution nor as
+// a directory entry at or below a configured bind-mount target or /workspace
+// (resolvedUnderMounts), so a removal inside a mounted directory stays away
+// from the mounted host files even when the path itself is a symlink out of
+// the mount. Every path it holds has a resolution entry, and one without one
+// compares lexically.
+func pathsOutsideBindMounts(paths []string, bindMounts mounts.Mounts, resolved map[string]pathResolution) []string {
+	targets := provisionedMountTargets(bindMounts)
 	return slices.DeleteFunc(paths, func(path string) bool {
-		return isMountedPath(path, bindMountTargets)
+		return resolvedUnderMounts(resolved, targets, path)
 	})
 }
 
