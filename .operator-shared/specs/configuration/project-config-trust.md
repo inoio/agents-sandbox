@@ -94,7 +94,7 @@ The **whole project config layer** is gated — every input the launcher consume
 Project-group `home:` entries and guest-writable sources follow the group rules in Trust model: the manifest
 entry, hook fields, and hook script source content are gated per group in `RootState.group_trust`, with a
 guest-writable source resolved inside the group config dir or the current workspace root; a source outside both
-is not content-gated. Group home files and hooks are never written automatically by the launcher.
+is not content-gated. The launcher never writes a group config or home-source file automatically; group home files and hooks are provisioned and run only in the VM.
 
 Rationale: the directory sits in the guest-writable checkout, so the agent can rewrite any of it; config
 keys reach host state, and agent snippets configure the agent and its plugins, which run in the VM but can

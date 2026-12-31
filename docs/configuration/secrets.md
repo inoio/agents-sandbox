@@ -118,7 +118,7 @@ Group rules:
 - Group scopes are approved by content per group directory, separately from project-config approval. The first
   applying command under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
   group's launcher config file, its `home:` manifest entries, a guest-writable `home:` source it copies (inside the
-  group directory or the workspace directory, including a hook script's content), its `env` values, or its secret
+  group config directory (`<group>/.agents-sandbox/`) or the workspace directory, including a hook script's content), its `env` values, or its secret
   names, hosts, header fields, or dangerous flag asks again, while a secret `value` change does not, as with project
   secrets (see [launcher.md]({% link configuration/launcher.md %})). Edits that leave these recorded entries unchanged
   do not ask again, and the approved inputs are read only as approved. A group with no projected entries is approved
