@@ -1609,6 +1609,45 @@ func TestChangedUnreviewedPartsSkipsAChangeThatWouldLoseATableEntry(t *testing.T
 	require.Empty(t, changed)
 }
 
+func TestChangedUnreviewedPartsStillOffersThePartsAfterOneThatWouldLoseAnEntry(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"fooPolicy":{"changed":2},"barPolicy":3}`)
+	current := parsedEffect(t, `{"fooPolicy":{"kept":1}}`)
+	parts := make([]settingPart, 0, 2)
+	for _, name := range []string{"fooPolicy", "barPolicy"} {
+		//exhaustruct:ignore // only the part's path, node, effect, and review state matter
+		parts = append(parts, settingPart{
+			paths:      [][]string{{name}},
+			nodes:      []*configdecode.TransferValue{lookupMember(original, name)},
+			effect:     harmless,
+			unreviewed: true,
+		})
+	}
+
+	changed := changedUnreviewedParts(policy, parts, original, current, fingerprintOf(t, `{}`))
+
+	require.Len(t, changed, 1)
+	require.Equal(t, [][]string{{"barPolicy"}}, changed[0].paths)
+}
+
+func TestLeftOutPartsWithoutOfferedKeepsEveryDistinctPart(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the baseline matters
+	comparison := &writeBackComparison{baseline: fingerprintOf(t, `{}`)}
+	//exhaustruct:ignore // only the part path and review state matter
+	parts := []settingPart{
+		{paths: [][]string{{"table", "a"}}, unreviewed: true},
+		{paths: [][]string{{"table", "b"}}, unreviewed: true},
+	}
+
+	kept := comparison.leftOutPartsWithoutOffered(
+		[]string{"table"}, parts, parsedEffect(t, `{"table":{"a":1,"b":2}}`), nil)
+
+	require.Equal(t, [][]string{{"table", "a"}, {"table", "b"}}, kept)
+}
+
 func TestSavingLosesATableEntryComparesMembersAtEveryDepth(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -1627,6 +1666,7 @@ func TestSavingLosesATableEntryComparesMembersAtEveryDepth(t *testing.T) {
 		"a list is saved as one value": {`{"list":[1,2]}`, `{"list":[1]}`, false},
 		"a list current holds":         {`{"list":[1,2]}`, `{"list":[1,2,"added"]}`, false},
 		"no entry the current holds":   {`{}`, `{"changed":2}`, false},
+		"a scalar over an empty table": {`{}`, `"plain"`, false},
 		"the current holds a scalar":   {`"plain"`, `{"changed":2}`, false},
 		"the current holds a list":     {`[1,2]`, `{"changed":2}`, false},
 	} {

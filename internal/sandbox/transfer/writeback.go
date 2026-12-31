@@ -501,10 +501,11 @@ func markUnreviewedParts(parts []settingPart, unreviewed [][]string) {
 // candidate's lacks, at any depth, or a non-empty current table the candidate
 // replaces with a non-table. A list is one value, so no entry comes off it.
 func savingLosesATableEntry(current, candidate *configdecode.TransferValue) bool {
-	if current == nil || current.Kind != configdecode.TransferObject || len(current.Members) == 0 {
+	// Only a table has members.
+	if current == nil || len(current.Members) == 0 {
 		return false
 	}
-	if candidate == nil || candidate.Kind != configdecode.TransferObject {
+	if candidate == nil {
 		return true
 	}
 	for _, member := range current.Members {

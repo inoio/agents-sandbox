@@ -766,11 +766,11 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Codex's own config writes (source review).** The reviewed `rust-v0.180.0` source tag peels to commit
   `cc8ab2ea5654c15673ca3095fee461c88429a0c3` ([source](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs)). It
   writes `[projects].<path>.trust_level`, `[notice]` acknowledgements and model-migration records,
-  `tui.model_availability_nux` display counts, and `[hooks.state]` trust and enablement records. Its TUI
+  `tui.model_availability_nux` display counts, `tui.screen_reader_detection_done`, and `[hooks.state]` trust and enablement records. Its TUI
   also persists `model` and `model_reasoning_effort` on model selection, `plan_mode_reasoning_effort`,
   `model_reasoning_summary`, and `tui.theme`, `tui.animations`, `tui.show_tooltips`, and
-  `tui.vim_mode_default`. The seed drops `[projects]`, `[notice]`, `tui.model_availability_nux`, and the
-  whole `[hooks]` table before its walk; write-back comparison drops the same paths from the baseline and
+  `tui.vim_mode_default`. The seed drops `[projects]`, `[notice]`, `tui.model_availability_nux`,
+  `tui.screen_reader_detection_done`, and the whole `[hooks]` table before its walk; write-back comparison drops the same paths from the baseline and
   candidate, while the managed file keeps its own state. The source also confirms that enabling
   `GuardianApproval` writes `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"` to
   `config.toml`. Those are settings, not Codex state; the write-back offers them as the security part
@@ -814,7 +814,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   holding the trimmed host value of an `env_key` variable, in any spelling but a system name, are left out
   (`transfer.CodexKeyVariables`). For a local host every `env_key` refuses like a literal token, declared or not: no
   secret is substituted there.
-- **Dropped without a question.** `[projects]`, `[notice]` and `[tui.model_availability_nux]` are codex's records of its
+- **Dropped without a question.** `[projects]`, `[notice]`, `[tui.model_availability_nux]` and
+  `tui.screen_reader_detection_done` are codex's records of its
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
   nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).
   A file with nothing left installs and refuses nothing.
@@ -835,7 +836,7 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
   patch and checks. Unreviewed settings are offered as asked lines like other harnesses; `approval_policy = "never"`
   stays unreviewed and is named and left out; Codex-owned `[projects]`, `[notice]`,
-  `tui.model_availability_nux`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
+  `tui.model_availability_nux`, `tui.screen_reader_detection_done`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
   recorded them when the save is applied. A provider change in the session refuses the whole save except a new

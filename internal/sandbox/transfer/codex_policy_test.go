@@ -664,6 +664,20 @@ func TestCodexWriteBackRefusesRemovingASecuritySetting(t *testing.T) {
 	}
 }
 
+// codex notes on its own that it detected no screen reader; a save that only
+// finds this marker has nothing to ask.
+func TestCodexWriteBackIgnoresTheScreenReaderDetectionMarker(t *testing.T) {
+	t.Parallel()
+
+	result := codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5\"\n[tui]\nscreen_reader_detection_done = true\n")
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.LeftOut)
+	require.Empty(t, result.Unreviewed)
+	require.Empty(t, result.Settings)
+}
+
 func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {
 	t.Parallel()
 	const provisioned = `model = "gpt-5"

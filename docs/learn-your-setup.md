@@ -316,7 +316,7 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and
   `default_mode_request_user_input`. Any other one could reduce an approval prompt or load code, or has not been
   reviewed.
-- What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`) is left out, and the
+- What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`, `tui.screen_reader_detection_done`) is left out, and the
   import says so. Your `hooks` have [their own import](#codex-hooks).
 - Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
   [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
@@ -375,7 +375,8 @@ A saved model also needs the profile selector, the full profile table, the top-l
 provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
 started, the model stays out.
 
-Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`, and `[hooks]` records are not saved and do not block
+Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`,
+`tui.screen_reader_detection_done`, and `[hooks]` records are not saved and do not block
 other settings. The managed file keeps its own records. A successful save patches only the changed settings into the
 per-slug user config for this repository; it never writes a project or group config file. If you typed a token into the
 file inside the sandbox, learn mode still proposes to store it as a secret; name it with `env_key` in your own

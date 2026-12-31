@@ -92,7 +92,6 @@ func (f ManagedConfigFacts) withoutDroppedUnreviewedSettings(
 	paths = withoutLayerOwned(f, layers.project, paths)
 	paths = withoutOtherMembers(f, managedName, others, paths)
 	paths = withoutMissingMemberSettings(f, missing, paths)
-	paths = f.withoutReplacedSettings(layers, existing, result.SettingValue, paths)
 	if len(paths) > 0 {
 		paths = f.withoutSettingsChangedSinceBaseline(policy, layers, existing, paths, spellingPairs)
 	}
