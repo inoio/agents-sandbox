@@ -3,6 +3,7 @@ package homemanifest
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -624,6 +625,12 @@ func TestMergeRejectsInvalidManifestsWithoutChangingVolume(t *testing.T) {
 }
 
 func TestMergeStatMatchingBaseFileWithModeZeroSucceedsWithoutHashing(t *testing.T) {
+	originalDigest := volumeDigestHook
+	volumeDigestHook = func(path string) (string, error) {
+		return "", fmt.Errorf("unexpected hash of stat-matching file %s", path)
+	}
+	t.Cleanup(func() { volumeDigestHook = originalDigest })
+
 	base := mergeManifest(mergeFileEntry("locked.txt", "aaaa", 0o000))
 	volume := t.TempDir()
 	writeMergeFile(t, volume, "locked.txt", "bbbb", 0o000)
@@ -643,5 +650,93 @@ func TestMergeStatMatchingBaseFileWithModeZeroSucceedsWithoutHashing(t *testing.
 	}
 	if got := mergePathMode(t, volume, "locked.txt"); got != 0o644 {
 		t.Fatalf("locked.txt mode = %#o, want %#o", got, 0o644)
+	}
+}
+
+func TestMergePreManifestTreatsBlockedChildrenAsKept(t *testing.T) {
+	source := t.TempDir()
+	makeMergeDir(t, source, "blocked", 0o755)
+	writeMergeFile(t, source, "blocked/child.txt", "image child", 0o644)
+	writeMergeFile(t, source, "fresh.txt", "fresh", 0o644)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	volume := t.TempDir()
+	writeMergeFile(t, volume, "blocked", "user file", 0o600)
+
+	result, err := Merge(volume, MergeRequest{Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if result.Kept != 2 {
+		t.Fatalf("Kept = %d, want 2 (the blocking file and its blocked child)", result.Kept)
+	}
+	if got := readMergeFile(t, volume, "blocked"); got != "user file" {
+		t.Fatalf("blocked = %q, want user file", got)
+	}
+	if got := readMergeFile(t, volume, "fresh.txt"); got != "fresh" {
+		t.Fatalf("fresh.txt = %q, want copied", got)
+	}
+}
+
+func TestMergeDoesNotReviveSkippedUserDeletedDirectory(t *testing.T) {
+	baseTree := t.TempDir()
+	makeMergeDir(t, baseTree, "deleted", 0o755)
+	base := walkMergeTree(t, baseTree)
+
+	source := t.TempDir()
+	makeMergeDir(t, source, "deleted", 0o755)
+	writeMergeFile(t, source, "deleted/new.txt", "new", 0o644)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	volume := t.TempDir()
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if _, err := os.Lstat(filepath.Join(volume, "deleted")); !os.IsNotExist(err) {
+		t.Fatalf("deleted dir lstat error = %v, want not exist", err)
+	}
+}
+
+func TestMergeBlocksSymlinkedVolumeAncestor(t *testing.T) {
+	outside := t.TempDir()
+	volume := t.TempDir()
+	makeMergeSymlink(t, volume, "escape", outside)
+
+	source := t.TempDir()
+	writeMergeFile(t, source, "escape/injected.txt", "injected", 0o644)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	result, err := Merge(volume, MergeRequest{Base: new(mergeManifest()), Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if !reflect.DeepEqual(result.Conflicts, []string{"escape", "escape/injected.txt"}) {
+		t.Fatalf("Conflicts = %v, want escape and its child blocked", result.Conflicts)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "injected.txt")); !os.IsNotExist(err) {
+		t.Fatalf("outside/injected.txt lstat error = %v, want not exist", err)
+	}
+}
+
+func TestEnsureParentDirectoriesUsesManifestDirectoryMode(t *testing.T) {
+	root := t.TempDir()
+	modes := map[string]fs.FileMode{
+		"first":        0o701,
+		"first/second": 0o711,
+	}
+	if err := ensureParentDirectories(root, "first/second/leaf.txt", modes); err != nil {
+		t.Fatalf("ensureParentDirectories: %v", err)
+	}
+	if got := mergePathMode(t, root, "first"); got != 0o701 {
+		t.Fatalf("first mode = %#o, want %#o", got, 0o701)
+	}
+	if got := mergePathMode(t, root, "first/second"); got != 0o711 {
+		t.Fatalf("first/second mode = %#o, want %#o", got, 0o711)
 	}
 }

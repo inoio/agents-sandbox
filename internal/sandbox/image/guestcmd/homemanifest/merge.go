@@ -42,10 +42,13 @@ func Merge(root string, req MergeRequest) (MergeResult, error) {
 }
 
 type mergePlan struct {
+	manifestsPresent    bool
 	writes              []Entry
 	removals            []string
 	dirRemovals         []string
 	requiredDirRemovals map[string]struct{}
+	directoryModes      map[string]fs.FileMode
+	deletedPaths        map[string]struct{}
 	conflicts           []string
 	kept                int
 }
@@ -62,13 +65,11 @@ type volumeEntry struct {
 }
 
 func newMergePlan() mergePlan {
+	//exhaustruct:ignore // slices and scalars are zero-value defaults; only the maps are allocated
 	return mergePlan{
-		writes:              nil,
-		removals:            nil,
-		dirRemovals:         nil,
 		requiredDirRemovals: map[string]struct{}{},
-		conflicts:           nil,
-		kept:                0,
+		directoryModes:      map[string]fs.FileMode{},
+		deletedPaths:        map[string]struct{}{},
 	}
 }
 
@@ -87,6 +88,12 @@ func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
 
 	baseEntries, theirsEntries, paths := buildMergeIndex(req)
 	plan := newMergePlan()
+	plan.manifestsPresent = req.Base != nil
+	for relative, entry := range theirsEntries {
+		if entry.Kind == KindDir {
+			plan.directoryModes[relative] = entry.Mode
+		}
+	}
 	if err := planMerge(root, req.Base != nil, baseEntries, theirsEntries, paths, &plan); err != nil {
 		return MergeResult{}, err
 	}
@@ -151,11 +158,23 @@ func planMerge(
 			planPreManifestPath(plan, exists, theirEntry)
 			continue
 		}
+		if !exists && hasBase {
+			plan.deletedPaths[relative] = struct{}{}
+		}
 		if err := planManifestPath(
 			plan, relative, baseEntry, hasBase, theirEntry, hasTheirs, volume, exists,
 		); err != nil {
 			return err
 		}
+	}
+	if len(plan.deletedPaths) > 0 {
+		writes := plan.writes[:0]
+		for _, entry := range plan.writes {
+			if !hasAncestorIn(entry.Path, plan.deletedPaths) {
+				writes = append(writes, entry)
+			}
+		}
+		plan.writes = writes
 	}
 	return nil
 }
@@ -281,12 +300,17 @@ func applyPlan(root, source string, plan *mergePlan) error {
 		if _, skipped := skippedWrites[entry.Path]; skipped {
 			continue
 		}
-		blocked, err := applyWrite(root, source, entry)
+		blocked, err := applyWrite(root, source, entry, plan.directoryModes)
 		if err != nil {
 			return err
 		}
-		if blocked {
+		if !blocked {
+			continue
+		}
+		if plan.manifestsPresent {
 			plan.conflicts = append(plan.conflicts, entry.Path)
+		} else {
+			plan.kept++
 		}
 	}
 	return nil
@@ -342,7 +366,7 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 	return nil
 }
 
-func applyWrite(root, source string, entry Entry) (bool, error) {
+func applyWrite(root, source string, entry Entry, directoryModes map[string]fs.FileMode) (bool, error) {
 	blocked, err := ancestorBlocks(root, entry.Path)
 	if err != nil {
 		return false, err
@@ -354,14 +378,14 @@ func applyWrite(root, source string, entry Entry) (bool, error) {
 	fullPath := filepath.Join(root, filepath.FromSlash(entry.Path))
 	switch entry.Kind {
 	case KindDir:
-		return false, writeDirectoryEntry(root, entry, fullPath)
+		return false, writeDirectoryEntry(root, entry, fullPath, directoryModes)
 	case KindFile:
-		if err := ensureParentDirectories(root, entry.Path); err != nil {
+		if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
 			return false, err
 		}
 		return false, writeFileEntry(source, entry, fullPath)
 	case KindSymlink:
-		if err := ensureParentDirectories(root, entry.Path); err != nil {
+		if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
 			return false, err
 		}
 		return false, writeSymlinkEntry(entry, fullPath)
@@ -370,8 +394,8 @@ func applyWrite(root, source string, entry Entry) (bool, error) {
 	}
 }
 
-func writeDirectoryEntry(root string, entry Entry, fullPath string) error {
-	if err := ensureParentDirectories(root, entry.Path); err != nil {
+func writeDirectoryEntry(root string, entry Entry, fullPath string, directoryModes map[string]fs.FileMode) error {
+	if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
 		return err
 	}
 	info, err := os.Lstat(fullPath)
@@ -471,16 +495,48 @@ func writeSymlinkEntry(entry Entry, fullPath string) error {
 	return nil
 }
 
-func ensureParentDirectories(root, relative string) error {
+func ensureParentDirectories(root, relative string, directoryModes map[string]fs.FileMode) error {
 	parent := path.Dir(relative)
 	if parent == "." {
 		return nil
 	}
-	fullParent := filepath.Join(root, filepath.FromSlash(parent))
-	if err := os.MkdirAll(fullParent, 0o750); err != nil {
-		return fmt.Errorf("create parent directory for %s: %w", relative, err)
+	segments := strings.Split(parent, "/")
+	for index := range segments {
+		prefix := strings.Join(segments[:index+1], "/")
+		fullPath := filepath.Join(root, filepath.FromSlash(prefix))
+		info, err := os.Lstat(fullPath)
+		switch {
+		case err == nil:
+			if !info.IsDir() {
+				return fmt.Errorf("create parent directory for %s: %s is not a directory", relative, prefix)
+			}
+			continue
+		case errors.Is(err, fs.ErrNotExist):
+			mode := fs.FileMode(0o750)
+			if manifestMode, ok := directoryModes[prefix]; ok {
+				mode = manifestMode
+			}
+			if mkdirErr := os.Mkdir(fullPath, mode); mkdirErr != nil {
+				return fmt.Errorf("create parent directory for %s: %w", relative, mkdirErr)
+			}
+			if chmodErr := os.Chmod(fullPath, mode); chmodErr != nil {
+				return fmt.Errorf("chmod parent directory %s: %w", prefix, chmodErr)
+			}
+		default:
+			return fmt.Errorf("stat parent directory %s: %w", prefix, err)
+		}
 	}
 	return nil
+}
+
+func hasAncestorIn(relative string, directories map[string]struct{}) bool {
+	segments := strings.Split(relative, "/")
+	for index := 1; index < len(segments); index++ {
+		if _, ok := directories[strings.Join(segments[:index], "/")]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func ancestorBlocks(root, relative string) (bool, error) {
@@ -595,11 +651,15 @@ func volumeMatchesTheirs(volume *volumeEntry, theirs Entry) (bool, error) {
 	}
 }
 
+// volumeDigestHook hashes a volume file whose stat differs from the manifest
+// base; tests replace it to prove a stat-matching file is never hashed.
+var volumeDigestHook = fileDigest
+
 func volumeDigest(volume *volumeEntry) (string, error) {
 	if volume.digestLoaded {
 		return volume.digest, nil
 	}
-	digest, err := fileDigest(volume.fullPath)
+	digest, err := volumeDigestHook(volume.fullPath)
 	if err != nil {
 		return "", err
 	}
