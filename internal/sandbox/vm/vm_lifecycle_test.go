@@ -2155,4 +2155,17 @@ func TestStopProjectVMForVolumeMutation(t *testing.T) {
 			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want %v", err, stopErr)
 		}
 	})
+
+	t.Run("replaced stop failure is wrapped", func(t *testing.T) {
+		replaced := &msbSdk.Error{Kind: msbSdk.ErrSandboxReplaced, Message: "replaced"}
+		handle := &msbtest.MockSandboxHandle{
+			Name_: "vm", ID_: "vm-id", Status_: msb.SandboxStatusRunning, StopErr: replaced,
+		}
+		err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(handle, nil), handle, newUI(),
+		)
+		if !msb.IsReplaced(err) || !strings.Contains(err.Error(), "replaced by a different sandbox") {
+			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want replacement refusal", err)
+		}
+	})
 }

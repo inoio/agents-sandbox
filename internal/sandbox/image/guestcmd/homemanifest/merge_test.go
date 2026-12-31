@@ -1680,3 +1680,232 @@ func TestMergeRecoversInterruptedReplacementAfterCrash(t *testing.T) {
 		t.Fatalf("backup lstat error = %v, want backup removed", err)
 	}
 }
+
+func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
+	t.Run("merge propagates recovery stat error", func(t *testing.T) {
+		root := t.TempDir()
+		base := mergeManifest(mergeFileEntry("x", "old", 0o644))
+		backup := replacementBackupPath(root, "x")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == backup {
+				return nil, errors.New("backup stat boom")
+			}
+			return original(name)
+		})
+		if _, err := Merge(root, MergeRequest{Base: &base, Theirs: base}); err == nil {
+			t.Fatal("Merge succeeded, want recovery stat error")
+		}
+	})
+
+	t.Run("recovery removes unfinished target and restores backup", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "x")
+		backup := replacementBackupPath(root, "x")
+		if err := os.WriteFile(target, []byte("unfinished"), 0o600); err != nil {
+			t.Fatalf("write target: %v", err)
+		}
+		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
+			t.Fatalf("write backup: %v", err)
+		}
+		if err := recoverInterruptedReplacements(root, []string{"x"}); err != nil {
+			t.Fatalf("recoverInterruptedReplacements: %v", err)
+		}
+		if got := readMergeFile(t, root, "x"); got != "backup" {
+			t.Fatalf("x = %q, want restored backup", got)
+		}
+	})
+
+	t.Run("recovery target remove error", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "x")
+		backup := replacementBackupPath(root, "x")
+		if err := os.WriteFile(target, []byte("unfinished"), 0o600); err != nil {
+			t.Fatalf("write target: %v", err)
+		}
+		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
+			t.Fatalf("write backup: %v", err)
+		}
+		stubHomemanifestHook(t, &removeTree, func(string) error {
+			return errors.New("remove tree boom")
+		})
+		if err := recoverInterruptedReplacements(root, []string{"x"}); err == nil {
+			t.Fatal("recoverInterruptedReplacements succeeded, want remove error")
+		}
+	})
+
+	t.Run("recovery target stat error", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "x")
+		backup := replacementBackupPath(root, "x")
+		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
+			t.Fatalf("write backup: %v", err)
+		}
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == target {
+				return nil, errors.New("target stat boom")
+			}
+			return original(name)
+		})
+		if err := recoverInterruptedReplacements(root, []string{"x"}); err == nil {
+			t.Fatal("recoverInterruptedReplacements succeeded, want target stat error")
+		}
+	})
+
+	t.Run("recovery restore rename error", func(t *testing.T) {
+		root := t.TempDir()
+		backup := replacementBackupPath(root, "x")
+		if err := os.WriteFile(backup, []byte("backup"), 0o600); err != nil {
+			t.Fatalf("write backup: %v", err)
+		}
+		stubHomemanifestHook(t, &renamePath, func(string, string) error {
+			return errors.New("rename boom")
+		})
+		if err := recoverInterruptedReplacements(root, []string{"x"}); err == nil {
+			t.Fatal("recoverInterruptedReplacements succeeded, want rename error")
+		}
+	})
+
+	t.Run("rename aside missing path is a no-op", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err != nil {
+			t.Fatalf("renameAsideReplacement: %v", err)
+		}
+	})
+
+	t.Run("rename aside stat error", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
+			t.Fatal("renameAsideReplacement succeeded, want stat error")
+		}
+	})
+
+	t.Run("rename aside rename error", func(t *testing.T) {
+		root := t.TempDir()
+		writeMergeFile(t, root, "x", "old", 0o644)
+		plan := newMergePlan()
+		stubHomemanifestHook(t, &renamePath, func(string, string) error {
+			return errors.New("rename boom")
+		})
+		if err := renameAsideReplacement(root, &plan, "x", filepath.Join(root, "x")); err == nil {
+			t.Fatal("renameAsideReplacement succeeded, want rename error")
+		}
+	})
+
+	t.Run("commit replacements remove error", func(t *testing.T) {
+		plan := newMergePlan()
+		plan.replacementBackups["x"] = "/backup/x"
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return errors.New("remove boom")
+		})
+		if err := commitReplacements(&plan); err == nil {
+			t.Fatal("commitReplacements succeeded, want remove error")
+		}
+	})
+
+	t.Run("rollback remove error", func(t *testing.T) {
+		root := t.TempDir()
+		writeMergeFile(t, root, "x", "new", 0o644)
+		plan := newMergePlan()
+		plan.replacementBackups["x"] = replacementBackupPath(root, "x")
+		stubHomemanifestHook(t, &removeTree, func(string) error {
+			return errors.New("remove tree boom")
+		})
+		if err := rollbackReplacements(root, &plan); err == nil {
+			t.Fatal("rollbackReplacements succeeded, want remove error")
+		}
+	})
+
+	t.Run("rollback target stat error", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		plan.replacementBackups["x"] = replacementBackupPath(root, "x")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == filepath.Join(root, "x") {
+				return nil, errors.New("target stat boom")
+			}
+			return original(name)
+		})
+		if err := rollbackReplacements(root, &plan); err == nil {
+			t.Fatal("rollbackReplacements succeeded, want stat error")
+		}
+	})
+
+	t.Run("rollback rename error", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		plan.replacementBackups["x"] = replacementBackupPath(root, "x")
+		stubHomemanifestHook(t, &renamePath, func(string, string) error {
+			return errors.New("rename boom")
+		})
+		if err := rollbackReplacements(root, &plan); err == nil {
+			t.Fatal("rollbackReplacements succeeded, want rename error")
+		}
+	})
+
+	t.Run("apply plan rename aside error joins rollback", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "p", "base file", 0o644)
+		source := t.TempDir()
+		makeMergeDir(t, source, "p", 0o755)
+		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &renamePath, func(string, string) error {
+			return errors.New("set aside boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want set-aside error")
+		}
+	})
+}
+
+func TestApplyWriteRejectsOpaqueKind(t *testing.T) {
+	if _, err := applyWrite(t.TempDir(), t.TempDir(), Entry{Path: "p", Kind: kindOpaque}, nil); err == nil {
+		t.Fatal("applyWrite succeeded, want unknown kind error")
+	}
+}
+
+func TestVolumeMatchesKindsAndOpaque(t *testing.T) {
+	dir := Entry{Path: "d", Kind: KindDir, Mode: 0o755}
+	if ok, err := volumeMatchesBase(&volumeEntry{kind: KindDir, mode: 0o755}, dir); err != nil || !ok {
+		t.Fatalf("volumeMatchesBase dir = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := volumeMatchesTheirs(&volumeEntry{kind: KindDir, mode: 0o700}, dir); err != nil || ok {
+		t.Fatalf("volumeMatchesTheirs dir mode mismatch = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := volumeMatchesTheirs(&volumeEntry{kind: KindDir, mode: 0o755}, dir); err != nil || !ok {
+		t.Fatalf("volumeMatchesTheirs dir = (%v, %v), want (true, nil)", ok, err)
+	}
+	link := Entry{Path: "l", Kind: KindSymlink, Mode: 0o777, Target: "t"}
+	if ok, err := volumeMatchesTheirs(
+		&volumeEntry{kind: KindSymlink, mode: 0o777, target: "t"},
+		link,
+	); err != nil ||
+		!ok {
+		t.Fatalf("volumeMatchesTheirs symlink = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := volumeMatchesTheirs(
+		&volumeEntry{kind: KindSymlink, mode: 0o700, target: "t"},
+		link,
+	); err != nil ||
+		ok {
+		t.Fatalf("volumeMatchesTheirs symlink mismatch = (%v, %v), want (false, nil)", ok, err)
+	}
+	opaque := &volumeEntry{kind: kindOpaque}
+	opaqueEntry := Entry{Path: "o", Kind: kindOpaque}
+	if ok, err := volumeMatchesBase(opaque, opaqueEntry); err != nil || ok {
+		t.Fatalf("volumeMatchesBase opaque = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := volumeMatchesTheirs(opaque, opaqueEntry); err != nil || ok {
+		t.Fatalf("volumeMatchesTheirs opaque = (%v, %v), want (false, nil)", ok, err)
+	}
+}

@@ -203,6 +203,10 @@ func TestEncodeRejectsInvalidManifest(t *testing.T) {
 		manifest Manifest
 	}{
 		{
+			name:     "opaque kind",
+			manifest: Manifest{Version: 1, Entries: []Entry{{Path: "x", Kind: kindOpaque, Mode: 0o644}}},
+		},
+		{
 			name:     "wrong version",
 			manifest: Manifest{Version: 2},
 		},
