@@ -143,7 +143,7 @@ refuse_early_exit_reader_pipes() {
     hits="$(awk '
       /^[[:space:]]*#/ { next }
       /pipe-guard: ok/ { next }
-      /(^|[^|])\|[^|]*((^|[^A-Za-z0-9_])head([^A-Za-z0-9_]|$)|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])/ { print NR } # pipe-guard: ok: matches the pattern it forbids
+      /(^|[^|])\|(([^|]*[^A-Za-z0-9_])?head([^A-Za-z0-9_]|$)|[^|]*grep[^|]*[[:space:]]-[[:alpha:]]*[qm])/ { print NR } # pipe-guard: ok: matches the pattern it forbids
     ' "$root/$file")" || {
       report "cannot read $file: unreadable"
       continue
@@ -427,11 +427,13 @@ used_events="$(
       quote = sprintf("%c", 39)
       pattern = "github\\.event_name[[:space:]]*[!=]=[[:space:]]*" quote "[a-z_]+" quote
       while (match(line, pattern)) {
-        token = substr(line, RSTART, RLENGTH)
+        offset = RSTART
+        span = RLENGTH
+        token = substr(line, offset, span)
         if (match(token, quote "[a-z_]+" quote)) {
           print substr(token, RSTART + 1, RLENGTH - 2)
         }
-        line = substr(line, RSTART + RLENGTH)
+        line = substr(line, offset + span)
       }
     }
   ' "$CI_YML" | LC_ALL=C sort -u

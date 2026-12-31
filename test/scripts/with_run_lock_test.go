@@ -1096,16 +1096,18 @@ func TestRunLockTermination(t *testing.T) {
 		dir := t.TempDir()
 		started := filepath.Join(dir, "started")
 		pidFile := filepath.Join(dir, "grandchild.pid")
+		termSeen := filepath.Join(dir, "term-seen")
 		cmd, eof := startUnderLockAndProbe(
 			t,
 			dir,
-			map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "2"},
+			map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "5"},
 			"sh",
 			"-c",
-			`trap '' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; echo started > "$2"; while :; do sleep 0.2; done`,
+			`trap 'echo term > "$3"; trap "" TERM' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; echo started > "$2"; while :; do sleep 0.2; done`,
 			"sh",
 			pidFile,
 			started,
+			termSeen,
 		)
 		waitFor(t, "the command to start", func() bool {
 			return readText(t, started) != ""
@@ -1113,10 +1115,12 @@ func TestRunLockTermination(t *testing.T) {
 		if err := cmd.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal the lock owner: %v", err)
 		}
+		waitFor(t, "the TERM to reach the command tree", func() bool {
+			return readText(t, termSeen) != ""
+		})
 
 		// Within the grace period the command tree is still alive, so the lock
 		// and its heartbeat must still be there.
-		time.Sleep(500 * time.Millisecond) //testenv:allow the grace period is measured in real seconds
 		if _, err := os.Stat(runLockPath(dir)); err != nil {
 			t.Errorf("lock disappeared before the command tree was gone (stat err: %v)", err)
 		}
@@ -1125,8 +1129,8 @@ func TestRunLockTermination(t *testing.T) {
 		go func() { done <- cmd.reap() }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the lock script did not escalate within 10s")
+		case <-time.After(20 * time.Second):
+			t.Fatal("the lock script did not escalate within 20s")
 		}
 		waitForEOF(t, eof, 5*time.Second)
 		grandchild, err := strconv.Atoi(strings.TrimSpace(readText(t, pidFile)))

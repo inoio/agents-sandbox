@@ -197,7 +197,7 @@ if [[ -n "${COVERAGE_PATCH_HELPER:-}" ]]; then
     */*) binary="$COVERAGE_PATCH_HELPER" ;;
     *) binary="./$COVERAGE_PATCH_HELPER" ;;
   esac
-  if [[ ! -x "$binary" ]]; then
+  if [[ ! -f "$binary" || ! -x "$binary" ]]; then
     printf 'coverage-patch: COVERAGE_PATCH_HELPER is not an executable file: %s\n' "$binary" >&2
     exit 2
   fi

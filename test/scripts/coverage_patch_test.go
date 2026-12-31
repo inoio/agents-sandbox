@@ -132,6 +132,31 @@ func TestCoveragePatchScript(t *testing.T) {
 			"COVERAGE_PATCH_HELPER is not an executable file: "+missing)
 	})
 
+	t.Run("supplied helper must be a file", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeUncoveredPatchProfile(t, repo.Dir())
+		directory := filepath.Join(t.TempDir(), "helper-dir")
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatalf("create helper directory: %v", err)
+		}
+
+		result := runCoveragePatch(
+			t,
+			repo.Dir(),
+			map[string]string{"COVERAGE_PATCH_HELPER": directory},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr,
+			"COVERAGE_PATCH_HELPER is not an executable file: "+directory)
+	})
+
 	t.Run("reports uncovered lines and excludes ignored files", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)

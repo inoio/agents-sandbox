@@ -151,7 +151,7 @@ func readDevtoolInputs(root string) error {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 	}
-	paths, err := listDevtoolGoInputs(root)
+	paths, err := cachedDevtoolGoInputs(root)
 	if err != nil {
 		return err
 	}
@@ -163,25 +163,45 @@ func readDevtoolInputs(root string) error {
 	return nil
 }
 
+type devtoolGoInputsCacheEntry struct {
+	once  sync.Once
+	files []string
+	err   error
+}
+
 var (
-	devtoolGoInputsOnce sync.Once
-	devtoolGoInputFiles []string
-	errDevtoolGoInputs  error
+	devtoolGoInputsCacheMu sync.Mutex
+	devtoolGoInputsCache   = map[string]*devtoolGoInputsCacheEntry{}
 )
+
+// cachedDevtoolGoInputs lists the Go files of every repo package cmd/devtool
+// depends on, once per root. The input tracker and devtoolGoInputs share this
+// cache, so the package list is resolved once per test binary for the
+// repository root.
+func cachedDevtoolGoInputs(root string) ([]string, error) {
+	devtoolGoInputsCacheMu.Lock()
+	entry := devtoolGoInputsCache[root]
+	if entry == nil {
+		entry = &devtoolGoInputsCacheEntry{}
+		devtoolGoInputsCache[root] = entry
+	}
+	devtoolGoInputsCacheMu.Unlock()
+	entry.once.Do(func() {
+		entry.files, entry.err = listDevtoolGoInputs(root)
+	})
+	return entry.files, entry.err
+}
 
 // devtoolGoInputs lists the Go files of every repo package cmd/devtool depends
 // on, so the caller can read them and invalidate the cached test result on any
-// transitive dependency change. The package list is resolved once per test
-// binary.
+// transitive dependency change.
 func devtoolGoInputs(tb testing.TB, root string) []string {
 	tb.Helper()
-	devtoolGoInputsOnce.Do(func() {
-		devtoolGoInputFiles, errDevtoolGoInputs = listDevtoolGoInputs(root)
-	})
-	if errDevtoolGoInputs != nil {
-		tb.Fatalf("list devtool inputs: %v", errDevtoolGoInputs)
+	files, err := cachedDevtoolGoInputs(root)
+	if err != nil {
+		tb.Fatalf("list devtool inputs: %v", err)
 	}
-	return devtoolGoInputFiles
+	return files
 }
 
 func listDevtoolGoInputs(root string) ([]string, error) {
@@ -248,6 +268,46 @@ func TestListDevtoolGoInputsParsesStdoutSeparatelyFromStderr(t *testing.T) {
 	want := []string{filepath.Join(packageDir, "example.go")}
 	if !slices.Equal(files, want) {
 		t.Errorf("listDevtoolGoInputs() = %v, want %v", files, want)
+	}
+}
+
+func TestReadDevtoolInputsSharesCachedGoInputs(t *testing.T) {
+	root := t.TempDir()
+	for _, relative := range []string{"Makefile", "go.mod", "go.sum"} {
+		if err := os.WriteFile(filepath.Join(root, relative), []byte("x\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", relative, err)
+		}
+	}
+	packageDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(packageDir, "example.go"), []byte("package example\n"), 0o644); err != nil {
+		t.Fatalf("write example package: %v", err)
+	}
+	countFile := filepath.Join(t.TempDir(), "go-invocations")
+	binDir := t.TempDir()
+	fakeGo := filepath.Join(binDir, "go")
+	script := "#!/bin/sh\n" +
+		"printf x >> \"$FAKE_GO_COUNT\"\n" +
+		"printf '%s\\n' \"$FAKE_GO_LIST_OUTPUT\"\n"
+	if err := os.WriteFile(fakeGo, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake go: %v", err)
+	}
+	t.Setenv(
+		"PATH",
+		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow the fake go must shadow the developer's go on PATH
+	t.Setenv("FAKE_GO_LIST_OUTPUT", packageDir)
+	t.Setenv("FAKE_GO_COUNT", countFile)
+
+	if err := readDevtoolInputs(root); err != nil {
+		t.Fatalf("readDevtoolInputs() error = %v", err)
+	}
+	files := devtoolGoInputs(t, root)
+	want := []string{filepath.Join(packageDir, "example.go")}
+	if !slices.Equal(files, want) {
+		t.Errorf("devtoolGoInputs() = %v, want %v", files, want)
+	}
+	if got := readText(t, countFile); got != "x" {
+		t.Errorf("go list ran %d times, want once", len(got))
 	}
 }
 

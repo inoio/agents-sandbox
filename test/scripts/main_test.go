@@ -166,7 +166,11 @@ func TestDevtoolInputTrackerReadsOnce(t *testing.T) {
 		}
 		binDir := t.TempDir()
 		fakeGo := filepath.Join(binDir, "go")
-		if err := os.WriteFile(fakeGo, []byte("#!/bin/sh\nprintf '%s\\n' \"$FAKE_GO_LIST_OUTPUT\"\n"), 0o755); err != nil {
+		if err := os.WriteFile(
+			fakeGo,
+			[]byte("#!/bin/sh\nprintf '%s\\n' \"$FAKE_GO_LIST_OUTPUT\"\n"),
+			0o755,
+		); err != nil {
 			t.Fatalf("write fake go: %v", err)
 		}
 		t.Setenv(
