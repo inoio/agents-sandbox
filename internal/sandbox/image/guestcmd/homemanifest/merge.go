@@ -367,6 +367,13 @@ func replacementBackupPath(root, relative string) string {
 // retries the replacement instead of treating its absence as a user deletion.
 func recoverInterruptedReplacements(root string, paths []string) error {
 	for _, relative := range paths {
+		blocked, err := ancestorBlocks(root, relative)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			continue
+		}
 		backup := replacementBackupPath(root, relative)
 		if _, err := lstatPath(backup); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			continue

@@ -1698,6 +1698,61 @@ func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("recovery skips looping symlink ancestor", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeSymlink(t, root, ".config", ".config")
+		if err := recoverInterruptedReplacements(root, []string{".config/app.conf"}); err != nil {
+			t.Fatalf("recoverInterruptedReplacements: %v", err)
+		}
+		info, err := os.Lstat(filepath.Join(root, ".config"))
+		if err != nil {
+			t.Fatalf("lstat .config: %v", err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatal(".config symlink was replaced; want user symlink kept")
+		}
+	})
+
+	t.Run("merge keeps looping symlink ancestor", func(t *testing.T) {
+		volume := t.TempDir()
+		makeMergeSymlink(t, volume, ".config", ".config")
+		base := mergeManifest(
+			mergeDirEntry(".config"),
+			mergeFileEntry(".config/app.conf", "old", 0o644),
+		)
+		theirs := mergeManifest(
+			mergeDirEntry(".config"),
+			mergeFileEntry(".config/app.conf", "new", 0o644),
+		)
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		assertNoMergeConflicts(t, result)
+		info, err := os.Lstat(filepath.Join(volume, ".config"))
+		if err != nil {
+			t.Fatalf("lstat .config: %v", err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatal(".config symlink was replaced; want user symlink kept")
+		}
+	})
+
+	t.Run("recovery reports blocked ancestor stat error", func(t *testing.T) {
+		root := t.TempDir()
+		parent := filepath.Join(root, ".config")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == parent {
+				return nil, errors.New("ancestor stat boom")
+			}
+			return original(name)
+		})
+		if err := recoverInterruptedReplacements(root, []string{".config/app.conf"}); err == nil {
+			t.Fatal("recoverInterruptedReplacements succeeded, want ancestor stat error")
+		}
+	})
+
 	t.Run("recovery removes unfinished target and restores backup", func(t *testing.T) {
 		root := t.TempDir()
 		target := filepath.Join(root, "x")
