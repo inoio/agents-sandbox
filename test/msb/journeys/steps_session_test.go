@@ -192,7 +192,7 @@ func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testi
 }
 
 func TestWriteProjectFixtureCreatesAPrivateFile(t *testing.T) {
-	t.Parallel()
+	// Not parallel: syscall.Umask changes the process-wide umask until cleanup.
 	project := t.TempDir()
 	previousUmask := syscall.Umask(0)
 	t.Cleanup(func() { syscall.Umask(previousUmask) })

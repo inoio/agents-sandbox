@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 func TestParseLoginLinkNeedsALoopbackCallback(t *testing.T) {
@@ -129,8 +131,10 @@ func TestHostBrowserRecordsTheLinksItIsAskedToOpen(t *testing.T) {
 	}
 	for _, link := range links {
 		//testenv:allow running the fake handler the launcher would run
-		command := exec.CommandContext(t.Context(), resolved, link)
-		if out, err := command.CombinedOutput(); err != nil {
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), resolved, link)
+		})
+		if err != nil {
 			t.Fatalf("%s %q: %v\n%s", resolved, link, err, out)
 		}
 	}

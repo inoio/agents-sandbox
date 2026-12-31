@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // desktopNotifyArgs are the arguments the launcher's desktop notifier passes
@@ -59,9 +61,11 @@ func TestHostNotifierRecordsTheNotificationsItIsAskedToShow(t *testing.T) {
 	}
 	for _, notification := range notifications {
 		//testenv:allow running the fake notifier the launcher would run
-		show := exec.CommandContext(t.Context(), resolved, desktopNotifyArgs(runtime.GOOS, notification)...)
-		if out, err := show.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", show, err, out)
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), resolved, desktopNotifyArgs(runtime.GOOS, notification)...)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", resolved, err, out)
 		}
 	}
 	shown, err := notifier.Shown()
@@ -138,9 +142,11 @@ func TestNewHostNotifierRecordsEachPlatformsArguments(t *testing.T) {
 		}
 		command := filepath.Join(notifier.dir, hostNotifyCommand(goos))
 		//testenv:allow running the fake notifier the launcher would run
-		show := exec.CommandContext(t.Context(), command, desktopNotifyArgs(goos, notification)...)
-		if out, err := show.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", show, err, out)
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), command, desktopNotifyArgs(goos, notification)...)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", command, err, out)
 		}
 		shown, err := notifier.Shown()
 		if err != nil || cmp.Diff([]DesktopNotification{notification}, shown) != "" {

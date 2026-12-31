@@ -230,7 +230,8 @@ func TestStepStartStubOAuthServerRefusesOnlyALateTLSStub(t *testing.T) {
 }
 
 func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the test binds the probe-selected callback port to check it
+	// is free, so another callback-port test could compete for it.
 	c := &Context{
 		TB:      t,
 		Agent:   ohMyPiAgentName,
@@ -276,7 +277,8 @@ func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
 }
 
 func TestFreeLoopbackCallbackPortIsFreeOnHostLoopback(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the test binds the probe-selected port to check it is free,
+	// so another callback-port test could compete for it.
 	port, err := freeLoopbackCallbackPort()
 	if err != nil {
 		t.Fatal(err)

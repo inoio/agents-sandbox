@@ -175,7 +175,8 @@ func TestDNSStubStopsServingOnceClosed(t *testing.T) {
 }
 
 func TestDNSStubReleasesItsPortOnCleanup(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the test rebinds the ephemeral port the stub just released,
+	// which another parallel test could acquire first.
 	tb := &recordingTB{}
 	server, err := startDNSStub(tb, claudeSeedKeyHost)
 	if err != nil {

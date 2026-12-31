@@ -382,7 +382,7 @@ func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
-	t.Parallel()
+	shortStepBudget(t)
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nIFS= read -r confirmation\n"
@@ -395,8 +395,10 @@ func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", 100*time.Millisecond).Run(c); err == nil {
-		t.Error("a review screen never shown: got no error")
+	budget := scaled(dialogSettle) + 100*time.Millisecond
+	err := stepAnswerQuestion("Journeys question?", budget).Run(c)
+	if err == nil || !strings.Contains(err.Error(), "Review answers") {
+		t.Errorf("a review screen never shown: error = %v, want the missing Review answers marker", err)
 	}
 }
 

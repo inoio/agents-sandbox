@@ -203,7 +203,8 @@ func TestVMConfigHoldsNoImportedKey(t *testing.T) {
 }
 
 func TestVMConfigCheckFailsWhenCredentialScanCannotRun(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the shell execs the shim written just before it, and a
+	// concurrent fork could hold the shim's write descriptor and hit ETXTBSY.
 	facts := upstreamAuths[claudeCodeAgentName]
 	home := t.TempDir()
 	managedPath := filepath.Join(home, filepath.FromSlash(facts.vmConfigPath))
