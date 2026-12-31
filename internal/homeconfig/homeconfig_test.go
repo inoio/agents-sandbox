@@ -496,6 +496,19 @@ func TestReadHomeFromConfigDirReadErrorKeepsPresentFalse(t *testing.T) {
 	}
 }
 
+func TestReadHomeFromConfigDirPropagatesHomeSectionError(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "config.yaml", "home:\n  .x: 42\n")
+	_, has, err := ReadHomeFromConfigDir(dir)
+	if err == nil || has {
+		t.Fatalf("ReadHomeFromConfigDir: has=%v err=%v, want an error with has=false", has, err)
+	}
+	want := `parse ` + filepath.Join(dir, "config.yaml") + ` entry ".x": unsupported value type int`
+	if diff := cmp.Diff(want, err.Error()); diff != "" {
+		t.Errorf("ReadHomeFromConfigDir error (-want +got):\n%s", diff)
+	}
+}
+
 // TestReadHomeFromConfigDirReadsEveryFormat pins that the home section is read
 // from a YAML, JSON, JSON5 or JSONC config, comments and trailing commas
 // included.
@@ -1820,5 +1833,33 @@ func TestHomeDiscoveryRefusesApprovedFilesThatAreGone(t *testing.T) {
 	}
 	if _, _, err := ReadHomeFromConfigDir(dir); !errors.Is(err, projectguard.ErrNotApproved) {
 		t.Errorf("ReadHomeFromConfigDir with the config gone = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestBuildHomeFilesCarriesDeclarationProvenance pins that each home file
+// records the manifest key and config file that declared the winning entry.
+func TestBuildHomeFilesCarriesDeclarationProvenance(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	generic := t.TempDir()
+	project := t.TempDir()
+	testutil.WriteFile(t, generic, "generic.txt", "generic\n")
+	testutil.WriteFile(t, project, "project.txt", "project\n")
+	writeHomeConfig(t, generic, ".toolrc: generic.txt\n")
+	writeHomeConfig(t, project, ".toolrc: project.txt\n.other: project.txt\n")
+
+	files, _, _, err := BuildHomeFilesWithModes([]string{generic, project}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHomeFilesWithModes: %v", err)
+	}
+	got := make(map[string][2]string, len(files))
+	for path, file := range files {
+		got[path] = [2]string{file.Key, file.ConfigFile}
+	}
+	want := map[string][2]string{
+		"/home/dev/.toolrc": {".toolrc", filepath.Join(project, "config.yaml")},
+		"/home/dev/.other":  {".other", filepath.Join(project, "config.yaml")},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("home file declarations (-want +got):\n%s", diff)
 	}
 }

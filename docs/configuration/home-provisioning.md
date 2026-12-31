@@ -39,6 +39,12 @@ state, or restarted for a mount change. Attaching another `run` or `shell` to a 
 what the agent or you changed in such a file inside the VM stays. The next start writes the host content over it; the two
 are not merged.
 
+A `home:` entry whose VM target is at or beneath a configured [bind mount]({% link configuration/mounts.md %}) stops
+the run before any VM is stopped, recreated, or created and before any state is written, because provisioning would
+write into the host directory. The error names the config file declaring the mount, the entry's key and declaring
+config file, and the mount's guest target and host source. Mount a subdirectory instead, or remove the entry. A mount
+with no provisioning write beneath it stays valid.
+
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
 including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
 file the launcher manages itself is not named: the attach deletes or replaces it. If writing the files fails, the

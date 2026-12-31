@@ -1132,6 +1132,98 @@ func TestPrepareSandboxLeavesAgentConfigInConfiguredBindMountUntouched(t *testin
 	}
 }
 
+// TestPrepareSandboxRefusesProvisioningWriteUnderBindMount pins that a home
+// entry at or beneath a configured bind mount aborts at resolve-identity,
+// before any state is written or VM is stopped, recreated, or created.
+func TestPrepareSandboxRefusesProvisioningWriteUnderBindMount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	stubPrepareSandboxImage(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	seedPrepareHomeState(t, key, "1.5.0")
+	beforeState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState before: %v", err)
+	}
+
+	mountSource := t.TempDir()
+	homeSource := filepath.Join(mountSource, "settings.xml")
+	testutil.WritePath(t, homeSource, "<settings/>")
+	configFile := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
+	testutil.WritePath(t, configFile, ""+
+		"mounts:\n"+
+		"  /home/dev/.m2: "+mountSource+"\n"+
+		"home:\n"+
+		"  .m2/settings.xml: "+homeSource+"\n")
+	resolver, err := viperconfig.NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	resolvedMounts, err := mounts.ResolveBindMounts(resolver.Config().Mounts)
+	if err != nil {
+		t.Fatalf("ResolveBindMounts: %v", err)
+	}
+
+	connectSandbox := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: newPrepareTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: connectSandbox,
+	}
+	mock := preparedImageMsbMock()
+	mock.SetGotSandbox(handle)
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: resolvedMounts}),
+		false,
+		&ui,
+	)
+	if sess != nil {
+		t.Fatalf("PrepareSandbox returned a session, want nil on invalid configuration")
+	}
+	if err == nil {
+		t.Fatal("PrepareSandbox succeeded, want a mount-write conflict error")
+	}
+	for _, want := range []string{
+		configFile,
+		"/home/dev/.m2",
+		mountSource,
+		`.m2/settings.xml`,
+		"Mount a subdirectory instead",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PrepareSandbox error = %v, want it to name %q", err, want)
+		}
+	}
+	if len(mock.CreatedSandboxCalls) != 0 {
+		t.Errorf("created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+	}
+	if handle.DidStop || handle.DidRmv || handle.Destroyed || len(handle.ModifiedOptions) != 0 {
+		t.Errorf(
+			"the existing VM was touched: stop=%v remove=%v destroy=%v modify=%d",
+			handle.DidStop, handle.DidRmv, handle.Destroyed, len(handle.ModifiedOptions),
+		)
+	}
+	afterState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState after: %v", err)
+	}
+	if diff := cmp.Diff(beforeState, afterState); diff != "" {
+		t.Errorf("state changed on a refused configuration (-before +after):\n%s", diff)
+	}
+}
+
 // TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation pins that
 // fresh-VM fingerprints are written and a stale pending live-modify record is
 // cleared while the exclusive project lock is still held, before ensure-vm

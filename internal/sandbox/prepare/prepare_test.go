@@ -5151,3 +5151,39 @@ func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testin
 		t.Error("VerboseCalls empty, want Using image log")
 	}
 }
+
+// TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError pins that a
+// malformed home manifest still fails through the early mount check rather than
+// being swallowed.
+func TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), "config.yaml",
+		"home:\n  .tool/x:\n    source: 123\n")
+
+	_, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "source must be a string") {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v, want the home manifest failure", err)
+	}
+}
+
+func TestLoadConfigFilesForMountCheckReturnsLoadedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	cf, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v", err)
+	}
+	if cf == nil {
+		t.Fatal("loadConfigFilesForMountCheck = nil, want the loaded config")
+	}
+}
