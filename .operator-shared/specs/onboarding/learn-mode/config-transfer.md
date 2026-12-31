@@ -1256,7 +1256,8 @@ at run time):
 2. Re-run the policy tests' probe cases against the new binary in a network-less container with a fresh home per case
    (`opencode debug config`, `debug agents`) and compare the grammar, per-field drop, and action-set results.
 3. Update the reviewed version only after 1–2; a new field or action stays refused until a row is reviewed, and a
-   schema or catalogue update alone authorizes no new path.
+   schema or catalogue update alone authorizes no new path. Agents whose latest release is ahead are tracked in the
+   `[Tracker] Strict transfer re-review` issue maintained by the nightly `reviewed-releases` job.
 4. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: re-run the grammar cases before a bump.
 5. A refresh that adds a provider without an API URL fails `TestEveryHostlessProviderIsClassified` until
    `internal/modelsdev/default_hosts.go` classifies it: into `sdkDefaultHosts` only after reading the default base URL

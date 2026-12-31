@@ -14,13 +14,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
 const (
 	codexPolicyName = "codex"
-	// codexReviewedVersion is the codex release whose source the policy rows
-	// were read from.
-	codexReviewedVersion = "0.180.0"
 
 	maxCodexProviderNumber = 10_000_000
 
@@ -104,7 +102,7 @@ type codexPolicy struct{}
 func codexTransferPolicy() TransferPolicy { return codexPolicy{} }
 
 func (codexPolicy) Name() string           { return codexPolicyName }
-func (codexPolicy) HarnessVersion() string { return codexReviewedVersion }
+func (codexPolicy) HarnessVersion() string { return versions.Reviewed["codex"] }
 
 // FileSupported admits the file the profile's unit says the transfer copies.
 func (codexPolicy) FileSupported(filePath string) bool {

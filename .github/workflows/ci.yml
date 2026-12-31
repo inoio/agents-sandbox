@@ -24,8 +24,9 @@ on:
 # Least privilege for every job. The release pipeline raises the default in two
 # places: `publish` takes contents + pull-requests write to publish the Release
 # and open the Homebrew bump PR, plus actions write to dispatch the docs deploy,
-# and `attest` takes the OIDC and attestation scopes to sign provenance. Every
-# other job keeps contents: read.
+# and `attest` takes the OIDC and attestation scopes to sign provenance. The
+# nightly `reviewed-releases` job takes issues: write for its tracker issue.
+# Every other job keeps contents: read.
 permissions:
   contents: read
 
@@ -642,6 +643,66 @@ jobs:
           docker info
           echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
       - run: make test-integration
+
+  reviewed-releases:
+    name: reviewed releases
+    # A nightly report, off the merge path: for every agent whose strict
+    # transfer policy carries a reviewed version, it reports whether the
+    # agent's latest release is ahead of it and keeps one tracking issue
+    # current. Not a gate: it runs on the schedule only (the same `if` as
+    # integration-fresh), so it is never a PR check, and an agent ahead only
+    # warns — the job fails only when an agent's latest release or its
+    # comparison cannot be resolved (exit 1; exit 2 is a usage error).
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    # A job-level permissions block replaces the top-level one, so repeat
+    # contents: read; issues: write maintains the tracker issue.
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 10
+    env:
+      # The codex resolver reads api.github.com; the default token lifts the
+      # anonymous rate limit. internal/agent scopes the token to the GitHub
+      # API host, so the other release endpoints never see it.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Build devtool
+        run: go build -trimpath -o "${{ runner.temp }}/devtool" ./cmd/devtool
+      - name: Report the reviewed releases
+        run: |
+          "${{ runner.temp }}/devtool" reviewed-releases --tracker-body tracker-body.md
+      - name: Update the strict transfer tracker
+        # Runs only when the report step succeeded: an unresolved release fails
+        # that step and skips this one, so it never closes the tracker. The
+        # issue is found by exact title (GitHub tokenizes "[Tracker]" away), its
+        # body is rewritten while an agent is ahead, and it is closed when none
+        # is; a later run with an agent ahead recreates it.
+        run: |
+          tracker="$(gh issue list --state open --json number,title --limit 5000 \
+            --jq '[.[] | select(.title == "[Tracker] Strict transfer re-review")][0].number // empty')"
+          if [ ! -s tracker-body.md ]; then
+            if [ -n "$tracker" ]; then
+              gh issue close "$tracker"
+              echo "Closed the tracker (#${tracker})."
+            else
+              echo "No agent ahead and no open tracker."
+            fi
+            exit 0
+          fi
+          if [ -n "$tracker" ]; then
+            gh issue edit "$tracker" --body-file tracker-body.md
+            echo "Updated the tracker (#${tracker})."
+          else
+            gh issue create --title "[Tracker] Strict transfer re-review" --body-file tracker-body.md
+          fi
 
   tag-guard:
     name: tag-guard
