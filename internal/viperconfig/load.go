@@ -288,9 +288,9 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 // maps kept, explicit nulls preserved as nil). The values come from the same
 // unmarked merge the resolver sees, so a literal dotted null does not hide the
 // nested value the resolver resolves. An explicit null with no effective value
-// is added at its path; one that conflicts with an effective value is kept as a
-// separate literal dotted entry so its clearing effect on lower layers stays in
-// the projection.
+// is added at its path; one that conflicts with an effective value or an
+// occupied ancestor is kept as a separate literal dotted entry so its clearing
+// effect on lower layers stays in the projection.
 func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
@@ -308,7 +308,9 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 			addClearingNullSetting(settings, nullPath)
 			continue
 		}
-		addNullSetting(settings, nullPath)
+		if !addNullSetting(settings, nullPath) {
+			settings[strings.Join(nullPath, ".")] = nil
+		}
 	}
 	return settings, nil
 }
@@ -396,14 +398,16 @@ func flattenSettingMapping(settings map[string]any, prefix string, mapping map[s
 }
 
 // addNullSetting records nil at path in settings, creating intermediate
-// mappings only where no effective value already occupies the path.
-func addNullSetting(settings map[string]any, path []string) {
+// mappings where no existing value occupies the path. It reports false when an
+// occupied ancestor or leaf prevents nesting the null, so the caller can keep
+// it as a literal dotted entry instead.
+func addNullSetting(settings map[string]any, path []string) bool {
 	current := settings
 	for _, segment := range path[:len(path)-1] {
 		next, ok := current[segment].(map[string]any)
 		if !ok {
 			if _, exists := current[segment]; exists {
-				return
+				return false
 			}
 			next = map[string]any{}
 			current[segment] = next
@@ -411,9 +415,11 @@ func addNullSetting(settings map[string]any, path []string) {
 		current = next
 	}
 	last := path[len(path)-1]
-	if _, exists := current[last]; !exists {
-		current[last] = nil
+	if existing, exists := current[last]; exists {
+		return existing == nil
 	}
+	current[last] = nil
+	return true
 }
 
 // recordMountLayerSources records the config file that supplied each mount

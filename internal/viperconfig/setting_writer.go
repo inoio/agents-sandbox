@@ -43,8 +43,16 @@ var evalSymlinks = filepath.EvalSymlinks
 // literal prefix first. A layer whose file cannot be read or parsed is skipped,
 // so one broken file cannot abort the whole resolution.
 func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string, bool) {
-	owner, _, ok := mergedLayerSetting(paths, slug, key)
+	owner, _, ok, _ := mergedLayerSetting(paths, slug, key)
 	return owner.dir, ok
+}
+
+// LayerSettingOwnerInfo returns the owner directory LayerSettingOwner reports,
+// whether the winning layer supplies key through a literal dotted key rather
+// than a nested mapping, and whether any layer sets it.
+func LayerSettingOwnerInfo(paths configpaths.ConfigPaths, slug, key string) (string, bool, bool) {
+	owner, _, ok, literal := mergedLayerSetting(paths, slug, key)
+	return owner.dir, literal, ok
 }
 
 // SettingValue returns the value the launcher resolves for key from the file
@@ -54,7 +62,7 @@ func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string,
 // than landing in a shadowed layer. A layer whose file cannot be read or parsed
 // is skipped.
 func SettingValue(paths configpaths.ConfigPaths, slug, key string) (any, bool) {
-	_, value, ok := mergedLayerSetting(paths, slug, key)
+	_, value, ok, _ := mergedLayerSetting(paths, slug, key)
 	return value, ok
 }
 
@@ -78,7 +86,7 @@ type sourcedSetting struct {
 // key shadows a nested path at any layer because the longest literal prefix
 // wins. The winning layer is the one the write must target for the next launch
 // to resolve it.
-func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerSetting, any, bool) {
+func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerSetting, any, bool, bool) {
 	layers := readableSettingLayers(paths, slug)
 	merged := make(map[string]sourcedSetting)
 	for index, layer := range layers {
@@ -88,14 +96,14 @@ func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerS
 	// Resolve a non-null value first, matching viper's read. A null placeholder
 	// owns the key only when nothing else resolves, so a higher nested value is
 	// not mistaken for a shadowed placeholder.
-	setting, ok := resolveSourcedSetting(merged, path, false)
+	setting, literal, ok := resolveSourcedSetting(merged, path, false)
 	if !ok {
-		setting, ok = resolveSourcedSetting(merged, path, true)
+		setting, literal, ok = resolveSourcedSetting(merged, path, true)
 	}
 	if !ok {
-		return layerSetting{dir: "", file: "", values: nil}, nil, false
+		return layerSetting{dir: "", file: "", values: nil}, nil, false, false
 	}
-	return layers[setting.layer], setting.value, true
+	return layers[setting.layer], setting.value, true, literal
 }
 
 // readableSettingLayers returns the file layers that could be decoded, lowest
@@ -172,12 +180,13 @@ func asSettingMapping(value any) (map[string]any, bool) {
 // way viper resolves it: longer literal prefixes win over shorter nested paths.
 // An explicit null at the full key is present only when includeNil is set, so
 // the caller counts a placeholder as the owner when no real value resolves, as
-// a write must replace the placeholder rather than being shadowed.
+// a write must replace the placeholder rather than being shadowed. It also
+// reports whether resolution traversed a literal dotted key.
 func resolveSourcedSetting(
 	root map[string]sourcedSetting,
 	path []string,
 	includeNil bool,
-) (sourcedSetting, bool) {
+) (sourcedSetting, bool, bool) {
 	for prefixLength := len(path); prefixLength > 0; prefixLength-- {
 		prefix := strings.ToLower(strings.Join(path[:prefixLength], "."))
 		setting, ok := root[prefix]
@@ -188,16 +197,18 @@ func resolveSourcedSetting(
 			if !includeNil && setting.mapping == nil && setting.value == nil {
 				continue
 			}
-			return setting, true
+			return setting, prefixLength > 1, true
 		}
 		if setting.mapping == nil {
 			continue
 		}
-		if resolved, ok := resolveSourcedSetting(setting.mapping, path[prefixLength:], includeNil); ok {
-			return resolved, true
+		if resolved, nestedLiteral, found := resolveSourcedSetting(
+			setting.mapping, path[prefixLength:], includeNil,
+		); found {
+			return resolved, prefixLength > 1 || nestedLiteral, true
 		}
 	}
-	return sourcedSetting{}, false
+	return sourcedSetting{}, false, false
 }
 
 // WriteSetting sets key to value in the config file in dir, creating config.yaml
@@ -220,7 +231,8 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 
 // WriteLiteralSetting writes key as one literal dotted entry in the config in
 // dir, matching an existing entry case-insensitively. A group-owned redirect
-// uses it so the per-slug override beats the group key however it is spelled.
+// uses it when the group's winning key is itself a literal dotted key, so the
+// override is not shadowed by it.
 func WriteLiteralSetting(dir, key string, value any) error {
 	return writeSetting(dir, []string{key}, value, false)
 }

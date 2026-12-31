@@ -733,10 +733,11 @@ func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T
 
 // TestParseLayerSettingsProjectsConflictingNullsDeterministically pins that
 // ancestor and descendant explicit nulls yield one projection shape on every
-// call: the shallower null owns the path and is recorded alone.
+// call: the ancestor null is nested and the deeper null is retained as a literal
+// dotted entry rather than dropped.
 func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.T) {
 	data := []byte("a: null\na.b: null\n")
-	want := map[string]any{"a": nil}
+	want := map[string]any{"a": nil, "a.b": nil}
 	for call := range 200 {
 		settings, err := ParseLayerSettings("config.yaml", data)
 		if err != nil {
@@ -745,6 +746,33 @@ func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.
 		if diff := cmp.Diff(want, settings); diff != "" {
 			t.Fatalf("call %d: settings = %#v, want %#v (-want +got):\n%s", call, settings, want, diff)
 		}
+	}
+}
+
+// TestParseLayerSettingsKeepsDuplicateNullPathOnce pins that a null reached
+// both through a nested mapping and a literal dotted key projects once.
+func TestParseLayerSettingsKeepsDuplicateNullPathOnce(t *testing.T) {
+	settings, err := ParseLayerSettings("config.yaml", []byte("a:\n  b: null\na.b: null\n"))
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	want := map[string]any{"a": map[string]any{"b": nil}}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+}
+
+// TestParseLayerSettingsRetainsNullUnderScalarAncestor pins that a deeper
+// explicit null that cannot be nested under a scalar ancestor stays in the
+// projection as a literal dotted entry.
+func TestParseLayerSettingsRetainsNullUnderScalarAncestor(t *testing.T) {
+	settings, err := ParseLayerSettings("config.yaml", []byte("a: 5\na.b: null\n"))
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	want := map[string]any{"a": 5, "a.b": nil}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 	}
 }
 

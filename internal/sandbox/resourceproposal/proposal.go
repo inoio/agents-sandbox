@@ -196,7 +196,7 @@ func PersistSetting(
 	value any,
 	setByFlag bool,
 ) (string, error) {
-	dir, groupOverride, err := resolveSettingOwnerDir(paths, slug, key)
+	dir, literalOverride, err := resolveSettingOwnerDir(paths, slug, key)
 	if err != nil {
 		return "", err
 	}
@@ -205,7 +205,7 @@ func PersistSetting(
 		return "", err
 	}
 	defer release()
-	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag, groupOverride)
+	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag, literalOverride)
 }
 
 // resolveSettingOwnerDir returns the config directory an automatic write for
@@ -218,7 +218,7 @@ func PersistSetting(
 // the write cannot land in a layer that another process selected after the lock
 // was taken.
 func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, bool, error) {
-	owner, ok := viperconfig.LayerSettingOwner(paths, slug, key)
+	owner, literal, ok := viperconfig.LayerSettingOwnerInfo(paths, slug, key)
 	// A group config is shared and read-only to automation, so an automatic
 	// write lands in the per-slug override, which outranks the group layer.
 	groupOverride := ok && isGroupLayerOwner(paths, slug, owner)
@@ -229,7 +229,7 @@ func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (st
 	if err := requireWritableConfigDir(paths, dir); err != nil {
 		return "", false, err
 	}
-	return dir, groupOverride, nil
+	return dir, groupOverride && literal, nil
 }
 
 // isGroupLayerOwner reports whether dir is a group config layer in the layer
@@ -252,7 +252,7 @@ func persistSettingInDir(
 	checkoutSlug, key string,
 	value any,
 	setByFlag bool,
-	groupOverride bool,
+	literalOverride bool,
 ) (string, error) {
 	if source, shadowed := ShadowSource(key, setByFlag); shadowed {
 		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
@@ -260,11 +260,12 @@ func persistSettingInDir(
 	if dir == paths.ProjectConfigDir() {
 		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
 	}
-	// A per-slug override of a group-owned key is always written as a literal
-	// dotted entry: viper resolves a literal dotted key before a nested mapping
-	// at any layer, so the override beats the group key however it is spelled.
+	// A literal dotted group key needs a literal dotted override because viper
+	// resolves a literal dotted key ahead of a nested mapping at any layer. A
+	// nested group key uses a nested write so a higher-precedence project nested
+	// mapping still overrides it.
 	var err error
-	if groupOverride {
+	if literalOverride {
 		err = viperconfig.WriteLiteralSetting(dir, key, value)
 	} else {
 		err = viperconfig.WriteSetting(dir, key, value)

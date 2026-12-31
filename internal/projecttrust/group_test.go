@@ -157,7 +157,8 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 // group only has a nested value, while the group's literal null clears it so
 // the nested group value resolves. Removing that null changes the group
 // projection digest, requires re-approval, and switches resolution to public.
-func TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey(t *testing.T) {
+func realGroupLauncherConfigFixture(t *testing.T, genericConfig string) (string, configpaths.ConfigPaths) {
+	t.Helper()
 	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -182,38 +183,91 @@ func TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey(t *testing.T) {
 	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o750))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(cp.UserConfigDir(), "config.yaml"),
-		[]byte("network.profile: public\n"),
+		[]byte(genericConfig),
 		0o600,
 	))
-	writeGroupFile(t, groupDir, "config.yaml", "network.profile: null\nnetwork:\n  profile: none\n")
+	return groupDir, cp
+}
 
-	profiles := func() []network.Profile {
-		t.Helper()
-		resolver, err := viperconfig.NewResolver(nil, cp, "")
-		require.NoError(t, err)
-		return resolver.Config().Network.Effective().Profiles
+func resolverNetworkProfiles(t *testing.T, cp configpaths.ConfigPaths) []network.Profile {
+	t.Helper()
+	resolver, err := viperconfig.NewResolver(nil, cp, "")
+	require.NoError(t, err)
+	return resolver.Config().Network.Effective().Profiles
+}
+
+func launcherConfigEntries(projection Projection) []string {
+	var entries []string
+	for _, input := range projection.Inputs {
+		if input.Kind == KindLauncherConfig {
+			entries = append(entries, input.Entries...)
+		}
 	}
+	return entries
+}
+
+func TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey(t *testing.T) {
+	groupDir, cp := realGroupLauncherConfigFixture(t, "network.profile: public\n")
+	writeGroupFile(t, groupDir, "config.yaml", "network.profile: null\nnetwork:\n  profile: none\n")
 
 	initial, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	approval := toApproval(initial)
 	require.True(t, Evaluate(initial, approval).Approved)
-	var entries []string
-	for _, input := range initial.Inputs {
-		if input.Kind == KindLauncherConfig {
-			entries = append(entries, input.Entries...)
-		}
-	}
+	entries := launcherConfigEntries(initial)
 	require.Contains(t, entries, `network.profile: "none"`)
 	require.Contains(t, entries, "network.profile: null")
-	require.Equal(t, []network.Profile{network.ProfileNone}, profiles())
+	require.Equal(t, []network.Profile{network.ProfileNone}, resolverNetworkProfiles(t, cp))
 
 	writeGroupFile(t, groupDir, "config.yaml", "network:\n  profile: none\n")
 	changed, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	require.NotEqual(t, initial.Digest(), changed.Digest())
 	require.False(t, Evaluate(changed, approval).Approved)
-	require.Equal(t, []network.Profile{network.ProfilePublic}, profiles())
+	require.Equal(t, []network.Profile{network.ProfilePublic}, resolverNetworkProfiles(t, cp))
+}
+
+// TestGroupApprovalBindsNullsUnderOccupiedAncestors pins that a deeper explicit
+// null under an explicit-null or scalar ancestor stays in the projection: the
+// ancestor alone and the ancestor plus deeper null resolve differently, and the
+// scalar-ancestor null addition changes the approval digest.
+func TestGroupApprovalBindsNullsUnderOccupiedAncestors(t *testing.T) {
+	t.Run("explicit null ancestor with deeper null clears lower literal key", func(t *testing.T) {
+		groupDir, cp := realGroupLauncherConfigFixture(t, "network.profile: none\n")
+		writeGroupFile(t, groupDir, "config.yaml", "network: null\nnetwork.profile: null\n")
+
+		initial, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		approval := toApproval(initial)
+		require.True(t, Evaluate(initial, approval).Approved)
+		entries := launcherConfigEntries(initial)
+		require.Contains(t, entries, "network: null")
+		require.Contains(t, entries, "network.profile: null")
+		require.Equal(t, []network.Profile{network.ProfilePublic}, resolverNetworkProfiles(t, cp))
+
+		writeGroupFile(t, groupDir, "config.yaml", "network: null\n")
+		changed, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		require.NotEqual(t, initial.Digest(), changed.Digest())
+		require.False(t, Evaluate(changed, approval).Approved)
+		require.Equal(t, []network.Profile{network.ProfileNone}, resolverNetworkProfiles(t, cp))
+	})
+
+	t.Run("null under scalar ancestor changes approval digest", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		writeGroupFile(t, groupDir, "config.yaml", "a: 5\n")
+		initial, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		approval := toApproval(initial)
+		require.True(t, Evaluate(initial, approval).Approved)
+
+		writeGroupFile(t, groupDir, "config.yaml", "a: 5\na.b: null\n")
+		changed, err := ComputeGroup(groupDir)
+		require.NoError(t, err)
+		require.NotEqual(t, initial.Digest(), changed.Digest())
+		require.False(t, Evaluate(changed, approval).Approved)
+		require.Contains(t, launcherConfigEntries(changed), "a.b: null")
+	})
 }
 
 func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {

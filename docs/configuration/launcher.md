@@ -155,7 +155,9 @@ changed, or removed while it runs, rather than reading unapproved content. A gro
 approved automatically on first run. Without a terminal an applying command refuses, `--dry-run` reports the change
 and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope stays. agents-sandbox never writes a
 group config file automatically: an automatic setting raise for a group-owned key writes the per-slug user override
-instead.
+instead. The override uses the same shape as the group key it replaces: a literal dotted group key gets a literal
+dotted override (which takes precedence over nested mappings at every layer), while a nested group key gets a nested
+per-slug override that a project-level nested value still overrides.
 
 ## Precedence
 

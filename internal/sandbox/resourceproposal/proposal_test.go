@@ -633,6 +633,14 @@ func TestPersistSettingOverridesGroupLiteralDottedKey(t *testing.T) {
 	if string(got) != groupConfig {
 		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
 	}
+	slugRaw, err := os.ReadFile(filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+	if err != nil {
+		t.Fatalf("read per-slug config: %v", err)
+	}
+	if !strings.Contains(string(slugRaw), "memory-autogrow.enabled: true") ||
+		strings.Contains(string(slugRaw), "memory-autogrow:") {
+		t.Errorf("per-slug override is not a literal dotted entry:\n%s", slugRaw)
+	}
 	value, ok := viperconfig.SettingValue(cp, testSlug, autogrowEnabledKey)
 	if !ok || value != true {
 		t.Errorf("%s = %v, %v; want true", autogrowEnabledKey, value, ok)
@@ -644,6 +652,101 @@ func TestPersistSettingOverridesGroupLiteralDottedKey(t *testing.T) {
 	if !resolver.Config().MemoryAutogrow.Enabled {
 		t.Error("resolved memory-autogrow.enabled = false; want the persisted true")
 	}
+}
+
+// TestPersistSettingWritesNestedOverrideForNestedGroupKey pins that a nested
+// group-owned key is overridden by a nested per-slug write, so a
+// higher-precedence project nested mapping still wins.
+func TestPersistSettingWritesNestedOverrideForNestedGroupKey(t *testing.T) {
+	const nestedConfig = "memory-autogrow:\n  enabled: false\n"
+
+	t.Run("project nested override added after write wins", func(t *testing.T) {
+		groupConfigDir := withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupConfigDir, "config.yaml", nestedConfig)
+
+		dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+		if err != nil {
+			t.Fatalf("PersistSetting: %v", err)
+		}
+		if dir != cp.UserSlugConfigDir(testSlug) {
+			t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+		}
+		got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+		if err != nil {
+			t.Fatalf("read group config: %v", err)
+		}
+		if string(got) != nestedConfig {
+			t.Errorf("group config.yaml = %q; want it unchanged %q", got, nestedConfig)
+		}
+		slugRaw, err := os.ReadFile(filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+		if err != nil {
+			t.Fatalf("read per-slug config: %v", err)
+		}
+		if want := "memory-autogrow:\n  enabled: true\n"; string(slugRaw) != want {
+			t.Errorf("per-slug config = %q, want nested %q", slugRaw, want)
+		}
+		if !resolvedAutogrowEnabled(t, cp) {
+			t.Error("resolved memory-autogrow.enabled = false; want the persisted true")
+		}
+
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+		if resolvedAutogrowEnabled(t, cp) {
+			t.Error("project nested override did not win over the per-slug override")
+		}
+	})
+
+	t.Run("project nested override set before per-slug write wins", func(t *testing.T) {
+		withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+		if err := viperconfig.WriteSetting(
+			cp.UserSlugConfigDir(testSlug), autogrowEnabledKey, true,
+		); err != nil {
+			t.Fatalf("WriteSetting: %v", err)
+		}
+		if resolvedAutogrowEnabled(t, cp) {
+			t.Error("project nested override set before the write did not win")
+		}
+	})
+
+	t.Run("nested project owner before PersistSetting is written", func(t *testing.T) {
+		groupConfigDir := withGroupConfigOwner(t)
+		testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+		cp := configpaths.Get()
+		testutil.WriteFile(t, groupConfigDir, "config.yaml", nestedConfig)
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", nestedConfig)
+
+		dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, autogrowEnabledKey, true, false)
+		if err != nil {
+			t.Fatalf("PersistSetting: %v", err)
+		}
+		if dir != cp.ProjectConfigDir() {
+			t.Errorf("dir = %q; want the project config dir %q", dir, cp.ProjectConfigDir())
+		}
+		got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+		if err != nil {
+			t.Fatalf("read group config: %v", err)
+		}
+		if string(got) != nestedConfig {
+			t.Errorf("group config.yaml = %q; want it unchanged %q", got, nestedConfig)
+		}
+		if !resolvedAutogrowEnabled(t, cp) {
+			t.Error("resolved memory-autogrow.enabled = false; want the project write true")
+		}
+	})
+}
+
+// resolvedAutogrowEnabled reports the resolver's memory-autogrow.enabled value.
+func resolvedAutogrowEnabled(t *testing.T, cp configpaths.ConfigPaths) bool {
+	t.Helper()
+	resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	return resolver.Config().MemoryAutogrow.Enabled
 }
 
 // TestPersistSettingStillWritesProjectWhenProjectOverridesGroup pins that a
