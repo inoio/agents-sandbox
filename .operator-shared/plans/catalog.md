@@ -32,8 +32,8 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
-- `plans/2026-12-31-group-launcher-config.md`, `plans/2026-12-31-group-agent-config.md`, `plans/2026-12-31-group-home-provisioning.md`, `plans/2026-12-31-group-launcher-config-plan.md`, `plans/2026-12-31-group-agent-config-plan.md`
-  - Description: Slice 2 (#1556) split into three self-contained PR specs for group launcher, agent, and home/hooks config, plus the launcher-slice and agent-slice TDD plans.
+- `plans/2026-12-31-group-launcher-config.md`, `plans/2026-12-31-group-agent-config.md`, `plans/2026-12-31-group-home-provisioning.md`, `plans/2026-12-31-group-launcher-config-plan.md`, `plans/2026-12-31-group-agent-config-plan.md`, `plans/2026-12-31-group-home-provisioning-plan.md`
+  - Description: Slice 2 (#1556) split into three self-contained PR specs for group launcher, agent, and home/hooks config, plus the launcher-slice, agent-slice, and home-provisioning TDD plans.
   - Read If: Group `config.yaml`, agent/home scopes, `ConfigSource` labels, `config paths` group rows, group approval for slice-2 inputs.
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
