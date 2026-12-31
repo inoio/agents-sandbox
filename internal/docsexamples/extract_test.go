@@ -843,6 +843,49 @@ func TestExtractOrdersViolationsByPathAndLine(t *testing.T) {
 	}
 }
 
+func TestExtractHTMLBlockFenceBoundary(t *testing.T) {
+	t.Run("fence kept inside HTML block is outside the contract", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<details markdown=\"1\">\n"+
+				"<!-- doc-example: config -->\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 || len(violations) != 0 {
+			t.Fatalf("Extract() = %v, %v; want no examples or violations", examples, violations)
+		}
+	})
+
+	t.Run("fence after blank line is parsed as top-level Markdown", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<div markdown=\"1\">\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("Extract() violations = %v, want none", violations)
+		}
+		if len(examples) != 1 || examples[0].Line != 4 {
+			t.Fatalf("Extract() examples = %v, want one at line 4", examples)
+		}
+	})
+}
+
 func TestViolationString(t *testing.T) {
 	violation := Violation{Path: "docs/page.md", Line: 4, Message: "broken"}
 	if got, want := violation.String(), "docs/page.md:4: broken"; got != want {

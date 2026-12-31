@@ -79,8 +79,8 @@ type byteSpan struct {
 // Extract scans root-level Markdown files and Markdown files under docs/,
 // excluding docs/superpowers, docs/_site, and docs/vendor. Every top-level
 // column-0 YAML fence parsed from Markdown must carry a doc-example marker on
-// its nearest preceding non-blank line; fences inside raw HTML blocks are not
-// parsed. Examples and violations are ordered by path then line.
+// its nearest preceding non-blank line; fences Goldmark keeps inside raw HTML
+// blocks are not parsed. Examples and violations are ordered by path then line.
 func Extract(root string) ([]Example, []Violation, error) {
 	files, err := collectMarkdownFiles(root)
 	if err != nil {
