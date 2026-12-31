@@ -604,6 +604,40 @@ func TestSweepKeyStatePropagatesErrors(t *testing.T) {
 	})
 }
 
+// TestSweepKeyStateKeepsStateCommittedBeforeRemoval pins the locked re-check:
+// a volume committed to the state after the pre-read and before the locked
+// removal keeps the state instead of being deleted as volume-less.
+func TestSweepKeyStateKeepsStateCommittedBeforeRemoval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "sweep-key-concurrent", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{ImageDigest: "digest"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		if err := seedHomeState(k, state.HomeState{HomeVolume: "concurrent-vol"}); err != nil {
+			return err
+		}
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	var report StateSweepReport
+	if err := report.sweepKeyState(context.Background(), key, nil); err != nil {
+		t.Fatalf("sweepKeyState: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0 for a state naming a live volume", report.StatesRemoved)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("state naming a live volume should survive, err = %v", err)
+	}
+	if st.HomeVolume != "concurrent-vol" {
+		t.Errorf("HomeVolume = %q, want concurrent-vol", st.HomeVolume)
+	}
+}
+
 // TestRemoveEmptyClaimsDirPropagatesError pins that a claims dir that cannot be
 // removed for a reason other than absence or non-emptiness is surfaced.
 func TestRemoveEmptyClaimsDirPropagatesError(t *testing.T) {

@@ -225,6 +225,48 @@ func TestRefuseOwnedVolumesContinuesAndFormatsLabels(t *testing.T) {
 	}
 }
 
+func TestRefuseOwnedVolumesContinuesPastRetainedOnlyVolume(t *testing.T) {
+	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	ownership := NewVolumeOwnership(
+		map[string][]state.Key{"vol-owned": {key}},
+		map[string][]state.Key{"vol-retained": {key}},
+		nil,
+	)
+
+	err := refuseOwnedVolumes([]string{"vol-retained", "vol-owned"}, ownership)
+	if err == nil {
+		t.Fatal("refuseOwnedVolumes() = nil, want a refusal for the owned volume after the retained one")
+	}
+	if want := "vol-owned (owned by proj-aBc1234D/opencode)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), "vol-retained") {
+		t.Errorf("error %q must not refuse the retained-replacement-only volume", err.Error())
+	}
+}
+
+func TestAllRetainedReplacementRequiresEveryOwnerAndAtLeastOne(t *testing.T) {
+	retained := Owner{Kind: OwnerRetainedReplacement, Key: state.Key{Slug: "proj", Agent: "opencode"}}
+	stateOwner := Owner{Kind: OwnerState, Key: state.Key{Slug: "proj", Agent: "opencode"}}
+	cases := []struct {
+		name   string
+		owners []Owner
+		want   bool
+	}{
+		{name: "nil owners", owners: nil, want: false},
+		{name: "empty owners", owners: []Owner{}, want: false},
+		{name: "all retained", owners: []Owner{retained, retained}, want: true},
+		{name: "mixed owners", owners: []Owner{retained, stateOwner}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allRetainedReplacement(tc.owners); got != tc.want {
+				t.Errorf("allRetainedReplacement() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRemoveVolumesRefusesAdoptionClaim(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const (

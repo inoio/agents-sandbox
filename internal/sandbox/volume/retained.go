@@ -51,8 +51,8 @@ func markRetainedReplacement(k state.Key, name string, ui termio.Logger) {
 // Best-effort with a warning, because the record matters only while the volume
 // can still be protected.
 func clearRetainedRecord(k state.Key, name string, ui termio.Logger) {
-	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-		if !exists || !slices.Contains(cur.RetainedHomeVolumes, name) {
+	if err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+		if !slices.Contains(cur.RetainedHomeVolumes, name) {
 			return false, nil
 		}
 		cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)

@@ -726,6 +726,29 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 	})
 }
 
+func TestSweepStaleStateRemovesVolumeLessStateAndKeepsLiveVolumeState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	emptyKey := state.Key{Slug: "purge-sweep-empty", Agent: "opencode"}
+	liveKey := state.Key{Slug: "purge-sweep-live", Agent: "opencode"}
+	if err := seedHomeState(emptyKey, state.HomeState{ImageDigest: "digest"}); err != nil {
+		t.Fatalf("seed volume-less state: %v", err)
+	}
+	if err := seedHomeState(liveKey, state.HomeState{HomeVolume: "live-vol"}); err != nil {
+		t.Fatalf("seed live-volume state: %v", err)
+	}
+
+	plan := &RemovalPlan{Keys: []state.Key{emptyKey, liveKey}}
+	if err := sweepPlan(plan); err != nil {
+		t.Fatalf("sweepStaleState: %v", err)
+	}
+	if _, err := state.ReadState(emptyKey); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("volume-less state should be removed, err = %v", err)
+	}
+	if _, err := state.ReadState(liveKey); err != nil {
+		t.Errorf("state naming a live volume should survive, err = %v", err)
+	}
+}
+
 // TestRemoveSandboxesWarnsAndJoinsFailures pins the stop failure and the removal
 // failure of the sandbox step.
 func TestRemoveSandboxesWarnsAndJoinsFailures(t *testing.T) {
@@ -1030,6 +1053,11 @@ func TestStateRemovableAfterVolumes(t *testing.T) {
 			"empty retained entry ignored",
 			state.HomeState{RetainedHomeVolumes: []string{"", "removed"}},
 			true,
+		},
+		{
+			"empty retained entry before a surviving volume",
+			state.HomeState{RetainedHomeVolumes: []string{"", "survivor"}},
+			false,
 		},
 	}
 	for _, tc := range cases {

@@ -288,6 +288,27 @@ func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
 	require.Equal(t, []string{"kept-vol"}, persisted.RetainedHomeVolumes)
 }
 
+func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "skip-vm-retained", Agent: "opencode"}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		&msbtest.MockMsbClient{},
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true,
+		state.Fingerprints{},
+		state.HomeState{RetainedHomeVolumes: []string{"kept-vol"}},
+		&termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	if diff := cmp.Diff([]string{"kept-vol"}, hs.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
 // TestEnsureNewHome_ReplacesConcurrentEmptyHomeVolume pins that a concurrent
 // document naming no home volume (an identity-adoption marker) is not a
 // committed winner, so the fresh volume is still recorded.
@@ -1332,6 +1353,50 @@ func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recovered, persisted.HomeVolume)
 	require.Equal(t, []string{retained}, persisted.RetainedHomeVolumes)
+}
+
+func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		retained = "agents-sandbox-home-retained-recovery-opencode-20260101T000000"
+		live     = "agents-sandbox-home-retained-recovery-opencode-20260101T000001"
+	)
+	key := state.Key{Slug: "retained-recovery", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{
+		HomeVolume:          "gone-vol",
+		RetainedHomeVolumes: []string{retained},
+	}))
+	restore := recoverHomeState
+	t.Cleanup(func() { recoverHomeState = restore })
+	recoverHomeState = func(state.Key, func(*state.HomeState, bool) (bool, error)) error {
+		return errors.New("home lock unavailable")
+	}
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+			if name == live {
+				return msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			var handle msb.VolumeHandle
+			return handle, volumeNotFoundError(name)
+		},
+	}
+
+	volName, hs, err := NewManager(docker.Get()).ResolveHomeVolume(
+		context.Background(),
+		client,
+		key,
+		image.ImageInfo{Digest: "sha256:new"},
+		false,
+		state.Fingerprints{},
+		liveHome(live),
+		&termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, live, volName)
+	if diff := cmp.Diff([]string{retained}, hs.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
 }
 
 // TestResolveHomeVolume_RecoveredVolumeMissingStartsFresh verifies that a live

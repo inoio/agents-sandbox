@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -1139,6 +1140,178 @@ func TestCreateReplacementGuidesDiscardOnTakenName(t *testing.T) {
 			t.Fatalf("error = %v, want the plain create-volume wrapping of %v", err, boom)
 		}
 	})
+}
+
+func TestPlanReplacementChoosesRetainedReplacementOrFresh(t *testing.T) {
+	withFakeHomeVolumeClock(t)
+	const (
+		source    = "source-vol"
+		home      = "home-vol"
+		recovered = "recovered-vol"
+		retained  = "retained-vol"
+	)
+	key := state.Key{Slug: "plan-replacement", Agent: "opencode"}
+	freshName := HomeVolumeName(key)
+	lookupErr := errors.New("daemon unavailable")
+	cases := []struct {
+		name        string
+		retained    []string
+		volumes     []string
+		source      string
+		home        string
+		recovered   string
+		reuse       bool
+		lookupFails string
+		wantName    string
+		wantReused  bool
+		wantStale   []string
+		wantErr     bool
+	}{
+		{
+			name:       "reuse disabled resolves fresh",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      false,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "no retained records resolves fresh",
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "reuses the newest surviving retained replacement",
+			retained:   []string{"older-retained", retained},
+			volumes:    []string{"older-retained", retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   retained,
+			wantReused: true,
+		},
+		{
+			name:       "reuses a surviving retained replacement and reports a stale older record",
+			retained:   []string{"stale-older", retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   retained,
+			wantReused: true,
+			wantStale:  []string{"stale-older"},
+		},
+		{
+			name:       "never reuses the source volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     retained,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "never reuses the recorded home volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       retained,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "never reuses the recovered marker volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  retained,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "stale records without a surviving volume resolve fresh and report stale",
+			retained:   []string{"stale-vol"},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+			wantStale:  []string{"stale-vol"},
+		},
+		{
+			name:        "transient lookup error fails closed without reuse",
+			retained:    []string{retained},
+			source:      source,
+			home:        home,
+			recovered:   recovered,
+			reuse:       true,
+			lookupFails: retained,
+			wantName:    "",
+			wantReused:  false,
+			wantErr:     true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &msbtest.MockMsbClient{}
+			if tc.lookupFails != "" {
+				mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
+					if name == tc.lookupFails {
+						var handle msb.VolumeHandle
+						return handle, lookupErr
+					}
+					var handle msb.VolumeHandle
+					return handle, volumeNotFoundError(name)
+				}
+			} else {
+				for _, name := range tc.volumes {
+					mock.Volumes = append(mock.Volumes, &msbtest.MockVolumeHandle{Name_: name})
+				}
+			}
+			stateSnapshot := &state.HomeState{
+				HomeVolume:          tc.home,
+				RecoveredHomeVolume: tc.recovered,
+				RetainedHomeVolumes: tc.retained,
+			}
+
+			name, reused, stale, err := planReplacement(
+				context.Background(), mock, key, stateSnapshot, tc.source, tc.reuse, &termiotest.Mock{},
+			)
+
+			if tc.wantErr {
+				if !errors.Is(err, lookupErr) {
+					t.Fatalf("error = %v, want it to wrap %v", err, lookupErr)
+				}
+			} else if err != nil {
+				t.Fatalf("planReplacement: %v", err)
+			}
+			if name != tc.wantName || reused != tc.wantReused {
+				t.Errorf(
+					"planReplacement() = (%q, %v), want (%q, %v)",
+					name, reused, tc.wantName, tc.wantReused,
+				)
+			}
+			if diff := cmp.Diff(tc.wantStale, stale); diff != "" {
+				t.Errorf("stale differs (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 // TestLoginShellProbeTimeout pins the probe's bound to a short value in the

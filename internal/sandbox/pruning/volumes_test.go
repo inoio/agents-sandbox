@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -907,6 +909,20 @@ func TestRemoveStateForGoneKeysWarnsOnRemoveError(t *testing.T) {
 	}
 }
 
+func TestVolumeNameSetCollectsEveryHandle(t *testing.T) {
+	handles := []msb.VolumeHandle{
+		&msbtest.MockVolumeHandle{Name_: "first-volume"},
+		&msbtest.MockVolumeHandle{Name_: "second-volume"},
+	}
+	want := map[string]struct{}{"first-volume": {}, "second-volume": {}}
+	if diff := cmp.Diff(want, volumeNameSet(handles)); diff != "" {
+		t.Errorf("volumeNameSet differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]struct{}{}, volumeNameSet(nil)); diff != "" {
+		t.Errorf("volumeNameSet(nil) differs (-want +got):\n%s", diff)
+	}
+}
+
 func TestCountVolumesByKeySkipsForeign(t *testing.T) {
 	handles := []msb.VolumeHandle{
 		&msbtest.MockVolumeHandle{Name_: "foreign-volume"},
@@ -1146,6 +1162,48 @@ func TestRetainedVolumeGoneHelpersIgnoreEmptyNames(t *testing.T) {
 	) {
 		t.Error("an empty retained entry must not keep the state")
 	}
+	if stateHasNoLiveVolume(
+		&state.HomeState{RetainedHomeVolumes: []string{"", "live"}},
+		runtimeGone,
+	) {
+		t.Error("an empty retained entry must not hide a later live retained volume")
+	}
+}
+
+func TestGoneRetainedNamesInRuntimeHandlesExistingGoneAndErrors(t *testing.T) {
+	t.Run("continues past an existing volume to a gone one", func(t *testing.T) {
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "present"}},
+		})
+		gone, err := goneRetainedNamesInRuntime(context.Background(), []string{"present", "gone"})
+		if err != nil {
+			t.Fatalf("goneRetainedNamesInRuntime: %v", err)
+		}
+		want := map[string]struct{}{"gone": {}}
+		if diff := cmp.Diff(want, gone); diff != "" {
+			t.Errorf("gone retained names differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("continues past an existing volume to a transient error and wraps it", func(t *testing.T) {
+		cause := errors.New("daemon unavailable")
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+				if name == "present" {
+					return &msbtest.MockVolumeHandle{Name_: name}, nil
+				}
+				var handle msb.VolumeHandle
+				return handle, cause
+			},
+		})
+		gone, err := goneRetainedNamesInRuntime(context.Background(), []string{"present", "broken"})
+		if !errors.Is(err, cause) {
+			t.Fatalf("error = %v, want it to wrap %v", err, cause)
+		}
+		if gone != nil {
+			t.Errorf("gone retained names = %v, want nil on error", gone)
+		}
+	})
 }
 
 func warnContains(warnings []string, substr string) bool {

@@ -3,6 +3,7 @@ package volume
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -116,8 +117,8 @@ func NewVolumeOwnership(
 	ownership := &VolumeOwnership{owners: make(map[string][]Owner)}
 	var noClaim AdoptionClaim
 	var noKey state.Key
-	ownership.owners = appendStateOwners(ownership.owners, references, noClaim, OwnerState)
-	ownership.owners = appendStateOwners(ownership.owners, retained, noClaim, OwnerRetainedReplacement)
+	appendStateOwners(ownership.owners, references, noClaim, OwnerState)
+	appendStateOwners(ownership.owners, retained, noClaim, OwnerRetainedReplacement)
 	if root != nil {
 		for _, claim := range AdoptionClaims(root) {
 			if claim.Volume == "" {
@@ -153,16 +154,15 @@ func appendStateOwners(
 	references map[string][]state.Key,
 	sharedClaim AdoptionClaim,
 	kind OwnerKind,
-) map[string][]Owner {
-	for name, keys := range references {
+) {
+	for _, name := range slices.Sorted(maps.Keys(references)) {
 		if name == "" {
 			continue
 		}
-		for _, key := range keys {
+		for _, key := range references[name] {
 			owners[name] = append(owners[name], Owner{Kind: kind, Key: key, Claim: sharedClaim})
 		}
 	}
-	return owners
 }
 
 func compareOwners(a, b Owner) int {

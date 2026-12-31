@@ -92,6 +92,56 @@ func TestMarkRetainedReplacementNeverRecordsTheHomeVolume(t *testing.T) {
 	}
 }
 
+func TestMarkRetainedReplacementSkipsAlreadyRecordedAndHomeVolumesWithoutWriting(t *testing.T) {
+	cases := []struct {
+		name      string
+		mark      string
+		homeState state.HomeState
+	}{
+		{
+			name: "already retained",
+			mark: "already-retained",
+			homeState: state.HomeState{
+				HomeVolume:          "home-vol",
+				RetainedHomeVolumes: []string{"already-retained"},
+			},
+		},
+		{
+			name: "the recorded home volume",
+			mark: "home-vol",
+			homeState: state.HomeState{
+				HomeVolume:          "home-vol",
+				RetainedHomeVolumes: []string{"other-retained"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "mark-noop-aBc1234D", Agent: "opencode"}
+			if err := seedHomeState(key, tc.homeState); err != nil {
+				t.Fatalf("seed home state: %v", err)
+			}
+			writes := 0
+			restore := state.OverrideStateWriteForTest(func(string, []byte) error {
+				writes++
+				return nil
+			})
+			t.Cleanup(restore)
+			ui := &termiotest.Mock{}
+
+			markRetainedReplacement(key, tc.mark, ui)
+
+			if writes != 0 {
+				t.Errorf("state writes = %d, want none for a no-op mark", writes)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+}
+
 func TestMarkRetainedReplacementSkipsAVanishedState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
@@ -119,8 +169,12 @@ func TestMarkRetainedReplacementWarnsWhenTheRecordCannotBeWritten(t *testing.T) 
 
 	markRetainedReplacement(key, "kept-vol", ui)
 
-	if !warnContains(ui.WarnCalls, "volume prune may reclaim") {
-		t.Errorf("WarnCalls = %v, want the prune-risk warning", ui.WarnCalls)
+	if !warnContains(ui.WarnCalls, "could not record volume") ||
+		!warnContains(ui.WarnCalls, "volume prune may reclaim") {
+		t.Errorf("WarnCalls = %v, want the write-failure prune-risk warning", ui.WarnCalls)
+	}
+	if len(ui.WarnCalls) != 1 {
+		t.Errorf("WarnCalls = %v, want exactly the write-failure warning", ui.WarnCalls)
 	}
 }
 
@@ -182,6 +236,50 @@ func TestClearRetainedRecordWarnsOnWriteFailure(t *testing.T) {
 	}
 }
 
+func TestClearRetainedRecordIsAWriteFreeNoOpWhenNothingMatches(t *testing.T) {
+	t.Run("absent name", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "clear-noop-aBc1234D", Agent: "opencode"}
+		if err := seedHomeState(key, state.HomeState{
+			HomeVolume:          "recorded-vol",
+			RetainedHomeVolumes: []string{"kept-vol"},
+		}); err != nil {
+			t.Fatalf("seed home state: %v", err)
+		}
+		writes := 0
+		restore := state.OverrideStateWriteForTest(func(string, []byte) error {
+			writes++
+			return nil
+		})
+		t.Cleanup(restore)
+		ui := &termiotest.Mock{}
+
+		clearRetainedRecord(key, "absent-vol", ui)
+
+		if writes != 0 {
+			t.Errorf("state writes = %d, want none when the name is not recorded", writes)
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("missing state", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "clear-missing-aBc1234D", Agent: "opencode"}
+		ui := &termiotest.Mock{}
+
+		clearRetainedRecord(key, "kept-vol", ui)
+
+		if _, err := state.ReadState(key); !errors.Is(err, state.ErrStateNotFound) {
+			t.Errorf("ReadState err = %v, want ErrStateNotFound (no document created)", err)
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+}
+
 func TestReuseRetainedReplacement(t *testing.T) {
 	const recorded = "agents-sandbox-home-reuse-aBc1234D-opencode-20260814T132349"
 	const older = "agents-sandbox-home-reuse-aBc1234D-opencode-20260813T132349"
@@ -222,22 +320,6 @@ func TestReuseRetainedReplacement(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{recorded}, st.RetainedHomeVolumes); diff != "" {
 			t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
-		}
-	})
-
-	t.Run("skips an empty retained entry", func(t *testing.T) {
-		ui := &termiotest.Mock{}
-		mock := &msbtest.MockMsbClient{
-			Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: recorded}},
-		}
-		reused, _, err := reuseRetainedReplacement(
-			context.Background(), mock, stateWithRecords(t, "", recorded), ui,
-		)
-		if err != nil {
-			t.Fatalf("reuseRetainedReplacement: %v", err)
-		}
-		if reused != recorded {
-			t.Errorf("reused = %q, want %q", reused, recorded)
 		}
 	})
 
@@ -321,16 +403,25 @@ func TestReuseRetainedReplacement(t *testing.T) {
 		if !warnContains(ui.WarnCalls, "no longer exists") {
 			t.Errorf("WarnCalls = %v, want the stale-record warning", ui.WarnCalls)
 		}
+		if len(ui.InfoCalls) != 0 {
+			t.Errorf("InfoCalls = %v, want none when no replacement is reusable", ui.InfoCalls)
+		}
 	})
 
 	t.Run("fails closed on a transient lookup error", func(t *testing.T) {
 		ui := &termiotest.Mock{}
-		mock := lookupMock(nil, true)
+		cause := errors.New("daemon unavailable")
+		mock := &msbtest.MockMsbClient{
+			GetVolumeFn: func(context.Context, string) (msb.VolumeHandle, error) {
+				var handle msb.VolumeHandle
+				return handle, cause
+			},
+		}
 		_, _, err := reuseRetainedReplacement(
 			context.Background(), mock, stateWithRecords(t, recorded), ui,
 		)
-		if err == nil {
-			t.Fatal("reuseRetainedReplacement error = nil, want a fail-closed lookup error")
+		if !errors.Is(err, cause) {
+			t.Fatalf("reuseRetainedReplacement error = %v, want it to wrap %v", err, cause)
 		}
 		st, readErr := state.ReadState(key)
 		if readErr != nil {
@@ -340,6 +431,56 @@ func TestReuseRetainedReplacement(t *testing.T) {
 			t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestReuseRetainedReplacementSkipsEmptyRecords(t *testing.T) {
+	const recorded = "agents-sandbox-home-reuse-aBc1234D-opencode-20260814T132349"
+	key := state.Key{Slug: "reuse-aBc1234D", Agent: "opencode"}
+	cases := []struct {
+		name    string
+		records []string
+	}{
+		{name: "leading empty entry", records: []string{"", recorded}},
+		{
+			name:    "trailing empty entry before an earlier recorded volume",
+			records: []string{recorded, ""},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			if err := seedHomeState(key, state.HomeState{
+				HomeVolume:          "recorded-vol",
+				RetainedHomeVolumes: tc.records,
+			}); err != nil {
+				t.Fatalf("seed home state: %v", err)
+			}
+			st, err := state.ReadState(key)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			ui := &termiotest.Mock{}
+			mock := &msbtest.MockMsbClient{
+				Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: recorded}},
+			}
+
+			reused, stale, err := reuseRetainedReplacement(
+				context.Background(), mock, st, ui,
+			)
+			if err != nil {
+				t.Fatalf("reuseRetainedReplacement: %v", err)
+			}
+			if reused != recorded {
+				t.Errorf("reused = %q, want %q", reused, recorded)
+			}
+			if diff := cmp.Diff([]string(nil), stale); diff != "" {
+				t.Errorf("stale differs (-want +got):\n%s", diff)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none for an empty retained entry", ui.WarnCalls)
+			}
+		})
+	}
 }
 
 func TestReleaseRetainedVolumeClearsEveryMatchingRecord(t *testing.T) {

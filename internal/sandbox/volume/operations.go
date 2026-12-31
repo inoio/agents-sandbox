@@ -413,7 +413,7 @@ func planReplacement(
 	ui OpsUI,
 ) (string, bool, []string, error) {
 	name := HomeVolumeName(k)
-	if !reuse || len(st.RetainedHomeVolumes) == 0 {
+	if !reuse {
 		return name, false, nil, nil
 	}
 	retained, stale, err := reuseRetainedReplacement(ctx, client, st, ui)
