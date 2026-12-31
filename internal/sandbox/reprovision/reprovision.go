@@ -36,9 +36,9 @@ const rootUser = "root"
 // into a configured bind mount or /workspace fails the launch (ErrMountConflict,
 // which the setup treats as fatal), wherever the surrounding symlink points; a
 // cleanup path that resolves into one is skipped, and a failed resolution stops
-// the writes. Cleanup leaves paths at or beneath configured bind mounts alone.
-// It creates parent directories as needed, removes the marked stale paths, then
-// chowns every written path and
+// the writes like a mount conflict (ErrPathResolution). Cleanup leaves paths at
+// or beneath configured bind mounts alone. It creates parent directories as
+// needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and startup hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is

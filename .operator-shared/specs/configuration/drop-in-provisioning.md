@@ -1,5 +1,6 @@
 ---
 
+
 description: Contract for the host→VM drop-in copy's file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob's nested files) - shared by the disabled drop-in's stale-removal set and the first-run host probe and seed.
 read_if: Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.provisionDestinations`/`ConfigFiles.Remove`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrPathResolution`), or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM instruction, skill, theme, or plugin file deleted when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent's real config.
 ---
@@ -62,8 +63,11 @@ it leads on its mount line. A cleanup path whose resolution — own or parent-en
 skipped like a lexical one, and reconciliation likewise skips a main config or base that resolves into one as a path or
 an entry. A usage exit from the resolution names an image missing the resolution: the launch stops with
 `ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
+
 provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — fails
-closed with `ErrPathResolution`: the launch stops before any write or removal. The resolution runs before every
+closed with `ErrPathResolution`: the launch stops before any write or removal, and provisioning wrote nothing, because
+the boot hooks would still run whatever scripts already sit in the home. Failures of the writes after a successful
+resolution keep the `provision failed (continuing)` warning. The resolution runs before every
 provisioning pass: loaded configs always hand provisioning a merged main config to reconcile, and the validation
 judges only the home files this run plans to write — a keep-login target holding a renewing login is not a write. The
 lexical pre-check does not list the state default's temporary write, since a temporary file shares the state file's

@@ -46,7 +46,10 @@ config file, and the mount's guest target and host source. A symlink in the home
 target into a bind mount or `/workspace` — with no lexical conflict — is caught when provisioning works in the VM,
 before its first write: the setup stops instead of warning about a provision failure, with the config file declaring
 the mount, the entry and the symlink named. The `/workspace` bind is not declared in any config file, so its error
-names the target, the entry, and the symlink, without a host source or declaring file. A stale path that only reaches
+names the target, the entry, and the symlink, without a host source or declaring file. The run also stops instead of
+warning about a provision failure when provisioning cannot complete the in-VM check at all — the VM answers with an
+error, a failing exit, or an unparsable reply — since provisioning could then write into a mount without knowing.
+A stale path that only reaches
 a mounted location through a symlink is skipped like the lexical case. Mount a subdirectory instead, or remove the
 entry. A mount with no provisioning write beneath it stays valid.
 

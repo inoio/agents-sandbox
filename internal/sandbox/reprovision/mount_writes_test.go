@@ -611,15 +611,16 @@ func TestResolveProvisioningPathsFailsClosed(t *testing.T) {
 		},
 		"missing location": {
 			FSFn: func() msb.SandboxFS { return newProvisionTestFS(nil) },
-			ExecFn: func(_ context.Context, command string, args []string, req msb.ExecRequest) (msb.ShellResult, error) {
+			ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
 				if !resolutionExec(command, args) {
 					return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
 				}
 				// One pair per requested path, none of them a location: the
 				// parsed count matches, so the empty-location rejection is what
 				// fails the answer, not the field count.
-				pairs := make([][2]string, 0, len(msbtest.PathResolutionPaths(req.StdinBytes)))
-				for range msbtest.PathResolutionPaths(req.StdinBytes) {
+				paths := msbtest.PathResolutionPaths(command, args)
+				pairs := make([][2]string, 0, len(paths))
+				for range paths {
 					pairs = append(pairs, [2]string{"", ""})
 				}
 				return msbtest.NewTestResult(true, guest.ExitOK, resolutionReply(pairs...), "", nil), nil
@@ -640,8 +641,11 @@ func TestResolveProvisioningPathsFailsClosed(t *testing.T) {
 
 			resolved, err := resolveProvisioningPaths(context.Background(), &tc, cf)
 
-			if err == nil || !strings.Contains(err.Error(), "resolve provisioning paths") {
-				t.Fatalf("resolveProvisioningPaths error = %v, want a resolution failure", err)
+			if !errors.Is(err, ErrPathResolution) {
+				t.Fatalf("resolveProvisioningPaths error = %v, want it to wrap ErrPathResolution", err)
+			}
+			if !strings.Contains(err.Error(), "could not be checked against the mounts") {
+				t.Errorf("resolveProvisioningPaths error = %v, want the failed mount check named", err)
 			}
 			if resolved != nil {
 				t.Errorf("resolved paths = %v, want nil on a failed resolution", resolved)
@@ -743,7 +747,8 @@ func TestResolveProvisioningPathsNamesTheRefusedExit(t *testing.T) {
 	})
 
 	want := fmt.Sprintf(
-		"resolve provisioning paths (exit code %d): resolve failed: could not check /home/dev: helper boom",
+		"provisioning paths could not be checked against the mounts: "+
+			"resolve provisioning paths (exit code %d): resolve failed: could not check /home/dev: helper boom",
 		guest.ExitConnect)
 	if err == nil || err.Error() != want {
 		t.Fatalf("resolveProvisioningPaths error = %v, want %q", err, want)
@@ -755,7 +760,7 @@ func TestResolveProvisioningPathsNamesTheRefusedExit(t *testing.T) {
 
 // TestResolveProvisioningPathsKeepsTheParseFailureCauseWrapped pins that a
 // garbled answer's parse failure stays on the returned error: the wrap keeps
-// the cause reachable for errors.Is-based callers of the resolution.
+// the cause visible for errors.Is-based callers of the resolution.
 func TestResolveProvisioningPathsKeepsTheParseFailureCauseWrapped(t *testing.T) {
 	sb := &msbtest.MockSandboxExecutor{
 		FSFn: func() msb.SandboxFS { return newProvisionTestFS(nil) },
@@ -775,11 +780,14 @@ func TestResolveProvisioningPathsKeepsTheParseFailureCauseWrapped(t *testing.T) 
 	if err == nil {
 		t.Fatal("resolveProvisioningPaths() = nil, want the parse failure")
 	}
+	if !errors.Is(err, ErrPathResolution) {
+		t.Errorf("error = %v, want it to wrap ErrPathResolution", err)
+	}
 	if !strings.Contains(err.Error(), "resolve provisioning paths:") {
 		t.Errorf("error = %v, want the resolution named", err)
 	}
-	if errors.Unwrap(err) == nil {
-		t.Errorf("error = %v, want the parse failure kept unwrappable", err)
+	if !strings.Contains(err.Error(), "expected a location and a symlink per each") {
+		t.Errorf("error = %v, want the parse failure's cause kept reachable", err)
 	}
 	if resolved != nil {
 		t.Errorf("resolved paths = %v, want nil on a failed resolution", resolved)

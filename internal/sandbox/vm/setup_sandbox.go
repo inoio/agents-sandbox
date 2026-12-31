@@ -287,9 +287,10 @@ func SetUpSandbox(
 	provisioned := true
 	if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
 		if errors.Is(provErr, reprovision.ErrHelperOutdated) ||
-			errors.Is(provErr, reprovision.ErrMountConflict) {
-			// The error carries the recreation guidance or the mount, entry,
-			// and symlink conflict itself, so the launch stops rather than
+			errors.Is(provErr, reprovision.ErrMountConflict) ||
+			errors.Is(provErr, reprovision.ErrPathResolution) {
+			// The error carries the recreation guidance, the mount conflict,
+			// or the failed resolution itself, so the launch stops rather than
 			// carrying the usual warning.
 			return "", provErr
 		}
