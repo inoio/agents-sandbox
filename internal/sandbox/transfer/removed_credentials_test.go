@@ -3,7 +3,10 @@ package transfer
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // A reference in a secret-named record names a variable and holds no secret, so
@@ -59,6 +62,33 @@ func TestABareEnvReferenceUnderASecretKeyIsNoCredential(t *testing.T) {
 	found := credentialsAt(document, [][]string{{"apiKey"}})
 
 	require.Empty(t, found)
+}
+
+func TestACredentialStoreSelectorIsNoRemovedCredential(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"cli_auth_credentials_store", "mcp_oauth_credentials_store"} {
+		for _, store := range secretshape.CredentialStores(key) {
+			document, refusal := parseUnitDocument(UnitFile{
+				Path:    "config.toml",
+				Content: []byte(key + ` = "` + store + `"` + "\n"),
+			})
+			require.Nil(t, refusal)
+			found := credentialsAt(document, [][]string{{key}})
+			if diff := cmp.Diff([]string(nil), found); diff != "" {
+				t.Errorf("%s = %q: %s", key, store, diff)
+			}
+		}
+	}
+
+	document, refusal := parseUnitDocument(UnitFile{
+		Path:    "config.toml",
+		Content: []byte(`cli_auth_credentials_store = "hunter2hunter2"` + "\n"),
+	})
+	require.Nil(t, refusal)
+	found := credentialsAt(document, [][]string{{"cli_auth_credentials_store"}})
+	if diff := cmp.Diff([]string{"hunter2hunter2"}, found); diff != "" {
+		t.Errorf("secret literal: %s", diff)
+	}
 }
 
 func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {

@@ -155,7 +155,8 @@ func (v *removedValues) addNested(under string, node *configdecode.TransferValue
 // collectSecretContext adds each literal under a secret-shaped key at or below
 // node, carrying the setting's own key as context into its descendants.
 func (v *removedValues) collectSecretContext(key string, node *configdecode.TransferValue, secret bool) {
-	secret = secret || secretshape.NamesAStoredSecret(key)
+	secret = secret || (secretshape.NamesAStoredSecret(key) &&
+		secretshape.EntryLeaksValue(key, transferToAny(node)))
 	for _, member := range node.Members {
 		v.collectSecretContext(member.Key, member.Value, secret)
 	}
