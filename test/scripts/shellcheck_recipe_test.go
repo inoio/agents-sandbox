@@ -37,7 +37,11 @@ exit 0
 	run := func(t *testing.T, pathDir string, extraEnv map[string]string) (string, error) {
 		t.Helper()
 		env := map[string]string{
-			"PATH": pathDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"PATH": pathDir + string(
+				os.PathListSeparator,
+			) + os.Getenv(
+				"PATH",
+			), //testenv:allow the shims run beside the caller's tools
 		}
 		maps.Copy(env, extraEnv)
 		out, err := checkRunMakeWithEnv(

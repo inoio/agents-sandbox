@@ -173,12 +173,16 @@ cp "$FAKE_GO_BINARY_SOURCE" "$out"
 	}
 
 	result := RunScript(t, repo.Dir(), map[string]string{
-		"DEVTOOL":               "",
-		"DEVTOOL_REPO_ROOT":     "",
-		"GOOS":                  "windows",
-		"GOARCH":                "amd64",
-		"TMPDIR":                tempDir,
-		"PATH":                  binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"DEVTOOL":           "",
+		"DEVTOOL_REPO_ROOT": "",
+		"GOOS":              "windows",
+		"GOARCH":            "amd64",
+		"TMPDIR":            tempDir,
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the fake go shim runs beside the caller's tools
 		"FAKE_GO_BINARY_SOURCE": realBinary,
 	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"), "changed-files", "local")
 

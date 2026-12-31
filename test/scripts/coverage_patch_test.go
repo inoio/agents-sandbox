@@ -47,7 +47,11 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			map[string]string{
-				"PATH":              fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"PATH": fakeBin + string(
+					os.PathListSeparator,
+				) + os.Getenv(
+					"PATH",
+				), //testenv:allow the fake go shim runs beside the caller's tools
 				"GO_INVOKED_MARKER": marker,
 			},
 			repositoryScript(t, "coverage-patch.sh"),
@@ -933,8 +937,12 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			map[string]string{
-				"COVERAGE_PATCH_HELPER":             "",
-				"PATH":                              fakeBin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"COVERAGE_PATCH_HELPER": "",
+				"PATH": fakeBin + string(
+					os.PathListSeparator,
+				) + os.Getenv(
+					"PATH",
+				), //testenv:allow the fake go shim runs beside the caller's tools
 				"FAKE_COVERAGE_PATCH_HELPER_SOURCE": helper,
 			},
 			repositoryScript(t, "coverage-patch.sh"),

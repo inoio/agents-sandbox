@@ -94,7 +94,10 @@ done
 printf '#!/bin/sh\nexit 0\n' >"$out"
 chmod +x "$out"
 `))
-	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(
+		"PATH",
+		fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow the fake go shim runs beside the caller's tools
 	savedBinary, savedDir, savedErr := testDevtoolBinary, testDevtoolDir, errDevtoolBuild
 	removeNewDir := func() {
 		if testDevtoolDir != "" && testDevtoolDir != savedDir {
