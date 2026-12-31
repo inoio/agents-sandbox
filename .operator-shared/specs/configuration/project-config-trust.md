@@ -290,6 +290,10 @@ still reaches the host run:
   `null` entry per explicit null path rendered beside them: both the resolved nested value and the null's
   clearing effect on lower layers stay in the approval digest, so changing the resolved value or removing
   the null requires re-approval.
+- A project group launcher config input additionally records one `literal-key: <dotted path>` entry
+  per key whose raw spelling contains a dot: a nested-to-literal rewrite changes which key shadows a
+  higher layer, so it changes the group approval digest, including for a literal null. Project config
+  inputs do not add these entries, so existing project approvals stay valid.
 - An input's path is **canonical** (symlink-resolved), and the guard verifies every read under the same
   resolution, so one physical layer reached through a different spelling — a symlinked checkout, or a `$PWD`
   that keeps the symlink — projects and is verified alike. The approval is keyed by the checkout slug

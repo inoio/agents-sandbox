@@ -182,6 +182,72 @@ func TestGroupApprovalBindsResolvedLeafBesideAncestorAndLiteralNull(t *testing.T
 	require.Contains(t, changedEntries, "agents.pi.network.profile: null")
 }
 
+// TestGroupApprovalBindsLauncherConfigKeyShape pins that the group projection
+// records literal dotted key shape: rewriting a nested group key to a literal
+// dotted key (including a literal null) changes the digest and requires
+// re-approval even though the resolved entries are identical, while project
+// projections keep the same entries.
+func TestGroupApprovalBindsLauncherConfigKeyShape(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		nested      string
+		literal     string
+		wantEntries []string
+	}{
+		{
+			name:        "value",
+			nested:      "network:\n  profile: public\n",
+			literal:     "network.profile: public\n",
+			wantEntries: []string{`network.profile: "public"`},
+		},
+		{
+			name:        "literal null",
+			nested:      "network:\n  profile: null\n",
+			literal:     "network.profile: null\n",
+			wantEntries: []string{"network.profile: null"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, "config.yaml", tc.nested)
+			nestedProjection, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEntries, launcherConfigEntries(nestedProjection))
+			approval := toApproval(nestedProjection)
+
+			writeGroupFile(t, groupDir, "config.yaml", tc.literal)
+			literalProjection, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			require.NotEqual(t, nestedProjection.Digest(), literalProjection.Digest())
+			require.False(t, Evaluate(literalProjection, approval).Approved)
+			require.Equal(
+				t,
+				append([]string{"literal-key: network.profile"}, tc.wantEntries...),
+				launcherConfigEntries(literalProjection),
+			)
+		})
+	}
+}
+
+// TestProjectApprovalIgnoresLauncherConfigKeyShape pins that project launcher
+// config entries never gain the group-only literal-key entries.
+func TestProjectApprovalIgnoresLauncherConfigKeyShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, wantEntry string
+	}{
+		{"nested", "network:\n  profile: public\n", `network.profile: "public"`},
+		{"literal", "network.profile: public\n", `network.profile: "public"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, projectDir, "config.yaml", tc.content)
+			projection, err := Compute(Sources{ProjectConfigDir: projectDir})
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.wantEntry}, launcherConfigEntries(projection))
+		})
+	}
+}
+
 // TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey pins the full
 // two-layer scenario: the generic layer's literal dotted key wins when the
 // group only has a nested value, while the group's literal null clears it so
