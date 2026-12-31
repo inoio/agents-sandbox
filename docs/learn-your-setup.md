@@ -78,13 +78,14 @@ on v2.6.6), so the import ignores it even when it is malformed. Any other `openc
 
 A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
 `package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
-to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
+to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `discovery`,
 and other `settings` keys (such as `resourceName` or `region`) are unreviewed: you decide about them in the
 [import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
 `identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
-identity holds a client secret.
+identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
+header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -499,8 +500,9 @@ token, scoped to `api.githubcopilot.com` and the `Authorization` header, without
 agents-sandbox lists every header token it stored. A server
 that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
 credential, such as `X-Project`, is an ordinary setting of its server. Cookies, `Host`, and
-`Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
-own machine, are refused; the report names the server and the header, never the value. It says to remove or correct the
+`Proxy-Authorization` are never copied. Other schemes such as `Digest`, servers reached over plain HTTP or on your
+own machine, and a value holding opencode2's `{identity:<id>}` placeholder are refused; the report names the server
+and the header, never the value. It says to remove or correct the
 header and, for a credential header on an eligible server, to declare the token in `env.secret.yaml` with its `host` and
 `header_fields` and reference it as `{env:NAME}`.
 

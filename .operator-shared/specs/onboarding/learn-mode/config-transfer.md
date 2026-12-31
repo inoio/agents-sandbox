@@ -331,8 +331,10 @@ and still match what the user reviewed. A proposal whose integration fails these
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
 A reviewed server's entry in any other shape, a local command among them, is an unevaluated
-path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
-refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+path. Its environment, `identity`, any `oauth` value but `false`, and every header but the credential headers
+below stay refused, as they do for any server; `oauth: false` is admitted on any server. An `identity` value
+names an `identities` entry whose token the harness sends instead of the server's own OAuth, so it refuses as
+a credential helper ([OpenCode 2 identities](#opencode-2-identities)). Local commands, other endpoints,
 OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
@@ -413,8 +415,10 @@ that names the host, asked at every import, never preselected by a saved pattern
 `providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
 `npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
 `@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
-provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
-`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
+provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.identity`
+refuses as a credential helper like the `identities` entries: it names an `identities` entry whose token the harness
+sends as the provider's bearer token. `providers.<id>.headers`, `body`, `canonical`, `discovery` and every other
+setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
 (`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
 `ambiguous-document`; two members doing so split it.
 
@@ -431,6 +435,16 @@ refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the see
 never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
 `runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
 because v2.2.5 does not declare it.
+
+v2.7.0 (source checked at tag v2.7.0) builds on this table: `providers.<id>.identity` and a remote MCP server's
+`identity` name an `identities` entry whose token the harness sends as the bearer token instead of the setting's own
+credential, and request headers may carry the placeholder `{identity:<id>}` for it
+(`packages/core/src/identity.ts`, schema `src/config/provider.ts` and `src/mcp.ts`). Both fields and the placeholder
+refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
+they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
+an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
+`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; no other 2.7.0
+setting is in scope.
 
 ### Provider key headers
 
@@ -469,7 +483,8 @@ A boolean, null, number, path, URL, short lowercase word, familiar key suffix, o
 does not bypass that decision.
 
 **References are an explicit lexer, not a value shape.** The transfer recognises exactly `${…}`, `{env:…}`,
-and `{file:…}` as references. A leading-`!` command reference and a bare environment-variable identifier
+`{file:…}`, and opencode2's `{identity:<id>}` placeholder as references. A leading-`!` command reference and a
+bare environment-variable identifier
 (a provider's `env_key` value, kimi's `api_key_env`) are **not** references: such a value is an ordinary
 string leaf, transferable only where a policy authorizes its key path. The one place a bare name is
 meaningful is the harness's declared native indirection, where it is an authorized transform *output*
@@ -478,7 +493,9 @@ placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>`
 declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
 the declaration it names must exist and be compatible. The harness's reference semantics decide what a
 form reaches: opencode2 expands `{env:NAME}` but sends `${NAME}` verbatim, so a `${NAME}` reference is
-authorized only when the effective declaration's placeholder is exactly `${NAME}`.
+authorized only when the effective declaration's placeholder is exactly `${NAME}`. No declaration covers an
+identity token, so `{identity:` refuses wherever its value would be taken over, in the seed and the
+write-back alike.
 
 A permitting rule states:
 
@@ -533,7 +550,8 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
-  telemetry helper, and opencode2's `identities` entries are credential helpers; a `command` identity runs a program.
+  telemetry helper, and opencode2's `identities` entries and the `identity` settings that name one are credential
+  helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
   source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's

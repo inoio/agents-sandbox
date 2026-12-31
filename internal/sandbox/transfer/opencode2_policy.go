@@ -76,6 +76,7 @@ const (
 	keyProvider          = "provider"
 	keyOptions           = "options"
 	keyIdentities        = "identities"
+	keyIdentity          = "identity"
 	keyProviders         = "providers"
 	keySettings          = "settings"
 	keyPackage           = "package"
