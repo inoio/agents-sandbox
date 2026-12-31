@@ -528,6 +528,15 @@ func SetUpSandbox(
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
 	provisioned, outcome, err := provisionWrittenHomeFiles(ctx, &setup, ui, pendingLostAtEntry)
+
+	// Record image provenance and the agent version baseline on a fresh boot,
+	// before either the restart path or the startup hooks. A booted VM records
+	// it even when boot-scoped provisioning fails and aborts setup: the next
+	// connect finishes the boot setup but never records provenance itself.
+	if setup.Boot.Booted() {
+		recordImageProvenance(ctx, setup.Key, setup.Agent, setup.Sandbox, setup.ImageDigest, ui)
+	}
+
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="every provisionWrittenHomeFiles error leaves the outcome zero"
 		return "", outcome, err
@@ -539,12 +548,6 @@ func SetUpSandbox(
 			setup.Agent.Profile.Name(),
 			setup.ConfigFiles.SuggestedSnippetDir,
 		)
-	}
-
-	// Record image provenance and the agent version baseline on a fresh boot,
-	// before either the restart path or the startup hooks.
-	if setup.Boot.Booted() {
-		recordImageProvenance(ctx, setup.Key, setup.Agent, setup.Sandbox, setup.ImageDigest, ui)
 	}
 
 	// A later launch may have taken the pending record while this one provisioned.

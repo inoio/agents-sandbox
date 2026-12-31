@@ -3835,11 +3835,11 @@ func TestSetUpSandboxMarkerWriteFailureWarns(t *testing.T) {
 
 // TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails pins the #1634
 // flip: a run that owes the boot setup fails when provisioning fails, instead
-// of warning and running the hooks anyway. The failure happens before
-// provenance, hooks, dockerd, and the daemon, leaves the VM home without a
-// home-file record (the boot's forget removed the old record; the failed
-// provisioning skips the new one) and without the boot-setup marker, so the
-// next run retries.
+// of warning and running the hooks anyway. The boot still records image
+// provenance, but the failure happens before hooks, dockerd, and the daemon,
+// leaves the VM home without a home-file record (the boot's forget removed the
+// old record; the failed provisioning skips the new one) and without the
+// boot-setup marker, so the next run retries.
 func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) {
 	const hookScript = "/home/dev/.hello.sh"
 	provisionDenied := errors.New("write denied")
@@ -3865,6 +3865,7 @@ func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) 
 		TestFS: newSetupTestFS(map[string][]byte{
 			writtenHomeFilesRecordPath: []byte(`{}`),
 			agentSourcePath:            []byte(state.AgentSourceUser),
+			dockerSourcePath:           []byte(state.AgentSourceTool),
 		}),
 		failPath: hookScript,
 		cause:    provisionDenied,
@@ -3939,9 +3940,12 @@ func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if homeState.AgentSource != "" || homeState.DockerSource != "" {
-		t.Errorf("recordImageProvenance recorded %q/%q before the fatal failure",
-			homeState.AgentSource, homeState.DockerSource)
+	if homeState.AgentSource != state.AgentSourceUser ||
+		homeState.DockerSource != state.AgentSourceTool {
+		t.Errorf("provenance = %q/%q, want %q/%q even when boot-scoped provisioning fails; "+
+			"the next connect finishes boot setup but never records it",
+			homeState.AgentSource, homeState.DockerSource,
+			state.AgentSourceUser, state.AgentSourceTool)
 	}
 }
 
@@ -4328,21 +4332,32 @@ func TestSetUpSandboxReadyHookOwnershipLossLeavesNoMarker(t *testing.T) {
 
 // TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails pins that a
 // boot-scoped connected run whose locked ownership read fails skips
-// provisioning, runs no boot hook, and forces no daemon restart, even when a
-// later ownership read succeeds.
+// provisioning and the hook phases and forces no daemon restart, even when a
+// later ownership read succeeds; it then runs connected-only setup (dockerd
+// check and non-forced daemon ensure).
 func TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const hookPath = "/home/dev/.hook.sh"
 	seams := healthyOpencodeDaemon(t)
+	healthyDaemon := seams.DaemonHealth
+	healthProbes := 0
+	seams.DaemonHealth = func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+		if agenttest.IsOpencode2DaemonHealthRequest(req) {
+			healthProbes++
+		}
+		return healthyDaemon(ctx, sb, req)
+	}
 	seams.HookInteractive = func() bool { return false }
 	seams.ProjectVMLock = noProjectVMLock
 	seams.BootSetupLock = noBootSetupLock
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	var events []string
+	var shellCalls []string
 	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
 		FSValue_:          fs,
+		ShellCalls:        &shellCalls,
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -4397,6 +4412,12 @@ func TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails(t *testing.T) {
 	}
 	if len(events) != 0 {
 		t.Errorf("boot hooks ran %v, want none after skipped provisioning", events)
+	}
+	if !slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd was not checked (shell calls %v): connected-only setup was skipped", shellCalls)
+	}
+	if healthProbes == 0 {
+		t.Error("daemon health was not probed: connected-only setup was skipped")
 	}
 	if len(*daemonCalls) != 0 {
 		t.Errorf("daemon launches = %d, want no forced restart after skipped provisioning", len(*daemonCalls))

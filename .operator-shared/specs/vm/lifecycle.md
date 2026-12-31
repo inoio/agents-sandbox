@@ -323,9 +323,9 @@ and the next run reruns the boot setup. The lock order is boot-setup → `ensure
 `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a hard process exit drops the
 flock. No home target is in `ConfigFiles.Remove`, since nothing would write a removed one again.
 
-A boot-scoped provisioning failure aborts setup before provenance recording, hooks, dockerd, and the daemon, naming
-the failed provisioning and that the boot hooks did not run; a missing guest helper stays fatal with recreation
-guidance. The failure leaves the VM running, preserves the pending obligation, and writes no new marker; the marker
+A boot-scoped provisioning failure still records boot provenance on a booted VM, then aborts setup before hooks,
+dockerd, and the daemon, naming the failed provisioning and that the boot hooks did not run; a missing guest helper
+stays fatal with recreation guidance. The failure leaves the VM running, preserves the pending obligation, and writes no new marker; the marker
 stays missing if it was already missing, while a non-boot-scoped run keeps the non-disruptive warning. On a boot-scoped
 VM it runs the boot pipeline: startup hooks,
 starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker
