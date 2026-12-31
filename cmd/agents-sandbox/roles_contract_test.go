@@ -89,11 +89,17 @@ var (
 		termio.Output
 		termio.Logger
 	}{}
-	// interactiveUI must be exactly the IsInteractive-only role: widening it
-	// (e.g. to termio.UI) fails the first assignment and narrowing it fails
+	// interactiveUI must be exactly the HasTerminal/IsInteractive role: widening
+	// it (e.g. to termio.UI) fails the first assignment and narrowing it fails
 	// the second.
-	_ interactiveUI                     = interface{ IsInteractive() bool }(nil)
-	_ interface{ IsInteractive() bool } = interactiveUI(nil)
+	_ interactiveUI = interface {
+		HasTerminal() bool
+		IsInteractive() bool
+	}(nil)
+	_ interface {
+		HasTerminal() bool
+		IsInteractive() bool
+	} = interactiveUI(nil)
 )
 
 // TestCommandBuildersUseNarrowRoles pins each command builder to the narrowest
