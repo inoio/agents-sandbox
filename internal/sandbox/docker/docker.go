@@ -12,6 +12,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -182,8 +183,10 @@ func (realDockerClient) ReadImageFile(
 	if err := ensureMobyClient(); err != nil {
 		return nil, err
 	}
+	// A placeholder command lets ContainerCreate succeed for images with
+	// neither CMD nor ENTRYPOINT; the container is never started.
 	created, err := mobyClient.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config:           nil,
+		Config:           &container.Config{Cmd: []string{"/"}},
 		HostConfig:       nil,
 		NetworkingConfig: nil,
 		Platform:         nil,
@@ -200,7 +203,7 @@ func (realDockerClient) ReadImageFile(
 		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerRemoveTimeout)
 		defer cancel()
 		_, _ = mobyClient.ContainerRemove(removeCtx, created.ID, client.ContainerRemoveOptions{
-			RemoveVolumes: false,
+			RemoveVolumes: true,
 			RemoveLinks:   false,
 			Force:         true,
 		})

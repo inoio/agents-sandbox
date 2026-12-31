@@ -342,6 +342,7 @@ type recordedDockerRequest struct {
 	path     string
 	copyPath string
 	force    string
+	volumes  string
 	body     string
 }
 
@@ -384,6 +385,7 @@ func TestRealClientReadImageFile(t *testing.T) {
 			path:     r.URL.Path,
 			copyPath: r.URL.Query().Get("path"),
 			force:    r.URL.Query().Get("force"),
+			volumes:  r.URL.Query().Get("v"),
 			body:     string(body),
 		})
 		mu.Unlock()
@@ -422,11 +424,15 @@ func TestRealClientReadImageFile(t *testing.T) {
 	if !strings.Contains(requests[0].body, imageRef) {
 		t.Errorf("create body = %s, want image %q", requests[0].body, imageRef)
 	}
+	if !strings.Contains(requests[0].body, `"Cmd":["/"]`) {
+		t.Errorf("create body = %s, want placeholder Cmd [\"/\"] so images without CMD/ENTRYPOINT can be inspected", requests[0].body)
+	}
 	if requests[1].method != http.MethodGet || requests[1].copyPath != filePath {
 		t.Errorf("second request = %s path %q, want GET copy of %q", requests[1].method, requests[1].copyPath, filePath)
 	}
-	if requests[2].method != http.MethodDelete || requests[2].force != "1" {
-		t.Errorf("third request = %s force %q, want DELETE force=1", requests[2].method, requests[2].force)
+	if requests[2].method != http.MethodDelete || requests[2].force != "1" || requests[2].volumes != "1" {
+		t.Errorf("third request = %s force %q volumes %q, want DELETE force=1 volumes=1",
+			requests[2].method, requests[2].force, requests[2].volumes)
 	}
 }
 
