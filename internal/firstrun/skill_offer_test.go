@@ -20,9 +20,12 @@ func TestFileLeaksSecretAppliesTheRulesOfTheFileType(t *testing.T) {
 		"a literal in a settings file": {"settings.toml", quoted, true},
 		"a webhook in a shell script":  {"run.sh", webhook, true},
 		"an expansion's secret":        {"run.sh", "${TOKEN:-abcdefgh12345678}\n", true},
-		"a plain shell script":         {"run.sh", "#!/bin/sh\nTOKEN=\"$1\"\n", false},
-		"prose about a password":       {"SKILL.md", quoted, false},
-		"a literal in Markdown":        {"SKILL.md", "TOKEN=deadbeef1234\n", true},
+		// A fallback of a key-like variable that is a command is unsure only
+		// where a question can be asked: skills screen the plain way.
+		"a fallback command of a key-like variable": {"run.sh", "${API_TOKEN:-$(cat secrets-v2/token)}\n", false},
+		"a plain shell script":                      {"run.sh", "#!/bin/sh\nTOKEN=\"$1\"\n", false},
+		"prose about a password":                    {"SKILL.md", quoted, false},
+		"a literal in Markdown":                     {"SKILL.md", "TOKEN=deadbeef1234\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, test.want, fileLeaksSecret(test.file, []byte(test.content)))

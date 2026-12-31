@@ -1278,8 +1278,8 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
 			); err != nil {
 				t.Fatalf("setupSandboxStage: %v", err)
-			} else if !outcome.HomeProvisioned {
-				t.Error("setupSandboxStage did not return the provisioning outcome")
+			} else if diff := cmp.Diff(reprovision.ProvisionOutcome{}, outcome); diff != "" {
+				t.Errorf("superseded run outcome (-want +got):\n%s", diff)
 			}
 			if len(*daemonCalls) != 0 {
 				t.Errorf(

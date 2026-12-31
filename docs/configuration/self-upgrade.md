@@ -40,6 +40,7 @@ By default an install follows full releases only: GitHub's `latest` release, whi
 
 Set the key in the launcher config (or export `AGENTS_SANDBOX_UPGRADE_CHANNEL=canary`):
 
+<!-- doc-example: config -->
 ```yaml
 upgrade:
   channel: canary

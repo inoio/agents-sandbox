@@ -228,6 +228,7 @@ config file or env var.
 
 Example `~/.config/agents-sandbox/config.yaml`:
 
+<!-- doc-example: config -->
 ```yaml
 log-level: verbose
 cpus: 4

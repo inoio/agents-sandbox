@@ -361,6 +361,7 @@ The Docker engine runs rootless, as the agent's `dev` user, so a container canno
 
 Set these fields in launcher config:
 
+<!-- doc-example: config -->
 ```yaml
 auto-stop-timeout: "10s"
 # max-lifetime: "7d"  # optional; unset = unlimited

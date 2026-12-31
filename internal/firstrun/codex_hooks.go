@@ -144,9 +144,12 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		GroupOnlyVariables: groupOnly,
 		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
 		TurnedOffOnHost:    sources.turnedOff,
+		Unsure:             unsureOfHooks(run.hookScripts, review.Runnable),
+		DeclinedUnsure:     map[transfer.Hook]bool{},
 	}, opts)
 	if !accepted {
 		choice.outcome.Declined = true
+		choice.selected.leftOut = selected.leftOut
 		return choice
 	}
 	choice.selected, choice.selection = selected, selectionOf(review, selected.chosen)

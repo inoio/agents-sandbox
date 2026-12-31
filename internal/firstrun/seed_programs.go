@@ -101,12 +101,13 @@ func scriptHook(command string, call hookcheck.ScriptCall) transfer.Hook {
 	return transfer.Hook{Command: command, Script: call.Path}
 }
 
-// scriptProblem is why the script of call cannot be copied, or "".
+// scriptProblem is why the script of call cannot be copied, or "". The status
+// line's script copies without a question, so its screen is the plain one.
 func (run seedRun) scriptProblem(call hookcheck.ScriptCall) string {
 	if len(run.hookScripts.unreadableConfigs) > 0 {
 		return "a config file cannot be read, so it cannot be checked for your secrets"
 	}
-	return run.hookScripts.check(call)
+	return run.hookScripts.checkUnaskable(call)
 }
 
 // nodeSettings are the settings of review that are taken over and need node,

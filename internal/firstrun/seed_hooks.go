@@ -32,6 +32,22 @@ type HookOffer struct {
 	// TurnedOffOnHost reports that the host turns some hook off, which the
 	// import does not keep.
 	TurnedOffOnHost bool
+	// Unsure names, per hook whose script the screen is unsure about, the find
+	// the question decides: the script copies when the answer says so.
+	Unsure map[transfer.Hook]UnsureSecret
+	// DeclinedUnsure records the hooks whose unsure script the question offered
+	// and the user chose not to copy. SelectHooks fills it; a hook merely left
+	// unselected is absent.
+	DeclinedUnsure map[transfer.Hook]bool
+}
+
+// UnsureSecret is the find a hook's script holds that may be a secret. Line is
+// the 1-based line it is on, Text that line, shown only on request, and
+// Variable the key-like variable to name the value by in `env.secret.yaml`.
+type UnsureSecret struct {
+	Line     int
+	Text     string
+	Variable string
 }
 
 // offerHooks offers, per member whose hooks no saved pattern authorizes, to
@@ -82,6 +98,8 @@ func (run seedRun) offerMemberHooks(
 		GroupOnlyVariables: groupOnly,
 		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
 		TurnedOffOnHost:    false,
+		Unsure:             unsureOfHooks(run.hookScripts, review.Runnable),
+		DeclinedUnsure:     map[transfer.Hook]bool{},
 	}
 	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {
@@ -93,6 +111,7 @@ func (run seedRun) offerMemberHooks(
 		// Declined hooks stay on the host: no summary may take them over.
 		collected.hooks[member.hostPath] = selectionOf(review, nil)
 		collected.leftOutNames = append(collected.leftOutNames, keyHooks)
+		collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
 		return
 	}
 	collected.hooks[member.hostPath] = selectionOf(review, selected.chosen)
@@ -114,16 +133,37 @@ type selectedHooks struct {
 
 // selectHooks asks which hooks of the offer to import and, for those that need
 // it, whether to import them without node in the default image. It reports
-// false when the user imports none although some can run.
+// false when the user imports none although some can run, and then still names
+// the hooks that stay out.
 func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks, bool) {
-	//exhaustruct:ignore // the zero selection imports nothing
-	none := selectedHooks{}
 	chosen, accepted := opts.SelectHooks(offer)
-	if !accepted {
-		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
-		return none, false
+	// The question decided about every unsure script: from here on, a script
+	// without its answer stays out, whatever a later step reads.
+	run.hookScripts.answered = true
+	var declined []transfer.Hook
+	for _, hook := range offer.Runnable {
+		secret, unsure := offer.Unsure[hook]
+		if !unsure {
+			continue
+		}
+		// The question copied this hook's script only where it answered yes:
+		// a chosen hook stays, a declined one names its script's line and keeps
+		// the script out for every referrer.
+		if accepted && slices.Contains(chosen, hook) {
+			run.hookScripts.approveUnsure(hook.Script)
+			continue
+		}
+		if !offer.DeclinedUnsure[hook] {
+			continue
+		}
+		run.hookScripts.declineUnsure(hook.Script)
+		hook.Reason = declinedSecretRefusal(secret.Line)
+		declined = append(declined, hook)
 	}
-	leftOut := slices.Clone(offer.Blocked)
+	if !accepted {
+		return selectedHooks{chosen: nil, leftOut: declined, scripts: nil, nodeHooks: nil}, false
+	}
+	leftOut := append(slices.Clone(offer.Blocked), declined...)
 	nodeHooks := run.hookScripts.needingNode(chosen)
 	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
 		chosen = withoutHooks(chosen, nodeHooks)
@@ -134,8 +174,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		nodeHooks = nil
 	}
 	if len(chosen) == 0 && len(offer.Runnable) > 0 {
-		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
-		return none, false
+		// Nothing remains to import: the hooks that stay out are still reported.
+		return selectedHooks{chosen: nil, leftOut: leftOut, scripts: nil, nodeHooks: nil}, false
 	}
 	var scripts []string
 	for _, hook := range chosen {
@@ -198,6 +238,25 @@ func credentialValues(admitted []admittedTransfer) []string {
 		}
 	}
 	return values
+}
+
+// unsureOfHooks names, per hook that calls a script, the find the script's
+// screen is unsure about, or none.
+func unsureOfHooks(scripts *hookScripts, hooks []transfer.Hook) map[transfer.Hook]UnsureSecret {
+	var unsure map[transfer.Hook]UnsureSecret
+	for _, hook := range hooks {
+		call, _ := scripts.agent.Script(hook.Command)
+		script := scripts.load(call.Path)
+		secret := transfer.ScriptSecretOf(script.content, call.Shell(script.content))
+		if secret.Certainty != transfer.SecretUnsure {
+			continue
+		}
+		if unsure == nil {
+			unsure = map[transfer.Hook]UnsureSecret{}
+		}
+		unsure[hook] = UnsureSecret{Line: secret.Line, Text: secret.Text, Variable: secret.Variable}
+	}
+	return unsure
 }
 
 // dryRunWithHooks dry-runs the install as a user who accepts the hook

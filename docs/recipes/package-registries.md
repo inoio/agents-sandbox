@@ -27,6 +27,7 @@ interception on; with a secret configured it is already on. Public registries us
 | npm | `registry.npmjs.org` |
 | Gradle (in addition to a Maven repository) | `plugins.gradle.org`, `plugins-artifacts.gradle.org`, `services.gradle.org` |
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 network:
@@ -138,6 +139,7 @@ model.
 
 Define the secret in the per-slug user config, not in the repository:
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/<slug>/env.secret.yaml
 MAVEN_TOKEN:
@@ -178,6 +180,7 @@ every VM boot has it:
 </settings>
 ```
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
@@ -199,6 +202,7 @@ registry=https://registry.example.com/
 //registry.example.com/:_authToken=${NPM_TOKEN}
 ```
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
