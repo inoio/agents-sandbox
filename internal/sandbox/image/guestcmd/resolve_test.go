@@ -124,6 +124,7 @@ func TestResolveResolvesSymlinkChainsWhereTheyPoint(t *testing.T) {
 		filepath.Join(home, "cfg/missing.toml"),
 		home+"/real/../real/agents.toml",
 		home+"/missing/../real/agents.toml",
+		home+"/absent/./deeper",
 	))
 	if code != exitOK {
 		t.Fatalf("exit = %d, stderr = %q, want success", code, stderr)
@@ -135,6 +136,7 @@ func TestResolveResolvesSymlinkChainsWhereTheyPoint(t *testing.T) {
 		[2]string{filepath.Join(realDir, "missing.toml"), filepath.Join(home, "cfg")},
 		[2]string{filepath.Join(realDir, "agents.toml"), ""},
 		[2]string{filepath.Join(realDir, "agents.toml"), ""},
+		[2]string{filepath.Join(home, "absent", "deeper"), ""},
 	)
 	if stdout != want {
 		t.Errorf("stdout =\n%q\nwant\n%q", stdout, want)
