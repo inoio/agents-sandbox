@@ -157,7 +157,7 @@ func TestAnswerReviewProposalsWaitsForANewPromptAfterThePreviousAnswer(t *testin
 	)
 	script := reviewPromptScript(
 		marker+"\n",
-		"read first && [ \"$first\" = "+firstAnswer+" ] || exit 4; sleep 0.1; ",
+		"read first && [ \"$first\" = "+firstAnswer+" ] || exit 4; sleep 0.02; ",
 		marker+"\n",
 		"read second && [ \"$second\" = "+secondAnswer+" ] || exit 5; exit 0",
 	)
@@ -211,7 +211,7 @@ func TestWaitForReviewPromptReturnsNoIndexWhenThePromptTimesOut(t *testing.T) {
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
 	index, err := waitForReviewPrompt(ses, []reviewDecision{
 		{proposal: reviewProposal{label: "settings", marker: claudeSettingsProposalMarker}, answer: applyFindingKey},
-	}, 0, 2*stubPollInterval)
+	}, 0, 20*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "no review prompt for settings appeared") {
 		t.Fatalf("waitForReviewPrompt error = %v, want the missing-prompt timeout", err)
 	}
@@ -247,10 +247,14 @@ func TestAnswerReviewProposalsReportsAnExtraProposal(t *testing.T) {
 		"read second; printf 'an extra proposal\\nApply this change?\\n  a) Apply\\n  s) Skip\\n'; read third",
 	)
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
-	err := answerReviewProposals(ses, []reviewDecision{
+	decisions := []reviewDecision{
 		{proposal: reviewProposal{label: "settings", marker: claudeSettingsProposalMarker}, answer: applyFindingKey},
 		{proposal: reviewProposal{label: "login key", marker: claudeExposedKeyProposalMarker}, answer: skipFindingKey},
-	}, 100*time.Millisecond)
+	}
+	if err := answerReviewDecisions(ses, decisions, 5*time.Second); err != nil {
+		t.Fatalf("answer decisions: %v", err)
+	}
+	err := waitForReviewExit(ses, 20*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "did not exit after the review") {
 		t.Fatalf("err = %v, want the exit wait to fail on the unanswered proposal", err)
 	}
@@ -271,7 +275,7 @@ func TestAnswerReviewProposalsReportsAMissingProposal(t *testing.T) {
 	err := answerReviewProposals(ses, []reviewDecision{
 		{proposal: reviewProposal{label: "settings", marker: claudeSettingsProposalMarker}, answer: applyFindingKey},
 		{proposal: reviewProposal{label: "login key", marker: claudeExposedKeyProposalMarker}, answer: skipFindingKey},
-	}, 200*time.Millisecond)
+	}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "no review prompt for login key appeared") {
 		t.Fatalf("err = %v, want the missing-proposal timeout", err)
 	}
@@ -323,6 +327,7 @@ func reviewPromptScript(marker, answer, secondMarker, secondAnswer string) strin
 }
 
 func TestStepAnswerReviewReportsAMissingSelectionAndANonZeroExit(t *testing.T) {
+	t.Parallel()
 	accepted := reviewProposal{label: "save the changed settings", marker: claudeSettingsProposalMarker}
 	declined := reviewProposal{label: "move the login key into a secret", marker: claudeExposedKeyProposalMarker}
 	t.Run("missing selection", func(t *testing.T) {
@@ -341,6 +346,7 @@ func TestStepAnswerReviewReportsAMissingSelectionAndANonZeroExit(t *testing.T) {
 		}
 	})
 	t.Run("non-zero exit", func(t *testing.T) {
+		t.Parallel()
 		selection := "Save the session's changes to " + claudeSaveManagedFile +
 			"?\nSave:\nmodel\neffortLevel\n"
 		script := reviewPromptScript(

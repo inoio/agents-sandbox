@@ -59,7 +59,7 @@ func StepResetProvisionedLoginHome() Step {
 // journeys verify the replacement home instead of trusting the command's exit.
 func StepResetHomeVolume() Step {
 	return Step{Name: "the user resets the home volume", Run: func(c *Context) error {
-		ctx, cancel := context.WithTimeout(context.Background(), scaled(vmStopTimeout))
+		ctx, cancel := context.WithTimeout(context.Background(), c.scaled(vmStopTimeout))
 		defer cancel()
 		output, err := driver.RunCombinedOutput(func() *exec.Cmd {
 			command := exec.CommandContext(ctx, c.Binary, "volume", "reset", "--rm", "--agent", c.Agent)

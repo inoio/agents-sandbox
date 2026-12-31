@@ -67,7 +67,7 @@ func StepAssertLoginLinkOpened() Step {
 			nothing := func() error {
 				return fmt.Errorf("the host's browser was asked to open nothing new; output: %s", ses.OutputTail())
 			}
-			return pollUntil(scaled(loginLinkTimeout), stubPollInterval, func() (bool, error) {
+			return pollUntil(c.scaled(loginLinkTimeout), stubPollInterval, func() (bool, error) {
 				links, err := c.Browser.Opened()
 				if err != nil {
 					return false, err
@@ -122,7 +122,7 @@ func StepBrowserReturnsToCallback() Step {
 		}
 		answer, err := returnToCallback(
 			callbackURL(c.Login, login.CallbackParameters),
-			scaled(loginCallbackTimeout),
+			c.scaled(loginCallbackTimeout),
 		)
 		if err != nil {
 			return err
@@ -152,7 +152,7 @@ func StepBrowserSignsIn() Step {
 		if problem := linkOriginProblem(c.Login.Link, c.OAuth.Origin()); problem != nil {
 			return problem
 		}
-		timeout := scaled(loginCallbackTimeout)
+		timeout := c.scaled(loginCallbackTimeout)
 		back, err := authorizeRedirect(c.Login.Link, c.OAuth.LoopbackAddr(), c.OAuth.rootCAs(), timeout)
 		if err != nil {
 			return err
@@ -217,7 +217,7 @@ func StepWaitLoginEnds() Step {
 				return fmt.Errorf("stop the browser login's fallback prompt: %w", err)
 			}
 		}
-		_, err = ses.WaitExit(scaled(loginExitTimeout))
+		_, err = ses.WaitExit(c.scaled(loginExitTimeout))
 		return err
 	}}
 }

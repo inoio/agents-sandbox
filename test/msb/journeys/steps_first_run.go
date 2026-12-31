@@ -42,7 +42,7 @@ func StepDeclineHostProvisioning() Step {
 		}
 		if err := ses.WaitForMarker(
 			hostProvisioningQuestion,
-			scaled(driver.TuiReadyTimeout),
+			c.scaled(driver.TuiReadyTimeout),
 		); err != nil {
 			return fmt.Errorf("the host-config provisioning question was not asked: %w", err)
 		}
@@ -62,7 +62,7 @@ func StepAssertFirstRunOffered(choice firstrun.Choice) Step {
 		}
 		if err := ses.WaitForMarker(
 			string(choice),
-			scaled(driver.TuiReadyTimeout),
+			c.scaled(driver.TuiReadyTimeout),
 		); err != nil {
 			return fmt.Errorf("first-run menu did not offer %q: %w", choice, err)
 		}

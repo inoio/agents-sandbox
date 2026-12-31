@@ -42,6 +42,22 @@ func (f *fakeTerminal) HasExited() bool {
 	return f.exited
 }
 
+// pollingTerminal writes the echo on its third output poll, after two empty
+// polls, so a wait that gives up after one retry fails.
+type pollingTerminal struct {
+	*fakeTerminal
+
+	polls int
+}
+
+func (p *pollingTerminal) Output() []byte {
+	p.polls++
+	if p.polls == 3 {
+		_ = p.fakeTerminal.Write([]byte("hello"))
+	}
+	return p.fakeTerminal.Output()
+}
+
 const fastEchoWait = 50 * time.Millisecond
 
 func TestTypeUntilEchoedRetypesASwallowedPrompt(t *testing.T) {
@@ -173,13 +189,12 @@ func TestWaitForEchoEndsAsSoonAsTheHarnessExited(t *testing.T) {
 
 func TestWaitForEchoWaitsForALateEcho(t *testing.T) {
 	t.Parallel()
-	terminal := &fakeTerminal{}
-	go func() {
-		time.Sleep(3 * echoPollInterval) //testenv:allow the echo has to arrive after the first poll
-		_ = terminal.Write([]byte("hello"))
-	}()
+	terminal := &pollingTerminal{fakeTerminal: &fakeTerminal{}}
 
 	if !waitForEcho(terminal, 0, "hello", 5*time.Second) {
 		t.Error("waitForEcho = false, want the late echo found")
+	}
+	if terminal.polls < 3 {
+		t.Errorf("Output polls = %d, want the echo delivered after multiple polls", terminal.polls)
 	}
 }

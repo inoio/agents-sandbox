@@ -56,6 +56,7 @@ func TestStepSeedHomeManifestRequiresTheHookedTargetToBeProvisioned(t *testing.T
 }
 
 func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testing.T) {
+	t.Parallel()
 	const launcher = "config/agents-sandbox/config.json"
 	cases := map[string]struct {
 		config   string
@@ -68,6 +69,7 @@ func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testin
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			path := filepath.Join(home, launcher)
 			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -128,11 +130,13 @@ func launcherConfigManifest(t *testing.T, home string) map[string]any {
 // The hook writes the harness's config into the VM home once: a config already
 // there, from a host seed, stays.
 func TestProviderHookWritesTheConfigOnlyWhenTheHomeHasNone(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ existing, want string }{
 		"no config":       {"", "seeded"},
 		"a host's config": {"the user's", "the user's"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			target := filepath.Join(home, codexConfigPath)
 			writeTestFile(t, filepath.Join(home, providerStagingDir, codexConfigPath), "seeded")

@@ -19,6 +19,7 @@ func TestStepTurnOffCompactionAndAddAskedProviderReportsTheShellFailure(t *testi
 }
 
 func TestStepAssertStrictWriteBackInNewHomeFailsWhenConfigIsMissing(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		exitCode int
 		wantErr  bool
@@ -27,6 +28,7 @@ func TestStepAssertStrictWriteBackInNewHomeFailsWhenConfigIsMissing(t *testing.T
 		"missing config or reused home":  {exitCode: 1, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertStrictWriteBackInNewHomeWithRunner(
 				func(_ *Context, got string) (int, *driver.Session, error) {

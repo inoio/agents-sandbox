@@ -194,7 +194,7 @@ func StepAssertMCPLoginCompleted() Step {
 		if err != nil {
 			return err
 		}
-		code, err := ses.WaitExit(scaled(loginExitTimeout))
+		code, err := ses.WaitExit(c.scaled(loginExitTimeout))
 		if err != nil {
 			return err
 		}
@@ -247,7 +247,7 @@ func StepCallMCPServer() Step {
 			ses,
 			mcp.CallPrompt(stubMCPServerName),
 			promptTypeAttempts,
-			scaled(promptEchoWait),
+			c.scaled(promptEchoWait),
 		); err != nil {
 			return fmt.Errorf("type the MCP connection command: %w", err)
 		}
@@ -263,7 +263,7 @@ func StepAssertMCPCalledWithToken() Step {
 		if c.OAuth == nil || len(c.SignInTokens) == 0 {
 			return errors.New("no completed MCP sign-in on the context")
 		}
-		return pollUntil(scaled(mcpCallTimeout), stubPollInterval, func() (bool, error) {
+		return pollUntil(c.scaled(mcpCallTimeout), stubPollInterval, func() (bool, error) {
 			return slices.ContainsFunc(c.OAuth.AuthorizedMCPCalls(), func(token string) bool {
 				return slices.Contains(c.SignInTokens, token)
 			}), nil

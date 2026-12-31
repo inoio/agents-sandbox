@@ -62,6 +62,7 @@ func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
 }
 
 func TestExperimentalNoticeProblem(t *testing.T) {
+	t.Parallel()
 	const notice = "hermes is experimental — not well tested with agents-sandbox"
 	cases := []struct {
 		name    string
@@ -77,6 +78,7 @@ func TestExperimentalNoticeProblem(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := experimentalNoticeProblem(tc.agent, tc.output); (got != nil) != tc.problem {
 				t.Errorf("problem = %v, want problem %v", got, tc.problem)
 			}
@@ -393,6 +395,7 @@ func TestReadProjectFixtureReturnsAFixtureAtItsLimit(t *testing.T) {
 }
 
 func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	realProject := filepath.Join(suiteRoot, "real", "project")
 	if err := os.MkdirAll(realProject, 0o750); err != nil {
@@ -431,6 +434,7 @@ func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root, err := openJourneyProjectRoot(test.suiteRoot, test.project)
 			if err == nil {
 				_ = root.Close()

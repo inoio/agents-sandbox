@@ -311,7 +311,7 @@ const imageBuildTimeout = 10 * time.Minute
 // --no-rebuild would.
 func stepBuildProjectImage() Step {
 	return Step{Name: "the project's image is built with the added node", Run: func(c *Context) error {
-		ctx, cancel := context.WithTimeout(context.Background(), scaled(imageBuildTimeout))
+		ctx, cancel := context.WithTimeout(context.Background(), c.scaled(imageBuildTimeout))
 		defer cancel()
 		argv := commandArgv(c.Binary, []string{"build"}, c.Agent)
 		build := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -333,7 +333,7 @@ func StepSwitchOnInImportSummary(name string) Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(importSummaryClosing, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(importSummaryClosing, c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the import summary was not asked: %w", err)
 		}
 		number, numberErr := summaryNumber(driver.StripANSI(ses.Output()), name)
@@ -353,7 +353,7 @@ func answerAndWait(c *Context, ses *driver.Session, line, marker string) error {
 	if err := writeLine(c, line); err != nil {
 		return err
 	}
-	_, err := waitForFirstMarker(ses, []string{marker}, asked, scaled(secretOfferTimeout))
+	_, err := waitForFirstMarker(ses, []string{marker}, asked, c.scaled(secretOfferTimeout))
 	return err
 }
 
@@ -374,7 +374,7 @@ func StepAssertNodeOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(claudeSeedNodeQuestion, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(claudeSeedNodeQuestion, c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("adding node was not offered: %w", err)
 		}
 		if !strings.Contains(driver.StripANSI(ses.Output()), claudeSeedNodeCommand) {
@@ -402,7 +402,7 @@ func StepAssertHookOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(hookQuestion, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(hookQuestion, c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the hook offer was not asked: %w", err)
 		}
 		if err := hookOfferProblem(driver.StripANSI(ses.Output())); err != nil {
@@ -447,7 +447,7 @@ func StepChooseHooksOneByOne(runnable int, declinedCommand string) Step {
 			if err := writeLine(c, answer); err != nil {
 				return err
 			}
-			if _, err := waitForFirstMarker(ses, []string{"[y/N]"}, asked, scaled(secretOfferTimeout)); err != nil {
+			if _, err := waitForFirstMarker(ses, []string{"[y/N]"}, asked, c.scaled(secretOfferTimeout)); err != nil {
 				return fmt.Errorf("a hook was not asked about: %w", err)
 			}
 			answer = hookAnswer(string(ses.Output()[asked:]), declinedCommand)
@@ -568,7 +568,7 @@ func StepAssertClaudeAsksToApproveTheKey() Step {
 			return err
 		}
 		approval := claudeKeyApproval()
-		if err := ses.WaitForMarker(approval.Marker, scaled(driver.TuiReadyTimeout)); err != nil {
+		if err := ses.WaitForMarker(approval.Marker, c.scaled(driver.TuiReadyTimeout)); err != nil {
 			return fmt.Errorf("claude-code did not ask about the key: %w", err)
 		}
 		if strings.Contains(driver.StripANSI(ses.Output()), claudeSeedKeyValue) {
@@ -582,7 +582,7 @@ func StepAssertClaudeAsksToApproveTheKey() Step {
 // does: select and confirm are sent apart, each after the dialog settled.
 func StepApproveClaudeKey() Step {
 	return Step{Name: "the user lets claude-code use the key", Run: func(c *Context) error {
-		return approveEnvLoginKey(c, claudeKeyApproval(), c.Spec.ReadyMarker, scaled(c.Spec.ReadyTimeout()))
+		return approveEnvLoginKey(c, claudeKeyApproval(), c.Spec.ReadyMarker, c.scaled(c.Spec.ReadyTimeout()))
 	}}
 }
 

@@ -10,6 +10,7 @@ import (
 )
 
 func TestStepAssertNoStrictManagedConfig(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		agent   string
 		harness Harness
@@ -24,6 +25,7 @@ func TestStepAssertNoStrictManagedConfig(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, tc.agent, tc.harness)
 			dir, err := journeyScopeDir(c)
 			if err != nil {

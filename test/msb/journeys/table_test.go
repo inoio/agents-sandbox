@@ -39,6 +39,7 @@ func TestPlacedHarnessesAreRegistered(t *testing.T) {
 }
 
 func TestJourneyCoverageProblems(t *testing.T) {
+	t.Parallel()
 	journeys := []Journey{{Name: "core", Harnesses: []string{"opencode2"}}}
 	cases := []struct {
 		name       string
@@ -102,6 +103,7 @@ func TestJourneyCoverageProblems(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got := journeyCoverageProblems(tc.journeys, tc.exemptions, []string{"codex", "opencode2"})
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("problems = %q, want %q (-want +got):\n%s", got, tc.want, diff)

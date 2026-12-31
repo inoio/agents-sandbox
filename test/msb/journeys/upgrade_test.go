@@ -45,6 +45,7 @@ func TestUpgradeHostConfigAddsCompactionBesideTheProvider(t *testing.T) {
 }
 
 func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		learn *LearnFacts
 		want  string
@@ -59,6 +60,7 @@ func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, Harness{Learn: tc.learn})
 			_, err := upgradeHostConfig(c)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -92,6 +94,7 @@ func TestStepProvideNoProviderFileDropsTheHomeSeeds(t *testing.T) {
 }
 
 func TestStepAssertCompactionSavedOff(t *testing.T) {
+	t.Parallel()
 	var syntax *json.SyntaxError
 	cases := map[string]struct {
 		content string
@@ -109,6 +112,7 @@ func TestStepAssertCompactionSavedOff(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 			dir, err := journeyScopeDir(c)
 			if err != nil {
@@ -141,6 +145,7 @@ func TestStepAssertCompactionSavedOffNeedsAProject(t *testing.T) {
 }
 
 func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct{ content, want string }{
 		"left out":  {content: `{"compaction":{"auto":false}}`, want: ""},
 		"saved":     {content: `{"username":"journeys"}`, want: "opencode.jsonc holds the unreviewed username"},
@@ -148,6 +153,7 @@ func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 			dir, err := journeyScopeDir(c)
 			if err != nil {

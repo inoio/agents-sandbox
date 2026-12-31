@@ -183,6 +183,7 @@ func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) 
 }
 
 func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		stop serveStop
 		// script exits 0 on the stop it is told to expect and 1 on any other.
@@ -193,6 +194,7 @@ func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
 		{serveStopSIGTERM, "trap 'exit 0' TERM; trap 'exit 1' INT; echo ready; while :; do sleep 0.1; done"},
 	} {
 		t.Run(tc.stop.name, func(t *testing.T) {
+			t.Parallel()
 			ses := driver.MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", tc.script)
 			t.Cleanup(ses.Close)
 			if err := ses.WaitForMarker("ready", 5*time.Second); err != nil {
