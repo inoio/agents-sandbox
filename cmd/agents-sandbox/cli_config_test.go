@@ -269,6 +269,10 @@ func TestConfigHomeShowsGroupMappings(t *testing.T) {
 
 func TestConfigHomeOmitsUnapprovedGroup(t *testing.T) {
 	outerConfigDir, _ := configPathsGroupFixture(t)
+	userConfigDir := configpathstest.CreateDir(configpaths.Get().UserConfigDir())
+	testutil.WriteFile(t, userConfigDir, "generic-target.txt", "generic-home\n")
+	testutil.WriteFile(t, userConfigDir, "config.yaml",
+		"home:\n  .generic-target.txt: generic-target.txt\n")
 	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
 	testutil.WriteFile(t, outerConfigDir, "config.yaml",
 		"home:\n  .group-target.txt: group-target.txt\n")
@@ -278,6 +282,14 @@ func TestConfigHomeOmitsUnapprovedGroup(t *testing.T) {
 		t.Fatalf("config home: %v", err)
 	}
 
+	genericWant := fmt.Sprintf(
+		"%s  <-  %s",
+		"/home/dev/.generic-target.txt",
+		filepath.Join(userConfigDir, "generic-target.txt"),
+	)
+	if !slices.Contains(ui.OutCalls, genericWant) {
+		t.Errorf("config home output = %q, want the generic mapping %q", ui.OutCalls, genericWant)
+	}
 	joined := strings.Join(ui.OutCalls, "\n")
 	if strings.Contains(joined, "/home/dev/.group-target.txt") ||
 		strings.Contains(joined, filepath.Join(outerConfigDir, "group-target.txt")) {
@@ -983,6 +995,10 @@ func TestConfigProvisionMaterializesApprovedGroupHomeFile(t *testing.T) {
 
 func TestConfigProvisionOmitsUnapprovedGroupHomeFile(t *testing.T) {
 	outerConfigDir, _ := configPathsGroupFixture(t)
+	userConfigDir := configpathstest.CreateDir(configpaths.Get().UserConfigDir())
+	testutil.WriteFile(t, userConfigDir, "generic-target.txt", "generic-home\n")
+	testutil.WriteFile(t, userConfigDir, "config.yaml",
+		"home:\n  .generic-target.txt: generic-target.txt\n")
 	groupConfigPath := filepath.Join(outerConfigDir, "config.yaml")
 	groupSourcePath := filepath.Join(outerConfigDir, "group-target.txt")
 	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
@@ -999,6 +1015,13 @@ func TestConfigProvisionOmitsUnapprovedGroupHomeFile(t *testing.T) {
 		t.Fatalf("config provision: %v", err)
 	}
 
+	genericGot, err := os.ReadFile(filepath.Join(target, ".generic-target.txt"))
+	if err != nil {
+		t.Fatalf("read materialized generic home file: %v", err)
+	}
+	if string(genericGot) != "generic-home\n" {
+		t.Errorf("materialized generic home file = %q, want %q", genericGot, "generic-home\n")
+	}
 	if _, err := os.Stat(filepath.Join(target, ".group-target.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("unapproved group home file stat error = %v, want not exist", err)
 	}
