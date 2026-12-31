@@ -577,15 +577,22 @@ func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
 			accepted := filepath.Join(t.TempDir(), "accepted")
 			c := &Context{
 				TB: t, Stub: stub, Harness: piFamilyHarness(""),
-				Spec: driver.Spec{Network: "none"}, TimeoutFactor: shortStepBudget(t),
+				Spec: driver.Spec{Network: "none"}, // The step stops watching after a few quiet rechecks; 200ms
+				// each leaves a loaded runner's shell time to print the notice.
+				TimeoutFactor: 0.2,
 				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
 					"sh", "-c", script, piStartupBusyMarker, accepted),
 			}
 			if err := StepSendPrompt("hello").Run(c); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(accepted); err != nil {
-				t.Errorf("the rejected prompt was not submitted again: %v", err)
+			// The shell creates the file only after it read the last Enter.
+			err := pollUntil(5*time.Second, 10*time.Millisecond, func() (bool, error) {
+				_, statErr := os.Stat(accepted)
+				return statErr == nil, nil
+			}, func() error { return nil })
+			if _, statErr := os.Stat(accepted); err != nil || statErr != nil {
+				t.Errorf("the rejected prompt was not submitted again: %v", statErr)
 			}
 		})
 	}
