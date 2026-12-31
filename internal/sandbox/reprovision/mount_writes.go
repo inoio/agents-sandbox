@@ -29,6 +29,17 @@ var ErrHelperOutdated = errors.New(
 	"guest helper lacks provisioning path resolution; recreate the VM to adopt the current runner image",
 )
 
+// ErrPathResolution marks a provisioning-path resolution that came back
+// without an answer — a refused exec, a non-zero exit, a garbled reply — so
+// no provisioning write can be checked against the mounts: the launch stops
+// instead of the usual "provision failed (continuing)" warning and booting
+// with unprovisioned config on hooks that already sit in the home.
+// Provisioning wrote nothing: the resolution runs before the first write or
+// removal.
+var ErrPathResolution = errors.New(
+	"provisioning paths could not be checked against the mounts",
+)
+
 // mountWrite is one provisioning write: its VM path and its description in the
 // mount-conflict error.
 type mountWrite struct {
@@ -221,9 +232,11 @@ func provisionedMountTargets(bindMounts mounts.Mounts) []string {
 // carries one location and one symlink per path, NUL-delimited, in input
 // order. Anything that is not that answer — a refused exec, a helper that
 // predates the verb, a non-zero exit, a garbled reply — is a resolution
-// failure, so provisioning fails closed instead of working on unread paths. A
-// usage exit names a helper missing the verb: ErrHelperOutdated stops the
-// launch with recreation guidance before provisioning writes anything.
+// failure marked ErrPathResolution, which the setup treats as fatal like
+// ErrMountConflict: the launch stops rather than provisioning on paths no
+// mount check could see. A usage exit names a helper missing the verb:
+// ErrHelperOutdated stops the launch with recreation guidance before
+// provisioning writes anything.
 func resolveProvisioningPaths(
 	ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles,
 ) (map[string]pathResolution, error) {
@@ -233,20 +246,20 @@ func resolveProvisioningPaths(
 		msb.ExecRequest{User: guest.RootUser, StdinBytes: nulDelimited(paths)},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("resolve provisioning paths: %w", err)
+		return nil, fmt.Errorf("%w: resolve provisioning paths: %w", ErrPathResolution, err)
 	}
 	if result.ExitCode() == guest.ExitUsage {
 		return nil, ErrHelperOutdated
 	}
 	if exitCode := result.ExitCode(); exitCode != guest.ExitOK {
 		return nil, fmt.Errorf(
-			"resolve provisioning paths (exit code %d): %s",
-			exitCode, strings.TrimSpace(result.Stderr()),
+			"%w: resolve provisioning paths (exit code %d): %s",
+			ErrPathResolution, exitCode, strings.TrimSpace(result.Stderr()),
 		)
 	}
 	resolved, err := parsePathResolutions(paths, result.StdoutBytes())
 	if err != nil {
-		return nil, fmt.Errorf("resolve provisioning paths: %w", err)
+		return nil, fmt.Errorf("%w: resolve provisioning paths: %w", ErrPathResolution, err)
 	}
 	return resolved, nil
 }

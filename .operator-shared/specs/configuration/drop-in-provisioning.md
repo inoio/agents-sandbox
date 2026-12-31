@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the host→VM drop-in copy''s file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob''s nested files) - used by the first-run host probe and seed, the copy-off gate a learning start passes, and what switching the copy off does with an existing home volume.'
-read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrHelperOutdated`), the guest helper''s `resolve` verb, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, a mount conflict during provisioning, or a config-named file inside a skill tree seeding over the agent''s real config.'
+read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrHelperOutdated`/`ErrPathResolution`), the guest helper''s `resolve` verb, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, a mount conflict during provisioning, or a config-named file inside a skill tree seeding over the agent''s real config.'
 ---
 
 # Drop-in provisioning file scope
@@ -66,9 +66,13 @@ parent-entry — lands in a mounted location is skipped like a lexical one, and 
 config or base that resolves into one as a path or an entry.
 A usage exit from the helper names an image that predates the resolution verb: the launch stops with
 `ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
-provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — fails
-closed: provisioning stops before any write or removal. The helper-capability preflight runs before the home-file
-plan, and the plan and resolution run before every provisioning write or removal: loaded configs always hand
+provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — stops
+the launch like the mount conflict (`ErrPathResolution`, provisioning paths could not be checked against the mounts,
+instead of the `provision failed (continuing)` warning), and provisioning wrote nothing: nothing is provisioned, but
+the boot hooks would still run whatever scripts already sit in the home, so the launch may not continue with writes
+the check could not see. Failures of the writes after a successful resolution keep the `provision failed
+(continuing)` warning. The helper-capability preflight runs before the home-file plan, and
+the plan and resolution run before every provisioning write or removal: loaded configs always hand
 provisioning a merged main config to reconcile, and the written-home-files record is a write of the pass this start
 has none yet, so both passes with a record and passes without one resolve and judge the paths their writes use. The
 lexical pre-check does not list the

@@ -540,10 +540,15 @@ func owesBootHooks(setup SandboxSetup) bool {
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
-// reports whether provisioning succeeded. A missing guest helper is fatal with
-// recreation guidance instead of the usual non-disruptive warning: the VM
-// cannot adopt the run image until it is recreated, and continuing would leave
-// its configuration incomplete.
+// reports whether provisioning succeeded. A provisioning failure that would
+// leave the VM acting on unjudged or incomplete configuration is fatal with
+// its verbatim text instead of the usual non-disruptive warning: a missing
+// guest helper (recreation guidance), a helper that predates the provisioning
+// path resolution (ErrHelperOutdated), a failed resolution (ErrPathResolution —
+// the boot hooks would run whatever already sits in the home with nothing
+// checked against the mounts), and a write that resolves into a bind mount
+// (ErrMountConflict). Failures of the writes after the resolution keep the
+// warning.
 func provisionSandbox(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -580,6 +585,15 @@ func provisionSandbox(
 				// must stop rather than carry the usual warning.
 				fatalErr = provErr
 				// gomutants:disable-next-line RETURN_ZERO reason="the mount conflict aborts before provisioning writes anything, so the outcome is the zero value"
+				return provOutcome
+			}
+			if errors.Is(provErr, reprovision.ErrPathResolution) {
+				// The error names the failed resolution and its cause, so the
+				// fatal error text stays verbatim; with no resolution answer
+				// no write can be checked against the mounts, while the boot
+				// hooks would run whatever already sits in the home.
+				fatalErr = provErr
+				// gomutants:disable-next-line RETURN_ZERO reason="the failed resolution aborts before provisioning writes anything, so the outcome is the zero value"
 				return provOutcome
 			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)

@@ -181,7 +181,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `reprovision/` — Reconfig and reprovision planning
 
-- `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `mount_writes.go` — the bind-mount write checks and their one-exec in-VM path resolution through the guest helper's `resolve` verb, with `ErrHelperOutdated` for an image that predates it (`specs/configuration/drop-in-provisioning.md`); `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files. `unchanged_config.go` — the host files the drop-in copies unchanged as the agent's config.
+- `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `mount_writes.go` — the bind-mount write checks and their one-exec in-VM path resolution through the guest helper's `resolve` verb, with `ErrHelperOutdated` for an image that predates it and `ErrPathResolution` for any other answerless resolution (`specs/configuration/drop-in-provisioning.md`); `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files. `unchanged_config.go` — the host files the drop-in copies unchanged as the agent's config.
 - `managed_snippet.go` — previews the effective snippet merge and checks potential config siblings before integration write-back.
 
 ### `resize/` — Live resource change and convergence

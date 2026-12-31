@@ -1289,9 +1289,10 @@ func TestProvisionSkipsReconciliationResolvingIntoAMountAsAnEntry(t *testing.T) 
 	}
 }
 
-// TestProvisionFailsClosedWhenTheResolutionFails pins the fail-closed contract:
-// a resolution that returns no answer stops provisioning before any stale
-// removal or write instead of provisioning unvalidated.
+// TestProvisionFailsClosedWhenTheResolutionFails pins the fail-closed
+// contract: a resolution that returns no answer carries ErrPathResolution and
+// stops provisioning before any stale removal or write instead of provisioning
+// unvalidated.
 func TestProvisionFailsClosedWhenTheResolutionFails(t *testing.T) {
 	stale := "/home/dev/.config/opencode/stale.json"
 	cf := &ConfigFiles{Remove: []string{stale}}
@@ -1306,8 +1307,11 @@ func TestProvisionFailsClosedWhenTheResolutionFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
 
-			if err == nil || !strings.Contains(err.Error(), "resolve provisioning paths") {
-				t.Fatalf("Provision error = %v, want a resolution failure", err)
+			if !errors.Is(err, ErrPathResolution) {
+				t.Fatalf("Provision error = %v, want it to wrap ErrPathResolution", err)
+			}
+			if !strings.Contains(err.Error(), "could not be checked against the mounts") {
+				t.Errorf("Provision error = %v, want the failed mount check named", err)
 			}
 			if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil {
 				t.Errorf("outcome = %+v, want the zero outcome after the failed resolution", outcome)

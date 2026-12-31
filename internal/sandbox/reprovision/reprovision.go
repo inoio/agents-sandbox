@@ -51,7 +51,8 @@ type ProvisionOutcome struct {
 // that resolves into a configured bind mount or /workspace fails the launch
 // (ErrMountConflict, which the setup treats as fatal), wherever the
 // surrounding symlink points; a cleanup path that resolves into one is
-// skipped, and a failed resolution stops the writes.
+// skipped, and a failed resolution stops the writes like a mount conflict
+// (ErrPathResolution).
 // Provision writes each home file once per VM start, except a keep-login target holding a
 // renewing login. Later attaches plan none of them and name the home files
 // changed on the host instead (ForgetWrittenHomeFiles), so what the VM since
