@@ -755,16 +755,19 @@ func TestComputeGroupSecretHomeSourceAliasIsDigestOnly(t *testing.T) {
 		"GROUP_SECRET:\n  value: super-secret-value\n  host: api.example.com\n")
 	alias := filepath.Join(groupDir, "secret-alias.yaml")
 	require.NoError(t, os.Symlink(secretPath, alias))
+	hardlink := filepath.Join(groupDir, "secret-hardlink.yaml")
+	require.NoError(t, os.Link(secretPath, hardlink))
 	spelled := groupDir + "/./env.secret.yaml"
 	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf(`home:
   .alias: {source: %q}
+  .hardlink: {source: %q}
   .spelled: {source: %q}
-`, alias, spelled))
+`, alias, hardlink, spelled))
 
 	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 
-	for _, source := range []string{alias, spelled} {
+	for _, source := range []string{alias, hardlink, spelled} {
 		input := inputAt(t, projection, source, KindFile)
 		require.Len(t, input.Entries, 1)
 		require.Equal(t, input.Digest, input.Entries[0])
@@ -775,6 +778,21 @@ func TestComputeGroupSecretHomeSourceAliasIsDigestOnly(t *testing.T) {
 			require.NotContains(t, entry, "super-secret-value")
 		}
 	}
+}
+
+// TestComputeGroupReportsHomeSourceChangedWhileReading pins that a home source
+// whose bytes differ from the same path already read fails the projection
+// instead of being recorded as an unverified approval.
+func TestComputeGroupReportsHomeSourceChangedWhileReading(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "home:\n  .self: {source: config.yaml}\n")
+
+	original := openInput
+	openInput = func(string) (fs.File, error) { return nil, fs.ErrPermission }
+	t.Cleanup(func() { openInput = original })
+
+	_, err := ComputeGroup(groupDir, "")
+	require.ErrorIs(t, err, errChangedWhileReading)
 }
 
 func TestComputeGroupDanglingSymlinkIntoWorkspaceIsApprovedAbsent(t *testing.T) {

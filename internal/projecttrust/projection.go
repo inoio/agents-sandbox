@@ -57,6 +57,14 @@ var errNotRegularFile = errors.New("not a regular file")
 // openInput opens a project input file for reading.
 var openInput = func(path string) (fs.File, error) { return os.Open(path) }
 
+// The filesystem calls symlink resolution uses; tests replace them to exercise
+// the resolution error paths.
+var (
+	evalSymlinks = filepath.EvalSymlinks
+	lstatPath    = os.Lstat
+	readlinkPath = os.Readlink
+)
+
 // noFinalNewline marks a file whose last line has no newline, so a content
 // change in the final byte is not lost.
 const noFinalNewline = `\ No newline at end of file`
@@ -533,14 +541,14 @@ func resolveSymlinks(path string, depth int) (string, error) {
 	if depth > maxSymlinkDepth {
 		return "", fmt.Errorf("resolve %s: too many levels of symbolic links", path)
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := evalSymlinks(path)
 	if err == nil {
 		return resolved, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	info, lstatErr := os.Lstat(path)
+	info, lstatErr := lstatPath(path)
 	if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		return followSymlink(path, depth)
 	}
@@ -553,7 +561,7 @@ func resolveSymlinks(path string, depth int) (string, error) {
 		return "", dirErr
 	}
 	candidate := filepath.Join(resolvedDir, name)
-	info, lstatErr = os.Lstat(candidate)
+	info, lstatErr = lstatPath(candidate)
 	if lstatErr != nil {
 		if errors.Is(lstatErr, fs.ErrNotExist) {
 			return candidate, nil
@@ -569,7 +577,7 @@ func resolveSymlinks(path string, depth int) (string, error) {
 // followSymlink resolves link's target relative to the link's directory; the
 // caller bounds the chain with depth.
 func followSymlink(link string, depth int) (string, error) {
-	target, err := os.Readlink(link)
+	target, err := readlinkPath(link)
 	if err != nil {
 		return "", err
 	}

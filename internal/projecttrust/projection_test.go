@@ -846,6 +846,163 @@ func TestWithResolvedStopsOnASymlinkLoop(t *testing.T) {
 	require.Equal(t, []string{first}, withResolved(first))
 }
 
+// TestResolveSymlinksReportsTooManyLevels pins that the recursive fallback is
+// bounded.
+func TestResolveSymlinksReportsTooManyLevels(t *testing.T) {
+	_, err := resolveSymlinks("/p/path", maxSymlinkDepth+1)
+	require.EqualError(t, err, "resolve /p/path: too many levels of symbolic links")
+}
+
+// TestResolveSymlinksFollowsRelativeDanglingLink pins that a dangling symlink
+// whose target is relative resolves through the link's directory.
+func TestResolveSymlinksFollowsRelativeDanglingLink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink("missing-target", link))
+
+	resolved, err := resolveSymlinks(link, 0)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "missing-target"), resolved)
+}
+
+// TestResolveSymlinksReportsResolutionErrors pins each error path: a root with
+// no parent to recurse into, a failed parent resolution, and a candidate
+// whose stat fails, is not a symlink, is a symlink, or cannot be read.
+func TestResolveSymlinksReportsResolutionErrors(t *testing.T) {
+	t.Run("unresolvable root", func(t *testing.T) {
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "", fs.ErrNotExist }
+		t.Cleanup(func() { evalSymlinks = original })
+
+		_, err := resolveSymlinks("/", 0)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("failed parent resolution", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "missing", "child")
+		parent := filepath.Dir(path)
+		original := evalSymlinks
+		evalSymlinks = func(requested string) (string, error) {
+			switch requested {
+			case path:
+				return "", fs.ErrNotExist
+			case parent:
+				return "", fs.ErrPermission
+			default:
+				return original(requested)
+			}
+		}
+		t.Cleanup(func() { evalSymlinks = original })
+
+		_, err := resolveSymlinks(path, 0)
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+
+	candidateFixture := func(t *testing.T) (path, candidate string) {
+		t.Helper()
+		base := t.TempDir()
+		realDir := filepath.Join(base, "real")
+		require.NoError(t, os.MkdirAll(realDir, 0o750))
+		linkDir := filepath.Join(base, "link")
+		require.NoError(t, os.Symlink(realDir, linkDir))
+		return filepath.Join(linkDir, "child"), filepath.Join(realDir, "child")
+	}
+
+	t.Run("candidate stat failure", func(t *testing.T) {
+		path, candidate := candidateFixture(t)
+		original := lstatPath
+		lstatPath = func(requested string) (fs.FileInfo, error) {
+			if requested == candidate {
+				return nil, fs.ErrPermission
+			}
+			return original(requested)
+		}
+		t.Cleanup(func() { lstatPath = original })
+
+		_, err := resolveSymlinks(path, 0)
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+
+	t.Run("candidate keeps its resolved path", func(t *testing.T) {
+		path, candidate := candidateFixture(t)
+		original := lstatPath
+		dirInfo, err := original(filepath.Dir(candidate))
+		require.NoError(t, err)
+		lstatPath = func(requested string) (fs.FileInfo, error) {
+			if requested == candidate {
+				return dirInfo, nil
+			}
+			return original(requested)
+		}
+		t.Cleanup(func() { lstatPath = original })
+
+		resolved, err := resolveSymlinks(path, 0)
+		require.NoError(t, err)
+		require.Equal(t, candidate, resolved)
+	})
+
+	t.Run("candidate symlink follows its target", func(t *testing.T) {
+		path, candidate := candidateFixture(t)
+		probe := filepath.Join(t.TempDir(), "probe-link")
+		require.NoError(t, os.Symlink("probe-target", probe))
+		symlinkInfo, err := os.Lstat(probe)
+		require.NoError(t, err)
+		originalLstat := lstatPath
+		originalReadlink := readlinkPath
+		lstatPath = func(requested string) (fs.FileInfo, error) {
+			if requested == candidate {
+				return symlinkInfo, nil
+			}
+			return originalLstat(requested)
+		}
+		readlinkPath = func(requested string) (string, error) {
+			if requested == candidate {
+				return "target", nil
+			}
+			return originalReadlink(requested)
+		}
+		t.Cleanup(func() {
+			lstatPath = originalLstat
+			readlinkPath = originalReadlink
+		})
+
+		resolved, err := resolveSymlinks(path, 0)
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(filepath.Dir(candidate), "target"), resolved)
+	})
+
+	t.Run("candidate readlink failure", func(t *testing.T) {
+		path, candidate := candidateFixture(t)
+		probe := filepath.Join(t.TempDir(), "probe-link")
+		require.NoError(t, os.Symlink("probe-target", probe))
+		symlinkInfo, err := os.Lstat(probe)
+		require.NoError(t, err)
+		originalLstat := lstatPath
+		originalReadlink := readlinkPath
+		lstatPath = func(requested string) (fs.FileInfo, error) {
+			if requested == candidate {
+				return symlinkInfo, nil
+			}
+			return originalLstat(requested)
+		}
+		readlinkPath = func(requested string) (string, error) {
+			if requested == candidate {
+				return "", fs.ErrPermission
+			}
+			return originalReadlink(requested)
+		}
+		t.Cleanup(func() {
+			lstatPath = originalLstat
+			readlinkPath = originalReadlink
+		})
+
+		_, err = resolveSymlinks(path, 0)
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+}
+
 // TestGuardVerifiesReadsAgainstTheProjection pins that the run reads the
 // project layer only as projected: a changed file is refused, a file added
 // under the project dir is refused, and a skipped home: source stays unread.
