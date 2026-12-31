@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -475,8 +476,7 @@ type sessionIdentity struct {
 	agent    agent.Resolved
 	identity git.Identity
 	key      state.Key
-	// mounts are the configured mounts plus the shared git dir bind an outside
-	// worktree needs, computed once and passed explicitly to later stages.
+	// mounts are the configured mounts, passed explicitly to later stages.
 	mounts mounts.Mounts
 	// configFiles is the provisioning config loaded by resolve-identity when a
 	// configured bind mount exists, so a write conflict aborts before any state
@@ -499,6 +499,24 @@ func loadConfigFilesForMountCheck(
 	return configFiles, nil
 }
 
+// RefuseOutsideWorktree refuses a linked worktree outside its checkout: its
+// shared git dir lies outside the /workspace bind, and mounting that git dir
+// into the VM read-write would expose the checkout's hooks, config, and refs
+// inside the sandbox and could shadow guest paths. The error points at the
+// contained bare-checkout layout instead.
+func RefuseOutsideWorktree(identity git.Identity) error {
+	if !identity.OutsideWorktree {
+		return nil
+	}
+	return fmt.Errorf(
+		"worktree %q is outside its checkout %q: agents-sandbox refuses to run an outside worktree; "+
+			"keep worktrees inside the checkout or use the bare-worktree layout: %s",
+		identity.WorktreeRoot,
+		identity.CheckoutRoot,
+		docslink.PageURL("recipes/bare-worktrees"),
+	)
+}
+
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
@@ -516,6 +534,9 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	if err = RefuseOutsideWorktree(identity); err != nil {
+		return sessionIdentity{}, err
+	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
@@ -526,7 +547,7 @@ func resolveIdentityStage(
 		agent:       opts.ResolvedAgent,
 		identity:    identity,
 		key:         key,
-		mounts:      withSharedGitDirMount(opts.Mounts, identity, ui),
+		mounts:      opts.Mounts,
 		configFiles: nil,
 	}
 	if len(opts.Mounts) > 0 {

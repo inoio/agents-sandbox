@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the `/workspace` bind-source rule (#145) - bind the smallest enclosing checkout containing the CWD, so a session in a nested or bare-layout worktree always exposes its worktree, with guest-CWD derivation for subdirectories and the outside-worktree case (bind its own root, run it as its own checkout with its shared git dir mounted). The bare-checkout folder taxonomy and recipe are the tracked `bare-worktrees` skill; per-checkout identity is `../identity/checkout-identity.md`.'
-read_if: 'Changing the `/workspace` bind-source resolution, guest-CWD derivation, the worktree mount rule, or the outside-worktree shared-git-dir mount (`prepare.withSharedGitDirMount`); or diagnosing a session that hides the worktree it was launched from, a `git` command that cannot resolve inside the VM, or the `--worktree` host git-dir side effect.'
+description: 'Contract for the `/workspace` bind-source rule (#145) - bind the smallest enclosing checkout containing the CWD, so a session in a nested or bare-layout worktree always exposes its worktree, with guest-CWD derivation for subdirectories and the refusal of an outside worktree with a pointer to the bare-worktree layout recipe. The bare-checkout folder taxonomy and recipe are the tracked `bare-worktrees` skill; per-checkout identity is `../identity/checkout-identity.md`.'
+read_if: 'Changing the `/workspace` bind-source resolution, guest-CWD derivation, the worktree mount rule, or the outside-worktree refusal (`prepare.refuseOutsideWorktree`); or diagnosing a session that hides the worktree it was launched from, a refused outside worktree, or the `--worktree` host git-dir side effect.'
 ---
 
 # Contained worktrees: the `/workspace` bind rule
@@ -24,7 +24,7 @@ Let `cwd` be the current directory (symlinks resolved), `gitCommonDir` the resol
 | Not in a repository (non-repo folder) | `cwd` (unchanged) |
 | In the main checkout, root or subdirectory | `checkoutRoot` (unchanged at root; **root instead of CWD** in a subdirectory) |
 | In a worktree **nested inside** the checkout | `checkoutRoot` (so all sibling worktrees stay visible) |
-| In a worktree **outside** the checkout | `worktreeRoot` (**root instead of CWD** in a subdirectory), scoped as its own checkout |
+| In a worktree **outside** the checkout | launch refused (`worktreeRoot`, scoped as its own checkout, is only an identity for non-launch commands) |
 | At the bare root itself (no working tree) | `cwd` (== `checkoutRoot`) |
 
 Invariant: **`/workspace` must always expose the worktree the session is in.** For the bare layout the bare root contains every worktree, so all sessions share one root; for a nested non-bare worktree the main checkout contains it.
@@ -35,9 +35,9 @@ Project config (`.agents-sandbox`) resolution is not part of this rule: the laun
 
 The bind source is a VM-creation-time property, not part of reconfig change detection (only the `/workspace` quota is compared). The change therefore takes effect on freshly created VMs; an existing VM keeps its original bind source until recreated or removed. Adding bind-source-change detection to reconfig is deliberately not done.
 
-### Outside worktrees bind their own root
+### Outside worktrees are refused at launch
 
-When the resolved worktree sits outside its checkout, the launcher binds the worktree itself and runs it as its own checkout (hashing its worktree root, with its own VM and home volume — `../identity/checkout-identity.md`). Its `.git` pointer aims at a shared git dir outside the mount, so the launcher also bind-mounts that git dir at the path the worktree's `.git` file records (`prepare.withSharedGitDirMount`, from `git.Identity.SharedGitDir`/`RecordedSharedGitDir`), and git resolves inside the VM.
+When the resolved worktree sits outside its checkout, the launch is refused with an error naming the worktree and its checkout and pointing to the bare-worktree layout recipe (`docs/recipes/bare-worktrees.md`), before any state, volume, or VM work (`prepare.refuseOutsideWorktree`, used by `resolveIdentityStage` and `PreviewSandbox`). Its `.git` pointer aims at a shared git dir outside the `/workspace` bind; mounting that git dir read-write inside the VM would expose the checkout's hooks, config, and refs, and the recorded host path used as a guest mount target could shadow guest paths or nest inside a configured mount. The worktree still resolves as its own checkout identity (hashing its worktree root — `../identity/checkout-identity.md`) so non-launch commands such as config, stop, and prune address any prior state without touching the enclosing checkout's.
 
 ### Guest working directory
 
@@ -47,7 +47,7 @@ The agent starts in the subdirectory it was launched from, expressed relative to
 guestCWD = "/workspace" + <cwd relative to bindRoot>
 ```
 
-At the root, `guestCWD == "/workspace"`; a `filepath.Rel` failure between `bindRoot` and `cwd` degrades to `/workspace`. An outside worktree binds `worktreeRoot`, so a launch from a subdirectory yields that subdirectory's relative `guestCWD`, like any other checkout.
+At the root, `guestCWD == "/workspace"`; a `filepath.Rel` failure between `bindRoot` and `cwd` degrades to `/workspace`.
 
 `Session` carries the guest CWD (set in `PrepareSandbox`, exposed via `GuestCWD()`) and `runAttach` applies it to **every** attach through the SDK's `WithAttachCwd` — not only in a subdirectory:
 
@@ -70,7 +70,7 @@ Verified against `opencode 1.19.0`: `opencode serve` has no server-side director
 - Non-repo folder and non-bare checkout at the root: byte-identical behavior and names.
 - Non-bare checkout from a subdirectory: `/workspace` is the checkout root; the agent starts in the subdirectory; host and VM see the same files.
 - Nested non-bare worktree and bare-with-worktrees: `/workspace` is the enclosing root; sibling worktrees are visible; the session reuses the project's shared VM; the agent starts in the launched worktree.
-- Outside non-bare worktree: the worktree root is bound and runs as its own checkout (own VM and home volume) with its shared git dir mounted.
-- Naming: VM/volume/state/image names are unchanged for the non-bare and bare-layout cases; the outside-worktree case gets its own checkout identity. Name parsers are untouched.
+- Outside non-bare worktree: launch is refused before any VM work, with an error naming the worktree, its checkout, and the bare-worktree layout recipe.
+- Naming: VM/volume/state/image names are unchanged for the non-bare and bare-layout cases; the outside-worktree identity is unchanged for non-launch commands. Name parsers are untouched.
 
 Bare git dir not named `.git` is recognized by the same rule (the `checkoutRoot` is the common git dir itself), not only the `<root>/.git` layout.

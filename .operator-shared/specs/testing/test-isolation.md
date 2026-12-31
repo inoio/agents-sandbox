@@ -459,7 +459,7 @@ seam family is reached without its injectable factory. The remaining ambient pat
   `docker` they drive by design (the calls live in the non-test `launcher.go`/`images.go`). A test that asserts on a
   git-generated artifact still pins the setting it depends on in its own fixture — a linked worktree's recorded gitdir is
   absolute only while `worktree.useRelativePaths` is false, and CI on a plain clone never exercises a developer's global
-  setting (`TestResolveIdentityOutsideWorktreeReportsSharedGitDir`). Because those tests are `integration`-tagged they are
+  setting. Because those tests are `integration`-tagged they are
   outside the default coverage profile, so the test-support file `testgit.go` is excluded from the Codecov gate
   (`.codecov.yml`); its pure `GitIsolationEnvironment` is unit-tested in `testgit_test.go`.
 

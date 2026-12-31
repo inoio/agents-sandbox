@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -1263,6 +1264,26 @@ func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	if err == nil {
 		t.Fatal("resolveIdentityStage succeeded with an unresolvable identity, want an error")
 	}
+}
+
+// TestResolveIdentityStageRefusesOutsideWorktree pins that an outside worktree
+// is refused before any state or VM work, naming both roots and the
+// bare-worktree layout recipe that the error points to.
+func TestResolveIdentityStageRefusesOutsideWorktree(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	checkout, worktree := outsideWorktreeDir(t)
+	t.Chdir(worktree)
+
+	_, err := resolveIdentityStage(
+		context.Background(),
+		options.RunOptions{ResolvedAgent: opencodeResolved(t)},
+		&termiotest.Mock{},
+	)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "outside its checkout")
+	require.Contains(t, err.Error(), worktree)
+	require.Contains(t, err.Error(), checkout)
+	require.Contains(t, err.Error(), docslink.PageURL("recipes/bare-worktrees"))
 }
 
 // TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
