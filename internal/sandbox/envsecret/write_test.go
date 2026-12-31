@@ -38,6 +38,26 @@ func TestWriteSecretSpecCreatesFileMode0600(t *testing.T) {
 	assert.Equal(t, want, readBackSpecs(t, dir))
 }
 
+
+// TestEditSecretSpecReportsTheVersionItReplaced pins the edit record a seed
+// uses to tell its own write from a competing one: whether the file existed and
+// the exact bytes before and after the write.
+func TestEditSecretSpecReportsTheVersionItReplaced(t *testing.T) {
+	dir := t.TempDir()
+	first, err := EditSecretSpec(dir, "FOO", SecretSpec{Value: "first", Host: "a.example"})
+	require.NoError(t, err)
+	assert.False(t, first.Existed)
+	assert.Empty(t, first.Before)
+	assert.NotEmpty(t, first.After)
+	assert.Equal(t, readFile(t, filepath.Join(dir, "env.secret.yaml")), string(first.After))
+
+	second, err := EditSecretSpec(dir, "BAR", SecretSpec{Value: "second", Host: "b.example"})
+	require.NoError(t, err)
+	assert.True(t, second.Existed)
+	assert.Equal(t, first.After, second.Before)
+	assert.NotEqual(t, second.Before, second.After)
+}
+
 func TestWriteSecretSpecSecondKeyPreservesFirst(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, WriteSecretSpec(dir, "FOO", SecretSpec{Value: "first", Host: "a.example"}))

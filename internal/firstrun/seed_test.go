@@ -501,6 +501,24 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	require.Error(t, errors.Unwrap(err), "the secret-write error must be wrapped, not flattened")
 }
 
+
+// TestWriteSeedSecretReturnsTheEditAndWrapsAFailure pins the seed's wrapper
+// around the shared editor: success returns the edit and failure keeps the
+// secret name and the underlying cause reachable.
+func TestWriteSeedSecretReturnsTheEditAndWrapsAFailure(t *testing.T) {
+	dir := t.TempDir()
+	credential := readback.Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"}}
+	edit, err := writeSeedSecret(dir, credential)
+	require.NoError(t, err)
+	require.False(t, edit.Existed)
+	require.NotEmpty(t, edit.After)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
+	_, err = writeSeedSecret(dir, credential)
+	require.ErrorContains(t, err, "MOONSHOT_API_KEY")
+	require.Error(t, errors.Unwrap(err))
+}
+
 // TestSeedFromHostReportsAFailedManagedWrite pins the managed-config write
 // failure: when the target cannot be written, the file is left unseeded and
 // reported. The config holds no credential, so no secret is written first.
