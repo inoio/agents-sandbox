@@ -103,14 +103,20 @@ func TestConfigHardenWritesLiteralOverrideForLiteralGroupKey(t *testing.T) {
 			}
 			findings := analyser.ConfigFindings(facts)
 			var profileFinding analyser.Finding
+			found := false
 			for _, finding := range findings {
-				write := finding.Writes[0].ConfigKey()
-				if write != nil && write.Key == "network.profile" {
-					profileFinding = finding
+				for _, write := range finding.Writes {
+					if setting := write.ConfigKey(); setting != nil && setting.Key == "network.profile" {
+						profileFinding = finding
+						found = true
+						break
+					}
+				}
+				if found {
 					break
 				}
 			}
-			require.NotEmpty(t, profileFinding.Writes, "harden should propose narrowing network.profile")
+			require.True(t, found, "harden should propose narrowing network.profile")
 			require.Equal(t, analyser.ScopePerSlugUser, profileFinding.Writes[0].Scope)
 
 			ui, _ := interactiveUI()

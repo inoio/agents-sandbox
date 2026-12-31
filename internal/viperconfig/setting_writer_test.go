@@ -849,6 +849,59 @@ func TestWriteLiteralSettingWritesALiteralDottedEntry(t *testing.T) {
 	}
 }
 
+// TestWriteSettingForTargetPicksLiteralOverrideShape pins the shared override
+// writer: a literal owner in another directory gets a literal dotted override,
+// while a nested owner, the owner writing its own file, and an unowned key keep
+// nested writes.
+func TestWriteSettingForTargetPicksLiteralOverrideShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownerConfig, want string
+		targetOwnerDir          bool
+	}{
+		{
+			name:        "literal owner in another dir",
+			ownerConfig: "memory-autogrow.enabled: false\n",
+			want:        "memory-autogrow.enabled: true\n",
+		},
+		{
+			name:        "nested owner",
+			ownerConfig: "memory-autogrow:\n  enabled: false\n",
+			want:        "memory-autogrow:\n  enabled: true\n",
+		},
+		{
+			name:           "owner equals target dir",
+			ownerConfig:    "memory-autogrow.enabled: false\n",
+			want:           "memory-autogrow.enabled: true\n",
+			targetOwnerDir: true,
+		},
+		{
+			name: "no owner",
+			want: "memory-autogrow:\n  enabled: true\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ownerDir := cp.UserConfigDir()
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if tc.targetOwnerDir {
+				targetDir = ownerDir
+			}
+			if tc.ownerConfig != "" {
+				testutil.WriteFile(t, ownerDir, "config.yaml", tc.ownerConfig)
+			}
+
+			if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+				t.Fatalf("WriteSettingForTarget: %v", err)
+			}
+
+			if got := readTestFile(t, filepath.Join(targetDir, "config.yaml")); got != tc.want {
+				t.Errorf("target config = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestWriteSettingReplacesPartiallyDottedKey pins that a literal key covering
 // the rest of the path under a real mapping is found too, e.g. `autogrow.max`
 // under `memory-autogrow:`.
