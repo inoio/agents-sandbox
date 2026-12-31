@@ -253,8 +253,12 @@ func TestWithoutDroppedUnreviewedSettingsKeepsOnlyEligibleSelectableLines(t *tes
 	require.True(t, ok)
 	existing, ok := parseManagedConfig("opencode.jsonc", []byte(`{}`))
 	require.True(t, ok)
+	dir := t.TempDir()
 	//exhaustruct:ignore // only the project snippets and per-slug identity matter
-	layers := &snippetLayers{project: project}
+	layers := &snippetLayers{
+		project: project, managedName: "opencode.jsonc", pattern: "opencode*.json*",
+		dirs: []string{dir}, perSlugFile: filepath.Join(dir, "opencode.jsonc"),
+	}
 	model := transfer.ImportSetting{Name: "model", Paths: [][]string{{"model"}}, Selectable: true}
 	fixed := transfer.ImportSetting{Name: "fixed", Paths: [][]string{{"fixed"}}, Selectable: false}
 	keptUnknown := transfer.ImportSetting{
@@ -271,7 +275,11 @@ func TestWithoutDroppedUnreviewedSettingsKeepsOnlyEligibleSelectableLines(t *tes
 		Settings: []transfer.ImportSetting{model, fixed, keptUnknown, droppedUnknown, hiddenUnknown},
 	}
 
-	filtered := facts.withoutDroppedUnreviewedSettings(layers, existing, "opencode.jsonc", nil, nil, result)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	filtered := facts.withoutDroppedUnreviewedSettings(
+		policy, layers, existing, "opencode.jsonc", nil, nil, result, policy.SpellingPairs(),
+	)
 
 	want := []transfer.ImportSetting{model, fixed, keptUnknown, hiddenUnknown}
 	if diff := cmp.Diff(want, filtered.Settings); diff != "" {
@@ -317,6 +325,68 @@ func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingAProvisionedMemberHeld(t 
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
 	require.Contains(t, ui.WarnCalls[0], "launcher provisions")
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingChangedSinceTheBaseline(t *testing.T) {
+	for name, selectIt := range map[string]bool{"unselected": false, "selected": true} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{"fooPolicy":{"a":1}}`, `{"fooPolicy":{"a":2}}`)
+			if selectIt {
+				facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+					{Paths: [][]string{{"fooPolicy"}}},
+				}}
+			}
+			writePerSlugConfig(t, facts.Paths, `{"fooPolicy":{"a":3}}`)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
+			require.Contains(t, ui.WarnCalls[0], "no longer holds")
+		})
+	}
+}
+
+func TestStrictWriteBackDoesNotOfferAnEmptyObjectOverANonEmptyOne(t *testing.T) {
+	for name, save := range map[string]func(*testing.T, ManagedConfigFacts){
+		"in the per-slug file": func(t *testing.T, facts ManagedConfigFacts) {
+			writePerSlugConfig(t, facts.Paths, `{"fooPolicy":{"a":1}}`)
+		},
+		"in another snippet": func(t *testing.T, facts ManagedConfigFacts) {
+			genericSnippet(t, facts, "opencode.jsonc", `{"fooPolicy":{"a":1}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{"fooPolicy":{"a":1}}`, `{"fooPolicy":{}}`)
+			save(t, facts)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "would replace settings")
+			require.Contains(t, ui.WarnCalls[0], "`fooPolicy`")
+		})
+	}
+}
+
+func TestStrictWriteBackStillOffersANewlyAddedEmptyObject(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.True(t, settings[0].Selectable)
+}
+
+func TestStrictWriteBackWarnsAboutAnUnreviewedOpenCode2MCPServer(t *testing.T) {
+	const candidate = `{"mcp":{"servers":{"docs":{"type":"remote","url":"https://docs.example.com/mcp",` +
+		`"oauth":false}}}}`
+	facts, ui := strictFacts(t, `{}`, candidate)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`mcp.servers.docs`")
 }
 
 func TestWithoutReplacedSettingsKeepsAChangeWithoutAValue(t *testing.T) {

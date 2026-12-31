@@ -607,7 +607,7 @@ func TestWriteBackNeverOffersAnUnreviewedSettingWithALiteralCredential(t *testin
 		"opencode2":   writeBackOf(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"},"model":"openai/gpt-4o"}`),
 		"claude-code": claudeWriteBack(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"},"model":"opus"}`),
 		"codex": codexWriteBack(t, `model = "gpt-5"`,
-			"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \"`+secret+`\"\n"),
+			"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \""+secret+"\"\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -621,6 +621,96 @@ func TestWriteBackNeverOffersAnUnreviewedSettingWithALiteralCredential(t *testin
 			require.Nil(t, lookupMember(result.Effect, "fooPolicy"))
 		})
 	}
+}
+
+func TestWriteBackNeverOffersAnUnreviewedSettingWithANestedCredentialKey(t *testing.T) {
+	t.Parallel()
+	const password = "ordinarypassword"
+	const passwordSetting = `{"password":{"value":"` + password + `"}}`
+	for name, result := range map[string]WriteBackResult{
+		"opencode2":   writeBackOf(t, `{}`, `{"fooPolicy":`+passwordSetting+`}`),
+		"claude-code": claudeWriteBack(t, `{}`, `{"fooPolicy":`+passwordSetting+`}`),
+		"codex": codexWriteBack(t, `model = "gpt-5"`,
+			"model = \"gpt-5.6\"\n[fooPolicy.password]\nvalue = \""+password+"\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, result.Refusals)
+			setting := settingByPath(result.Settings, "fooPolicy")
+			if setting != nil {
+				require.False(t, setting.Selectable, "a nested credential key is never offered")
+				require.NotContains(t, setting.Value, password)
+				require.NotContains(t, setting.Shown+setting.Value, password)
+			}
+			require.NotContains(t, result.Changes, []string{"fooPolicy"})
+			require.Nil(t, lookupMember(result.Effect, "fooPolicy"))
+		})
+	}
+}
+
+func TestWriteBackStillOffersAnUnreviewedSettingWhoseCredentialValueIsAReference(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]WriteBackResult{
+		"opencode2": writeBackOf(t, `{}`, `{"fooPolicy":{"password":{"value":"${PASSWORD}"}}}`),
+		"claude-code": claudeWriteBack(t, `{}`,
+			`{"fooPolicy":{"password":{"value":"{env:PASSWORD}"}}}`),
+		"codex": codexWriteBack(t, `model = "gpt-5"`,
+			"model = \"gpt-5.6\"\n[fooPolicy.password]\nvalue = \"${PASSWORD}\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, result.Refusals)
+			setting := settingByPath(result.Settings, "fooPolicy")
+			require.NotNil(t, setting)
+			require.True(t, setting.Selectable, "a reference is no literal credential")
+			require.NotContains(t, result.LeftOut, "fooPolicy")
+		})
+	}
+}
+
+func TestWriteBackChecksANestedPluginsKeyWithoutAPolicyPanic(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		candidate string
+		path      []string
+	}{
+		"under an unreviewed table": {`{"fooPolicy":{"plugins":[]}}`, []string{"fooPolicy"}},
+		"under nested agents":       {`{"agents":{"review":{"plugins":[]}}}`, []string{"agents"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, `{}`, test.candidate)
+			require.Empty(t, result.Refusals)
+			setting := settingByPath(result.Settings, test.path...)
+			require.NotNil(t, setting)
+			require.True(t, setting.Selectable)
+		})
+	}
+}
+
+func TestWriteBackNamesAnUnreviewedOpenCode2MCPServerInTheGroupedPart(t *testing.T) {
+	t.Parallel()
+	const candidate = `{"mcp":{"servers":{"docs":{"type":"remote","url":"https://docs.example.com/mcp","oauth":false}}}}`
+
+	result := writeBackOf(t, `{}`, candidate)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Settings)
+	require.Equal(t, []string{"mcp.servers.docs"}, result.LeftOut)
+}
+
+func TestClaudeWriteBackWarnsAboutAnExcludedSiblingOfAnOfferedServer(t *testing.T) {
+	t.Parallel()
+	const candidate = `{"mcpServers":{"remote":{"url":"https://remote.example.com"},` +
+		`"cmd":{"command":"npx server"}}}`
+
+	result := claudeWriteBack(t, `{}`, candidate)
+
+	require.Empty(t, result.Refusals)
+	setting := settingByPath(result.Settings, "mcpServers", "remote")
+	require.NotNil(t, setting)
+	require.True(t, setting.Selectable)
+	require.Equal(t, []string{"mcpServers.cmd"}, result.LeftOut)
 }
 
 func TestWriteBackNeverOffersAnUnreviewedSettingHoldingACredentialHelper(t *testing.T) {

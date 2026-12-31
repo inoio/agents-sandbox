@@ -76,8 +76,9 @@ func (f ManagedConfigFacts) refusesRestoredProvider(
 // write would drop, with the same warnings as reviewed changes, so the
 // selection does not offer a line that cannot be saved.
 func (f ManagedConfigFacts) withoutDroppedUnreviewedSettings(
-	layers *snippetLayers, existing *configdecode.TransferDocument, managedName string,
-	others []memberDocument, missing []string, result transfer.WriteBackResult,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, existing *configdecode.TransferDocument,
+	managedName string, others []memberDocument, missing []string, result transfer.WriteBackResult,
+	spellingPairs [][2]string,
 ) transfer.WriteBackResult {
 	var paths [][]string
 	for _, setting := range result.Settings {
@@ -92,6 +93,10 @@ func (f ManagedConfigFacts) withoutDroppedUnreviewedSettings(
 	paths = withoutOtherMembers(f, managedName, others, paths)
 	paths = withoutMissingMemberSettings(f, missing, paths)
 	paths = f.withoutReplacedSettings(layers, existing, result.SettingValue, paths)
+	paths = f.withoutEmptiedObjects(layers, existing, result.SettingValue, paths)
+	if len(paths) > 0 {
+		paths = f.withoutSettingsChangedSinceBaseline(policy, layers, existing, paths, spellingPairs)
+	}
 	result.Settings = slices.DeleteFunc(slices.Clone(result.Settings), func(setting transfer.ImportSetting) bool {
 		if !setting.Unreviewed || !setting.Selectable {
 			return false
@@ -124,6 +129,30 @@ func (f ManagedConfigFacts) withoutReplacedSettings(
 	if len(replacing) > 0 {
 		f.warnf("Did not save %d changed setting(s) that would replace settings in your agents-sandbox config: %s.",
 			len(replacing), joinedPaths(replacing))
+	}
+	return kept
+}
+
+// withoutEmptiedObjects drops, after reporting it, each setting an empty object
+// would clear although a config holds a non-empty one there: the patch writer
+// skips an emptied object, so offering it would offer a line it cannot save.
+func (f ManagedConfigFacts) withoutEmptiedObjects(
+	layers *snippetLayers, existing *configdecode.TransferDocument,
+	valueAt func([]string) *configdecode.TransferValue, changes [][]string,
+) [][]string {
+	var kept, emptied [][]string
+	for _, change := range changes {
+		value := valueAt(change)
+		if value != nil && value.Kind == configdecode.TransferObject && len(value.Members) == 0 &&
+			(holdsMembers(existing, change) || layers.others != nil && holdsMembers(layers.others, change)) {
+			emptied = append(emptied, change)
+		} else {
+			kept = append(kept, change)
+		}
+	}
+	if len(emptied) > 0 {
+		f.warnf("Did not save %d changed setting(s) that would replace settings in your agents-sandbox config: %s.",
+			len(emptied), joinedPaths(emptied))
 	}
 	return kept
 }

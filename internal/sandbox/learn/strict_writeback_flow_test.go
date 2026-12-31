@@ -1457,7 +1457,7 @@ func TestStrictSaveRedactsSecretsInsideUnknownTables(t *testing.T) {
 				})
 			case "codex":
 				save = newStrictCodexSave(t, `model = "gpt-5"`,
-					"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \"`+secret+`\"\n")
+					"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \""+secret+"\"\n")
 			}
 			findings, err := save.analysis.Findings(save.ui)
 			require.NoError(t, err)

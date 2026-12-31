@@ -1377,6 +1377,20 @@ func TestInstallSelectedUnreviewedContinuesAfterAMissingSelectedValue(t *testing
 	require.NotNil(t, lookupMember(effect, "present"))
 }
 
+func TestLeftOutPartsWithoutOfferedSkipsAPartWithoutValue(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the baseline, original, and part path matter
+	comparison := &writeBackComparison{baseline: fingerprintOf(t, `{}`)}
+	//exhaustruct:ignore // only the part path and review state matter
+	parts := []settingPart{{paths: [][]string{{"missing"}}, unreviewed: true}}
+
+	kept := comparison.leftOutPartsWithoutOffered(
+		[]string{"missing"}, parts, parsedEffect(t, `{}`), nil,
+	)
+
+	require.Empty(t, kept)
+}
+
 func TestLeftOutPathsCoveredBySelectableUnreviewedSettings(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

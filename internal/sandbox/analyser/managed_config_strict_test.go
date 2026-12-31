@@ -1311,6 +1311,33 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
 }
 
+func TestOfferedValueDigestMarksAMissingValueAbsent(t *testing.T) {
+	require.Equal(t, "absent", offeredValueDigest(nil))
+}
+
+func TestStrictWriteBackKeysAnUnreviewedDeclineByTheOfferedValue(t *testing.T) {
+	digestOf := func(candidate string) (string, string, transfer.ImportSetting) {
+		facts, _ := strictFacts(t, `{}`, candidate)
+		findings := managedConfigFindings(t, facts)
+		require.Len(t, findings, 1)
+		settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+		require.Len(t, settings, 1)
+		return findings[0].Evidence.Digest, findings[0].EvidenceHash, settings[0]
+	}
+
+	firstDigest, firstHash, first := digestOf(`{"fooPolicy":{"a":1}}`)
+	changedDigest, changedHash, changed := digestOf(`{"fooPolicy":{"a":2}}`)
+	sameDigest, sameHash, _ := digestOf(`{"fooPolicy":{"a":1}}`)
+
+	require.Equal(t, first.Name, changed.Name)
+	require.Equal(t, first.Shown, changed.Shown)
+	require.Equal(t, first.Paths, changed.Paths)
+	require.NotEqual(t, firstDigest, changedDigest)
+	require.NotEqual(t, firstHash, changedHash)
+	require.Equal(t, firstDigest, sameDigest)
+	require.Equal(t, firstHash, sameHash)
+}
+
 func TestStrictWriteBackDeclineHashIgnoresSettingOrder(t *testing.T) {
 	const baseline = `{"snapshot":false,"compaction":{"auto":false}}`
 	findingOf := func(candidate string) Finding {

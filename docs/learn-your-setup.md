@@ -789,7 +789,7 @@ so every clone of it shares the same settings. It proposes:
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
 
-  For opencode2, Claude Code and Codex, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or
+  For opencode2, Claude Code and Codex, a setting agents-sandbox has not reviewed, such as `enabledPlugins` or
   opencode2's `agents`, is offered as its own line in the save selection with its name and type, its value on request, and
   the note that the agent wrote it. It starts under **Leave out** and **Save all** never selects it. A setting with a
   literal credential inside it, a credential helper, or a setting that runs a program cannot be chosen. If your config

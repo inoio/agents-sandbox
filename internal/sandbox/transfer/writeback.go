@@ -460,9 +460,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	}
 	selectedChanges = renameChangePaths(walked.renames, selectedChanges)
 	unreviewedChanges := installSelectedUnreviewed(installed, original, selectedChanges, selectableUnreviewed)
-	leftOut := slices.DeleteFunc(slices.Clone(comparison.leftOut), func(path []string) bool {
-		return coveredBySelectableUnreviewed(path, selectableUnreviewed)
-	})
+	leftOut := comparison.leftOutWithoutOffered(parts, original, selectableUnreviewed)
 	result := WriteBackResult{
 		Effect: installed, Changes: selectedChanges, Settings: settings,
 		Consents:    nil,
@@ -506,6 +504,51 @@ func coveredBySelectableUnreviewed(path []string, selectableUnreviewed [][]strin
 	})
 }
 
+// leftOutWithoutOffered removes the left-out settings an offered line covers,
+// keeping each changed unreviewed part under one that still cannot be offered.
+func (c *writeBackComparison) leftOutWithoutOffered(
+	parts []settingPart, original *configdecode.TransferDocument, selectable [][]string,
+) [][]string {
+	var kept [][]string
+	for _, path := range c.leftOut {
+		if coveredBySelectableUnreviewed(path, selectable) {
+			kept = append(kept, c.leftOutPartsWithoutOffered(path, parts, original, selectable)...)
+			continue
+		}
+		kept = append(kept, path)
+	}
+	return kept
+}
+
+func (c *writeBackComparison) leftOutPartsWithoutOffered(
+	parent []string, parts []settingPart, original *configdecode.TransferDocument, selectable [][]string,
+) [][]string {
+	var kept [][]string
+	for _, part := range parts {
+		if !part.unreviewed || len(part.paths) != 1 {
+			continue
+		}
+		partPath := part.paths[0]
+		if !PathWithin(partPath, parent) || coveredBySelectableUnreviewed(partPath, selectable) ||
+			!c.changedPart(partPath, original) {
+			continue
+		}
+		if !slices.ContainsFunc(kept, func(existing []string) bool { return slices.Equal(existing, partPath) }) {
+			kept = append(kept, slices.Clone(partPath))
+		}
+	}
+	return kept
+}
+
+func (c *writeBackComparison) changedPart(partPath []string, original *configdecode.TransferDocument) bool {
+	node := lookupMember(original, partPath...)
+	if node == nil {
+		return false
+	}
+	comparison, _ := c.baseline.Compare(partPath, node)
+	return comparison != NodeEqual
+}
+
 // changedUnreviewedParts are the changed or added unreviewed parts that may be
 // offered on their own line: a known program, a credential helper, and a value
 // the save deliberately leaves out are excluded.
@@ -521,7 +564,7 @@ func changedUnreviewedParts(
 		path := part.paths[0]
 		node := lookupMember(original, path...)
 		if node == nil || unreviewedForSave(policy, path, node) ||
-			partContainsCredentialHelper(policy, path, node, original) {
+			partContainsCredentialHelper(policy, path, node) {
 			continue
 		}
 		// A value the baseline does not hold or holds differently was added or
@@ -538,14 +581,17 @@ func changedUnreviewedParts(
 // the helper rows at its path and at each suffix inside the offered subtree.
 func partContainsCredentialHelper(
 	policy WriteBackPolicy, path []string, node *configdecode.TransferValue,
-	document *configdecode.TransferDocument,
 ) bool {
 	//exhaustruct:ignore // a helper row reads only the path, value and document
-	ctx := &PolicyContext{Direction: TransferWriteBack, Document: document}
+	ctx := &PolicyContext{Direction: TransferWriteBack, Document: nil}
 	var check func([]string, *configdecode.TransferValue) bool
 	check = func(keyPath []string, value *configdecode.TransferValue) bool {
 		for start := range keyPath {
-			if policy.Decides(keyPath[start:], value, ctx).CredentialHelper {
+			suffix := keyPath[start:]
+			// A helper row matches a suffix inside the offered subtree, so the
+			// policy sees a document holding that suffix at its own path.
+			ctx.Document = documentAtPath(suffix, value)
+			if policy.Decides(suffix, value, ctx).CredentialHelper {
 				return true
 			}
 		}
@@ -562,6 +608,13 @@ func partContainsCredentialHelper(
 		return false
 	}
 	return check(path, node)
+}
+
+func documentAtPath(keyPath []string, value *configdecode.TransferValue) *configdecode.TransferDocument {
+	root := objectValue()
+	SetTransferPath(root, keyPath, value)
+	//exhaustruct:ignore // the policy reads the tree only
+	return &configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: root}
 }
 
 // unreviewedPaths collects the paths of the items that include says to keep.

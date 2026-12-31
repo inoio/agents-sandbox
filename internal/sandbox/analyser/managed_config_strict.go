@@ -85,13 +85,15 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	}
 	f.warnLeftOut(result)
 	others := otherMembers(policy, files)
+	missing := missingMembers(f.BaselineMembers, files)
+	result = f.withoutDroppedUnreviewedSettings(
+		policy, layers, existing, managedName, others, missing, result, policy.SpellingPairs(),
+	)
 	changes, unselectable := selectableWriteBackChanges(result.Settings, result.Changes)
 	f.warnUnselectableSettings(unselectable)
 	changes = withoutLayerOwned(f, layers.project, changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
-	missing := missingMembers(f.BaselineMembers, files)
 	changes = withoutMissingMemberSettings(f, missing, changes)
-	result = f.withoutDroppedUnreviewedSettings(layers, existing, managedName, others, missing, result)
 	hasUnknown := hasSelectableUnreviewedLines(result)
 	if len(changes) == 0 && !hasUnknown {
 		return nil, nil
@@ -166,8 +168,8 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
-	// memory is keyed by the content it writes, which holds only placeholders.
-	finding.Evidence.Digest = managedConfigProposalDigest(write.content, secrets)
+	// memory is keyed by the content it writes, which holds only placeholders,
+	// and the hashes of the values it offers.
 	finding.Writes[0].ManagedConfig().IntegrationProvisioning = provisioning
 	consents := result.ConsentsFor(write.changes)
 	if len(consents) > 0 {
@@ -175,6 +177,9 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.AlwaysAsk = true
 	}
 	selectionSettings := result.SelectionSettingsFor(write.changes)
+	finding.Evidence.Digest = managedConfigProposalDigest(
+		write.content, secrets, offeredValueHashes(result, selectionSettings)...,
+	)
 	if slices.ContainsFunc(selectionSettings, func(setting transfer.ImportSetting) bool {
 		return setting.Unreviewed
 	}) {
@@ -258,7 +263,37 @@ type managedConfigSecretBinding struct {
 	HeaderFields []string `json:"headerFields"`
 }
 
-func managedConfigProposalDigest(content string, writes []Write) string {
+type managedConfigOfferedValue struct {
+	Path      []string `json:"path"`
+	ValueHash string   `json:"valueHash"`
+}
+
+func offeredValueHashes(
+	result transfer.WriteBackResult, settings []transfer.ImportSetting,
+) []managedConfigOfferedValue {
+	var offered []managedConfigOfferedValue
+	for _, setting := range settings {
+		for _, keyPath := range setting.Paths {
+			offered = append(offered, managedConfigOfferedValue{
+				Path: slices.Clone(keyPath), ValueHash: offeredValueDigest(result.SettingValue(keyPath)),
+			})
+		}
+	}
+	return offered
+}
+
+func offeredValueDigest(value *configdecode.TransferValue) string {
+	if value == nil {
+		return "absent"
+	}
+	encoded, _ := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: value})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func managedConfigProposalDigest(
+	content string, writes []Write, offered ...managedConfigOfferedValue,
+) string {
 	bindings := make([]managedConfigSecretBinding, 0, len(writes))
 	for _, write := range writes {
 		secret := write.Secret()
@@ -282,10 +317,15 @@ func managedConfigProposalDigest(content string, writes []Write) string {
 		}
 		return slices.Compare(first.HeaderFields, second.HeaderFields)
 	})
+	offeredValues := slices.Clone(offered)
+	slices.SortFunc(offeredValues, func(first, second managedConfigOfferedValue) int {
+		return slices.CompareFunc(first.Path, second.Path, strings.Compare)
+	})
 	proposal, _ := json.Marshal(struct {
 		Content string                       `json:"content"`
 		Secrets []managedConfigSecretBinding `json:"secrets"`
-	}{Content: content, Secrets: bindings})
+		Offered []managedConfigOfferedValue  `json:"offered,omitempty"`
+	}{Content: content, Secrets: bindings, Offered: offeredValues})
 	digest := sha256.Sum256(proposal)
 	return hex.EncodeToString(digest[:])
 }
