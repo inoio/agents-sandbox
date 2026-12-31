@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type failingReader struct {
@@ -90,6 +92,32 @@ func TestParseCells(t *testing.T) {
 	}
 	if failure.Cells[0].Detail != "Then it works: error: more" {
 		t.Errorf("failure detail = %q", failure.Cells[0].Detail)
+	}
+}
+
+func TestParsePrefersTheLoggedCellDuration(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"run","Test":"TestHarnessJourneys/a/preferred"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/preferred","Output":"    runner.go:12: journey cell duration: 3.5s\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/preferred","Elapsed":120}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/fallback"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/fallback","Output":"    runner.go:12: journey cell duration: bogus\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/fallback","Elapsed":2}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/latest"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/latest","Output":"    runner.go:12: journey cell duration: 1s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/latest","Output":"    runner.go:13: journey cell duration: 750ms\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/latest","Elapsed":999}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/pending"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/pending","Output":"    runner.go:12: journey cell duration: 1s\n"}`,
+	}...)
+
+	var durations []string
+	for _, cell := range report.Cells {
+		durations = append(durations, cell.Duration)
+	}
+	if diff := cmp.Diff([]string{"4s", "2s", "750ms", "-"}, durations); diff != "" {
+		t.Errorf("durations mismatch (-want +got):\n%s", diff)
 	}
 }
 
