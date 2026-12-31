@@ -1378,14 +1378,7 @@ func TestDescribePairLess(t *testing.T) {
 	}
 }
 
-func TestHasShebangMissingFile(t *testing.T) {
-	if got := hasShebang(filepath.Join(t.TempDir(), "nope.sh")); got {
-		t.Errorf("expected false for missing file, got true")
-	}
-}
-
 func TestHasShebang(t *testing.T) {
-	dir := t.TempDir()
 	cases := []struct {
 		name string
 		body string
@@ -1404,9 +1397,7 @@ func TestHasShebang(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(dir, "s.sh")
-			testutil.WritePath(t, p, tc.body)
-			if got := hasShebang(p); got != tc.want {
+			if got := hasShebang([]byte(tc.body)); got != tc.want {
 				t.Errorf("hasShebang(%q) = %v, want %v", tc.body, got, tc.want)
 			}
 		})
@@ -1987,22 +1978,82 @@ func TestGroupHomeLayersSkipMissingSourceAndRejectInvalidManifest(t *testing.T) 
 	})
 }
 
-// TestHasShebangRefusesAChangedGuardedSource pins that hook shebang detection
-// reads through projectguard: changed approved bytes are refused and recorded
-// instead of inspected.
-func TestHasShebangRefusesAChangedGuardedSource(t *testing.T) {
+// TestBuildHooksRefusesAChangedGuardedSource pins that hook source reads go
+// through projectguard: changed approved bytes are refused and recorded, and
+// the hook is not emitted.
+func TestBuildHooksRefusesAChangedGuardedSource(t *testing.T) {
 	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
 	source := filepath.Join(dir, "hook.sh")
+	testutil.WritePath(t, source, "#!/bin/sh\n")
 	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
 		source: projectguard.ApprovalOf([]byte("#!/bin/sh\n")),
 	}))
 	testutil.WritePath(t, source, "#!/bin/sh\necho changed\n")
 
-	if hasShebang(source) {
-		t.Error("hasShebang(changed guarded source) = true, want false")
+	hooks, err := BuildHooks([]string{dir}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 0 {
+		t.Errorf("hooks = %v, want none for a changed guarded source", hooks)
 	}
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 		t.Errorf("Violation() = %v, want ErrNotApproved", projectguard.Violation())
+	}
+}
+
+// TestBuildHooksSkipsApprovedAbsentSourceCreatedLater pins that a hook source
+// approved as absent cannot be introduced mid-command: the guarded read
+// returns its absence and no hook is emitted.
+func TestBuildHooksSkipsApprovedAbsentSourceCreatedLater(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
+	source := filepath.Join(dir, "hook.sh")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
+		source: {Digest: "", Absent: true},
+	}))
+	testutil.WritePath(t, source, "#!/bin/sh\necho too late\n")
+
+	hooks, err := BuildHooks([]string{dir}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	if len(hooks) != 0 {
+		t.Errorf("hooks = %v, want none for an approved-absent source", hooks)
+	}
+	if err := projectguard.Violation(); err != nil {
+		t.Errorf("Violation() = %v, want nil for an approved-absent read", err)
+	}
+}
+
+// TestBuildHooksRefusesARemovedApprovedSource pins that a hook source approved
+// as present and then removed stops the run through projectguard.Missing, even
+// when another scope does not override the target.
+func TestBuildHooksRefusesARemovedApprovedSource(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	manifest := "home:\n  .vpn/connect.sh:\n    source: hook.sh\n    hook: startup\n"
+	testutil.WriteFile(t, dir, "config.yaml", manifest)
+	source := filepath.Join(dir, "hook.sh")
+	testutil.WritePath(t, source, "#!/bin/sh\n")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		config: projectguard.ApprovalOf([]byte(manifest)),
+		source: projectguard.ApprovalOf([]byte("#!/bin/sh\n")),
+	}))
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := BuildHooks([]string{dir}, vmHome, nil)
+	if !errors.Is(err, projectguard.ErrNotApproved) {
+		t.Fatalf("BuildHooks = %v, want ErrNotApproved for a removed approved source", err)
 	}
 }
 

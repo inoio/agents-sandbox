@@ -465,24 +465,21 @@ type HookSpec struct {
 	Order      int       // ascending order within the phase
 }
 
-// hasShebang reports whether the file at path begins with a `#!` marker, so the
-// VM kernel resolves the script's interpreter. The file is read through
-// projectguard so hook inspection obeys the approval; a missing or refused file
-// yields false.
-func hasShebang(path string) bool {
-	data, err := projectguard.ReadFile(path, os.ReadFile)
-	if err != nil || len(data) < 2 {
-		return false
-	}
-	return data[0] == '#' && data[1] == '!'
+// hasShebang reports whether data begins with a `#!` marker, so the VM kernel
+// resolves the script's interpreter.
+func hasShebang(data []byte) bool {
+	return len(data) >= 2 && data[0] == '#' && data[1] == '!'
 }
 
 // BuildHooks returns the merged manifest's hook entries whose host source
 // exists, sorted by phase, order, and VM target. Manifests are read from dirs
 // in order, with later dirs winning per target. A hook whose host source is
-// missing is skipped (its script will not have been provisioned). The reserved
-// list holds home-relative VM paths the manifest must not target (e.g., the
-// agent's merged config path); when empty, no target is reserved.
+// missing is skipped (its script will not have been provisioned), while an
+// approved source that is gone is refused through projectguard. Each source is
+// read once through projectguard, and a refused or unreadable source is
+// skipped with the violation recorded. The reserved list holds home-relative VM
+// paths the manifest must not target (e.g., the agent's merged config path);
+// when empty, no target is reserved.
 func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, error) {
 	layers, _, err := LoadLayers(dirs)
 	if err != nil {
@@ -500,6 +497,15 @@ func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, 
 			continue
 		}
 		if _, err := os.Stat(e.Source); err != nil {
+			// An approved source that is gone must stop the run, not go missing.
+			if goneErr := projectguard.Missing(e.Source); goneErr != nil {
+				return nil, goneErr
+			}
+			continue
+		}
+		data, readErr := projectguard.ReadFile(e.Source, os.ReadFile)
+		if readErr != nil {
+			// Provisioning skips this source; a refusal is recorded by the guard.
 			continue
 		}
 		vmPath, vErr := ResolveVMTarget(homeBase, target, reserved)
@@ -509,7 +515,7 @@ func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, 
 		hooks = append(hooks, HookSpec{
 			Target:     vmPath,
 			Source:     e.Source,
-			HasShebang: hasShebang(e.Source),
+			HasShebang: hasShebang(data),
 			Root:       e.Root,
 			Phase:      e.Hook,
 			Detached:   e.Detached,
