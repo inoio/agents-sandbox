@@ -487,6 +487,100 @@ func TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict(t *testing
 	require.NoDirExists(t, run.targetDir, "no managed copy is installed")
 }
 
+// TestInstallAdmittedSkipsExistingCopyAndAggregatesWrittenSecrets pins that an
+// existing managed copy is kept without stopping later files, and that the
+// written secret names from every installed file are aggregated.
+func TestInstallAdmittedSkipsExistingCopyAndAggregatesWrittenSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	require.NoError(t, os.MkdirAll(run.targetDir, 0o700))
+	first := seedCandidate{hostPath: "/host/first.yaml", path: "first.yaml"}
+	existingCopy := run.managedCopy(first)
+	require.NoError(t, os.WriteFile(existingCopy, []byte("user's copy\n"), 0o644))
+	admitted := []admittedFile{
+		{
+			hostPath:      first.hostPath,
+			path:          first.path,
+			placeholdered: "api_key: ${FIRST_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "FIRST_API_KEY", Value: "sk-first", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "FIRST_API_KEY", Value: "sk-first", Hosts: []string{"a.example"}},
+			},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${SECOND_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "SECOND_API_KEY", Value: "sk-second", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "SECOND_API_KEY", Value: "sk-second", Hosts: []string{"a.example"}},
+			},
+		},
+		{
+			hostPath:      "/host/third.yaml",
+			path:          "third.yaml",
+			placeholdered: "api_key: ${THIRD_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "THIRD_API_KEY", Value: "sk-third", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "THIRD_API_KEY", Value: "sk-third", Hosts: []string{"a.example"}},
+			},
+		},
+	}
+
+	outcome, failed, existing := run.installAdmitted(admitted)
+
+	require.Empty(t, failed)
+	require.Equal(t, []string{existingCopy}, existing)
+	require.Equal(t, 2, outcome.migrated)
+	require.Equal(t, []string{"SECOND_API_KEY", "THIRD_API_KEY"}, outcome.writtenSecrets)
+	require.Equal(t, "user's copy\n", readFileString(t, existingCopy))
+	for _, name := range []string{"second.yaml", "third.yaml"} {
+		content, err := os.ReadFile(filepath.Join(run.targetDir, name))
+		require.NoError(t, err)
+		require.Contains(t, string(content), "api_key:")
+	}
+	secrets := readSeedSecrets(t, scopeDir)
+	require.Contains(t, secrets, "SECOND_API_KEY")
+	require.Contains(t, secrets, "THIRD_API_KEY")
+	require.NotContains(t, secrets, "FIRST_API_KEY")
+}
+
+// TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails pins that a
+// failed managed-copy write still reports the secrets written before it.
+func TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetFile := filepath.Join(scopeDir, "hermes")
+	require.NoError(t, os.MkdirAll(filepath.Dir(targetFile), 0o700))
+	require.NoError(t, os.WriteFile(targetFile, []byte("not a directory"), 0o644))
+	run := testSeedRun(paths, scopeDir, targetFile)
+	credential := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${X_API_KEY}\n",
+		credentials:   []readback.Credential{credential},
+		newBindings:   []readback.Credential{credential},
+	}
+
+	outcome, err := run.installHostFile(file)
+
+	require.ErrorContains(t, err, "write managed config config.yaml")
+	require.Zero(t, outcome.migrated)
+	require.Equal(t, []string{"X_API_KEY"}, outcome.writtenSecrets)
+	secrets := readSeedSecrets(t, scopeDir)
+	require.Equal(t, "sk-x", secrets["X_API_KEY"].Value)
+}
+
 func TestRollBackRestoresASecretFileOnlyTheSeedWrote(t *testing.T) {
 	const existing = "# mine\nOLD: {value: v, hosts: [h]}\n"
 	restoreCopy := writeManagedCopy

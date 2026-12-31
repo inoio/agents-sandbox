@@ -15,6 +15,7 @@ import (
 	oneyaml "oneyaml.dev/go"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -427,6 +428,54 @@ func TestWriteSecretSpecFailsWhenRelativeDanglingSymlinkRetargeted(t *testing.T)
 	assert.Equal(t, "other-missing.yaml", linkTarget)
 	_, statErr := os.Stat(filepath.Join(dir, "other-missing.yaml"))
 	assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not create the new link's target")
+}
+
+// TestDanglingSymlinkTargetResolvesRelativeAndAbsoluteDestinations pins that a
+// relative link target is resolved against the link's directory while an
+// absolute target keeps its path, with the existing prefix resolved.
+func TestDanglingSymlinkTargetResolvesRelativeAndAbsoluteDestinations(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		target func(dir string) string
+	}{
+		{name: "relative target", target: func(string) string { return "missing.yaml" }},
+		{name: "absolute target", target: func(dir string) string { return filepath.Join(dir, "missing.yaml") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			resolvedDir, err := filepath.EvalSymlinks(dir)
+			require.NoError(t, err)
+			link := filepath.Join(dir, "env.secret.yaml")
+			require.NoError(t, os.Symlink(test.target(dir), link))
+
+			assert.Equal(t, filepath.Join(resolvedDir, "missing.yaml"), danglingSymlinkTarget(link))
+		})
+	}
+}
+
+// TestResolvePathPrefixResolvesAnExistingPath pins that a fully existing path
+// resolves through EvalSymlinks rather than being reported empty.
+func TestResolvePathPrefixResolvesAnExistingPath(t *testing.T) {
+	dir := t.TempDir()
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+
+	assert.Equal(t, resolvedDir, resolvePathPrefix(dir))
+}
+
+// TestCheckedSecretTargetRejectsAnUnreadableFileWithoutComparingBytes pins that
+// a read failure is a competing edit even when the parsed bytes were empty, so
+// the error is never discarded in favor of a byte comparison.
+func TestCheckedSecretTargetRejectsAnUnreadableFileWithoutComparingBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.secret.yaml")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, configread.MaxBytes+1))
+	version := secretFileVersion{target: resolvedSecretTarget(path), existed: true, bytes: nil}
+
+	target, err := checkedSecretTarget(path, "FOO", version)
+
+	require.ErrorIs(t, err, ErrSecretFileChanged)
+	require.Empty(t, target)
 }
 
 // TestWriteSecretSpecRefusesUnapprovedSymlinkedProjectFile pins that a symlinked
