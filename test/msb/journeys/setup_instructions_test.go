@@ -13,6 +13,7 @@ import (
 )
 
 func TestSetupInstructionFixtureUsesRunScopedSkillPathsAndPerFileMarkers(t *testing.T) {
+	t.Parallel()
 	first := newSetupInstructionFixture("first-run")
 	second := newSetupInstructionFixture("second-run")
 
@@ -77,6 +78,7 @@ func TestSetupInstructionFixtureUsesRunScopedSkillPathsAndPerFileMarkers(t *test
 }
 
 func TestStepSeedSetupInstructionFilesWritesTheFixtureAndExecutableScripts(t *testing.T) {
+	t.Parallel()
 	fixture := claudeSetupInstructionFixture
 	home := t.TempDir()
 	step := StepSeedClaudeSetupInstructions()
@@ -110,6 +112,7 @@ func TestStepSeedSetupInstructionFilesWritesTheFixtureAndExecutableScripts(t *te
 }
 
 func TestStepSeedClaudeStartupStateUsesTheHarnessHomeManifest(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	context := &Context{TB: t, Home: home, Spec: driver.Specs[claudeCodeAgentName]}
 	if err := stepSeedClaudeStartupState().Run(context); err != nil {
@@ -213,6 +216,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 }
 
 func TestStepAnswerScriptedSkillsAnswersByTheOfferedName(t *testing.T) {
+	t.Parallel()
 	const acceptedName = "skills/j5-accepted"
 	const declinedName = "skills/j5-declined"
 	accepted := scriptedSkillOffer{name: acceptedName, files: []string{"SKILL.md", "scripts/run.sh"}}
@@ -241,6 +245,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 }
 
 func TestStepAnswerScriptedSkillsRejectsAnIncompleteOfferBeforeAnswering(t *testing.T) {
+	t.Parallel()
 	accepted := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	declined := scriptedSkillOffer{name: "skills/j5-declined", files: []string{"SKILL.md", "scripts/run.sh"}}
 	invalidPrompt := `Copy the skill "skills/j5-accepted" from your host? It holds more than Markdown:
@@ -255,6 +260,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 }
 
 func TestAnswerScriptedSkillOffersSeesAnOfferPrintedBeforeTheAnswerReturns(t *testing.T) {
+	t.Parallel()
 	accepted := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	declined := scriptedSkillOffer{name: "skills/j5-declined", files: []string{"SKILL.md", "scripts/run.sh"}}
 	completePrompt := func(name string) []byte {
@@ -281,6 +287,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 }
 
 func TestAnswerScriptedSkillOffersChecksEachOfferOnItsOwnOutput(t *testing.T) {
+	t.Parallel()
 	offer := func(name string) scriptedSkillOffer {
 		return scriptedSkillOffer{name: name, files: []string{"SKILL.md"}}
 	}
@@ -304,6 +311,7 @@ agents-sandbox has not reviewed them. No leaves the skill on your host. [y/N]:`)
 }
 
 func TestStepAnswerScriptedSkillsRequiresALaunchedSession(t *testing.T) {
+	t.Parallel()
 	accepted := scriptedSkillOffer{name: "skills/accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	declined := scriptedSkillOffer{name: "skills/declined", files: []string{"SKILL.md", "scripts/run.sh"}}
 	err := StepAnswerScriptedSkills(accepted, declined).Run(&Context{TB: t})
@@ -313,6 +321,7 @@ func TestStepAnswerScriptedSkillsRequiresALaunchedSession(t *testing.T) {
 }
 
 func TestStepAnswerScriptedSkillsReportsAnExitedSession(t *testing.T) {
+	t.Parallel()
 	accepted := scriptedSkillOffer{name: "skills/accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	declined := scriptedSkillOffer{name: "skills/declined", files: []string{"SKILL.md", "scripts/run.sh"}}
 	session := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 1")
@@ -326,6 +335,7 @@ func TestStepAnswerScriptedSkillsReportsAnExitedSession(t *testing.T) {
 }
 
 func TestWaitForScriptedSkillOfferWaitsForTheCompletePrompt(t *testing.T) {
+	t.Parallel()
 	offer := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	partial := []byte(`Copy the skill "skills/j5-accepted" from your host? It holds more than Markdown:`)
 	complete := []byte(`Copy the skill "skills/j5-accepted" from your host? It holds more than Markdown:
@@ -345,6 +355,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 }
 
 func TestWaitForScriptedSkillOfferFailsWhenTheSessionExited(t *testing.T) {
+	t.Parallel()
 	offer := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	_, _, err := waitForScriptedSkillOffer(&scriptedSkillTerminalStub{exited: true, exitStatus: "exit status 1"},
 		map[string]scriptedSkillChoice{offer.name: {offer: offer, accepted: true}}, 0, time.Millisecond)
@@ -354,6 +365,7 @@ func TestWaitForScriptedSkillOfferFailsWhenTheSessionExited(t *testing.T) {
 }
 
 func TestWaitForScriptedSkillOfferReportsTimeout(t *testing.T) {
+	t.Parallel()
 	offer := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	_, _, err := waitForScriptedSkillOffer(&scriptedSkillTerminalStub{},
 		map[string]scriptedSkillChoice{offer.name: {offer: offer, accepted: true}}, 0, time.Millisecond)
@@ -395,6 +407,7 @@ func TestWriteScriptedSkillAnswerWritesTheDecisionAndWrapsWriteErrors(t *testing
 }
 
 func TestAnswerScriptedSkillOffersReportsWriteErrors(t *testing.T) {
+	t.Parallel()
 	offer := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	prompt := []byte(`Copy the skill "skills/j5-accepted" from your host? It holds more than Markdown:
   "SKILL.md"
@@ -475,6 +488,7 @@ func (session *scriptedSkillSequenceTerminal) Write(input []byte) error {
 }
 
 func TestSetupInstructionAssertionCommandChecksImportedFilesModeAndDecline(t *testing.T) {
+	t.Parallel()
 	fixture := newSetupInstructionFixture("command-test")
 	got := setupInstructionAssertionCommand(fixture)
 	wantCommands := make([]string, 0, len(fixture.files)+2)
@@ -496,6 +510,7 @@ func TestSetupInstructionAssertionCommandChecksImportedFilesModeAndDecline(t *te
 }
 
 func TestStepAssertSetupInstructionImportUsesGuestShellResult(t *testing.T) {
+	t.Parallel()
 	var gotCommand string
 	runner := func(_ *Context, command string) (int, string, error) {
 		gotCommand = command
@@ -529,6 +544,7 @@ func TestStepAssertSetupInstructionImportUsesGuestShellResult(t *testing.T) {
 }
 
 func TestRunSetupInstructionJourneyUsesSetupAfterARecordedDecision(t *testing.T) {
+	t.Parallel()
 	if setupInstructionsJourney.Name != "run-setup-instructions" {
 		t.Fatalf("journey name = %q", setupInstructionsJourney.Name)
 	}

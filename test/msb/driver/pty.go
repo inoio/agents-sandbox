@@ -26,6 +26,13 @@ const (
 	ptyDrainGrace = 500 * time.Millisecond
 	// ptyOutputTailLimit caps the output an error message quotes.
 	ptyOutputTailLimit = 500
+	// textFileBusyRetryWindow bounds how long StartUnderPTY retries an exec that
+	// hit ETXTBSY. Parallel tests write executable launcher scripts while other
+	// tests fork, and a child forked during the write briefly inherits the write
+	// descriptor, making the exec fail until that child execs and closes it.
+	textFileBusyRetryWindow = time.Second
+	// textFileBusyRetryDelay spaces the ETXTBSY retries.
+	textFileBusyRetryDelay = 2 * time.Millisecond
 	// fallbackTerminalRows and fallbackTerminalCols size the child's terminal
 	// when the test process has none to inherit. A full-screen TUI renders
 	// into zero columns without a size, so a fallback is required.
@@ -84,6 +91,17 @@ type Session struct {
 // environment. The caller owns the returned session's cleanup; a suite wraps
 // this in MustStartUnderPTY, which fails the test on error.
 func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
+	deadline := time.Now().Add(textFileBusyRetryWindow)
+	for {
+		ses, err := startUnderPTY(dir, env, argv)
+		if err == nil || !errors.Is(err, syscall.ETXTBSY) || !time.Now().Before(deadline) {
+			return ses, err
+		}
+		time.Sleep(textFileBusyRetryDelay) //testenv:allow waiting out a transient ETXTBSY from a concurrent fork
+	}
+}
+
+func startUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if dir != "" {

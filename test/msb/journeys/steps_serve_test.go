@@ -14,6 +14,7 @@ import (
 )
 
 func TestServeOnlyJourneyPublishesProbesAndStops(t *testing.T) {
+	t.Parallel()
 	if serveOnlyJourney.Name != "serve-only" {
 		t.Fatalf("journey name = %q", serveOnlyJourney.Name)
 	}
@@ -45,6 +46,7 @@ func TestServeOnlyJourneyPublishesProbesAndStops(t *testing.T) {
 }
 
 func TestServeCredentialInReadsThePrintedCredential(t *testing.T) {
+	t.Parallel()
 	hint := opencode2Hint()
 	got, err := serveCredentialIn("\x1b[1m" + serveOnlyURLPrefix + "http://127.0.0.1:1\n\n" + hint + "\x1b[0m\n")
 	if err != nil || got.user == "" || !strings.Contains(hint, `user "`+got.user+`" with password "`+got.password+`"`) {
@@ -83,6 +85,7 @@ func basicAuthServer(t *testing.T, user, password string) *httptest.Server {
 }
 
 func TestCheckServeAuthRequiresARefusalAndAnAcceptance(t *testing.T) {
+	t.Parallel()
 	credential := serveCredential{user: "opencode", password: "opencode"}
 	if err := checkServeAuth(basicAuthServer(t, "opencode", "opencode").URL, credential); err != nil {
 		t.Fatalf("a daemon guarding the printed credential: %v", err)
@@ -138,6 +141,7 @@ func hangUpServer(t *testing.T) *httptest.Server {
 }
 
 func TestStepAssertServeURLRequiresAuthReadsTheSessionsCredential(t *testing.T) {
+	t.Parallel()
 	credential, err := serveCredentialIn(opencode2Hint())
 	if err != nil {
 		t.Fatal(err)
@@ -256,6 +260,7 @@ func TestStepStopServeOnlyRequiresACleanExit(t *testing.T) {
 }
 
 func TestServeURLRequiresTheDaemonsAuthHint(t *testing.T) {
+	t.Parallel()
 	const url = "http://127.0.0.1:4096"
 	const hint = `The server requires basic auth: connect as user "opencode" with password "x".`
 	message := serveOnlyURLPrefix + url + "\n\n" + hint + "\nPress Ctrl-D to stop serving.\n"
@@ -276,6 +281,7 @@ func TestServeURLRequiresTheDaemonsAuthHint(t *testing.T) {
 }
 
 func TestServeURLExtraction(t *testing.T) {
+	t.Parallel()
 	const want = "http://127.0.0.1:4096"
 	for name, output := range map[string]string{
 		"alone":       "Checking project VM ✓\n" + serveOnlyURLPrefix + want + "\n\nPress Ctrl-D to stop serving.\n",

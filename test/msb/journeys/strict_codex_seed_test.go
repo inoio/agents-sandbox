@@ -20,6 +20,7 @@ import (
 // The journey means something only when the review sees the seeded hooks as it
 // expects: three to ask about and one to leave out.
 func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
+	t.Parallel()
 	files, err := codexSeedHostConfig(&Context{Stub: fakeStubProvider{}, Home: "/runs/codex"})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,7 @@ func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
 
 // The seed must have nothing to refuse or ask about beside the MCP server.
 func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
+	t.Parallel()
 	stub := &recordingStubProvider{}
 	files, err := codexSeedHostConfig(&Context{Stub: stub, Home: "/runs/codex"})
 	if err != nil {
@@ -77,6 +79,7 @@ func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
 }
 
 func TestCodexHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
+	t.Parallel()
 	const (
 		sources  = "`/h/" + codexSeedHooksRelPath + "` and `/h/" + codexSeedConfigRelPath + "` define hooks for codex.\n"
 		runnable = "These can run there:\n  Stop: \"$HOME/.codex/hooks/" + codexSeedNoteScript + "\"\n  Stop: " +
@@ -163,6 +166,7 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 
 // Each failure names what of the scope is wrong, and keeps its cause.
 func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fails := func(prefix string, cause error) {
 		t.Helper()
@@ -191,6 +195,7 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 }
 
 func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		config        string
 		value         string
@@ -270,6 +275,7 @@ func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
 }
 
 func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, codexAgentName), 0o750); err != nil {
 		t.Fatal(err)
@@ -299,6 +305,7 @@ func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
 }
 
 func TestStepAssertVMHoldsOnlyAPlaceholder(t *testing.T) {
+	t.Parallel()
 	launcher := worktreeLauncher(t, "tail")
 	cause := errors.New("no shell")
 	for name, test := range map[string]struct {

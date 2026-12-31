@@ -41,6 +41,7 @@ type anthropicMessage struct {
 }
 
 func TestStubAnswersAnthropicMessagesWithTheReply(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	var message anthropicMessage
@@ -55,6 +56,7 @@ func TestStubAnswersAnthropicMessagesWithTheReply(t *testing.T) {
 }
 
 func TestStubAnswersAnthropicMessagesWithTheScriptedToolUse(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "Write", Arguments: `{"file_path":"/workspace/a.txt","content":"hi"}`})
 
@@ -104,6 +106,7 @@ func anthropicStreamEvents(t *testing.T, body io.Reader) (events []string, text,
 }
 
 func TestStubStreamsAnthropicMessages(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	response := postMessages(t, provider, "/v1/messages", `{"model":"stub","stream":true,"tools":[{}],"messages":[]}`)
@@ -119,6 +122,7 @@ func TestStubStreamsAnthropicMessages(t *testing.T) {
 }
 
 func TestStubStreamsTheScriptedToolUse(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "Write", Arguments: `{"file_path":"/workspace/a.txt","content":"hi"}`})
 
@@ -131,6 +135,7 @@ func TestStubStreamsTheScriptedToolUse(t *testing.T) {
 }
 
 func TestStubCountsTokensWithoutTakingATurn(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "Write", Arguments: `{}`})
 
@@ -152,6 +157,7 @@ func TestStubCountsTokensWithoutTakingATurn(t *testing.T) {
 }
 
 func TestToolUseIDsDifferBetweenCalls(t *testing.T) {
+	t.Parallel()
 	first := toolUseID(ToolCall{Name: "Bash", Arguments: `{"command":"true"}`})
 	second := toolUseID(ToolCall{Name: "Bash", Arguments: `{"command":"false"}`})
 	if first == second {

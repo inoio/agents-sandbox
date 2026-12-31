@@ -17,6 +17,7 @@ import (
 // The seed fixtures are the host files the journeys put under the home, so each
 // must parse and carry what its journey asserts on.
 func TestClaudeSeedHostConfigsAreSettingsDocuments(t *testing.T) {
+	t.Parallel()
 	c := &Context{Harness: Harnesses[claudeCodeAgentName]}
 	for name, build := range map[string]func(*Context) (map[string]string, error){
 		"key":          claudeSeedHostConfig,
@@ -46,6 +47,7 @@ func TestClaudeSeedHostConfigsAreSettingsDocuments(t *testing.T) {
 // A subscription host has a login store beside its settings, and the seed's
 // exclusion check matches on content, so the store must hold no static value.
 func TestClaudeSubscriptionHostHoldsALoginStoreWithTokens(t *testing.T) {
+	t.Parallel()
 	files, err := claudeSubscriptionHostConfig(&Context{Harness: Harnesses[claudeCodeAgentName]})
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +69,7 @@ func TestClaudeSubscriptionHostHoldsALoginStoreWithTokens(t *testing.T) {
 }
 
 func TestClaudeKeyApprovalIsTheEnvRouteDialog(t *testing.T) {
+	t.Parallel()
 	approval := claudeKeyApproval()
 	if approval.Marker == "" || len(approval.SelectKeys) == 0 || len(approval.ConfirmKeys) == 0 {
 		t.Errorf("approval = %+v, want the marker and both key sequences", approval)
@@ -76,6 +79,7 @@ func TestClaudeKeyApprovalIsTheEnvRouteDialog(t *testing.T) {
 // The journey's offer check means something only when the seeded settings hold
 // both hooks on the events claude-code runs them for.
 func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
+	t.Parallel()
 	files, err := claudeSeedHostConfig(&Context{Harness: Harnesses[claudeCodeAgentName]})
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +132,7 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 }
 
 func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
+	t.Parallel()
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:\n  " + claudeSeedHostCommand + "\n"
 		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\n  " + claudeSeedFormatterCommand +
@@ -161,6 +166,7 @@ func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 }
 
 func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
+	t.Parallel()
 	harness := Harness{Learn: &LearnFacts{HostConfig: func(string) map[string]string {
 		return map[string]string{claudeSeedSettingsRelPath: "{"}
 	}}}
@@ -175,6 +181,7 @@ func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
 }
 
 func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
+	t.Parallel()
 	declined := "Import this hook?\r\n  PostToolUse [Write]: " + claudeSeedDeclinedCommand + " [y/N]: "
 	if got := hookAnswer(declined, claudeSeedDeclinedCommand); got != "n" {
 		t.Errorf("answer = %q, want n", got)
@@ -188,6 +195,7 @@ func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
 }
 
 func TestSummaryNumberFindsTheNumberOfASetting(t *testing.T) {
+	t.Parallel()
 	summary := "Leave out:\r\n    8  statusLineX  x\r\n    9  statusLine   ~/s.sh\r\n"
 
 	number, err := summaryNumber(summary, "statusLine")
@@ -200,6 +208,7 @@ func TestSummaryNumberFindsTheNumberOfASetting(t *testing.T) {
 }
 
 func TestClaudeSeedHostConfigHoldsAStatusLineAndItsScript(t *testing.T) {
+	t.Parallel()
 	files, err := claudeSeedHostConfig(&Context{Harness: claudeCodeHarness})
 	if err != nil {
 		t.Fatal(err)

@@ -17,6 +17,7 @@ import (
 )
 
 func TestOpencode2AdapterSeedsTheSameProviderAsHostConfig(t *testing.T) {
+	t.Parallel()
 	const addr = "http://stub.test:1234"
 	provisioned := opencode2Harness.Stub.HomeFiles(addr)[opencodeStubConfigTarget]
 	host := opencode2Harness.Learn.HostConfig(addr)[opencodeHostConfigRelPath]
@@ -29,6 +30,7 @@ func TestOpencode2AdapterSeedsTheSameProviderAsHostConfig(t *testing.T) {
 }
 
 func TestOpencode2BrowserLoginSelectsTheOAuthMethod(t *testing.T) {
+	t.Parallel()
 	want := opencode2OnLoadedServer("opencode2 auth login openai --method chatgpt-browser")
 	if opencode2Harness.Login == nil {
 		t.Fatal("opencode2 has no browser-login facts")
@@ -41,6 +43,7 @@ func TestOpencode2BrowserLoginSelectsTheOAuthMethod(t *testing.T) {
 // TestOpencode2OnLoadedServerWaitsForTheConfig pins that the command runs only
 // once the server lists plugins for the working directory, and on that server.
 func TestOpencode2OnLoadedServerWaitsForTheConfig(t *testing.T) {
+	t.Parallel()
 	calls, dir := runOpencode2OnLoadedServer(t, `
 if [ "$(grep -c '^curl' "$LOG")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"data":[{"id":"a"}]}'; fi`)
 	ask := "curl -sS -m 5 -u opencode:secret -G --data-urlencode location[directory]=" + dir +
@@ -55,6 +58,7 @@ if [ "$(grep -c '^curl' "$LOG")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"
 // ends 30 s in, however long the server holds each request, and that the
 // command runs then.
 func TestOpencode2OnLoadedServerBoundsTheWaitOnAStalledServer(t *testing.T) {
+	t.Parallel()
 	calls, _ := runOpencode2OnLoadedServer(t, `echo $(($(cat "$CLOCK") + $3)) > "$CLOCK"; exit 28`)
 	var limits []string
 	lines := strings.Split(strings.TrimSpace(calls), "\n")
@@ -120,6 +124,7 @@ func runOpencode2OnLoadedServer(t *testing.T, answer string) (string, string) {
 // derived env-var name <PROVIDERID>_API_KEY (stubCredentialEnvVar) and the
 // entry's baseURL host. Without it the UC1 secret assertion has nothing to find.
 func TestOpencodeProviderDocumentCarriesAnInlineCredential(t *testing.T) {
+	t.Parallel()
 	provider, err := StartStubProvider(t)
 	if err != nil {
 		t.Fatalf("StartStubProvider: %v", err)
@@ -149,6 +154,7 @@ func TestOpencodeProviderDocumentCarriesAnInlineCredential(t *testing.T) {
 // assertion, so a change to the provider id or the options shape fails here
 // rather than only on a host accept.
 func TestOpencodeProviderDocumentClassifiesAsTheAssertedCredential(t *testing.T) {
+	t.Parallel()
 	provider, err := StartStubProvider(t)
 	if err != nil {
 		t.Fatalf("StartStubProvider: %v", err)
@@ -180,6 +186,7 @@ func TestOpencodeProviderDocumentClassifiesAsTheAssertedCredential(t *testing.T)
 // opencode2's write tool requires `path`; any other key is a tool error the
 // turn survives silently.
 func TestOpencode2WriteFileCallMatchesTheWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	call := opencode2Harness.Drive.WriteFileCall("/workspace/a.txt", "hi")
 	var arguments map[string]string
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
@@ -194,6 +201,7 @@ func TestOpencode2WriteFileCallMatchesTheWriteToolSchema(t *testing.T) {
 // The stub is the only enabled provider, so opencode2 cannot fall back to its
 // built-in default model, whose provider the VM cannot reach (#881).
 func TestOpencodeProviderDocumentEnablesOnlyTheStub(t *testing.T) {
+	t.Parallel()
 	var document struct {
 		EnabledProviders []string `json:"enabled_providers"`
 	}

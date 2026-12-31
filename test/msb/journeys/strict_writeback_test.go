@@ -8,6 +8,7 @@ import (
 )
 
 func TestStepTurnOffCompactionAndAddAskedProviderReportsTheShellFailure(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("no shell")
 	step := stepTurnOffCompactionAndAddAskedProviderWithRunner(func(*Context, string) (int, *driver.Session, error) {
 		return 0, nil, failure

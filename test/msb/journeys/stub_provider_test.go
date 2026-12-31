@@ -129,6 +129,7 @@ func TestTLSStubServesWithItsOwnCAAndRecordsTLS(t *testing.T) {
 }
 
 func TestCredentialDigestRejectsEmptyRepeatedAndAbsentValues(t *testing.T) {
+	t.Parallel()
 	cases := map[string]http.Header{
 		"absent":   {},
 		"empty":    {"Authorization": {""}},
@@ -177,6 +178,7 @@ func TestStubDoesNotAcceptMissingOrAmbiguousCredentials(t *testing.T) {
 }
 
 func TestStubCAIsPrivateToEachTLSListener(t *testing.T) {
+	t.Parallel()
 	plain := startTestStub(t)
 	if plain.CAPEM() != nil {
 		t.Fatal("an HTTP listener supplied a CA")
@@ -258,6 +260,7 @@ func TestStartStubProviderBindsAndAdvertises(t *testing.T) {
 // launcher's `home:` manifest instead, so it writes a seed file and maps the VM
 // target to it, and creates no managed agent-config layer.
 func TestStepSeedStubProvisionsThroughTheHomeManifest(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	ctx := &Context{TB: t, Agent: "opencode2", Harness: opencode2Harness, Home: home}
 
@@ -413,6 +416,7 @@ func TestStartStubProviderAppendsTheListenerPort(t *testing.T) {
 }
 
 func TestStubAnswersAnUnknownPathWithNotFound(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	response := postChat(t, provider, `{"model":"stub","tools":[{}]}`)
@@ -441,6 +445,7 @@ func TestStubAnswersAnUnknownPathWithNotFound(t *testing.T) {
 }
 
 func TestStubAnswersAnUndecodableTurnWithBadRequest(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "write", Arguments: `{}`})
 
@@ -456,6 +461,7 @@ func TestStubAnswersAnUndecodableTurnWithBadRequest(t *testing.T) {
 }
 
 func TestStubFailsTurnsUntilToldToStopWhenScripted(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptTurnFailure()
 
@@ -498,6 +504,7 @@ func TestStubFailsTurnsUntilToldToStopWhenScripted(t *testing.T) {
 }
 
 func TestTurnProtocolForRoutesEachProtocolsTurnPath(t *testing.T) {
+	t.Parallel()
 	for path, want := range map[string]string{
 		"/v1/chat/completions": stubCompletionPath,
 		"/v1/messages":         stubMessagesPath,
@@ -516,6 +523,7 @@ func TestTurnProtocolForRoutesEachProtocolsTurnPath(t *testing.T) {
 }
 
 func TestStepSeedStubReportsASeedFailure(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "home-is-a-file")
 	if err := os.WriteFile(home, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -529,6 +537,7 @@ func TestStepSeedStubReportsASeedFailure(t *testing.T) {
 }
 
 func TestStubProviderRemembersWhatTurnsSentToTheModel(t *testing.T) {
+	t.Parallel()
 	provider, err := StartStubProvider(t)
 	if err != nil {
 		t.Fatal(err)

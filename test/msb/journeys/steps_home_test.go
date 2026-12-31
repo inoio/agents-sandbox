@@ -12,6 +12,7 @@ import (
 )
 
 func TestStepSeedHomeManifestWritesFilesAndMarksTheHook(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	const plain = ".journeys/plain.txt"
 	const hook = ".journeys/hook.sh"
@@ -44,6 +45,7 @@ func TestStepSeedHomeManifestWritesFilesAndMarksTheHook(t *testing.T) {
 }
 
 func TestStepSeedHomeManifestRequiresTheHookedTargetToBeProvisioned(t *testing.T) {
+	t.Parallel()
 	err := StepSeedHomeManifest(
 		map[string]string{".journeys/plain.txt": "x"},
 		".journeys/absent.sh",
@@ -94,6 +96,7 @@ func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testin
 }
 
 func TestStepSeedHomeManifestReportsAHomeItCannotSeed(t *testing.T) {
+	t.Parallel()
 	notADirectory := filepath.Join(t.TempDir(), "home")
 	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -156,6 +159,7 @@ func TestProviderHookWritesTheConfigOnlyWhenTheHomeHasNone(t *testing.T) {
 // Only a harness whose config the home: key refuses needs the hook, and its
 // stub seeds stay provisioned beside it.
 func TestStepSeedProviderInVMProvisionsTheHookBesideTheStubSeeds(t *testing.T) {
+	t.Parallel()
 	for agentName, wantHook := range map[string]bool{codexAgentName: true, opencode2AgentName: false} {
 		home := t.TempDir()
 		c := &Context{TB: t, Agent: agentName, Home: home, Harness: Harnesses[agentName], Stub: fakeStubProvider{}}
@@ -186,6 +190,7 @@ func TestStepSeedProviderInVMProvisionsTheHookBesideTheStubSeeds(t *testing.T) {
 
 // The step needs the harness's facts and the started stub.
 func TestStepSeedProviderInVMFailsWithoutFactsOrStub(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		context *Context
 		want    string

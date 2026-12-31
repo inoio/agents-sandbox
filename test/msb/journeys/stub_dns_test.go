@@ -50,6 +50,7 @@ func askDNS(t *testing.T, server, name string, queried dnsmessage.Type) dnsmessa
 }
 
 func TestDNSStubGivesItsNameALongLivedPublicAddress(t *testing.T) {
+	t.Parallel()
 	server, err := startDNSStub(t, claudeSeedKeyHost)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,7 @@ func TestDNSStubGivesItsNameALongLivedPublicAddress(t *testing.T) {
 
 // A client asking for IPv6 must not take the name for missing.
 func TestDNSStubKnowsItsNameHasNoOtherRecords(t *testing.T) {
+	t.Parallel()
 	server, err := startDNSStub(t, claudeSeedKeyHost)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestDNSStubKnowsItsNameHasNoOtherRecords(t *testing.T) {
 }
 
 func TestDNSStubKnowsNoOtherName(t *testing.T) {
+	t.Parallel()
 	server, err := startDNSStub(t, claudeSeedKeyHost)
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +112,7 @@ func packQuery(t *testing.T, id uint16, names ...string) []byte {
 // The stub handles datagrams in order, so the first answer after the ones it is
 // to drop shows both that they got none and that it still serves.
 func TestDNSStubDropsWhatIsNotOneQuestion(t *testing.T) {
+	t.Parallel()
 	server, err := startDNSStub(t, claudeSeedKeyHost)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +153,7 @@ func TestDNSStubDropsWhatIsNotOneQuestion(t *testing.T) {
 }
 
 func TestDNSStubStopsServingOnceClosed(t *testing.T) {
+	t.Parallel()
 	//testenv:allow a listener closed at once, for the server to find closed
 	listener, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp", net.JoinHostPort(stubLoopback, "0"))
 	if err != nil {
@@ -170,6 +175,7 @@ func TestDNSStubStopsServingOnceClosed(t *testing.T) {
 }
 
 func TestDNSStubReleasesItsPortOnCleanup(t *testing.T) {
+	t.Parallel()
 	tb := &recordingTB{}
 	server, err := startDNSStub(tb, claudeSeedKeyHost)
 	if err != nil {

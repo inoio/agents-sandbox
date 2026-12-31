@@ -14,6 +14,7 @@ var updateCatalogue = flag.Bool("update-catalogue", false, "regenerate "+catalog
 // with the journey table: it fails when the file is stale and rewrites it with
 // -update-catalogue.
 func TestJourneyCatalogueIsCurrent(t *testing.T) {
+	t.Parallel()
 	want := renderCatalogue(Journeys, Exemptions)
 	if *updateCatalogue {
 		//testenv:allow regenerating the checked-in catalogue on request
@@ -40,6 +41,7 @@ func TestJourneyCatalogueIsCurrent(t *testing.T) {
 }
 
 func TestRenderCatalogueShowsTheScenarioAndExemptions(t *testing.T) {
+	t.Parallel()
 	journeys := []Journey{{Name: "core", Harnesses: []string{"opencode2"}, Network: "host", Steps: []Step{
 		Given(Step{Name: "a fresh home"}),
 		Then(AsCheck(Step{Name: "the reply shows"})),
@@ -57,6 +59,7 @@ func TestRenderCatalogueShowsTheScenarioAndExemptions(t *testing.T) {
 }
 
 func TestRenderCatalogueIdentifiesSerialHarnesses(t *testing.T) {
+	t.Parallel()
 	const note = "Harnesses run serially (shared host callback ports)."
 	for _, serial := range []bool{false, true} {
 		text := renderCatalogue([]Journey{{Name: "login", SerialHarnesses: serial}}, nil)

@@ -103,7 +103,7 @@ func StepChooseExitAndSaveNewProvider() Step {
 			}
 			budget := scaled(driver.ExitSaveTimeout)
 			offset := 0
-			if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
+			if err := pollUntil(budget, quitPollInterval, func() (bool, error) {
 				visible := driver.MarkerText(string(ses.Output()))
 				if strings.Contains(visible, driver.MarkerText(saveSelectionPromptMarker)) {
 					return true, nil

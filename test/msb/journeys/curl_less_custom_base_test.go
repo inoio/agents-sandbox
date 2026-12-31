@@ -12,6 +12,7 @@ import (
 )
 
 func TestCurlLessCustomBaseJourneysReuseTheFlowsOnTheCurlLessFixture(t *testing.T) {
+	t.Parallel()
 	byName := map[string]Journey{}
 	for _, journey := range []Journey{curlLessWorktreeJourney, curlLessNotifyJourney} {
 		byName[journey.Name] = journey
@@ -77,6 +78,7 @@ func requireCurlLessJourneySteps(t *testing.T, got, original Journey) {
 }
 
 func TestCurlLessCustomBaseJourneysAreInTheTable(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{curlLessWorktreeJourneyName, curlLessNotifyJourneyName} {
 		if !slices.ContainsFunc(Journeys, func(journey Journey) bool { return journey.Name == want }) {
 			t.Errorf("Journeys lacks %q", want)

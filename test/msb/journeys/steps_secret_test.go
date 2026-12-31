@@ -17,6 +17,7 @@ import (
 )
 
 func TestSecretStubKeepsTheKeyOutOfProvisionedFiles(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}
 	if err := StepSeedSecretStub().Run(c); err != nil {
 		t.Fatal(err)
@@ -133,12 +134,14 @@ func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
 }
 
 func TestSecretStubRequiresAnAdapter(t *testing.T) {
+	t.Parallel()
 	if err := StepSeedSecretStub().Run(&Context{TB: t, Home: t.TempDir()}); err == nil {
 		t.Fatal("the secret stub seeded without an adapter")
 	}
 }
 
 func TestIsTurnRequestRequiresAPostOnATurnPathThatIsNotASideRequest(t *testing.T) {
+	t.Parallel()
 	turn := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions"}
 	cases := map[string]struct {
 		request StubRequest
@@ -158,6 +161,7 @@ func TestIsTurnRequestRequiresAPostOnATurnPathThatIsNotASideRequest(t *testing.T
 }
 
 func TestSecretEvidenceSeesATurnAfterANonTurnRequest(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	probe := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
 	turn := StubRequest{
@@ -236,6 +240,7 @@ func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
 }
 
 func TestSecretEvidenceRejectsAMixtureOfGoodAndBadTurns(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	valid := StubRequest{
 		Method: http.MethodPost, Path: "/v1/chat/completions", TLS: true,

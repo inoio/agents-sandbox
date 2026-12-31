@@ -13,6 +13,7 @@ import (
 )
 
 func TestSnapshotScopeRecordsEntries(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	missing, err := snapshotScope(filepath.Join(root, "missing"))
 	if err != nil || len(missing) != 0 {
@@ -41,6 +42,7 @@ func TestSnapshotScopeRecordsEntries(t *testing.T) {
 }
 
 func TestSnapshotScopeReportsReadFailures(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		return // uid 0 reads files regardless of their mode.
 	}
@@ -71,6 +73,7 @@ func TestSnapshotScopeReportsReadFailures(t *testing.T) {
 }
 
 func TestSnapshotScopeReportsSymlinkReadFailures(t *testing.T) {
+	t.Parallel()
 	scope := t.TempDir()
 	link := filepath.Join(scope, "link")
 	if err := os.Symlink("target", link); err != nil {
@@ -89,6 +92,7 @@ func TestSnapshotScopeReportsSymlinkReadFailures(t *testing.T) {
 }
 
 func TestCompareScopeSnapshotsReportsEveryDifference(t *testing.T) {
+	t.Parallel()
 	before := map[string]string{"c-same": "a", "b-changed": "old", "a-removed": "x"}
 	after := map[string]string{"c-same": "a", "b-changed": "new", "d-added": "y"}
 	err := compareScopeSnapshots(before, after)
@@ -117,6 +121,7 @@ func TestCompareScopeSnapshotsReportsEveryDifference(t *testing.T) {
 }
 
 func TestStepCaptureScopeBaselineThenAssertUnchanged(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
 		t.Fatal(err)
@@ -168,6 +173,7 @@ func TestStepCaptureScopeBaselineThenAssertUnchanged(t *testing.T) {
 }
 
 func TestScopeSnapshotStepsNeedAProject(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Home: t.TempDir()}
 	_, cause := journeyScopeDir(c)
 	if err := StepCaptureScopeBaseline().Run(c); cause == nil || err == nil || err.Error() != cause.Error() {

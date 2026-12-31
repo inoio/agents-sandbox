@@ -15,6 +15,7 @@ import (
 )
 
 func TestStepRemoveExposedLoginKeyKeepsTheRestOfTheStore(t *testing.T) {
+	t.Parallel()
 	c := loginKeyContext(t)
 	if err := StepSeedExposedLoginKey().Run(c); err != nil {
 		t.Fatal(err)
@@ -32,6 +33,7 @@ func TestStepRemoveExposedLoginKeyKeepsTheRestOfTheStore(t *testing.T) {
 }
 
 func TestStepRemoveExposedLoginKeyNeedsARecordedStore(t *testing.T) {
+	t.Parallel()
 	c := loginKeyContext(t)
 	c.Agent = opencode2AgentName
 	if err := StepRemoveExposedLoginKey().Run(c); err == nil {
@@ -40,6 +42,7 @@ func TestStepRemoveExposedLoginKeyNeedsARecordedStore(t *testing.T) {
 }
 
 func TestStepRouteLoginKeyToStubWritesOnlyTheEndpoint(t *testing.T) {
+	t.Parallel()
 	c := loginKeyContext(t)
 	if err := stubSeeds(c).Apply(c.Home, ""); err != nil {
 		t.Fatal(err)
@@ -61,6 +64,7 @@ func TestStepRouteLoginKeyToStubWritesOnlyTheEndpoint(t *testing.T) {
 }
 
 func TestStepRouteLoginKeyToStubNeedsAnEnvRoute(t *testing.T) {
+	t.Parallel()
 	c := loginKeyContext(t)
 	c.Agent = codexAgentName
 	if err := StepRouteLoginKeyToStub().Run(c); err == nil {
@@ -69,6 +73,7 @@ func TestStepRouteLoginKeyToStubNeedsAnEnvRoute(t *testing.T) {
 }
 
 func TestStepApproveEnvLoginKeyAcceptsTheDialog(t *testing.T) {
+	shortStepBudget(t)
 	approval := exposedLoginKeys[claudeCodeAgentName].envRoute.Approval
 	script := "stty raw -echo; printf '" + approval.Marker + "\\n'; " +
 		"select=$(head -c 3); printf 'moved\\n'; " +
@@ -83,6 +88,7 @@ func TestStepApproveEnvLoginKeyAcceptsTheDialog(t *testing.T) {
 }
 
 func TestStepApproveEnvLoginKeyReportsADialogThatNeverShows(t *testing.T) {
+	t.Parallel()
 	c := loginKeyContext(t)
 	c.Session = driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf '"+testReadyMarker+"\\n'; sleep 5")
 	approval := exposedLoginKeys[claudeCodeAgentName].envRoute.Approval
