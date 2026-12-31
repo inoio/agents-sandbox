@@ -45,12 +45,15 @@ func TestWriteBackSavesAReviewedChangeBesideUnchangedUnreviewedSettings(t *testi
 
 func TestWriteBackNamesAChangedUnreviewedSettingAndSavesTheRest(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ baseline, candidate, named string }{
-		"added":              {`{}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents"},
-		"an added server":    {`{}`, `{` + addedServer + `,"model":"openai/gpt-4o"}`, "mcp.servers.jira"},
-		"changed":            {`{"agents":{}}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents"},
-		"a secret-like name": {`{}`, `{"ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"model":"openai/gpt-4o"}`, "<key 1>"},
-		"control characters": {`{}`, `{"a\u202eb\n":1,"model":"openai/gpt-4o"}`, "<key 1>"},
+	for name, tc := range map[string]struct {
+		baseline, candidate, named string
+		offered                    bool
+	}{
+		"added":              {`{}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
+		"an added server":    {`{}`, `{` + addedServer + `,"model":"openai/gpt-4o"}`, "mcp.servers.jira", false},
+		"changed":            {`{"agents":{}}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents", true},
+		"a secret-like name": {`{}`, `{"ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"model":"openai/gpt-4o"}`, "<key 1>", false},
+		"control characters": {`{}`, `{"a\u202eb\n":1,"model":"openai/gpt-4o"}`, "<key 1>", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +61,14 @@ func TestWriteBackNamesAChangedUnreviewedSettingAndSavesTheRest(t *testing.T) {
 
 			require.Empty(t, result.Refusals)
 			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			if tc.offered {
+				setting := settingByPath(result.Settings, tc.named)
+				require.NotNil(t, setting)
+				require.True(t, setting.Asked)
+				require.True(t, setting.Selectable)
+				require.Empty(t, result.LeftOut)
+				return
+			}
 			require.Equal(t, []string{tc.named}, result.LeftOut)
 		})
 	}
@@ -463,4 +474,201 @@ func TestLeftOutEntryNamesAreThoseOfTheLeftOutEntries(t *testing.T) {
 	}
 
 	require.Equal(t, []string{"odd"}, comparison.leftOutEntryNames())
+}
+
+func settingByPath(settings []ImportSetting, path ...string) *ImportSetting {
+	for index := range settings {
+		if slices.ContainsFunc(settings[index].Paths, func(candidate []string) bool {
+			return slices.Equal(candidate, path)
+		}) {
+			return &settings[index]
+		}
+	}
+	return nil
+}
+
+func TestWriteBackOffersChangedUnreviewedSettingsAsTypedLines(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result   WriteBackResult
+		path     []string
+		shown    string
+		key      string
+		value    string
+		selectAt WriteBackSelection
+	}{
+		"opencode2": {
+			result: writeBackOf(t, `{}`, `{"fooPolicy":{"a":1},"model":"openai/gpt-4o"}`),
+			path:   []string{"fooPolicy"}, shown: "a table with 1 entry", key: "fooPolicy",
+			value:    `"a": 1`,
+			selectAt: WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"fooPolicy"}}}}},
+		},
+		"claude-code": {
+			result: claudeWriteBack(t, `{}`, `{"fooPolicy":{"a":1},"model":"opus"}`),
+			path:   []string{"fooPolicy"}, shown: "a table with 1 entry", key: "fooPolicy",
+			value:    `"a": 1`,
+			selectAt: WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"fooPolicy"}}}}},
+		},
+		"codex": {
+			result: codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5.6\"\n[fooPolicy]\na = 1\n"),
+			path:   []string{"fooPolicy"}, shown: "a table with 1 entry", key: "fooPolicy",
+			value:    `"a": 1`,
+			selectAt: WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"fooPolicy"}}}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, test.result.Refusals)
+			setting := settingByPath(test.result.Settings, test.path...)
+			require.NotNil(t, setting)
+			require.Equal(t, test.key, setting.Name)
+			require.Equal(t, test.shown, setting.Shown)
+			require.True(t, setting.Asked, "an unreviewed setting is never preselected or taken by Save all")
+			require.True(t, setting.Selectable)
+			require.Contains(t, setting.Value, test.value)
+			require.NotContains(t, test.result.LeftOut, test.key)
+		})
+	}
+}
+
+func TestWriteBackWritesAnUnreviewedSettingOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		write func(t *testing.T, selected *WriteBackSelection) WriteBackResult
+		path  []string
+		check func(t *testing.T, result WriteBackResult)
+	}{
+		"opencode2": {
+			write: func(t *testing.T, selected *WriteBackSelection) WriteBackResult {
+				return writeBackDeclaringSelection(t, `{}`, []UnitFile{{
+					Path: unitJSONC, Content: []byte(`{"fooPolicy":{"a":1},"model":"openai/gpt-4o"}`),
+				}}, map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}, selected)
+			},
+			path: []string{"fooPolicy"}, check: func(t *testing.T, result WriteBackResult) {
+				require.Empty(
+					t,
+					result.CheckSaved([]byte(`{"fooPolicy":{"a":1},"model":"openai/gpt-4o"}`), result.Changes),
+				)
+			},
+		},
+		"claude-code": {
+			write: func(t *testing.T, selected *WriteBackSelection) WriteBackResult {
+				policy, ok := WriteBackPolicyFor("claude-code")
+				require.True(t, ok)
+				fingerprint, err := FingerprintEffect(policy, parsedEffect(t, `{}`))
+				require.NoError(t, err)
+				return WriteBack(WriteBackRequest{
+					Policy: policy, Baseline: fingerprint,
+					Files: []UnitFile{{
+						Path:    claudeSettingsPath,
+						Content: []byte(`{"fooPolicy":{"a":1},"model":"opus"}`),
+					}},
+					SelectedParts: selected,
+				})
+			},
+			path: []string{"fooPolicy"}, check: func(t *testing.T, result WriteBackResult) {
+				require.Empty(t, result.CheckSaved([]byte(`{"fooPolicy":{"a":1},"model":"opus"}`), result.Changes))
+			},
+		},
+		"codex": {
+			write: func(t *testing.T, selected *WriteBackSelection) WriteBackResult {
+				return codexWriteBackSelecting(
+					t,
+					`model = "gpt-5"`,
+					"model = \"gpt-5\"\n[fooPolicy]\na = 1\n",
+					selected,
+				)
+			},
+			path: []string{"fooPolicy"}, check: func(t *testing.T, result WriteBackResult) {
+				require.Empty(t, result.CheckSaved([]byte("model = \"gpt-5.6\"\n[fooPolicy]\na = 1\n"), result.Changes))
+			},
+		},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unselected := test.write(t, &WriteBackSelection{Parts: []PartSelection{}})
+			require.Empty(t, unselected.Refusals)
+			require.Empty(t, unselected.Changes)
+
+			selected := test.write(t, &WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{test.path}}}})
+			require.Empty(t, selected.Refusals)
+			require.Contains(t, selected.Changes, test.path)
+			require.NotNil(t, lookupMember(selected.Effect, test.path...))
+			test.check(t, selected)
+		})
+	}
+}
+
+func TestWriteBackNeverOffersAnUnreviewedSettingWithALiteralCredential(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-ant-api03-unknown-table-secret-123456"
+	for name, result := range map[string]WriteBackResult{
+		"opencode2":   writeBackOf(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"},"model":"openai/gpt-4o"}`),
+		"claude-code": claudeWriteBack(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"},"model":"opus"}`),
+		"codex": codexWriteBack(t, `model = "gpt-5"`,
+			"model = \"gpt-5.6\"\n[fooPolicy]\napi_key = \"`+secret+`\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, result.Refusals)
+			setting := settingByPath(result.Settings, "fooPolicy")
+			require.NotNil(t, setting)
+			require.False(t, setting.Selectable, "a literal credential is never saved")
+			require.NotContains(t, setting.Value, secret)
+			require.NotContains(t, setting.Shown+setting.Value, secret)
+			require.NotContains(t, result.Changes, []string{"fooPolicy"})
+			require.Nil(t, lookupMember(result.Effect, "fooPolicy"))
+		})
+	}
+}
+
+func TestWriteBackNeverOffersAnUnreviewedSettingHoldingACredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]WriteBackResult{
+		"claude helper key": claudeWriteBack(t, `{}`,
+			`{"fooPolicy":{"apiKeyHelper":"/bin/x"}}`),
+		"claude MCP header helper": claudeWriteBack(t, `{}`,
+			`{"fooPolicy":{"mcpServers":{"docs":{"headersHelper":"/bin/token"}}}}`),
+		"opencode2 command identity": writeBackOf(t, `{}`,
+			`{"fooPolicy":{"identities":{"acme":{"type":"command","command":["x"]}}}}`),
+		"codex MCP header helper": codexWriteBack(t, `model = "gpt-5"`,
+			"model = \"gpt-5.6\"\n[fooPolicy.mcp_servers.docs]\nheaders_helper = \"/bin/token\"\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, result.Refusals)
+			setting := settingByPath(result.Settings, "fooPolicy")
+			if setting != nil {
+				require.False(t, setting.Selectable, "a credential helper cannot be chosen")
+			}
+			require.NotContains(t, result.Changes, []string{"fooPolicy"})
+			require.Nil(t, lookupMember(result.Effect, "fooPolicy"))
+		})
+	}
+}
+
+func TestWriteBackNeverOffersAKnownProgramOrCredentialHelperAsAnUnreviewedSetting(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]WriteBackResult{
+		"claude program": claudeWriteBack(t, `{}`, `{"statusLine":{"type":"command","command":"jq -r .model"}}`),
+		"codex program": codexWriteBack(t, `model = "gpt-5"`,
+			"model = \"gpt-5.6\"\nnotify = [\"say\", \"done\"]\n"),
+		"claude credential helper": claudeWriteBack(t, `{}`,
+			`{"apiKeyHelper":"/opt/tools/print-key"}`),
+		"opencode2 credential helper": writeBackOf(t, `{}`,
+			`{"identities":{"acme":{"type":"command","name":"A","command":["x"]}}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, result.Refusals)
+			for _, path := range [][]string{{"statusLine"}, {"notify"}, {"apiKeyHelper"}, {"identities"}} {
+				setting := settingByPath(result.Settings, path...)
+				if setting != nil {
+					require.False(t, setting.Selectable, "a program or credential helper cannot be chosen")
+				}
+				require.NotContains(t, result.Changes, path, name)
+			}
+		})
+	}
 }

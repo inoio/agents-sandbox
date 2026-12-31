@@ -153,14 +153,10 @@ flowchart TD
     A["A change from the session"] --> B{"What kind?"}
     B -- "model, display and<br/>other harmless settings" --> S["Preselected"]
     B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
-    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
+    B -- "not reviewed" --> U["Offered one by one,<br/>off by default, value on request"]
     B -- "runs a program" --> P["Add it by hand"]
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
-
-Not built yet, part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
-
-- Settings that are not reviewed, offered one by one
 
 opencode2's reviewed MCP
 servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in

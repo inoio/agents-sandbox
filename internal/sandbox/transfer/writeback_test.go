@@ -1255,3 +1255,54 @@ func TestWrittenCredentialsAndReferencesFilterByChanges(t *testing.T) {
 	require.Len(t, result.WrittenReferences([][]string{{"b", "ref"}}), 1)
 	require.Empty(t, result.WrittenReferences([][]string{{"other"}}))
 }
+
+func TestSettingValueReturnsAnUnreviewedCandidateValue(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"fooPolicy":{"a":1}}`)
+
+	value := result.SettingValue([]string{"fooPolicy"})
+	require.NotNil(t, value)
+	require.Equal(t, configdecode.TransferObject, value.Kind)
+	require.Nil(t, result.SettingValue([]string{"missing"}))
+}
+
+func TestSelectionSettingsForOffersSelectableUnreviewedSettingsUntilASelectionIsFixed(t *testing.T) {
+	t.Parallel()
+	reviewed := ImportSetting{Name: "model", Paths: [][]string{{"model"}}, Selectable: true}
+	unknown := ImportSetting{Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Unreviewed: true, Selectable: true}
+	unselectable := ImportSetting{
+		Name: "hidden", Paths: [][]string{{"hidden"}}, Unreviewed: true, Selectable: false,
+	}
+	duplicate := ImportSetting{Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Unreviewed: true, Selectable: true}
+	result := WriteBackResult{
+		Settings: []ImportSetting{reviewed, unknown, unselectable, duplicate},
+	} //exhaustruct:ignore // only the offered lines matter
+
+	require.Equal(t, []ImportSetting{reviewed, unknown}, result.SelectionSettingsFor([][]string{{"model"}}))
+	result.request.SelectedParts = &WriteBackSelection{}
+	require.Equal(t, []ImportSetting{reviewed}, result.SelectionSettingsFor([][]string{{"model"}}))
+}
+
+func TestInstallSelectedUnreviewedSkipsAMissingValue(t *testing.T) {
+	t.Parallel()
+	effect := parsedEffect(t, `{}`)
+	original := parsedEffect(t, `{}`)
+
+	installed := installSelectedUnreviewed(effect, original,
+		[][]string{{"missing"}}, [][]string{{"missing"}})
+
+	require.Empty(t, installed)
+	require.Nil(t, lookupMember(effect, "missing"))
+}
+
+func TestSetTransferPathCreatesIntermediateObjectsAndReplacesNonObjects(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"scalar":"x"}`)
+	value := lookupMember(parsedEffect(t, `{"v":true}`), "v")
+	require.NotNil(t, value)
+
+	SetTransferPath(document.Root, []string{"nested", "leaf"}, value)
+	require.NotNil(t, lookupMember(document, "nested", "leaf"))
+	SetTransferPath(document.Root, []string{"scalar", "leaf"}, value)
+	require.NotNil(t, lookupMember(document, "scalar", "leaf"))
+}

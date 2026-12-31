@@ -74,6 +74,9 @@ type WriteBackResult struct {
 	request WriteBackRequest
 	// renames pairs each renamed member's candidate path with its effect path.
 	renames [][2][]string
+	// unreviewedChanges are the selected unreviewed settings written into
+	// Effect, which CheckSaved accepts as authorized.
+	unreviewedChanges [][]string
 	// settingsDocument, settingsWalk, and settingsParts rendered Settings, so
 	// SettingsFor can render them narrowed to the changes it is given.
 	settingsDocument *configdecode.TransferDocument
@@ -114,6 +117,31 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 		)
 	}
 	return settings
+}
+
+// SelectionSettingsFor returns the lines for changes, plus while no selection
+// is fixed, every selectable unreviewed setting offered on its own line.
+func (r WriteBackResult) SelectionSettingsFor(changes [][]string) []ImportSetting {
+	settings := r.SettingsFor(changes)
+	if r.request.SelectedParts != nil {
+		return settings
+	}
+	for _, setting := range r.Settings {
+		if !setting.Unreviewed || !setting.Selectable ||
+			slices.ContainsFunc(settings, func(existing ImportSetting) bool {
+				return samePathSet(existing.Paths, setting.Paths)
+			}) {
+			continue
+		}
+		settings = append(settings, setting)
+	}
+	return settings
+}
+
+// SettingValue returns the session candidate's value at keyPath, unreviewed
+// settings included.
+func (r WriteBackResult) SettingValue(keyPath []string) *configdecode.TransferValue {
+	return lookupMember(r.settingsDocument, keyPath...)
 }
 
 // narrowSettingsToChanges replaces each setting's display with the rendered
@@ -413,19 +441,37 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	compared := comparison.changes(nil, original.Root)
 	changes, dependent := comparison.withoutDependent(compared)
 	parts := writeBackParts(req.Policy, original, req.Baseline, req.Current)
+	markUnreviewedParts(parts, walked.unreviewedSettings)
 	savedTogether := changedMembersSavedTogether(
 		parts, slices.Concat(renameChangePaths(walked.renames, compared), comparison.leftOut),
 	)
-	settings := writeBackSettingLines(req.Policy, original, walked.walk, req.Files, parts, changes)
-	changes = selectedWriteBackChanges(req.SelectedParts, parts, changes)
-	changes = renameChangePaths(walked.renames, changes)
+	unreviewedParts := changedUnreviewedParts(req.Policy, parts, original, req.Baseline)
+	settingsChanges := slices.Concat(slices.Clone(changes), unreviewedPaths(unreviewedParts,
+		func(part settingPart) [][]string { return part.paths },
+		func(settingPart) bool { return true }))
+	settings := writeBackSettingLines(req.Policy, original, walked.walk, req.Files, parts, settingsChanges)
+	selectableUnreviewed := unreviewedPaths(settings,
+		func(setting ImportSetting) [][]string { return setting.Paths },
+		func(setting ImportSetting) bool { return setting.Unreviewed && setting.Selectable })
+	candidateChanges := slices.Concat(slices.Clone(changes), selectableUnreviewed)
+	selectedChanges := changes
+	if req.SelectedParts != nil {
+		selectedChanges = selectedWriteBackChanges(req.SelectedParts, parts, candidateChanges)
+	}
+	selectedChanges = renameChangePaths(walked.renames, selectedChanges)
+	unreviewedChanges := installSelectedUnreviewed(installed, original, selectedChanges, selectableUnreviewed)
+	leftOut := slices.DeleteFunc(slices.Clone(comparison.leftOut), func(path []string) bool {
+		return slices.ContainsFunc(selectableUnreviewed, func(partPath []string) bool {
+			return PathWithin(partPath, path) || PathWithin(path, partPath)
+		})
+	})
 	result := WriteBackResult{
-		Effect: installed, Changes: changes, Settings: settings,
+		Effect: installed, Changes: selectedChanges, Settings: settings,
 		Consents:    nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
-		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
+		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
-		savedTogether: savedTogether, renames: walked.renames,
+		savedTogether: savedTogether, renames: walked.renames, unreviewedChanges: unreviewedChanges,
 		settingsDocument: original, settingsWalk: walked.walk, settingsParts: parts,
 	}
 	for _, consent := range comparison.consents {
@@ -440,6 +486,142 @@ func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
 	return WriteBackResult{Refusals: refusals}
 }
 
+// markUnreviewedParts marks each part whose path lies at or below an unreviewed
+// setting the write-back may offer.
+func markUnreviewedParts(parts []settingPart, unreviewed [][]string) {
+	for index := range parts {
+		for _, path := range parts[index].paths {
+			if slices.ContainsFunc(unreviewed, func(setting []string) bool {
+				return PathWithin(path, setting)
+			}) {
+				parts[index].unreviewed = true
+				break
+			}
+		}
+	}
+}
+
+// changedUnreviewedParts are the changed or added unreviewed parts that may be
+// offered on their own line: a known program, a credential helper, and a value
+// the save deliberately leaves out are excluded.
+func changedUnreviewedParts(
+	policy WriteBackPolicy, parts []settingPart,
+	original *configdecode.TransferDocument, baseline EffectFingerprint,
+) []settingPart {
+	var changed []settingPart
+	for _, part := range parts {
+		if !part.unreviewed || part.effect.kind == EffectRunsProgram || len(part.paths) != 1 {
+			continue
+		}
+		path := part.paths[0]
+		node := lookupMember(original, path...)
+		if node == nil || unreviewedForSave(policy, path, node) ||
+			partContainsCredentialHelper(policy, path, node, original) {
+			continue
+		}
+		// A value the baseline does not hold or holds differently was added or
+		// changed in this session; a removal is not offered.
+		if comparison, _ := baseline.Compare(path, node); comparison != NodeEqual {
+			changed = append(changed, part)
+		}
+	}
+	return changed
+}
+
+// partContainsCredentialHelper reports whether any node at or below part's path
+// is a credential helper the policy refuses to save, matching each node against
+// the helper rows at its path and at each suffix inside the offered subtree.
+func partContainsCredentialHelper(
+	policy WriteBackPolicy, path []string, node *configdecode.TransferValue,
+	document *configdecode.TransferDocument,
+) bool {
+	//exhaustruct:ignore // a helper row reads only the path, value and document
+	ctx := &PolicyContext{Direction: TransferWriteBack, Document: document}
+	var check func([]string, *configdecode.TransferValue) bool
+	check = func(keyPath []string, value *configdecode.TransferValue) bool {
+		for start := range keyPath {
+			if policy.Decides(keyPath[start:], value, ctx).CredentialHelper {
+				return true
+			}
+		}
+		for _, member := range value.Members {
+			if check(append(slices.Clone(keyPath), member.Key), member.Value) {
+				return true
+			}
+		}
+		for _, element := range value.Elements {
+			if check(keyPath, element) {
+				return true
+			}
+		}
+		return false
+	}
+	return check(path, node)
+}
+
+// unreviewedPaths collects the paths of the items that include says to keep.
+func unreviewedPaths[T any](
+	items []T, paths func(T) [][]string, include func(T) bool,
+) [][]string {
+	var collected [][]string
+	for _, item := range items {
+		if !include(item) {
+			continue
+		}
+		for _, path := range paths(item) {
+			collected = append(collected, slices.Clone(path))
+		}
+	}
+	return collected
+}
+
+// installSelectedUnreviewed copies each selected unreviewed setting's value from
+// the candidate into effect, and returns the paths it installed.
+func installSelectedUnreviewed(
+	effect, original *configdecode.TransferDocument, changes [][]string, selectable [][]string,
+) [][]string {
+	var installed [][]string
+	for _, change := range changes {
+		if !slices.ContainsFunc(selectable, func(path []string) bool { return slices.Equal(path, change) }) {
+			continue
+		}
+		node := lookupMember(original, change...)
+		if node == nil {
+			continue
+		}
+		SetTransferPath(effect.Root, change, CloneTransferValue(node))
+		installed = append(installed, slices.Clone(change))
+	}
+	return installed
+}
+
+// SetTransferPath sets keyPath under root to value, creating missing objects.
+func SetTransferPath(root *configdecode.TransferValue, keyPath []string, value *configdecode.TransferValue) {
+	node := root
+	for depth, name := range keyPath {
+		index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
+			return member.Key == name
+		})
+		last := depth == len(keyPath)-1
+		if index < 0 {
+			child := value
+			if !last {
+				child = objectValue()
+			}
+			// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="a built member is encoded, never located, so its key offset is never read"
+			node.Members = append(node.Members, configdecode.TransferMember{Key: name, KeyOffset: -1, Value: child})
+			index = len(node.Members) - 1
+		}
+		switch {
+		case last:
+			node.Members[index].Value = value
+		case node.Members[index].Value.Kind != configdecode.TransferObject:
+			node.Members[index].Value = objectValue()
+		}
+		node = node.Members[index].Value
+	}
+}
+
 // walkedUnit is a unit whose copied members passed the strict boundary.
 type walkedUnit struct {
 	walk        UnitWalk
@@ -449,6 +631,8 @@ type walkedUnit struct {
 	approved    [][]string
 	// unreviewed are the topmost paths of the unreviewed settings.
 	unreviewed [][]string
+	// unreviewedSettings are the unreviewed settings the write-back may offer.
+	unreviewedSettings [][]string
 	// documentValues are every value of the unit that may be a credential,
 	// collected when a name is first printed.
 	documentValues []string
@@ -475,14 +659,15 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		},
 	})
 	unit := walkedUnit{
-		walk:           walk,
-		members:        nil,
-		credentials:    nil,
-		references:     nil,
-		approved:       nil,
-		unreviewed:     nil,
-		documentValues: nil,
-		renames:        nil,
+		walk:               walk,
+		members:            nil,
+		credentials:        nil,
+		references:         nil,
+		approved:           nil,
+		unreviewed:         nil,
+		unreviewedSettings: nil,
+		documentValues:     nil,
+		renames:            nil,
 	}
 	var refusals []UnitRefusal
 	for _, member := range walk.Members {
@@ -494,6 +679,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		unit.references = append(unit.references, member.Result.References...)
 		unit.approved = append(unit.approved, member.Result.Approved...)
 		unit.unreviewed = append(unit.unreviewed, member.Result.SetAside...)
+		unit.unreviewedSettings = append(unit.unreviewedSettings, member.Result.UnreviewedSettings...)
 		unit.renames = append(unit.renames, member.Result.renamedPaths...)
 	}
 	if refusal := SplitRefusal(req.Policy, walk.Documents()); refusal != nil {

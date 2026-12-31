@@ -704,3 +704,25 @@ func chooseManagedConfigParts(
 ) (*transfer.WriteBackSelection, bool, error) {
 	return chooseManagedConfigPartsChecked(ui, finding, acceptAll, nil)
 }
+
+func TestRenderManagedConfigValuesSkipsLargeValuesAndShowsUnreviewedOnes(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true},
+		{
+			Name: "permissions.deny", Paths: [][]string{{"permissions", "deny"}},
+			Value: "whole large value", Shown: "1 entry", Selectable: true, Large: true,
+		},
+		{
+			Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Value: `{"a": 1}`,
+			Shown: "a table with 1 entry", Selectable: true, Asked: true, Unreviewed: true,
+		},
+	} //exhaustruct:ignore // only names, values, size, and state matter
+	selection := newManagedConfigSelection(settings)
+
+	rendered := renderManagedConfigValues(settings, selection)
+
+	require.Contains(t, rendered, "Values:")
+	require.Contains(t, rendered, `model = "opus"`)
+	require.NotContains(t, rendered, "whole large value")
+	require.Contains(t, rendered, `fooPolicy = {"a": 1}`)
+}

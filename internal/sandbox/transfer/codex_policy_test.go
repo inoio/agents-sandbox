@@ -261,8 +261,13 @@ base_url = "https://llm.corp.example/v1"
 		"tui.theme",
 	}, changedPathNames(result.Changes))
 	require.ElementsMatch(t, []string{
-		"model_context_window", "features.view_image", "features.unified_exec", "features.future_flag",
+		"model_context_window", "features.view_image", "features.unified_exec",
 	}, result.LeftOut)
+	futureFlag := settingByPath(result.Settings, "features", "future_flag")
+	require.NotNil(t, futureFlag, "an unreviewed feature is offered on its own line")
+	require.True(t, futureFlag.Asked)
+	require.True(t, futureFlag.Selectable)
+	require.Equal(t, "true or false", futureFlag.Shown)
 	require.Nil(t, lookupMember(result.Effect, "model_context_window"))
 	require.Nil(t, lookupMember(result.Effect, "features", "view_image"))
 	require.Nil(t, lookupMember(result.Effect, "features", "future_flag"))

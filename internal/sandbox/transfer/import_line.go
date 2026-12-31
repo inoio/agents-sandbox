@@ -103,6 +103,12 @@ func writeBackSettingLines(
 		}
 		texts.describeWriteBack(&line, narrowedSetting)
 		line.Effect = narrowed.effect.kind
+		if narrowed.unreviewed {
+			line.Unreviewed = true
+			line.Asked = true
+			line.ConsentDescription = "the agent wrote it; agents-sandbox has not reviewed it"
+			line.Shown = settingTypeText(narrowedSetting)
+		}
 		settings = append(settings, line)
 	}
 	return settings
@@ -122,6 +128,7 @@ func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
 		narrowed.effects = append(narrowed.effects, part.effects[index])
 	}
 	narrowed.effect = strongestEffect(narrowed.effects)
+	narrowed.unreviewed = part.unreviewed
 	return narrowed
 }
 
@@ -458,6 +465,16 @@ func wordsOf(node *configdecode.TransferValue) []*configdecode.TransferValue {
 		return node.Elements
 	}
 	return []*configdecode.TransferValue{node}
+}
+
+// settingTypeText names the type of each value of a setting without showing
+// any of it.
+func settingTypeText(setting unitSetting) string {
+	texts := make([]string, 0, len(setting.part.nodes))
+	for _, node := range setting.part.nodes {
+		texts = append(texts, describeType(node))
+	}
+	return strings.Join(texts, ", ")
 }
 
 // describeType says what kind of value node is, without any of it.

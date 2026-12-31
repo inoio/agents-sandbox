@@ -368,7 +368,8 @@ entry, or another fixed setting, agents-sandbox saves nothing from that session.
 a non-string `approval_policy`, such as a `granular` table, refuses the save. The `profile` selector and the full
 `profiles` table are fixed too, so any session change under them refuses the whole save. Profile `openai_base_url` and
 `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse the save. Settings agents-sandbox
-has not reviewed are named and left out.
+has not reviewed are offered as asked lines in the save selection, like opencode2 and Claude Code; a setting that
+cannot be chosen is named in a warning.
 
 A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
 provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
@@ -655,12 +656,16 @@ was saved earlier does not keep the session by itself. A failed write also keeps
 without a recorded session keeps nothing for later.
 
 For a strict managed agent config, the numbered selection replaces its yes/no question. **Accept** writes only the lines
-under **Save**; **Change** switches the numbered lines, and **Save nothing** leaves the config unchanged. Lines that need
-explicit consent start under **Leave out**, including when **Save all** opens the selection; **Save all** opens it when at
-least one changed line needs consent or is too large. Recognized credentials stay hidden, and their settings can still be
-selected when the full redacted value is safe to show. Agent-written text is escaped; a setting whose full redacted value
-cannot be shown safely is not offered and is named, without its value, in a warning. A selected setting that needs another
-line left out is left out with a note naming the needed line, and the selection is shown again.
+under **Save**; **Change** switches the numbered lines; **Show values** shows the whole redacted values on request; and
+**Save nothing** leaves the config unchanged. Lines that need explicit consent start under **Leave out**, including when
+**Save all** opens the selection; **Save all** opens it when at least one changed line needs consent or is too large, or
+is an unreviewed setting. An unreviewed setting is its own line with its name and type, and its line says the agent wrote
+it; it starts under **Leave out** and **Save all** never selects it. A literal credential inside it, a credential helper,
+or a setting that runs a program cannot be chosen. Recognized credentials stay hidden, also with **Show values**, and
+their settings can still be selected when the full redacted value is safe to show. Agent-written text is escaped; a
+setting whose full redacted value cannot be shown safely is not offered and is named, without its value, in a warning. A
+selected setting that needs another line left out is left out with a note naming the needed line, and the selection is
+shown again.
 
 A changed value over 4096 bytes is listed by its name and size, such as `permissions.deny: 150 entries`, and starts under
 **Leave out**. Switching that line on prints the whole escaped and redacted value, one entry per line, and asks a separate
@@ -784,11 +789,15 @@ so every clone of it shares the same settings. It proposes:
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
 
-  For opencode2 and Claude Code, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
-  is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
-  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
-  provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
-  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself.
+  For opencode2, Claude Code and Codex, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or
+  opencode2's `agents`, is offered as its own line in the save selection with its name and type, its value on request, and
+  the note that the agent wrote it. It starts under **Leave out** and **Save all** never selects it. A setting with a
+  literal credential inside it, a credential helper, or a setting that runs a program cannot be chosen. If your config
+  already has one, it stays as you wrote it. If the session added or changed one, the other settings are still saved,
+  except those that depend on it: a change to a provider with an unreviewed setting, a model of such a provider that the
+  session added or changed, or a permission rule for an MCP server that is not saved. A selected unreviewed setting is
+  saved with the config; a setting that cannot be offered is named in a warning so you can add it to your agents-sandbox
+  config yourself.
 
   A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 

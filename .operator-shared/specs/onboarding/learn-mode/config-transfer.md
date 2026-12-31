@@ -93,9 +93,10 @@ value with each container entry on its own line, then asks a separate question, 
 answer it; without a terminal, at end of input, or with `--yes` the value is not saved. A large value counts towards the
 selection only by its listed size, not its whole value. A value over 64 KiB is not offered; the warning names it, says
 its value is too large, and tells the user to add it to the per-slug config by hand.
+An unreviewed setting the session added or changed is its own line, named with its type: its escaped redacted value is shown on request with `Show values`, its line says the agent wrote it, and it starts under `Leave out` and is never selected by `Save all`. A literal credential inside it, a credential helper, or a setting whose policy effect runs a program cannot be chosen. An unreviewed setting whose name or complete redacted value cannot be shown safely is not offered and is named, without its value, in a warning. Unreviewed removals are not offered.
 The list uses import's 200-line and 16 KiB bounds; a selection over either limit fails without saving. `Accept` writes only the lines under `Save`; `Change` switches their numbers, and
 `Save nothing` leaves the config unchanged. Lines requiring explicit consent start under `Leave out`, including when
-`Save all` opens the selection, and so do large lines. `Save all` opens it when a changed line needs consent or is large;
+`Save all` opens the selection, and so do large lines and unreviewed lines. `Save all` opens it when a changed line needs consent, is large, or is unreviewed;
 otherwise it accepts the eligible changes without another question. The selection is the acceptance, except that each
 large line also needs its separate confirmation, and covers the per-slug effect on other clones. End of input at that
 confirmation leaves the large value out; end of input at the selection, or a prompt error, writes nothing. No terminal, preview, and `--yes` write nothing. Unchanged settings do not prompt.
@@ -181,9 +182,8 @@ structural and secrecy checks.
   an existing provider refuses. Choosing a subset of parts does not bypass these whole-unit refusals.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
   endpoint comparison covers it. It is set
-  aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
-  its own. A table that only held such settings goes with them. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
-  secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  aside at its topmost path without reading what is below it, so its content is never copied unless the user chooses its line; the managed file keeps
+  its own until then. A table that only held such settings goes with them. A changed or added unreviewed setting is offered as its own asked line in the save selection (above), selected whole when the user chooses it, off by default and never taken by `Save all`. A literal credential inside it cannot be chosen; a credential helper or a setting whose policy effect runs a program cannot be chosen either, and a helper under an unreviewed path is detected without being saved. An unreviewed setting that is not offered, such as a policy-left-out row, a known program, a credential helper, codex's unreviewed `approval_policy`, or one whose name or complete redacted value cannot be shown safely, is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses still refuses
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
@@ -210,7 +210,8 @@ structural and secrecy checks.
   and that config, beside the unit's other files, walks the boundary again with the proposed secrets counted as declared
   (`WriteBackResult.CheckSaved`). A reference that no longer resolves, both spellings of a pair, a setting in two files,
   or a written change that depends on an unreviewed setting there, for example one added to the host config since the
-  launch, refuses the write. The digests the finding carries bind the commit to that result.
+  launch, refuses the write. A chosen unreviewed setting is accepted at its own path; any other setting that depends on
+  it still refuses. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
@@ -293,7 +294,7 @@ and [remote-server.md](https://github.com/github/github-mcp-server/blob/main/doc
 | `mcp.servers.github` or legacy `mcp.github` | Admits `type: "remote"`, the endpoint `https://api.githubcopilot.com/mcp/` or `https://api.githubcopilot.com/mcp/readonly`, `oauth: false`, and a `headers` table holding the `Authorization` header alone, all required. The header is a credential header like any other (below): a literal is stored as `MCP_GITHUB_TOKEN`, scoped to `api.githubcopilot.com` and that header; a `Bearer {env:NAME}` reference needs the declaration or the secret offer. An entry without the header, with `oauth` absent or any other value, with another header (the `X-MCP-*` headers choose toolsets and modes and are not reviewed), another path, a data-residency `ghe.com` endpoint, or any other field is an unevaluated path. | As the Context7 row; the consent names every reviewed server's endpoint in the group. A literal token in the header is refused on write-back. |
 | `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
 
-Replacement or reordering of reviewed integrations and removal of any refuse write-back; a changed unreviewed one is left out ([Write-back comparison](#write-back-comparison)). The first addition must also
+Replacement or reordering of reviewed integrations and removal of any refuse write-back; a changed unreviewed one is offered as its own asked line ([Write-back comparison](#write-back-comparison)). The first addition must also
 leave intact any configuration saved since the baseline: the destination snippet and the other snippets' merged
 configuration must still leave the slot empty. A plugin addition must not introduce both spellings of the list.
 Only changes eligible for the snippet patch are checked for a competing integration. A change in another unit member
@@ -831,7 +832,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   refuses the whole save. A new provider — its id absent from the baseline and the current launch config — is asked
   as one part holding its `model_providers.<id>` entry, `model_provider` and model; a literal token becomes the
   secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
-  patch and checks. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
+  patch and checks. Unreviewed settings are offered as asked lines like other harnesses; `approval_policy = "never"`
+  stays unreviewed and is named and left out; Codex-owned `[projects]`, `[notice]`,
   `tui.model_availability_nux`, and the whole `[hooks]` table are removed from both baseline and candidate, while the
   managed file keeps its own state. A saved model or review
   model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline

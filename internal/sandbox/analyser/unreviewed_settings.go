@@ -72,16 +72,52 @@ func (f ManagedConfigFacts) refusesRestoredProvider(
 	return true
 }
 
+// withoutDroppedUnreviewedSettings removes the selectable unreviewed lines the
+// write would drop, with the same warnings as reviewed changes, so the
+// selection does not offer a line that cannot be saved.
+func (f ManagedConfigFacts) withoutDroppedUnreviewedSettings(
+	layers *snippetLayers, existing *configdecode.TransferDocument, managedName string,
+	others []memberDocument, missing []string, result transfer.WriteBackResult,
+) transfer.WriteBackResult {
+	var paths [][]string
+	for _, setting := range result.Settings {
+		if !setting.Unreviewed || !setting.Selectable {
+			continue
+		}
+		for _, path := range setting.Paths {
+			paths = append(paths, slices.Clone(path))
+		}
+	}
+	if len(paths) == 0 {
+		return result
+	}
+	paths = withoutLayerOwned(f, layers.project, paths)
+	paths = withoutOtherMembers(f, managedName, others, paths)
+	paths = withoutMissingMemberSettings(f, missing, paths)
+	paths = f.withoutReplacedSettings(layers, existing, result.SettingValue, paths)
+	result.Settings = slices.DeleteFunc(slices.Clone(result.Settings), func(setting transfer.ImportSetting) bool {
+		if !setting.Unreviewed || !setting.Selectable {
+			return false
+		}
+		return slices.ContainsFunc(setting.Paths, func(settingPath []string) bool {
+			return !slices.ContainsFunc(paths, func(path []string) bool { return slices.Equal(path, settingPath) })
+		})
+	})
+	return result
+}
+
 // withoutReplacedSettings drops, after reporting it, each change that would
 // replace an object a config snippet holds, existing being the per-slug one, with
 // a plain value: the object can hold unreviewed settings, which the write must
 // not remove.
 func (f ManagedConfigFacts) withoutReplacedSettings(
-	layers *snippetLayers, existing, effect *configdecode.TransferDocument, changes [][]string,
+	layers *snippetLayers, existing *configdecode.TransferDocument,
+	valueAt func([]string) *configdecode.TransferValue, changes [][]string,
 ) [][]string {
 	var kept, replacing [][]string
 	for _, change := range changes {
-		if transfer.LookupTransferPath(effect, change).Kind != configdecode.TransferObject &&
+		value := valueAt(change)
+		if value != nil && value.Kind != configdecode.TransferObject &&
 			(holdsMembers(existing, change) || layers.others != nil && holdsMembers(layers.others, change)) {
 			replacing = append(replacing, change)
 		} else {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,9 +36,13 @@ func TestStrictWriteBackNeverCopiesAChangedUnreviewedSetting(t *testing.T) {
 	findings := managedConfigFindings(t, facts)
 
 	require.JSONEq(t, `{`+managedAgents+`,"model":"openai/gpt-4o-mini"}`, managedContent(t, findings))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "`agents`, `command`: agents-sandbox does not save this setting automatically")
-	require.NotContains(t, ui.WarnCalls[0], "ignore the rules")
+	require.Empty(t, ui.WarnCalls)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	for _, name := range []string{"agents", "command"} {
+		require.True(t, slices.ContainsFunc(settings, func(setting transfer.ImportSetting) bool {
+			return setting.Name == name && setting.Unreviewed && setting.Asked && setting.Selectable
+		}))
+	}
 }
 
 func TestStrictWriteBackSavesAClaudeCodeSettingBesideAnAddedHook(t *testing.T) {
@@ -177,6 +182,63 @@ func TestStrictWriteBackKeepsASettingWithMembersASavedValueWouldReplace(t *testi
 			require.JSONEq(t, want, managedContent(t, findings))
 			require.Len(t, ui.WarnCalls, 1)
 			require.Contains(t, ui.WarnCalls[0], "`provider.openrouter.models.m.interleaved`")
+		})
+	}
+}
+
+func TestStrictWriteBackOffersAnUnreviewedSettingWhenNothingElseChanged(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"a":1}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	setting := managed.SelectionSettings[0]
+	require.Equal(t, "fooPolicy", setting.Name)
+	require.Equal(t, "a table with 1 entry", setting.Shown)
+	require.True(t, setting.Unreviewed)
+	require.True(t, setting.Asked)
+	require.True(t, setting.Selectable)
+	require.True(t, findings[0].AlwaysAsk)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingAnotherUnitMemberOwns(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{}`)
+	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"fooPolicy":{"a":1}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "opencode.json")
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingTheProjectConfigSets(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"a":1}}`)
+	projectSnippet(t, facts, "opencode.jsonc", `{"fooPolicy":{}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "project's agent config")
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingThatReplacesASavedObject(t *testing.T) {
+	for name, save := range map[string]func(*testing.T, ManagedConfigFacts){
+		"in the per-slug file": func(t *testing.T, facts ManagedConfigFacts) {
+			writePerSlugConfig(t, facts.Paths, `{"fooPolicy":{"a":1}}`)
+		},
+		"in another snippet": func(t *testing.T, facts ManagedConfigFacts) {
+			genericSnippet(t, facts, "opencode.jsonc", `{"fooPolicy":{"a":1}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{"fooPolicy":"plain"}`)
+			save(t, facts)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "would replace settings")
 		})
 	}
 }
