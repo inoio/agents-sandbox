@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,7 +51,8 @@ type Options struct {
 	// default one-second grace.
 	Grace time.Duration
 	// Interactive starts the child in the caller's process group so it can
-	// read credentials from the terminal. Cancellation signals only the child.
+	// read credentials from the terminal. Cancellation signals the child and
+	// its descendants.
 	Interactive bool
 }
 
@@ -135,8 +137,8 @@ func Signaled(err error) bool {
 // SIGTERM followed by SIGKILL after the grace period; after a normal exit, any
 // remaining group members are cleaned up the same way. Interactive commands
 // stay in the caller's process group so they can read the terminal; when ctx
-// ends, only the child receives SIGTERM followed by SIGKILL, and no group
-// cleanup runs.
+// ends, the child and its descendants receive SIGTERM followed by SIGKILL, and
+// no group cleanup runs.
 func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	if len(argv) == 0 {
 		return Output{}, newError("proc: empty command", 1, false)
@@ -266,22 +268,130 @@ func waitForCommand(
 	case waitErr := <-done:
 		return false, groupTermination{termSent: false, deadline: time.Time{}, killSent: false}, waitErr
 	case <-ctx.Done():
-		deadline := procClock.Now().Add(grace)
-		target := -pid
 		if interactive {
-			target = pid
+			waitErr := cancelInteractive(done, pid, grace)
+			return true, groupTermination{termSent: true, deadline: time.Time{}, killSent: false}, waitErr
 		}
-		_ = kill(target, syscall.SIGTERM)
+		deadline := procClock.Now().Add(grace)
+		_ = kill(-pid, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
 		case waitErr := <-done:
 			stopTimer()
 			return true, groupTermination{termSent: true, deadline: deadline, killSent: false}, waitErr
 		case <-timeout:
-			_ = kill(target, syscall.SIGKILL)
+			_ = kill(-pid, syscall.SIGKILL)
 			return true, groupTermination{termSent: true, deadline: deadline, killSent: true}, <-done
 		}
 	}
+}
+
+type processIdentity struct {
+	pid   int
+	token string
+}
+
+var loadProcessChildren = processChildren
+
+func descendantProcesses(root int) []processIdentity {
+	children := loadProcessChildren()
+	var descendants []processIdentity
+	queue := []int{root}
+	seen := map[int]bool{root: true}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		for _, child := range children[parent] {
+			if seen[child.pid] {
+				continue
+			}
+			seen[child.pid] = true
+			descendants = append(descendants, child)
+			queue = append(queue, child.pid)
+		}
+	}
+	return descendants
+}
+
+func mergeProcesses(tracked, additional []processIdentity) []processIdentity {
+	seen := make(map[int]bool, len(tracked))
+	for _, process := range tracked {
+		seen[process.pid] = true
+	}
+	for _, process := range additional {
+		if seen[process.pid] {
+			continue
+		}
+		seen[process.pid] = true
+		tracked = append(tracked, process)
+	}
+	return tracked
+}
+
+func cancelInteractive(done <-chan error, pid int, grace time.Duration) error {
+	deadline := procClock.Now().Add(grace)
+	tracked := descendantProcesses(pid)
+	signalProcesses(tracked, syscall.SIGTERM)
+	_ = kill(pid, syscall.SIGTERM)
+	timeout, stopTimer := procClock.NewTimer(grace)
+	var waitErr error
+	select {
+	case waitErr = <-done:
+		stopTimer()
+	case <-timeout:
+		tracked = mergeProcesses(tracked, descendantProcesses(pid))
+		signalProcesses(tracked, syscall.SIGKILL)
+		_ = kill(pid, syscall.SIGKILL)
+		waitErr = <-done
+	}
+	finishProcesses(tracked, deadline, grace)
+	return waitErr
+}
+
+func finishProcesses(processes []processIdentity, deadline time.Time, grace time.Duration) {
+	if len(processes) == 0 {
+		return
+	}
+	if remaining := deadline.Sub(procClock.Now()); remaining > 0 {
+		if waitForProcessesGone(processes, remaining) {
+			return
+		}
+	}
+	signalProcesses(processes, syscall.SIGKILL)
+	_ = waitForProcessesGone(processes, grace)
+}
+
+func signalProcesses(processes []processIdentity, signal syscall.Signal) {
+	for _, process := range processes {
+		current, ok := processToken(process.pid)
+		if ok && current == process.token {
+			_ = kill(process.pid, signal)
+		}
+	}
+}
+
+func waitForProcessesGone(processes []processIdentity, timeout time.Duration) bool {
+	deadline := procClock.Now().Add(timeout)
+	for {
+		if processesGone(processes) {
+			return true
+		}
+		remaining := deadline.Sub(procClock.Now())
+		if remaining <= 0 {
+			return false
+		}
+		procClock.Sleep(min(10*time.Millisecond, remaining))
+	}
+}
+
+func processesGone(processes []processIdentity) bool {
+	for _, process := range processes {
+		current, ok := processToken(process.pid)
+		if ok && current == process.token {
+			return false
+		}
+	}
+	return true
 }
 
 func collectOutput(files processFiles, waitErr error, canceled bool) (Output, error) {
@@ -316,17 +426,28 @@ func exitDetails(waitErr error) (int, bool) {
 	return exitCode, signaled
 }
 
-// parseProcStatStartTime returns field 22 of a Linux /proc/<pid>/stat line.
-func parseProcStatStartTime(data []byte) (string, bool) {
+// parseProcStat returns field 4 (parent pid) and field 22 (start time) of a
+// Linux /proc/<pid>/stat line.
+func parseProcStat(data []byte) (int, string, bool) {
 	_, after, found := bytes.CutLast(data, []byte(")"))
 	if !found {
-		return "", false
+		return 0, "", false
 	}
 	fields := strings.Fields(string(after))
 	if len(fields) <= 19 {
-		return "", false
+		return 0, "", false
 	}
-	return fields[19], true
+	parent, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, "", false
+	}
+	return parent, fields[19], true
+}
+
+// parseProcStatStartTime returns field 22 of a Linux /proc/<pid>/stat line.
+func parseProcStatStartTime(data []byte) (string, bool) {
+	_, start, ok := parseProcStat(data)
+	return start, ok
 }
 
 func readCaptured(file *os.File) ([]byte, error) {
