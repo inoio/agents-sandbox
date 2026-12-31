@@ -366,6 +366,14 @@ func (c inputCollector) addTree(root string) error {
 		if walkErr != nil || entry.IsDir() {
 			return nil //nolint:nilerr // an entry the walk cannot read is not provisioned, so it is skipped
 		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			// Readers skip directory symlinks; a regular-file link stays
+			// projected by its target's content.
+			if err == nil && info.IsDir() {
+				return nil
+			}
+		}
 		return c.addFile(path)
 	})
 }
