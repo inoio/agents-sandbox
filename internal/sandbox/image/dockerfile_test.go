@@ -3112,10 +3112,12 @@ func TestRunnerImageWritesHomeManifest(t *testing.T) {
 	final := finalStage(t, mustRender(t, a, project, dockerOff))
 
 	command := guest.HelperPath + " home-manifest /home/dev > " + HomeManifestPath
-	wantBlock := "USER root\nRUN set -e; " + command +
-		"; chmod 0644 " + HomeManifestPath + "\nUSER dev\n"
+	wantBlock := "USER root\nRUN set -e; umask 022; " + command + "\nUSER dev\n"
 	if !strings.Contains(final, wantBlock) {
 		t.Errorf("final stage missing home manifest block %q; got:\n%s", wantBlock, final)
+	}
+	if strings.Contains(homeManifestBlock(), "chmod") {
+		t.Errorf("home manifest block must not require chmod; got %q", homeManifestBlock())
 	}
 
 	markers := []struct {

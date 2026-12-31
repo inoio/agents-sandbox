@@ -1093,12 +1093,14 @@ RUN groupadd -f -g "$USER_GID" dev; \
 
 // homeManifestBlock records the image's home-directory manifest for the
 // launcher's per-file home merge. It runs as root after finalizationBlock, which
-// leaves USER dev, and restores USER dev for the following blocks.
+// leaves USER dev, and restores USER dev for the following blocks. The shell's
+// umask makes the redirect create the file readable by dev without requiring a
+// chmod binary on a custom base.
 func homeManifestBlock() string {
 	return fmt.Sprintf(`USER root
-RUN set -e; %s home-manifest /home/dev > %s; chmod 0644 %s
+RUN set -e; umask 022; %s home-manifest /home/dev > %s
 USER dev
-`, guest.HelperPath, HomeManifestPath, HomeManifestPath)
+`, guest.HelperPath, HomeManifestPath)
 }
 
 // finalizationBlock records the image contract labels and makes dev the runtime
