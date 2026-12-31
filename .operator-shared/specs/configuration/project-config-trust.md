@@ -55,8 +55,8 @@ host-side gate on the project layer.
   group directory stay readable. Approved group reads verify only those consumed inputs through `projectguard`.
   Malformed agent config content is projected as content and keeps the existing read, parse-skip, and warning
   behavior; an unreadable agent config file fails `ComputeGroup`, so applying commands error while non-applying
-  commands warn and ignore the group. They are
-  never part of the project layer's projection; see `specs/configuration/config-scopes.md`.
+  commands warn and ignore the group. Project-group
+  scopes are never part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated
 

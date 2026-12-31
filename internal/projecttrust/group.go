@@ -69,8 +69,18 @@ func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
 // agent's config dir as an exact subtree root. The whole group directory is not
 // a root, so another scope sharing the directory keeps its unrelated files
 // readable. Roots use the spelled group dir so the guard records the location
-// the readers will name; Install adds the symlink-resolved form beside it.
+// the readers will name; Install adds the symlink-resolved form beside it. An
+// empty group dir yields the projection with no roots.
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
+	if groupDir == "" {
+		return GuardLayer{
+			Projection:     projection,
+			Roots:          nil,
+			ExactFileRoots: nil,
+			GroupDirs:      nil,
+			GroupLocations: nil,
+		}
+	}
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
 	var groupLocations []projectguard.GroupDir
 	if groupDir != "" {

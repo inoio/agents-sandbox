@@ -162,6 +162,39 @@ func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
 }
 
+// TestComputeGroupRejectsUnreadableAgentConfigFile pins that an unreadable
+// file under a group agent config tree fails ComputeGroup rather than being
+// skipped as an absent input.
+func TestComputeGroupRejectsUnreadableAgentConfigFile(t *testing.T) {
+	t.Run("non-regular file", func(t *testing.T) {
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		require.NoError(t, os.MkdirAll(agentDir, 0o750))
+		link := filepath.Join(agentDir, "opencode-model.json")
+		require.NoError(t, os.Symlink("/dev/zero", link))
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+		require.ErrorIs(t, err, errNotRegularFile)
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read a file without read permission")
+		}
+		groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+		agentDir := filepath.Join(groupDir, "opencode2")
+		path := filepath.Join(agentDir, "opencode-model.json")
+		writeGroupFile(t, agentDir, "opencode-model.json", `{"model":"x"}`+"\n")
+		require.NoError(t, os.Chmod(path, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+		_, err := ComputeGroup(groupDir)
+		require.Error(t, err)
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+}
+
 func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, "config.yaml", "memory: [unclosed\n")
@@ -288,6 +321,19 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 	_, err = ComputeGroup(loopDir)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestGroupGuardLayerEmptyGroupDirHasNoRoots pins that an empty group dir
+// yields the projection without relative roots that would resolve against the
+// process working directory.
+func TestGroupGuardLayerEmptyGroupDirHasNoRoots(t *testing.T) {
+	projection, err := ComputeGroup("")
+	require.NoError(t, err)
+	layer := GroupGuardLayer("", projection)
+	require.Equal(t, projection, layer.Projection)
+	require.Empty(t, layer.Roots)
+	require.Empty(t, layer.ExactFileRoots)
+	require.Empty(t, layer.GroupLocations)
 }
 
 // TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the

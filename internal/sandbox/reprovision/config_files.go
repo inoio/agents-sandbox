@@ -55,8 +55,8 @@ type ConfigSource struct {
 // its dir. The primary namespace wins when its dir exists in any scope;
 // otherwise the first alias whose dir exists in any scope is used for every scope.
 // When nothing exists the primary dirs are returned and Fallback is empty. The
-// choice is one global decision: a per-slug primary dir drops a generic legacy
-// dir rather than letting each scope choose independently.
+// choice is one global decision: a group or per-slug primary dir drops a generic
+// legacy dir rather than letting each scope choose independently.
 func ResolveConfigSource(a agent.Agent, scopes []cp.ConfigScope) (ConfigSource, error) {
 	names, err := agent.ConfigDirNames(a)
 	if err != nil {
@@ -101,7 +101,6 @@ func ResolveConfigSource(a agent.Agent, scopes []cp.ConfigScope) (ConfigSource, 
 		}
 		if exists {
 			src.UserDirs = userCandidates[i]
-			src.UserDirKinds = userKinds
 			src.ProjectDir = projectCandidates[i]
 			src.Fallback = names[i]
 			return src, nil
