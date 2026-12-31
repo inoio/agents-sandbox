@@ -10,12 +10,16 @@ import (
 
 const docsExamplesHelp = `devtool docs-examples - validate fenced YAML examples in the documentation.
 
-Every fenced yaml or yml block in root-level Markdown and under docs/ must carry
-a marker on the nearest preceding non-blank line naming its schema:
+Every top-level column-0 fenced yaml or yml block in root-level Markdown and
+under docs/ must carry a marker on the nearest preceding non-blank line naming
+its schema:
 
   <!-- doc-example: config -->  Validate as launcher config with the production loader.
   <!-- doc-example: secret -->  Validate as a secret spec with the production loader.
   <!-- doc-example: yaml -->    Validate YAML syntax only.
+
+Fences inside raw HTML blocks, including kramdown markdown="..." containers, are
+outside this check.
 
 Usage:
   devtool docs-examples [ROOT]
