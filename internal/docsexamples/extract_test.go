@@ -863,7 +863,45 @@ func TestExtractHTMLBlockFenceBoundary(t *testing.T) {
 		}
 	})
 
-	t.Run("fence after blank line is parsed as top-level Markdown", func(t *testing.T) {
+	t.Run("unmarked fence kept inside HTML block is outside the contract", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<div>\n"+
+				"```yaml\n"+
+				"ports:\n"+
+				"  - 3000\n"+
+				"```\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 || len(violations) != 0 {
+			t.Fatalf("Extract() = %v, %v; want no examples or violations", examples, violations)
+		}
+	})
+
+	t.Run("closing-token HTML block keeps fence past blank line", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, "docs/page.md",
+			"<pre>\n"+
+				"\n"+
+				"<!-- doc-example: yaml -->\n"+
+				"```yaml\n"+
+				"key: value\n"+
+				"```\n"+
+				"</pre>\n")
+
+		examples, violations, err := Extract(root)
+		if err != nil {
+			t.Fatalf("Extract() error = %v", err)
+		}
+		if len(examples) != 0 || len(violations) != 0 {
+			t.Fatalf("Extract() = %v, %v; want no examples or violations", examples, violations)
+		}
+	})
+
+	t.Run("fence parsed as top-level Markdown is checked", func(t *testing.T) {
 		root := t.TempDir()
 		writeFixture(t, root, "docs/page.md",
 			"<div markdown=\"1\">\n"+

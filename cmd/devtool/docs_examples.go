@@ -18,8 +18,8 @@ its schema:
   <!-- doc-example: secret -->  Validate as a secret spec with the production loader.
   <!-- doc-example: yaml -->    Validate YAML syntax only.
 
-A fence Goldmark keeps inside a raw HTML block (no blank line before it) is
-outside this check; one after a blank line is checked as top-level Markdown.
+Only fences Goldmark parses as top-level Markdown are checked; fences it keeps
+inside a raw HTML block are outside this check.
 
 Usage:
   devtool docs-examples [ROOT]
