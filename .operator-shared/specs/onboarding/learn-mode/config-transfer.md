@@ -819,11 +819,13 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   built-in id, which codex refuses to redefine. A `name` that selects a login of codex's own (`OpenAI`,
   `Amazon Bedrock`, `Amazon Bedrock Runtime`, `Google Cloud Vertex AI`) is unreviewed. `base_url` is `https` with a
   plain DNS name, or `http`/`https` to a loopback host or the host gateway, without userinfo, query or fragment; a path
-  other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. Header tables,
-  `query_params`, `auth`, `aws`, `gateway_oauth`, `credential_file`, `requires_openai_auth = true`,
-  `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url`, also under `profiles.<name>`, refuse, as
-  do the `headers_helper` and `http_headers_helper` of `mcp_servers.<id>` and `otel`, and under a profile also those and
-  a provider's `auth`.
+  other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. `query_params` is admitted
+  only when its sole parameter is `api-version` holding a calendar date, its `-preview` variant, or the word `preview`
+  (Azure's import shape); a parameter under any other name, one in any other shape, a reference, an extra parameter, or
+  an empty table refuses at the member that is not admitted. Header tables, `auth`, `aws`, `gateway_oauth`,
+  `credential_file`, `requires_openai_auth = true`, `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url`,
+  also under `profiles.<name>`, refuse, as do the `headers_helper` and `http_headers_helper` of `mcp_servers.<id>` and
+  `otel`, and under a profile also those and a provider's `auth`.
 - **Key.** codex expands no placeholder in its config. It reads the variable `env_key` names and sends the value as a
   bearer token. A literal `experimental_bearer_token` therefore becomes a secret for the `base_url` host and the
   `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
@@ -853,7 +855,10 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
   reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
-  refuses the whole save. A new provider — its id absent from the baseline and the current launch config — is asked
+  refuses the whole save. An admitted `model_providers.<id>.query_params` is part of its entry's fixed group: the
+  session takes it over unchanged, a member that is not `api-version` refuses the unit, and a table the session changed
+  or added refuses the whole save at the entry, as any other change to an existing provider does. A new provider — its
+  id absent from the baseline and the current launch config — is asked
   as one part holding its `model_providers.<id>` entry, `model_provider` and model; a literal token becomes the
   secret its `env_key` names, and the write-back carries the token's path and the renamed `env_key` path through
   patch and checks. Unreviewed settings stay out and are named; Codex-owned `[projects]`, `[notice]`,
