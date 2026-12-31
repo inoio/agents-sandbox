@@ -161,6 +161,25 @@ func TestComputeLauncherConfigTracksNestedValueBesideLiteralNull(t *testing.T) {
 	}
 }
 
+// TestProjectApprovalIgnoresLauncherConfigKeyShape pins that project launcher
+// config entries never gain the group-only raw-key entries.
+func TestProjectApprovalIgnoresLauncherConfigKeyShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, wantEntry string
+	}{
+		{"nested", "network:\n  profile: public\n", `network.profile: "public"`},
+		{"literal", "network.profile: public\n", `network.profile: "public"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, projectDir, "config.yaml", tc.content)
+			projection, err := Compute(Sources{ProjectConfigDir: projectDir})
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.wantEntry}, launcherConfigEntries(projection))
+		})
+	}
+}
+
 // TestComputeHomeManifestKeepsTheKeysCase pins that the home: entries are
 // projected as home provisioning parses them: a case-only change to a key it
 // reads, which the lowercased config keys cannot tell apart, changes the digest.

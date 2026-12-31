@@ -1,6 +1,8 @@
 package projecttrust
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -50,7 +52,7 @@ func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := viperconfig.ParseLayerSettings(path, data)
+	settings, err := viperconfig.ParseGroupLayerSettings(path, data)
 	if err != nil {
 		return err
 	}
@@ -59,12 +61,16 @@ func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
 }
 
 // groupSettingEntries renders a group launcher config projection: its resolved
-// values and explicit nulls plus one literal-key entry per literal dotted key,
-// so rewriting a nested key as a literal dotted key changes the group approval.
+// values and explicit nulls plus one raw-key entry per leaf of the decoded
+// document, keyed by its JSON-encoded key-segment path. Every raw leaf,
+// shadowed values and nulls included, is bound into the approval digest, and a
+// literal dotted key stays distinct from the nested path with the same spelling.
 func groupSettingEntries(settings viperconfig.LayerSettings) []string {
 	entries := settingEntries(settings)
-	for _, key := range settings.LiteralKeys {
-		entries = append(entries, "literal-key: "+key)
+	for _, leaf := range settings.RawLeaves {
+		keyPath, _ := json.Marshal(leaf.KeyPath)
+		value, _ := json.Marshal(leaf.Value)
+		entries = append(entries, fmt.Sprintf("raw-key %s: %s", keyPath, value))
 	}
 	slices.Sort(entries)
 	return entries
