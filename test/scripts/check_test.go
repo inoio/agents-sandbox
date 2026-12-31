@@ -834,8 +834,16 @@ func (h *checkHarness) writeSelectedRunner(record string) string {
 // output.
 func checkRunMake(tb testing.TB, args ...string) ([]byte, error) {
 	tb.Helper()
+	return checkRunMakeWithEnv(tb, nil, args...)
+}
+
+func checkRunMakeWithEnv(tb testing.TB, extraEnv map[string]string, args ...string) ([]byte, error) {
+	tb.Helper()
 	// The helper forwards the parent environment to make, minus MAKEFLAGS.
-	environ := os.Environ() //testenv:allow make needs the caller's PATH and toolchain selection
+	environ := overlayEnvironment(
+		os.Environ(),
+		extraEnv,
+	) //testenv:allow make needs the caller's PATH and toolchain selection
 	env := make([]string, 0, len(environ)+1)
 	for _, entry := range environ {
 		if !strings.HasPrefix(entry, "MAKEFLAGS=") {

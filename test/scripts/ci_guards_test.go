@@ -161,6 +161,14 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "not declared in on")
 	})
 
+	t.Run("event comparisons repeated on one long line", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write(".github/workflows/ci.yml", f.contents(".github/workflows/ci.yml")+
+			"# "+strings.Repeat("x", 300)+" github.event_name == 'push' && github.event_name == 'scheduled'\n")
+		ciGuardsExpect(t, f.root, 1, "compared to 'scheduled', which is not declared in on")
+	})
+
 	t.Run("declared event with a trailing comment", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1029,9 +1037,13 @@ func TestCIGuards(t *testing.T) {
 	t.Run("a tracked script piping into head is reported with its file and line", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | head -1\n")
+		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | head -1\nls |head -1\nls |head\n")
 		f.stageGit()
-		ciGuardsExpect(t, f.root, 1, "scripts/sample.sh:2 pipes a producer into an early-exit reader")
+		result := runCIGuards(t, f.root)
+		assertStatus(t, result, 1)
+		for _, line := range []string{"sample.sh:2 ", "sample.sh:3 ", "sample.sh:4 "} {
+			assertContains(t, "stderr", result.Stderr, line)
+		}
 	})
 
 	t.Run("a tracked script piping into a quiet or max-count grep is reported", func(t *testing.T) {
@@ -1063,7 +1075,10 @@ func TestCIGuards(t *testing.T) {
 	t.Run("a word containing head is not a reader", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.write("scripts/sample.sh", "#!/usr/bin/env bash\nls | headless -1\ngit diff | grep -c foo\n")
+		f.write(
+			"scripts/sample.sh",
+			"#!/usr/bin/env bash\nls | headless -1\nls |myhead -1\ngit diff | grep -c foo\n",
+		)
 		f.stageGit()
 		ciGuardsExpect(t, f.root, 0, "")
 	})
