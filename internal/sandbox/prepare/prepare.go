@@ -601,7 +601,7 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (preparedHome, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	env, fingerprints, err := loadEnvFingerprints(ctx, opts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1091,9 +1091,10 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 }
 
 // acquireSecretReadLock takes the per-slug lock the automatic secret writers
-// hold, so the launch reads and fingerprints secret files against a settled
-// slug state. It is a seam so tests can drive the lock without a filesystem.
-var acquireSecretReadLock = state.AcquireSlugLock
+// hold, waiting only while the launch context lasts, so the launch reads and
+// fingerprints secret files against a settled slug state. It is a seam so tests
+// can drive the lock without a filesystem.
+var acquireSecretReadLock = state.AcquireSlugLockContext
 
 // loadEnvFingerprints reads the host env and secret files once per run and
 // derives the VM-config fingerprints from that single read, so the persisted
@@ -1101,10 +1102,13 @@ var acquireSecretReadLock = state.AcquireSlugLock
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
+	ctx context.Context,
 	opts options.RunOptions,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
-	release, err := acquireSecretReadLock(opts.ConfigSlug, secretbinding.LockName)
+	release, err := acquireSecretReadLock(ctx, opts.ConfigSlug, secretbinding.LockName, func() {
+		ui.Info(secretbinding.LockWaitNotice(opts.ConfigSlug))
+	})
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, fmt.Errorf("lock env and secret files: %w", err)
 	}

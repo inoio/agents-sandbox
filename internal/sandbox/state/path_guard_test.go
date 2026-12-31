@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -84,6 +85,10 @@ func TestStateWriteFunnelsRejectARelativeRoot(t *testing.T) {
 		}},
 		{"AcquireSlugLock", func() (func(), bool, error) {
 			release, err := AcquireSlugLock(k.Slug, "learn-apply.lock")
+			return release, false, err
+		}},
+		{"AcquireSlugLockContext", func() (func(), bool, error) {
+			release, err := AcquireSlugLockContext(context.Background(), k.Slug, "learn-apply.lock", nil)
 			return release, false, err
 		}},
 	}

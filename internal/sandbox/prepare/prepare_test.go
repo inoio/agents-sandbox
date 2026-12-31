@@ -1802,7 +1802,7 @@ func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing
 	derivedWhileHeld := false
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(slug, name string) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, slug, name string, _ func()) (func(), error) {
 		locked = append(locked, slug+"/"+name)
 		held = true
 		return func() {
@@ -1821,7 +1821,7 @@ func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing
 		},
 	}
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(opts, &ui)
+	env, fingerprints, err := loadEnvFingerprints(context.Background(), opts, &ui)
 	require.NoError(t, err)
 
 	require.Equal(t, []string{slug + "/" + secretbinding.LockName}, locked)
@@ -1829,6 +1829,26 @@ func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing
 	require.True(t, released, "the lock was released after deriving the fingerprints")
 	require.False(t, held)
 	require.Equal(t, state.BuildSecretState(env.Secrets).Hash, fingerprints.Secret.Hash)
+}
+
+// TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock pins that the
+// launch read shows the shared wait notice through its UI when another
+// launcher holds the slug lock.
+func TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, _, _ string, onWait func()) (func(), error) {
+		onWait()
+		return func() {}, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{secretbinding.LockWaitNotice(slug)}, ui.InfoCalls)
 }
 
 // TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure pins that a
@@ -1843,12 +1863,12 @@ func TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure(t *testing.T
 	released := 0
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(_, _ string) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
 		return func() { released++ }, nil
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, &ui)
 	require.ErrorContains(t, err, secretFile)
 	require.Equal(t, 1, released, "the lock was released after the failed load")
 }
@@ -1866,12 +1886,12 @@ func TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails(t *test
 	lockErr := errors.New("lock unavailable")
 	restore := acquireSecretReadLock
 	t.Cleanup(func() { acquireSecretReadLock = restore })
-	acquireSecretReadLock = func(_, _ string) (func(), error) {
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
 		return nil, lockErr
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: slug}, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, &ui)
 	require.ErrorIs(t, err, lockErr)
 	require.NotContains(t, err.Error(), secretFile, "the secret file was read after the lock failure")
 }
