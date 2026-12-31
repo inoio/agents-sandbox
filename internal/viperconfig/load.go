@@ -109,14 +109,16 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	v := viper.New()
 
 	var fileValues []map[string]any
+	mountFiles := make(map[string]string)
 	for _, layer := range ConfigLayers(paths, slug) {
-		// mergeDir with an empty path is a no-op, so the env and flag
+		// mergeDirFile with an empty path is a no-op, so the env and flag
 		// layers need no guard here.
-		values, err := mergeDir(v, layer.Path)
+		values, path, err := mergeDirFile(v, layer.Path)
 		if err != nil {
 			return nil, err
 		}
 		fileValues = append(fileValues, values)
+		recordMountLayerSources(mountFiles, path, values)
 	}
 
 	// Env vars are bound explicitly rather than through viper's AutomaticEnv:
@@ -166,6 +168,7 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	if err != nil {
 		return nil, fmt.Errorf("decode launcher config: %w", err)
 	}
+	assignMountConfigFiles(decodedMounts, mountFiles)
 	cfg.Mounts = decodedMounts
 	cfg.Notify = decodeNotify(v)
 	if cfg.agentNetworks, err = resolveAgentNetworks(fileValues); err != nil {
@@ -289,23 +292,41 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	return v.AllSettings(), nil
 }
 
-// mergeDir merges dir's launcher config into v and returns that file's own
-// settings, with normalized keys.
-func mergeDir(v *viper.Viper, dir string) (map[string]any, error) {
+// recordMountLayerSources records the config file that supplied each mount
+// target in one layer's snapshot, so later layers overwrite earlier sources.
+func recordMountLayerSources(sources map[string]string, path string, values map[string]any) {
+	rawMounts, _ := values["mounts"].(map[string]any)
+	for target := range rawMounts {
+		sources[target] = path
+	}
+}
+
+// assignMountConfigFiles stamps each decoded mount with its declaring config
+// file.
+func assignMountConfigFiles(decodedMounts mounts.Mounts, sources map[string]string) {
+	for target, mount := range decodedMounts {
+		mount.ConfigFile = sources[target]
+		decodedMounts[target] = mount
+	}
+}
+
+// mergeDirFile merges dir's launcher config into v and returns that file's own
+// settings, with normalized keys, and its path.
+func mergeDirFile(v *viper.Viper, dir string) (map[string]any, string, error) {
 	path, _, ok, err := configdecode.FindFile(dir)
 	if !ok {
-		return nil, err
+		return nil, "", err
 	}
 	values, err := configdecode.DecodeFile(path, "launcher config")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// Viper keeps the nested maps it merges and a later layer's merge writes
 	// into them, so the layer's own values are snapshotted first. The snapshot
 	// preserves explicit nulls, which AllSettings drops but a higher layer's
 	// null still clears a lower layer's value during the merge.
 	own := layerSnapshot(values)
-	return own, v.MergeConfigMap(values)
+	return own, path, v.MergeConfigMap(values)
 }
 
 // layerSnapshot returns a private, key-normalized copy of one decoded config

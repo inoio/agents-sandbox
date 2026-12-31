@@ -58,7 +58,7 @@ type transferredFile struct {
 	seedCandidate
 
 	result transfer.TransferResult
-	// copied is false for a member the transfer never installs (config.json).
+	// copied is false for a member the transfer never installs.
 	copied bool
 }
 
@@ -71,7 +71,7 @@ type transferUnit struct {
 	// unconfirmed is true when the accepted patterns were saved but the save
 	// could not be confirmed durable.
 	unconfirmed bool
-	// checkedOnly holds the members checked but never copied (config.json).
+	// checkedOnly holds the members checked but never copied.
 	checkedOnly []string
 	// droppedState names the harness's own state the walk removed from a unit
 	// that passed.
@@ -334,7 +334,7 @@ type seedMemberWalk struct {
 
 // walkSeedUnit reads every member and walks the unit through the shared unit
 // walk, once, with the loaded and accepted patterns. A member the transfer does
-// not copy (config.json) passes only while it holds no path the write-back would
+// not copy passes only while it holds no path the write-back would
 // hold fixed; an unreadable or over-cap member refuses on its own.
 func (run seedRun) walkSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,

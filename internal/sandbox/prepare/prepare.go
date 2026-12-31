@@ -478,6 +478,25 @@ type sessionIdentity struct {
 	// mounts are the configured mounts plus the shared git dir bind an outside
 	// worktree needs, computed once and passed explicitly to later stages.
 	mounts mounts.Mounts
+	// configFiles is the provisioning config loaded by resolve-identity when a
+	// configured bind mount exists, so a write conflict aborts before any state
+	// or VM work and does not reload the config later.
+	configFiles *reprovision.ConfigFiles
+}
+
+// loadConfigFilesForMountCheck loads the provisioning config and rejects writes
+// under a configured bind mount before any state or VM work.
+func loadConfigFilesForMountCheck(
+	a agent.Resolved, opts options.RunOptions, configured mounts.Mounts, ui termio.Logger,
+) (*reprovision.ConfigFiles, error) {
+	configFiles, err := reprovision.LoadConfigFiles(a, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
+	if err != nil {
+		return nil, err
+	}
+	if err := reprovision.ValidateMountWrites(configFiles, configured); err != nil {
+		return nil, err
+	}
+	return configFiles, nil
 }
 
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
@@ -501,14 +520,22 @@ func resolveIdentityStage(
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
 	}
-	return sessionIdentity{
-		cwd:      cwd,
-		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
-		agent:    opts.ResolvedAgent,
-		identity: identity,
-		key:      key,
-		mounts:   withSharedGitDirMount(opts.Mounts, identity, ui),
-	}, nil
+	session := sessionIdentity{
+		cwd:         cwd,
+		guestCWD:    guestWorkspacePath(identity.BindRoot, cwd),
+		agent:       opts.ResolvedAgent,
+		identity:    identity,
+		key:         key,
+		mounts:      withSharedGitDirMount(opts.Mounts, identity, ui),
+		configFiles: nil,
+	}
+	if len(opts.Mounts) > 0 {
+		session.configFiles, err = loadConfigFilesForMountCheck(session.agent, opts, opts.Mounts, ui)
+		if err != nil {
+			return sessionIdentity{}, err
+		}
+	}
+	return session, nil
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
@@ -1129,9 +1156,13 @@ func assessReconfig(
 	if err := validateNetworkWithSecrets(paths, opts, home.env.Secrets); err != nil {
 		return reconfigAssessment{}, err
 	}
-	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
-	if err != nil {
-		return reconfigAssessment{}, err
+	configFiles := session.configFiles
+	if configFiles == nil {
+		var err error
+		configFiles, err = reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
+		if err != nil {
+			return reconfigAssessment{}, err
+		}
 	}
 	bindMountTargets := mounts.MountTargets(session.mounts)
 	configFiles.BindMountTargets = bindMountTargets
@@ -1670,6 +1701,7 @@ func sandboxSetupFor(
 		DaemonReadyTimeout: opts.DaemonReadyTimeout,
 		Seams: vm.SetupSeams{
 			ProjectVMLock:   opts.Seams.ProjectVMLock,
+			BootSetupLock:   opts.Seams.BootSetupLock,
 			HookInteractive: opts.Seams.HookInteractive,
 			DaemonHealth:    opts.Seams.DaemonHealth,
 		},

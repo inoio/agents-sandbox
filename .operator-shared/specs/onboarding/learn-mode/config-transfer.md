@@ -13,7 +13,7 @@ agent config file; files the harness itself merges are one transfer unit, and a 
 unit. A provider or model one copied member declares resolves in another member's references; a provider declared
 in two members refuses the unit. The seed and the write-back parse, walk, merge and refuse a unit through one implementation in
 `transfer` (`WalkUnit`, `SplitRefusal`, `MergeUnit`), so they accept and refuse the same member sets: each copied member
-walks with the other copied members' documents in view, and an uncopied member (config.json) is parsed and refuses the
+walks with the other copied members' documents in view, and a member the policy does not copy is parsed and refuses the
 unit when it holds a compared path. It may mention an entry the seed leaves out, since it is not installed. Reading the host files and rendering the
 refusals stay in the callers. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The transfer covers the full supported semantic configuration, with authorized credential
@@ -36,7 +36,10 @@ states what must stay true of the strict boundary wherever it applies.
 The seed copies no file unchanged (instruction files, and the scripts and `hooks.json` of imported hooks) that holds
 the trimmed value of a host variable the config unit names, or of a literal credential the unit holds. The unit's files
 are read at their home paths, through any link, also where the import does not see them (a linked config directory).
-The screen is built from the files as they are at each copy decision, the hooks' final check included. A file that
+The host copy of a config-family file the unit no longer reads is screened beside them, for the copied instruction
+files and hook scripts only (opencode2's v1 `config.json`): it never reaches the VM — provisioning and the mirror
+keep it out, the import neither copies nor checks it, and the import report never names it. The screen is
+built from the files as they are at each copy decision, the hooks' final check included. A file that
 exists and cannot be read, or exceeds the read cap, leaves the screen incomplete: then none of those files is copied, and
 the report names the config file. An absent file names nothing.
 
@@ -81,9 +84,9 @@ compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
 Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
-the setting name, the escaped whole redacted value when that value and name can be shown safely, consent details, and
-stored credentials; a credential's host appears only when it passes the same printable and secret checks, and its value
-is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
+the setting name, the escaped redacted value of the leaves the write will hold when that value and name can be shown
+safely, consent details, and stored credentials; a credential's host appears only when it passes the same printable and
+secret checks, and its value is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
 is not offered, and is named, without its value, in a warning. A recognized credential can still be selected inside a
 fully displayable redacted value. A selected part that needs another part left out is left out with a note naming the
 needed part, and the selection is shown again.
@@ -160,7 +163,7 @@ structural and secrecy checks.
   and the commit-time check wait for the lock only while the review's context lasts, and stop once it is
   cancelled.
 - **Candidate.** The session home's unit: every file the policy lists that exists. Each copied member walks the
-  strict boundary in the write-back direction; an uncopied member (opencode2's `config.json`) holding a compared
+  strict boundary in the write-back direction; a member the policy does not copy holding a compared
   path refuses. Members must not overlap — one value set in two members, one ordered group split across them, or
   the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
   files is not a reviewed fact. The merged members are the candidate effect.
@@ -191,8 +194,8 @@ structural and secrecy checks.
   `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
-  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
-    file (`config.json`) names that provider anywhere;
+  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or a
+    member the transfer never copies names that provider anywhere;
   - it targets a provider whose entry is not saved as the session left it;
   - it is a permission rule that names an MCP server that is left out.
 

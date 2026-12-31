@@ -87,7 +87,7 @@ func TestLoadHomeFilesMarksTheKeepLoginTargets(t *testing.T) {
 	testutil.WriteFile(t, dir, "config.yaml",
 		"home:\n  .codex/auth.json:\n    source: auth.json\n    keep-login: true\n  .rc: rc\n")
 
-	_, _, keepLogin, err := loadHomeFiles([]string{dir}, "/home/dev", nil, &termiotest.Mock{})
+	_, _, keepLogin, _, err := loadHomeFiles([]string{dir}, "/home/dev", nil, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("loadHomeFiles: %v", err)
 	}

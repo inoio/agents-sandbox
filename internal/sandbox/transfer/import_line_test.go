@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -432,6 +433,17 @@ func parsedValue(t *testing.T, content string) *configdecode.TransferValue {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"v":`+content+`}`), 1<<20)
 	require.NoError(t, err)
 	return document.Root.Members[0].Value
+}
+
+func TestNarrowWriteBackNodeKeepsAChangedValueWhole(t *testing.T) {
+	t.Parallel()
+	node := parsedValue(t, `{"a":1,"b":2}`)
+
+	narrowed := narrowWriteBackNode(node, []string{"v"}, [][]string{{"v"}})
+
+	if diff := cmp.Diff(node, narrowed); diff != "" {
+		t.Fatalf("narrowed node (-want +got):\n%s", diff)
+	}
 }
 
 func TestLineTextShowsOnlyWhatItCanShowWhole(t *testing.T) {

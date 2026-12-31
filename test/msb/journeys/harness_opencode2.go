@@ -8,10 +8,10 @@ const opencode2AgentName = "opencode2"
 
 const (
 	// opencodeStubConfigTarget is the VM-home config file the stub provider is
-	// provisioned to: opencode's middle-precedence config file (config.json <
-	// opencode.json < opencode.jsonc), which the agent reads. It is not a
-	// launcher snippet name, since a file under the launcher's agent config dir
-	// would make firstrun count a managed layer and suppress the menu.
+	// provisioned to: opencode's opencode.json, which the agent reads before
+	// its opencode.jsonc. It is not a launcher snippet name, since a file under
+	// the launcher's agent config dir would make firstrun count a managed layer
+	// and suppress the menu.
 	opencodeStubConfigTarget = ".config/opencode/opencode.json"
 	// opencodeHostConfigRelPath is the host config file a journey seeds into the
 	// isolated HOME: opencode's higher-precedence .jsonc, so the host seed is

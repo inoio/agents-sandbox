@@ -922,6 +922,50 @@ func TestRunAndShellRefuseAnUnparseableSecretFile(t *testing.T) {
 	}
 }
 
+// TestRunRefusesProvisioningWriteUnderBindMount pins that a configured mount
+// covering a home: entry stops run (and both dry-run previews) before any VM is
+// created, naming the declaring config file, mount, and home entry.
+func TestRunRefusesProvisioningWriteUnderBindMount(t *testing.T) {
+	for _, args := range [][]string{{"run"}, {"run", "--dry-run"}, {"run", "--dry-run-vm"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			initTestProjectDir(t)
+			mock := &msbtest.MockMsbClient{}
+			root, _ := setupRunMocks(t, mock, &msbtest.MockSandbox{}, args...)
+			if slices.Contains(args, "--dry-run") {
+				setupAbsentImagePreviewMocks(t, mock)
+			}
+			mountSource := t.TempDir()
+			homeSource := filepath.Join(mountSource, "settings.xml")
+			testutil.WritePath(t, homeSource, "<settings/>")
+			configFile := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
+			testutil.WritePath(t, configFile, ""+
+				"mounts:\n"+
+				"  /home/dev/.m2: "+mountSource+"\n"+
+				"home:\n"+
+				"  .m2/settings.xml: "+homeSource+"\n")
+
+			err := root.Execute()
+
+			if err == nil {
+				t.Fatal("run succeeded, want a mount-write conflict error")
+			}
+			for _, want := range []string{
+				configFile,
+				"/home/dev/.m2",
+				mountSource,
+				`.m2/settings.xml`,
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to name %q", err, want)
+				}
+			}
+			if len(mock.CreatedSandboxCalls) != 0 {
+				t.Errorf("created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+			}
+		})
+	}
+}
+
 // enableHostConfigProvisioning turns on the opt-in host-config drop-in copy in
 // the generic user config layer.
 func enableHostConfigProvisioning(t *testing.T) {

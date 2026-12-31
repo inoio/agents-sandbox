@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -623,6 +624,60 @@ func TestStrictWriteBackSelectionLinesMarkOnlyConsentedPartsAsked(t *testing.T) 
 	require.False(t, preselected.Asked)
 	require.True(t, asked.Selectable)
 	require.NotContains(t, asked.Value, secret)
+}
+
+func TestStrictWriteBackSelectionLineShowsOnlyTheLeavesItWrites(t *testing.T) {
+	const candidate = `{"provider":{"p":{"name":"P","options":{"baseURL":"https://llm.example.com/v1"}}}}`
+	const survivingValue = `{"options": {"baseURL": "https://llm.example.com/v1"}}`
+	for name, test := range map[string]struct {
+		baseline, candidate string
+		setup               func(t *testing.T, facts ManagedConfigFacts)
+		wantContent         string
+		cause               string
+	}{
+		"project config sets a leaf": {
+			baseline: `{}`, candidate: candidate,
+			setup: func(t *testing.T, facts ManagedConfigFacts) {
+				dir := configpaths.ConfigScope{
+					Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir(),
+				}.AgentConfigDir("opencode2")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode.jsonc"),
+					[]byte(`{"provider":{"p":{"name":"Other"}}}`), 0o600))
+			},
+			wantContent: `{"provider":{"p":{"options":{"baseURL":"https://llm.example.com/v1"}}}}`,
+			cause:       "the project config overrides",
+		},
+		"managed config changed since the baseline": {
+			baseline: `{}`, candidate: candidate,
+			setup: func(t *testing.T, facts ManagedConfigFacts) {
+				writePerSlugConfig(t, facts.Paths, `{"provider":{"p":{"name":"Old"}}}`)
+			},
+			wantContent: `{"provider":{"p":{"name":"Old","options":{"baseURL":"https://llm.example.com/v1"}}}}`,
+			cause:       "no longer holds",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, test.baseline, test.candidate)
+			test.setup(t, facts)
+
+			findings := managedConfigFindings(t, facts)
+
+			require.Len(t, findings, 1)
+			settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+			require.Len(t, settings, 1)
+			if diff := cmp.Diff(survivingValue, settings[0].Value); diff != "" {
+				t.Errorf("selection line value (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff([][]string{{"provider", "p"}}, settings[0].Paths); diff != "" {
+				t.Errorf("selection line paths (-want +got):\n%s", diff)
+			}
+			require.JSONEq(t, test.wantContent, managedContent(t, findings))
+			require.True(t, settings[0].Asked, "the new provider still needs its consent")
+			require.Contains(t, settings[0].ConsentDescription, "the provider p")
+			require.Contains(t, strings.Join(ui.WarnCalls, "\n"), test.cause)
+		})
+	}
 }
 
 func TestStrictWriteBackSelectionMarksASingleConsentAsked(t *testing.T) {
@@ -1730,7 +1785,7 @@ func TestStrictWriteBackStoresTheSecretOfALiteralBesideAnotherUnitFile(t *testin
 	require.Equal(t, "ANTHROPIC_API_KEY", findings[0].Writes[0].Secret().EnvVar)
 }
 
-func TestStrictWriteBackLeavesTheUncopiedMemberOutOfTheOtherFiles(t *testing.T) {
+func TestStrictWriteBackLeavesAStaleConfigJSONOutOfTheOtherFiles(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%","auto":false}}`, `{"compaction":{"buffer":"2%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"compaction":{"buffer":"1%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":false}}`)
@@ -1761,7 +1816,7 @@ func TestEncodedConfigWritesAConfigAtTheCap(t *testing.T) {
 	require.Empty(t, ui.WarnCalls)
 }
 
-func TestStrictWriteBackSkipsAChangeInAnotherUnitFileBesideTheUncopiedOne(t *testing.T) {
+func TestStrictWriteBackSkipsAChangeInAnotherUnitFileBesideAStaleConfigJSON(t *testing.T) {
 	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":true}}`, `{"share":"manual","compaction":{"buffer":"2%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"theme":"x"}`)
 	writePerSlugConfig(t, facts.Paths, `{"share":"manual"}`)

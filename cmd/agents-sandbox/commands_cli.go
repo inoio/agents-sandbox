@@ -73,9 +73,11 @@ type loggerPrompterUI interface {
 	termio.Prompter
 }
 
-// interactiveUI is the role set a flow needs when it only checks whether the
-// terminal can answer prompts.
+// interactiveUI is the role set a flow needs when it checks whether the
+// terminal can answer prompts. HasTerminal tells a missing terminal apart from
+// --yes, which clears IsInteractive but not the terminal.
 type interactiveUI interface {
+	HasTerminal() bool
 	IsInteractive() bool
 }
 
@@ -790,6 +792,9 @@ func validateExplicitSetup(cmd *cobra.Command, ui interactiveUI, checkoutSlug st
 	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
 		return errors.New("--setup requires a run that attaches to the agent")
 	case !ui.IsInteractive():
+		if ui.HasTerminal() {
+			return errors.New("--setup cannot be combined with --yes: setup asks questions that --yes does not answer")
+		}
 		return errors.New("--setup requires an interactive terminal")
 	}
 	profile, err := resolveAgentFlag(cmd)

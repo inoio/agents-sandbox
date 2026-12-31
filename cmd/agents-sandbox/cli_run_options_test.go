@@ -701,37 +701,48 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 
 func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		args []string
-		gate bool
-		tty  bool
-		want string
+		name        string
+		args        []string
+		gate        bool
+		interactive bool
+		hasTerminal bool
+		want        string
 	}{
-		{name: "learn", args: []string{"--learn"}, gate: true, tty: true, want: "cannot be combined with --learn"},
-		{name: "preview", args: []string{"--dry-run"}, gate: true, tty: true, want: "requires a run that attaches"},
-		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, tty: true, want: "requires a run that attaches"},
-		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
-		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
+		{name: "learn", args: []string{"--learn"}, gate: true, interactive: true, want: "cannot be combined with --learn"},
+		{name: "preview", args: []string{"--dry-run"}, gate: true, interactive: true, want: "requires a run that attaches"},
+		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, interactive: true, want: "requires a run that attaches"},
+		{name: "serve only", args: []string{"--serve-only"}, gate: true, interactive: true, want: "requires a run that attaches"},
+		{name: "noninteractive", args: nil, gate: true, want: "requires an interactive terminal"},
+		{
+			name: "yes", args: []string{"--yes"}, gate: true, hasTerminal: true,
+			want: "--setup cannot be combined with --yes: setup asks questions that --yes does not answer",
+		},
+		{name: "yes without a terminal", args: []string{"--yes"}, gate: true, want: "requires an interactive terminal"},
 		{
 			name: "removed agent", args: []string{"--agent", "opencode"},
-			gate: true, tty: true, want: `agent "opencode" was removed`,
+			gate: true, interactive: true, want: `agent "opencode" was removed`,
 		},
-		{name: "unknown agent", args: []string{"--agent", "no-such-agent"}, gate: true, tty: true, want: `unknown agent "no-such-agent"`},
+		{name: "unknown agent", args: []string{"--agent", "no-such-agent"}, gate: true, interactive: true, want: `unknown agent "no-such-agent"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			initTestProjectDir(t)
 			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", strconv.FormatBool(test.gate))
 			args := append([]string{cmdRun, "--agent", "opencode2", "--setup"}, test.args...)
 			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
-			ui.IsInteractiveResult = test.tty
+			ui.IsInteractiveResult = test.interactive
+			ui.HasTerminalResult = test.hasTerminal
 			prepare := prepareMSBRuntime
 			prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
 				t.Fatal("an invalid setup request must not prepare the runtime")
 				return nil
 			}
 			t.Cleanup(func() { prepareMSBRuntime = prepare })
-			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("run error = %v, want %q", err, test.want)
+			err := root.Execute()
+			if err == nil {
+				t.Fatalf("run error = nil, want %q", test.want)
+			}
+			if !strings.Contains(err.Error(), test.want) {
+				t.Errorf("run error message:\n%s", cmp.Diff(test.want, err.Error()))
 			}
 		})
 	}

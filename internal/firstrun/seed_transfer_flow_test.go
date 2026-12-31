@@ -63,21 +63,38 @@ func TestSeedRefusesTheWholeIntegrationUnitAndNamesItsUnsupportedPaths(t *testin
 	require.NoDirExists(t, filepath.Join(slugDir, "opencode2"))
 }
 
-func TestBuildFactsSeedRefusesTheUnitForACheckOnlyMember(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/config.json",
-		`{"permissions":[{"action":"edit","resource":"*","effect":"deny"}]}`)
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
-	facts, err := BuildFacts("opencode2", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
-	require.NoError(t, err)
+// TestSeedIgnoresAHostConfigJSON pins that the import ignores opencode2's
+// config.json, which the agent no longer reads: it is not offered as a unit
+// member, refuses nothing, and is never copied — also when it is malformed.
+func TestSeedIgnoresAHostConfigJSON(t *testing.T) {
+	for _, configJSON := range []string{
+		`{`,
+		`{"permissions":[{"action":"edit","resource":"*","effect":"deny"}]}`,
+	} {
+		t.Run(configJSON, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			hostConfigJSON := filepath.Join(hostHome, ".config/opencode/config.json")
+			writeHostFile(t, hostHome, ".config/opencode/config.json", configJSON)
+			writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+			facts, err := BuildFacts(
+				"opencode2",
+				"widget-abc",
+				hostHome,
+				Gates{Learn: true, StrictTransfer: true},
+				paths,
+			)
+			require.NoError(t, err)
 
-	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
-
-	require.ErrorContains(t, err, "config.json`")
-	_, ok := managedOpencode2(paths.UserSlugConfigDir("widget-abc"), "opencode.jsonc")
-	require.False(t, ok)
+			require.NotContains(t, facts.HostFiles, hostConfigJSON, "the unit never reads config.json")
+			_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
+			require.NoError(t, err)
+			slugDir := paths.UserSlugConfigDir("widget-abc")
+			require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+			require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "config.json"))
+		})
+	}
 }
 
 func TestSeedShowsTheSummaryBeforeItTakesTheLock(t *testing.T) {
@@ -308,34 +325,6 @@ func TestSeedRefusingTheUnitLeavesAnOlderManagedCopyByteUnchanged(t *testing.T) 
 	unchanged, readErr := os.ReadFile(filepath.Join(managedDir, "opencode.jsonc"))
 	require.NoError(t, readErr)
 	require.Equal(t, older, unchanged)
-}
-
-func TestSeedRefusesTheWholeUnitForConfigJSONWithAFixedGroup(t *testing.T) {
-	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"config.json":    `{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`,
-		"opencode.jsonc": `{"share":"disabled"}`,
-	}, SeedOptions{})
-
-	require.ErrorContains(t, err, "config.json`")
-	require.ErrorContains(t, err, "outside the files the transfer copies")
-	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
-	require.False(t, ok)
-	_, ok = managedOpencode2(slugDir, "config.json")
-	require.False(t, ok)
-}
-
-func TestSeedSkipsABenignConfigJSON(t *testing.T) {
-	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"config.json":    `{"$schema":"https://opencode.ai/config.json"}`,
-		"opencode.jsonc": `{"share":"disabled"}`,
-	}, SeedOptions{})
-
-	require.ErrorContains(t, err, "the agent merges no snippet for")
-	require.ErrorContains(t, err, "config.json")
-	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
-	require.True(t, ok)
-	_, ok = managedOpencode2(slugDir, "config.json")
-	require.False(t, ok)
 }
 
 func TestSeedReportsAnOpencodeSnippetOutsideTheUnit(t *testing.T) {
@@ -628,16 +617,18 @@ func TestSeedRefusesAnOverCapMember(t *testing.T) {
 	require.False(t, ok, "the unit installs whole or not at all")
 }
 
-func TestSeedRefusesTheUnitForAConfigJSONItCannotCheck(t *testing.T) {
-	for _, configJSON := range []string{`{`, `{"agent":{"build":{"permission":{"edit":"deny"}}}}`} {
-		slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-			{"config.json", configJSON}, {"opencode.json", `{"share":"disabled"}`},
-		}, SeedOptions{})
+// TestSeedRefusesAUnitMemberThatDoesNotParse pins the seed flow of the unit
+// rule: a member whose content does not parse refuses the whole unit, so
+// nothing installs.
+func TestSeedRefusesAUnitMemberThatDoesNotParse(t *testing.T) {
+	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.jsonc", `{`}, {"opencode.json", `{"share":"disabled"}`},
+	}, SeedOptions{})
 
-		require.ErrorContains(t, err, "config.json`", configJSON)
-		_, ok := managedOpencode2(slugDir, "opencode.json")
-		require.False(t, ok, configJSON)
-	}
+	require.ErrorContains(t, err, "does not parse")
+	require.ErrorContains(t, err, "opencode.jsonc`")
+	_, ok := managedOpencode2(slugDir, "opencode.json")
+	require.False(t, ok)
 }
 
 func TestSeedRefusesASpellingPairSplitAcrossTheUnit(t *testing.T) {
@@ -754,26 +745,17 @@ func TestSeedResolvesAModelAnotherMemberDeclares(t *testing.T) {
 	}
 }
 
-func TestSeedRefusesAModelOnlyAnUncopiedMemberDeclares(t *testing.T) {
+// TestSeedRefusesAModelNoMemberDeclares pins the model-reference rule in the
+// seed flow: a model whose provider the unit and the catalogue do not declare
+// refuses the unit.
+func TestSeedRefusesAModelNoMemberDeclares(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{"provider":{"local":{"models":{"m1":{}}}}}`}, {"opencode.json", `{"model":"local/m1"}`},
+		{"opencode.json", `{"model":"local/m1"}`},
 	}, SeedOptions{})
 
 	require.Error(t, err)
 	_, ok := managedOpencode2(slugDir, "opencode.json")
 	require.False(t, ok, "the selection would name a model the sandbox lacks")
-}
-
-func TestSeedOffersNothingForARefusalNoWalkProduced(t *testing.T) {
-	var offers []SummaryOffer
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`},
-		{"opencode.json", `{"share":"disabled"}`},
-	}, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
-
-	require.Error(t, err)
-	require.Empty(t, offers)
 }
 
 func TestSeedShowsNoSummaryForANonStrictAgent(t *testing.T) {
@@ -821,27 +803,10 @@ func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
 	require.True(t, ok)
 }
 
-func TestSeedFindsASplitPairPastAnUncopiedMember(t *testing.T) {
-	for name, pair := range map[string][2]string{
-		"single segment": {
-			`{"permission":{"read":"allow"}}`,
-			`{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`,
-		},
-		"nested": {`{"compaction":{"reserved":1000}}`, `{"compaction":{"buffer":1000}}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, _, err := opencode2SeedInOrder(t, [][2]string{
-				{"config.json", `{}`}, {"opencode.json", pair[0]}, {"opencode.jsonc", pair[1]},
-			}, SeedOptions{})
-
-			require.ErrorContains(t, err, "ambiguous")
-		})
-	}
-}
-
-func TestSeedFindsASplitProviderPastAnUncopiedMemberAndOtherKeys(t *testing.T) {
+// TestSeedFindsASplitProviderBesideOtherKeys pins that a provider split across
+// two members refuses even beside a schema word and unrelated settings.
+func TestSeedFindsASplitProviderBesideOtherKeys(t *testing.T) {
 	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{}`},
 		{"opencode.json", `{"$schema":"https://opencode.ai/config.json","provider":{"openai":{}}}`},
 		{"opencode.jsonc", `{"$schema":"https://opencode.ai/config.json","provider":{"openai":{}}}`},
 	}, SeedOptions{})
@@ -959,28 +924,6 @@ func TestSeedReportsAPatternWhoseSaveWasNotConfirmedDurable(t *testing.T) {
 	require.True(t, ok, "the pattern is in place, so the copy it authorizes installs")
 }
 
-func TestSeedRefusesASplitPairWhoseFirstSpellingIsInConfigJSON(t *testing.T) {
-	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{"compaction":{"reserved":1}}`},
-		{"opencode.json", `{"compaction":{"buffer":1}}`},
-	}, SeedOptions{})
-
-	require.ErrorContains(t, err, "ambiguous")
-	_, ok := managedOpencode2(slugDir, "opencode.json")
-	require.False(t, ok)
-}
-
-func TestSeedRefusesAProviderConfigJSONAlsoDeclares(t *testing.T) {
-	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{"provider":{"openai":{"name":"OpenAI"}}}`},
-		{"opencode.json", `{"provider":{"openai":{}}}`},
-	}, SeedOptions{})
-
-	require.ErrorContains(t, err, "ambiguous")
-	_, ok := managedOpencode2(slugDir, "opencode.json")
-	require.False(t, ok)
-}
-
 func TestSeedRefusesALiteralKeyThatRecursEscapedInAnotherMember(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 		{
@@ -1085,13 +1028,12 @@ func TestSeedReportsACopyItCouldNotRollBack(t *testing.T) {
 	require.ErrorContains(t, err, filepath.Join(slugDir, "opencode2", "opencode.json"))
 }
 
-func TestSeedRediscoversTheUnitAfterTheSummary(t *testing.T) {
+func TestSeedRefusesAMemberThatAppearsWhileTheOfferIsOpen(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{"opencode.json": `{"theme":"x"}`})
 	choose := func(offer SummaryOffer) SummaryAnswer {
-		writeHostFile(t, hostFiles.home, ".config/opencode/config.json",
-			`{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`)
+		writeHostFile(t, hostFiles.home, ".config/opencode/opencode.jsonc", `{"snapshot":true}`)
 		return takeEverySetting(offer)
 	}
 
@@ -1102,7 +1044,7 @@ func TestSeedRediscoversTheUnitAfterTheSummary(t *testing.T) {
 		SeedOptions{ChooseSettings: choose},
 	)
 
-	require.ErrorContains(t, err, "config.json`")
+	require.ErrorContains(t, err, "changed after the import read it")
 	_, ok := managedOpencode2(paths.UserSlugConfigDir("widget-abc"), "opencode.json")
 	require.False(t, ok, "a unit member created while the offer was open still refuses the unit")
 }
@@ -1810,26 +1752,6 @@ func TestSeedReportsASpellingSplitOnce(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(err.Error(), "it is ambiguous"))
-}
-
-func TestSeedNamesWhyAnUncopiedMemberRefuses(t *testing.T) {
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{`}, {"opencode.json", `{"share":"manual"}`},
-	}, SeedOptions{})
-
-	require.ErrorContains(t, err, "does not parse")
-	require.ErrorContains(t, err, "config.json")
-}
-
-func TestSeedReportsASplitSpellingBesideAnUncopiedMemberOnce(t *testing.T) {
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"compaction":{"reserved":1}}`},
-		{"config.json", `{"compaction":{"buffer":1}}`},
-		{"opencode.jsonc", `{"compaction":{"buffer":1}}`},
-	}, SeedOptions{})
-
-	require.Error(t, err)
-	require.Equal(t, 1, strings.Count(err.Error(), "it is ambiguous"), err.Error())
 }
 
 func TestSeedStillWalksTheMembersAfterAnOverCapOne(t *testing.T) {

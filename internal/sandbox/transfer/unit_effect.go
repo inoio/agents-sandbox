@@ -29,9 +29,9 @@ type UnitRefusal struct {
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
-// into the effect the harness applies, dropping harness-owned state first. An
-// uncopied member (opencode2's config.json) stays out of the effect, and refuses
-// the unit when it holds a path the write-back compares. Members may not overlap:
+// into the effect the harness applies, dropping harness-owned state first. A
+// file the policy does not copy stays out of the effect, and refuses the unit
+// when it holds a path the write-back compares. Members may not overlap:
 // two members setting one value, splitting one ordered group, or carrying the two
 // spellings of one pair refuse the unit, since the harness's order across its
 // files is not a reviewed fact.

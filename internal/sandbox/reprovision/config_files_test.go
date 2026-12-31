@@ -379,8 +379,9 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	)
 
 	// Host files the drop-in copy would pick up: opencode.jsonc is the merged
-	// config filename, opencode.json and config.json are its siblings, which
-	// opencode2 would read beside it, and other.json is unrelated.
+	// config filename, opencode.json is a unit sibling opencode2 reads beside
+	// it, config.json is a family sibling opencode2 no longer reads, and
+	// other.json is unrelated.
 	ocConfig := filepath.Join(hostHome, ".config/opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
@@ -426,6 +427,88 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	otherPath := filepath.Join(vmHome, ".config", "opencode", "other.json")
 	if _, ok := cf.Provisioned[otherPath]; !ok {
 		t.Errorf("unrelated host config %s should still be provisioned, got %v", otherPath, cf.Provisioned)
+	}
+}
+
+// TestLoadConfigFilesNeverProvisionsAHostConfigJSON pins that opencode2's
+// config.json, which opencode2 no longer reads, is never copied into the VM —
+// with or without snippets — and that a stale VM copy is still removed as the
+// merged config's family sibling outside configured bind mounts.
+func TestLoadConfigFilesNeverProvisionsAHostConfigJSON(t *testing.T) {
+	for name, withSnippets := range map[string]bool{"without snippets": false, "with snippets": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			hostHome := t.TempDir()
+			vmHome := t.TempDir()
+			a, _ := agent.Lookup("opencode2")
+			if withSnippets {
+				testutil.WriteFile(
+					t,
+					configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
+					"opencode-detail.json",
+					`{"model":"detail"}`,
+				)
+			}
+			ocConfig := filepath.Join(hostHome, ".config/opencode")
+			if err := os.MkdirAll(ocConfig, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, ocConfig, "config.json", `{"model":"host"}`)
+
+			ui := termiotest.NewTestMock(t)
+			cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, true)
+			if err != nil {
+				t.Fatalf("LoadConfigFilesForHost: %v", err)
+			}
+
+			want := filepath.Join(vmHome, ".config", "opencode", "config.json")
+			if _, ok := cf.Provisioned[want]; ok {
+				t.Errorf("host config.json reached Provisioned: %v", cf.Provisioned)
+			}
+			if _, ok := cf.Mirror[want]; ok {
+				t.Errorf("host config.json reached Mirror: %v", cf.Mirror)
+			}
+			if _, ok := cf.Modes[want]; ok {
+				t.Errorf("host config.json reached Modes: %v", cf.Modes)
+			}
+			if !slices.Contains(cf.Remove, want) {
+				t.Errorf("stale VM config.json is not removed: %v", cf.Remove)
+			}
+		})
+	}
+}
+
+// TestLoadConfigFilesNeverMirrorsAConfigJSON pins that a config.json in the
+// agents-sandbox config dir for opencode2 is not mirrored into the VM: the
+// name stays a config-file family one reserved for cleanup even though the
+// agent does not read the file.
+func TestLoadConfigFilesNeverMirrorsAConfigJSON(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	hostHome := t.TempDir()
+	vmHome := t.TempDir()
+	a, _ := agent.Lookup("opencode2")
+
+	dir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName()))
+	testutil.WriteFile(t, dir, "config.json", `{"model":"agents-sandbox"}`)
+	testutil.WriteFile(t, dir, "tui.json", `{"theme":"dark"}`)
+
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, true)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+
+	want := filepath.Join(vmHome, ".config", "opencode", "config.json")
+	if _, ok := cf.Mirror[want]; ok {
+		t.Errorf("config.json was mirrored: %v", cf.Mirror)
+	}
+	if !bytes.Equal(cf.Mirror[filepath.Join(vmHome, ".config", "opencode", "tui.json")], []byte(`{"theme":"dark"}`)) {
+		t.Errorf("the mirrored control file is missing from %+v", cf.Mirror)
+	}
+	if !slices.Contains(cf.Remove, want) {
+		t.Errorf("stale VM config.json is not removed: %v", cf.Remove)
 	}
 }
 
@@ -1275,6 +1358,14 @@ func TestLoadConfigFilesMirror(t *testing.T) {
 	if !slices.Contains(cf.Keys, wantTUI) || !slices.Contains(cf.Keys, wantAgent) {
 		t.Errorf("Keys = %v, want mirror paths %s and %s", cf.Keys, wantTUI, wantAgent)
 	}
+	mirrorDir := filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())
+	wantHostPaths := map[string]string{
+		wantTUI:   filepath.Join(mirrorDir, "tui.json"),
+		wantAgent: filepath.Join(mirrorDir, "agents", "coder.md"),
+	}
+	if diff := cmp.Diff(wantHostPaths, cf.MirrorHostPaths); diff != "" {
+		t.Errorf("MirrorHostPaths (-want +got):\n%s", diff)
+	}
 }
 
 func TestLoadConfigFilesMirrorPrecedence(t *testing.T) {
@@ -1334,12 +1425,9 @@ func TestLoadConfigFilesMirrorHomeYAMLWins(t *testing.T) {
 	vmHome := t.TempDir()
 
 	a, _ := agent.Lookup("opencode2")
-	testutil.WriteFile(
-		t,
-		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
-		"tui.json",
-		`{"theme":"mirror"}`,
-	)
+	mirrorDir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName()))
+	testutil.WriteFile(t, mirrorDir, "tui.json", `{"theme":"mirror"}`)
+	testutil.WriteFile(t, mirrorDir, "other.json", `{"theme":"other"}`)
 	// home maps the same VM path explicitly; it must win over the mirror.
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "tui-home.json", `{"theme":"home"}`)
 	if err := os.Chmod(filepath.Join(cp.ProjectConfigDir(), "tui-home.json"), 0o755); err != nil {
@@ -1364,6 +1452,22 @@ func TestLoadConfigFilesMirrorHomeYAMLWins(t *testing.T) {
 	}
 	if cf.Modes[wantTUI].Perm() != 0o755 {
 		t.Errorf("home override mode = %o, want 755", cf.Modes[wantTUI].Perm())
+	}
+	wantOther := filepath.Join(vmHome, ".config", "opencode", "other.json")
+	if diff := cmp.Diff(
+		map[string]string{wantOther: filepath.Join(mirrorDir, "other.json")},
+		cf.MirrorHostPaths,
+	); diff != "" {
+		t.Errorf("MirrorHostPaths (-want +got):\n%s", diff)
+	}
+	wantDeclarations := map[string]HomeDeclaration{
+		wantTUI: {
+			Key:        ".config/opencode/tui.json",
+			ConfigFile: filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+		},
+	}
+	if diff := cmp.Diff(wantDeclarations, cf.HomeDeclarations); diff != "" {
+		t.Errorf("HomeDeclarations (-want +got):\n%s", diff)
 	}
 }
 

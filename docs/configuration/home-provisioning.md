@@ -39,6 +39,12 @@ state, or restarted for a mount change. Attaching another `run` or `shell` to a 
 what the agent or you changed in such a file inside the VM stays. The next start writes the host content over it; the two
 are not merged.
 
+A `home:` entry whose VM target is at or beneath a configured [bind mount]({% link configuration/mounts.md %}) stops
+the run before any VM is stopped, recreated, or created and before any state is written, because provisioning would
+write into the host directory. The error names the config file declaring the mount, the entry's key and declaring
+config file, and the mount's guest target and host source. Mount a subdirectory instead, or remove the entry. A mount
+with no provisioning write beneath it stays valid.
+
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
 including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
 file the launcher manages itself is not named: the attach deletes or replaces it. If writing the files fails, the
@@ -123,7 +129,11 @@ Rules:
   and when a mount-only change stops and starts the existing VM. If a mount-triggered boot leaves its setup pending, a
   later launch retries the boot hooks and setup even if the VM is already running. A hook is **not** re-run when you
   attach to an already-running sandbox, nor when an agent-config or environment-only change restarts only the agent
-  daemon on an already-running sandbox. This applies to every phase and to detached hooks.
+  daemon on an already-running sandbox. This applies to every phase and to detached hooks. When two runs both owe the
+  boot setup, the second waits for the first to finish its boot setup and prints a notice that it waits; its own boot
+  setup then rewrites the home files and reruns the hooks, so a detached hook may run twice. If a further mount update
+  replaces the waiter's pending setup while it waits, it still rewrites the home files but skips the hooks. An ordinary
+  attach does not wait on this lock.
 - **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
   with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
   expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown

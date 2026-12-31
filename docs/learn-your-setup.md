@@ -64,8 +64,8 @@ document: member and element order survive, but comments and the original format
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
 after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
-`opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
-as skipped. Any other `opencode*` file is reported and not copied.
+`opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
+on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 
 A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
 `package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
@@ -583,7 +583,8 @@ host agent config can bring the menu back.
 ## Reopen the setup menu
 
 To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
-interactive terminal. To select a specific agent, add `--agent <name>`.
+interactive terminal. To select a specific agent, add `--agent <name>`. `--yes` cannot be combined with `--setup`:
+setup asks questions that `--yes` does not answer.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
 Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
