@@ -366,7 +366,10 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
   out in the [import summary](#choosing-what-to-import), or the import refuses the file and names the variable and the
   host. Declare the secret in your user config, then import again with `--setup`.
 - A hook that holds the value of a variable an `env_key` names is not imported.
-- A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
+- Azure's `query_params` imports when `api-version` is its only parameter, holding a calendar date, that date with
+  `-preview`, or the word `preview`, for example `query_params = { api-version = "2025-04-01-preview" }`. Any other
+  parameter or shape refuses, and the import names the parameter that refused.
+- A provider with `http_headers`, `env_http_headers`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
 With `experimental.strict-config-transfer` on, agents-sandbox saves changed `model`, `review_model`,

@@ -341,6 +341,8 @@ var pinnedRows = map[string][]string{
 		"model_providers.*.request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms: fixed",
 		"model_providers.*.experimental_bearer_token: fixed",
 		"model_providers.*.env_key: fixed",
+		"model_providers.*.query_params: fixed",
+		"model_providers.*.query_params.api-version: fixed",
 		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file: fixed",
 		"openai_base_url|chatgpt_base_url: fixed",
 		"profiles.*.openai_base_url|chatgpt_base_url: fixed",

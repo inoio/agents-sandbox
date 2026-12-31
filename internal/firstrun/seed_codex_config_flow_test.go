@@ -3,11 +3,13 @@ package firstrun
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 const codexRealisticConfig = `# api_key = "opaque-commented-out-value"
@@ -126,6 +128,90 @@ func TestCodexSeedCopiesNoConfigThatHoldsOnlyState(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"projects"}, result.DroppedState)
 	require.NoDirExists(t, host.managed(""))
+}
+
+// codexAzureProviderConfig is Azure's provider shape: its key is a variable,
+// and a query parameter pins the API version.
+const codexAzureProviderConfig = "[model_providers.azure]\nname = \"Azure\"\n" +
+	"base_url = \"https://corp.openai.azure.com/openai/v1\"\n" +
+	"env_key = \"AZURE_OPENAI_API_KEY\"\n" +
+	"query_params = { api-version = \"2025-04-01-preview\" }\n" +
+	"wire_api = \"responses\"\n"
+
+// Azure's provider imports beside its version parameter, and its key works as
+// in any other provider: from the secret its env_key names, one the user
+// declared before or one the seed offers to create from the host environment.
+func TestCodexSeedImportsAnAzureProviderWhoseSecretCoversIt(t *testing.T) {
+	for name, test := range map[string]struct {
+		secret    func() string
+		hostValue string
+	}{
+		"declared": {secret: func() string {
+			return "AZURE_OPENAI_API_KEY:\n  value: opaque-azure-value\n  host: corp.openai.azure.com\n"
+		}},
+		"offered": {hostValue: "opaque-host-azure-value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newCodexHost(t, map[string]string{".codex/config.toml": codexAzureProviderConfig})
+			var offers []SecretOffer
+			opts := SeedOptions{CreateSecrets: acceptSecretOffers(&offers), ChooseSettings: takeEverySetting}
+			if test.secret != nil {
+				writeHostFile(t, host.slugDir, "env.secret.yaml", test.secret())
+			}
+			if test.hostValue != "" {
+				opts.LookupEnv = hostEnvironment(map[string]string{"AZURE_OPENAI_API_KEY": test.hostValue})
+			}
+
+			result, err := host.seed(t, true, opts)
+
+			require.NoError(t, err)
+			managed := host.read(t, "config.toml")
+			channel, err := configdecode.Decode(configdecode.FormatTOML, []byte(managed))
+			require.NoError(t, err)
+			require.NotContains(t, managed, "opaque", "the raw value never reaches the copy")
+			provider := channel["model_providers"].(map[string]any)["azure"].(map[string]any)
+			require.Equal(t, "Azure", provider["name"])
+			require.Equal(t, "AZURE_OPENAI_API_KEY", provider["env_key"])
+			require.Equal(t, "responses", provider["wire_api"])
+			require.Equal(t, map[string]any{"api-version": "2025-04-01-preview"}, provider["query_params"],
+				"the version parameter travels")
+			secret := readSeedSecrets(t, host.slugDir)["AZURE_OPENAI_API_KEY"]
+			if test.hostValue != "" {
+				require.Equal(t, []SecretOffer{{Agent: "codex", Secrets: []transfer.MissingSecret{
+					{
+						EnvVar:       "AZURE_OPENAI_API_KEY",
+						Host:         "corp.openai.azure.com",
+						HeaderFields: []string{"authorization"},
+						Path:         []string{"model_providers", "azure", "env_key"},
+					},
+				}}}, offers)
+				require.Equal(t, []string{"AZURE_OPENAI_API_KEY"}, result.CreatedSecrets)
+				require.Equal(t, []string{"corp.openai.azure.com"}, secret.Hosts)
+				require.Equal(t, []string{"authorization"}, secret.HeaderFields)
+				return
+			}
+			require.Empty(t, offers, "the declared secret asks for nothing")
+			require.Empty(t, result.CreatedSecrets)
+			require.Equal(t, "corp.openai.azure.com", secret.Host, "the declared secret covers the host")
+			require.Empty(t, secret.HeaderFields)
+		})
+	}
+}
+
+// A provider with a second query parameter stays refused: the version
+// parameter does not widen what else its query_params table may hold.
+func TestCodexSeedRefusesAnAzureProviderWithAnotherQueryParameter(t *testing.T) {
+	host := newCodexHost(t, map[string]string{".codex/config.toml": strings.ReplaceAll(
+		codexAzureProviderConfig, `api-version = "2025-04-01-preview"`, `sig = "1",
+  api-version = "2025-04-01-preview"`,
+	)})
+	writeHostFile(t, host.slugDir, "env.secret.yaml",
+		"AZURE_OPENAI_API_KEY:\n  value: opaque-azure-value\n  host: corp.openai.azure.com\n")
+
+	_, err := host.seed(t, true, SeedOptions{})
+
+	require.ErrorContains(t, err, "model_providers.azure.query_params.sig")
+	require.NoFileExists(t, host.managed("config.toml"))
 }
 
 func TestCodexSeedKeepsAnEnvKeyItsSecretCovers(t *testing.T) {
