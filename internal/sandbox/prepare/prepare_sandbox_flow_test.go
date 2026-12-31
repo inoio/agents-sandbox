@@ -32,6 +32,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -544,6 +545,172 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	}
 }
 
+// installOpencode2ReleaseImageMock stubs Docker's image build and inspect for
+// a runner image running opencode2 with digest sha256:abc123.
+func installOpencode2ReleaseImageMock(t *testing.T) {
+	t.Helper()
+	withMockAgentLatestVersion(t, "1.5.0")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{
+				ID: "sha256:abc123",
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env:    []string{"PATH=/usr/bin"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+				},
+			}, nil
+		},
+	})
+}
+
+// newReleaseCreatedProjectVMMock returns an msb mock with no existing project
+// VM and a created sandbox the daemon step can use.
+func newReleaseCreatedProjectVMMock(key state.Key) *msbtest.MockMsbClient {
+	return &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error { return nil },
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+			}, nil
+		},
+		CreatedSandbox: &msbtest.MockSandbox{
+			Name_:    vm.ProjectVMName(key),
+			FSValue_: msbtest.NewTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+		},
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+}
+
+// seedReleasePrepareHomeState seeds the standard matching home state for a run.
+func seedReleasePrepareHomeState(t *testing.T, key state.Key) {
+	t.Helper()
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+}
+
+// TestPrepareSandboxWaitsForTheInFlightSecretWriterAndReadsTheSettledState
+// pins that a launch waits for a writer holding the slug lock and reads only
+// the state the writer settles on.
+func TestPrepareSandboxWaitsForTheInFlightSecretWriterAndReadsTheSettledState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := git.MustRepoSlug()
+	testutil.WriteFile(
+		t,
+		configpaths.Get().UserSlugConfigDir(slug),
+		configpaths.EnvSecretFileName+".yaml",
+		"TOKEN:\n  value: pre-seed\n  host: api.example.com\n",
+	)
+	installOpencode2ReleaseImageMock(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newReleaseCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+	seedReleasePrepareHomeState(t, key)
+
+	released := false
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(gotSlug, name string) (func(), error) {
+		require.Equal(t, slug, gotSlug)
+		require.Equal(t, secretbinding.LockName, name)
+		testutil.WriteFile(
+			t,
+			configpaths.Get().UserSlugConfigDir(slug),
+			configpaths.EnvSecretFileName+".yaml",
+			"TOKEN:\n  value: committed\n  host: api.example.com\n",
+		)
+		return func() { released = true }, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: slug}),
+		false,
+		&ui,
+	)
+	require.NoError(t, err)
+	defer sess.Cleanup()
+	require.True(t, released, "the secret read lock was released")
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+	spec := mock.CreatedSandboxCalls[0].Spec
+	require.Len(t, spec.Secrets, 1)
+	require.Equal(t, "TOKEN", spec.Secrets[0].EnvVar)
+	require.Equal(t, "committed", spec.Secrets[0].Value)
+}
+
+// TestPrepareSandboxFailsBeforeStateOrVMMutationWhenTheSecretReadLockFails
+// pins that a lock acquisition failure aborts the launch before any state
+// write, home change, or VM mutation, and performs no unlocked read.
+func TestPrepareSandboxFailsBeforeStateOrVMMutationWhenTheSecretReadLockFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	installOpencode2ReleaseImageMock(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newReleaseCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+
+	lockErr := errors.New("secret read lock unavailable")
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_, _ string) (func(), error) {
+		return nil, lockErr
+	}
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: "widget-abc"}),
+		false,
+		&ui,
+	)
+	require.ErrorIs(t, err, lockErr)
+	require.Nil(t, sess)
+	require.False(t, statePresent(t, key), "the launch persisted state despite the lock failure")
+	require.Empty(t, mock.CreatedSandboxCalls, "the launch created a VM despite the lock failure")
+}
+
+// TestPrepareSandboxAcquiresTheSecretReadLockAfterASeedReleasesIt pins that the
+// seed and the launch take the same per-slug lock sequentially.
+func TestPrepareSandboxAcquiresTheSecretReadLockAfterASeedReleasesIt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := git.MustRepoSlug()
+	installOpencode2ReleaseImageMock(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newReleaseCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+	seedReleasePrepareHomeState(t, key)
+
+	seedRelease, err := state.AcquireSlugLock(slug, secretbinding.LockName)
+	require.NoError(t, err)
+	seedRelease()
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: slug}),
+		false,
+		&ui,
+	)
+	require.NoError(t, err)
+	defer sess.Cleanup()
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+}
+
 // TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues pins that a
 // host-derived default fills only the keys the configured env leaves absent,
 // and that the fingerprint records the merged env.
@@ -558,7 +725,7 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: testConfigSlug}, &ui)
 	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {
@@ -583,7 +750,7 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	_, err := ensureHomeStage(
 		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode"},
-		image.ImageInfo{}, "", true, options.RunOptions{}, &ui,
+		image.ImageInfo{}, "", true, options.RunOptions{ConfigSlug: testConfigSlug}, &ui,
 	)
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
@@ -1338,7 +1505,7 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	opts := options.RunOptions{Agent: "opencode", TmpSize: "2G"}
+	opts := options.RunOptions{Agent: "opencode", TmpSize: "2G", ConfigSlug: testConfigSlug}
 	seedUI := termiotest.NewTestMock(t)
 	_, fingerprints, err := loadEnvFingerprints(opts, &seedUI)
 	require.NoError(t, err)
@@ -2666,7 +2833,7 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	testutil.WriteFile(t, scopes[1].Dir, configpaths.EnvSecretFileName, "OTHER=value@project.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, generic, err := loadEnvFingerprints(options.RunOptions{}, &ui)
+	_, generic, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: testConfigSlug}, &ui)
 	require.NoError(t, err)
 	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, &ui)
 	require.NoError(t, err)
