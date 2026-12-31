@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -3335,8 +3336,8 @@ func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-				return nil, true
+			generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+				return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 			})
 			err := (&learn.Run{}).RecordManagedBaseline(k, tc.baseline, true, generation, policy, nil)
 			if err != nil {
@@ -3379,8 +3380,8 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 			configpathstest.WithMockConfigPaths(t)
 			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-				return nil, true
+			generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+				return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 			})
 			if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
 				t.Fatalf("RecordManagedBaseline: %v", err)
@@ -3415,8 +3416,8 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-		return nil, true
+	generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 	})
 	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
@@ -3440,6 +3441,78 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T
 	if _, err := learn.ReadManagedBaseline(k); err == nil {
 		t.Error("ReadManagedBaseline = nil, want the baseline dropped over a removed unit file")
 	}
+}
+
+// The write-back baseline survives a provisioning the guest path resolution
+// refused before its first write, like a mount conflict (#1572): nothing was
+// written, so the home still holds what the baseline describes.
+func TestGuardWriteBackBaselineKeepsTheBaselineOverARefusalBeforeAnyWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+	generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
+	})
+	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+	const member = "/home/dev/.config/opencode/opencode.json"
+	configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{member: []byte("{}")}}
+	sb := &resolutionConflictSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+		},
+		resolutions: map[string]string{
+			"/workspace":                          "/workspace\x00",
+			member:                                "/workspace/host/cfg.json\x00/home/dev/.config/opencode",
+			filepath.Dir(member):                  filepath.Dir(member) + "\x00",
+			"/tmp/agents-sandbox-home-files.json": "/tmp/agents-sandbox-home-files.json\x00",
+			"/tmp":                                "/tmp\x00",
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		outcome, provisionErr := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+		if !errors.Is(provisionErr, reprovision.ErrMountConflict) {
+			t.Fatalf("Provision error = %v, want the mount conflict refusal", provisionErr)
+		}
+		return outcome
+	}, &ui)
+
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("warnings = %v, want none: a refusal before the first write keeps the baseline", ui.WarnCalls)
+	}
+	if _, err := learn.ReadManagedBaseline(k); err != nil {
+		t.Errorf("ReadManagedBaseline error = %v, want the baseline kept", err)
+	}
+}
+
+// resolutionConflictSandbox answers the provisioning path-resolution exec from
+// resolutions, one "<resolved>\x00<symlink>" pair plus its terminator per
+// requested path, NUL-delimited like the guest helper's answer, and delegates
+// every other exec to the underlying mock.
+type resolutionConflictSandbox struct {
+	*msbtest.MockSandbox
+
+	resolutions map[string]string
+}
+
+func (s *resolutionConflictSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) == 1 && args[0] == msbtest.PathResolutionVerb {
+		var reply bytes.Buffer
+		for _, path := range msbtest.PathResolutionPaths(req.StdinBytes) {
+			protocol, ok := s.resolutions[path]
+			if !ok {
+				return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+			}
+			reply.WriteString(protocol + "\x00")
+		}
+		return msbtest.NewTestResult(true, guest.ExitOK, reply.String(), "", nil), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {

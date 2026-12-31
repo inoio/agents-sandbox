@@ -125,13 +125,16 @@ structural and secrecy checks.
   replaced the earlier session's, and clearing the session removes it after the record is cleared. Both removals
   are best effort and never wait for the lock, so they never keep a session from being recorded or cleared: a
   baseline left behind still has to match the next provisioning. Every run that provisions the home (a run in either mode, a shell, a continued
-  session; also one whose setup fails after provisioning) keeps it only while it provisioned the whole unit with
-  the same effect, so a session is never compared against provisioning it did not start from; a dropped baseline
+  session; also one whose setup fails after provisioning) keeps it while it provisioned the whole unit with the same effect, or refused before its
+  first write (the guest-path refusal: an outdated or missing guest helper, a failed path resolution, a mount conflict — the provisioning's outcome
+  marks only failures of that pre-write phase, so refused runs write nothing and the home still holds what the baseline describes, while an
+  interrupted or partial write retires it), so a session is never compared against provisioning it did not start from; a dropped baseline
   is reported. Provisioning runs under one per-key lock with its check, and recording and every removal hold the
   same lock, so a baseline is recorded either before a provisioning, which then judges it, or after it. Before
   it writes the home, each provisioning draws a new random per-key generation; the sidecar is bound to the
-  generation of the provisioning it describes and is no baseline under any other, and a provisioning that
-  confirms it rebinds it to its own. So a provisioning interrupted before its check, or one that could not remove
+  generation of the provisioning it describes and is no baseline under any other, and a provisioning that keeps it rebinds
+  it to its own: to the provisioned unit's fingerprint when the whole unit matched, and unchanged in content when the
+  provisioning refused before its first write. So a provisioning interrupted before its check, or one that could not remove
   a baseline it did not confirm, leaves none to pair with the home it wrote, and since the generation is drawn,
   never counted, an unreadable one cannot recur. A provisioning that cannot record its draw removes the
   current generation and the baseline before it writes the home, so no learner holding the previous one records

@@ -3243,7 +3243,9 @@ func seedWriteBackBaseline(t *testing.T, k state.Key) uint64 {
 	//exhaustruct:ignore // a learning run that started a session
 	run := &learn.Run{}
 	files := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
-	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) { return files, true })
+	generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: files, Complete: true, RefusedBeforeWrite: false}
+	})
 	if err := run.RecordManagedBaseline(k, files, true, generation, policy, nil); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
 	}
