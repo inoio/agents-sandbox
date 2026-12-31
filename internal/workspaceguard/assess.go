@@ -244,7 +244,7 @@ func resolvePath(path string) string {
 		part := pending[0]
 		pending = pending[1:]
 		switch part {
-		case "", ".":
+		case ".":
 			continue
 		case "..":
 			resolved = filepath.Dir(resolved)
@@ -261,7 +261,7 @@ func resolvePath(path string) string {
 		}
 		symlinks++
 		target, readErr := os.Readlink(candidate)
-		if symlinks > 255 || readErr != nil || target == "" {
+		if symlinks > 255 || readErr != nil {
 			return filepath.Join(append([]string{candidate}, pending...)...)
 		}
 		if filepath.IsAbs(target) {

@@ -18,6 +18,15 @@ func TestWithinSeparatorBoundary(t *testing.T) {
 	if within("/a/b", "/a/bc") {
 		t.Error("/a/bc is not within /a/b (no separator boundary)")
 	}
+	if within("/a/b/c", "/a/b") {
+		t.Error("/a/b is not within its descendant /a/b/c")
+	}
+	if !within("a/b", "a/b/c") {
+		t.Error("relative a/b/c is within a/b")
+	}
+	if within("a/b", "a/bc") {
+		t.Error("relative a/bc is not within a/b")
+	}
 }
 
 // TestWithinComparesExistingComponentsByFilesystemIdentity pins that a
@@ -149,6 +158,15 @@ func TestHasCheckoutChild(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
 		if HasCheckoutChild(missing) {
 			t.Error("HasCheckoutChild(missing) = true, want false")
+		}
+	})
+	t.Run("regular file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file.txt")
+		if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if HasCheckoutChild(file) {
+			t.Error("HasCheckoutChild(file) = true, want false")
 		}
 	})
 	t.Run("symlink to external checkout is ignored", func(t *testing.T) {

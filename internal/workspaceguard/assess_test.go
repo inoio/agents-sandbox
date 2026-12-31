@@ -468,6 +468,46 @@ func TestAssessDanglingSymlinkCredentialPathResolvesTarget(t *testing.T) {
 	}
 }
 
+func TestResolvePathFollowsRelativeSymlinkDotSegments(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "target")
+	linkDir := filepath.Join(base, "links")
+	for _, dir := range []string{target, linkDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(linkDir, "relative")
+	if err := os.Symlink("./../target", link); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvePath(link); got != target {
+		t.Errorf("resolvePath(relative symlink) = %q, want %q", got, target)
+	}
+}
+
+func TestResolvePathTerminatesOnSymlinkLoop(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := filepath.Join(base, "a")
+	b := filepath.Join(base, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	got := resolvePath(a)
+	if got != a && got != b {
+		t.Errorf("resolvePath(symlink loop) = %q, want %q or %q", got, a, b)
+	}
+}
+
 func TestWithinComparesExistingComponentsByFilesystemIdentity(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

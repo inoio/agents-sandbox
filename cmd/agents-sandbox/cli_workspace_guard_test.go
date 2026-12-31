@@ -112,6 +112,15 @@ func TestWorkspaceGuardFixtureClearsHostAssessmentEnv(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBindFromContextWithoutAssessment(t *testing.T) {
+	if got := workspaceBindFromContext(nil); got != nil { //nolint:staticcheck // exercises the nil-context guard
+		t.Errorf("workspaceBindFromContext(nil) = %+v, want nil", got)
+	}
+	if got := workspaceBindFromContext(context.Background()); got != nil {
+		t.Errorf("workspaceBindFromContext(empty) = %+v, want nil", got)
+	}
+}
+
 func TestWorkspaceGuardPreflightAssessmentReachesRunAndShellOptions(t *testing.T) {
 	for _, command := range []string{cmdRun, cmdShell} {
 		t.Run(command, func(t *testing.T) {
