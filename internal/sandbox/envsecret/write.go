@@ -25,6 +25,25 @@ const secretFileName = configpaths.EnvSecretFileName + ".yaml"
 // directory otherwise produces.
 var writeSecretFile = atomicwrite.WriteFileMode
 
+// beforeSecretFileCheck runs after a secret file is parsed and before its
+// version is checked and the edit installed. Tests substitute it to make a
+// competing edit land deterministically in that window.
+var beforeSecretFileCheck = func() {}
+
+// ErrSecretFileChanged reports that env.secret.yaml at the link-resolved path
+// no longer has the existence and bytes the operation parsed, so the edit or
+// removal was abandoned rather than overwriting a competing edit.
+var ErrSecretFileChanged = errors.New("secret file changed since it was parsed")
+
+// secretFileVersion is the version of env.secret.yaml an operation parsed: the
+// link-resolved target path, whether the file existed, and its exact bytes. An
+// absent file and an empty file are different versions.
+type secretFileVersion struct {
+	target  string
+	existed bool
+	bytes   []byte
+}
+
 // SecretEdit is what one write of env.secret.yaml read and what it wrote.
 type SecretEdit struct {
 	// Existed is false when the write found no file; Before is then empty.
@@ -35,7 +54,8 @@ type SecretEdit struct {
 // WriteSecretSpec merges one keyed secret spec into <dir>/env.secret.yaml,
 // creating the file mode 0600 when absent and preserving every other key and
 // comment. It never writes a spec with an empty value or with neither hosts nor
-// an explicit dangerous flag (that spec would be dropped at VM build).
+// an explicit dangerous flag (that spec would be dropped at VM build). A
+// competing edit since the file was parsed aborts with ErrSecretFileChanged.
 func WriteSecretSpec(dir, envVar string, spec SecretSpec) error {
 	_, err := EditSecretSpec(dir, envVar, spec)
 	return err
@@ -43,12 +63,13 @@ func WriteSecretSpec(dir, envVar string, spec SecretSpec) error {
 
 // EditSecretSpec is WriteSecretSpec, also returning the edit it made, so a
 // caller can tell its own write from anyone else's. An error wrapping
-// atomicwrite.ErrInstalled comes with the edit, which is in place.
+// atomicwrite.ErrInstalled comes with the edit, which is in place. A conflict
+// with a competing edit returns ErrSecretFileChanged and no edit.
 func EditSecretSpec(dir, envVar string, spec SecretSpec) (SecretEdit, error) {
 	if reason, refused := refuseWrite(envVar, spec); refused {
 		return SecretEdit{}, fmt.Errorf("write secret %q: %s", envVar, reason)
 	}
-	document, existed, err := parseSecretDocument(dir)
+	document, version, err := readSecretDocument(dir)
 	if err != nil {
 		return SecretEdit{}, err
 	}
@@ -57,14 +78,21 @@ func EditSecretSpec(dir, envVar string, spec SecretSpec) (SecretEdit, error) {
 	if err := setEntry(document, envVar, secretSpecValue(spec)); err != nil {
 		return SecretEdit{}, fmt.Errorf("write secret %q in %s: %w", envVar, filepath.Join(dir, secretFileName), err)
 	}
-	edit := SecretEdit{Existed: existed, Before: before, After: document.Bytes()}
-	return edit, writeSecretDocument(dir, document, existed)
+	edit := SecretEdit{Existed: version.existed, Before: before, After: document.Bytes()}
+	if err := writeSecretDocument(dir, envVar, document, version); err != nil {
+		if errors.Is(err, ErrSecretFileChanged) {
+			return SecretEdit{}, err
+		}
+		return edit, err
+	}
+	return edit, nil
 }
 
 // RemoveSecretSpec deletes envVar from <dir>/env.secret.yaml, preserving the
-// rest; a no-op when the file or key is absent.
+// rest; a no-op when the file or key is absent, and an abort with
+// ErrSecretFileChanged when a competing edit landed after the parse.
 func RemoveSecretSpec(dir, envVar string) error {
-	document, existed, err := parseSecretDocument(dir)
+	document, version, err := readSecretDocument(dir)
 	if err != nil {
 		return err
 	}
@@ -78,7 +106,7 @@ func RemoveSecretSpec(dir, envVar string) error {
 	if err := document.Remove(pointer); err != nil {
 		return fmt.Errorf("remove secret %q from %s: %w", envVar, filepath.Join(dir, secretFileName), err)
 	}
-	return writeSecretDocument(dir, document, existed)
+	return writeSecretDocument(dir, envVar, document, version)
 }
 
 // refuseWrite reports why a spec must not be persisted, or that it may be.
@@ -132,26 +160,35 @@ func secretPath(dir string) string {
 // and existed false. A file the loader cannot parse yields an error: editing it
 // would silently drop content the launcher previously skipped with a warning.
 func parseSecretDocument(dir string) (*oneyaml.Document, bool, error) {
+	document, version, err := readSecretDocument(dir)
+	return document, version.existed, err
+}
+
+// readSecretDocument parses dir's env.secret.yaml and records the version it
+// read: the link-resolved target, whether the file existed, and the exact bytes
+// parsed.
+func readSecretDocument(dir string) (*oneyaml.Document, secretFileVersion, error) {
 	path := secretPath(dir)
+	target := resolvedSecretTarget(path)
 	data, err := readSecretFileAt(path)
 	switch {
 	// A refusal wraps fs.ErrNotExist when the approved file has been deleted, so
 	// it must be checked before the absent-file branch.
 	case errors.Is(err, projectguard.ErrNotApproved):
-		return nil, false, err
+		return nil, secretFileVersion{}, err
 	case errors.Is(err, os.ErrNotExist):
 		// An absent file is an empty document; oneyaml.Parse of no input
 		// cannot fail.
 		document, _ := oneyaml.Parse(nil, oneyaml.Untrusted())
-		return document, false, nil
+		return document, secretFileVersion{target: target, existed: false, bytes: nil}, nil
 	case err != nil:
-		return nil, false, err
+		return nil, secretFileVersion{}, err
 	}
 	document, err := oneyaml.Parse(data, oneyaml.Untrusted())
 	if err != nil {
-		return nil, false, yamlfmt.WrapErr(path, err)
+		return nil, secretFileVersion{}, yamlfmt.WrapErr(path, err)
 	}
-	return document, true, nil
+	return document, secretFileVersion{target: target, existed: true, bytes: data}, nil
 }
 
 // ValidateSecretFile reports whether dir's env.secret.yaml can be edited: it is
@@ -249,15 +286,22 @@ func entryValuePointer(document *oneyaml.Document, key string) (string, bool, er
 
 // writeSecretDocument writes document to dir's env.secret.yaml atomically,
 // creating the file mode 0600 when it did not exist and keeping an existing
-// file's permissions. The write targets the link-resolved path, so a symlinked
-// secret file is edited at its target rather than replaced by a regular file.
-// The edited bytes are accepted as the approved project content, so a later
-// read in the same command does not refuse the write.
-func writeSecretDocument(dir string, document *oneyaml.Document, existed bool) error {
+// file's permissions. It first verifies that the link-resolved target still has
+// the version parsed; a mismatch aborts with ErrSecretFileChanged before any
+// bytes or mode change and before the project guard accepts anything. The write
+// targets the same link-resolved path it checked, so a symlinked secret file is
+// edited at its target rather than replaced by a regular file. The edited bytes
+// are accepted as the approved project content, so a later read in the same
+// command does not refuse the write.
+func writeSecretDocument(dir, envVar string, document *oneyaml.Document, version secretFileVersion) error {
+	beforeSecretFileCheck()
 	path := secretPath(dir)
-	target := resolvedSecretTarget(path)
+	target, err := checkedSecretTarget(path, envVar, version)
+	if err != nil {
+		return err
+	}
 	perm := os.FileMode(0o600)
-	if existed {
+	if version.existed {
 		if info, err := os.Stat(target); err == nil {
 			perm = info.Mode().Perm()
 		}
@@ -268,6 +312,31 @@ func writeSecretDocument(dir string, document *oneyaml.Document, existed bool) e
 	}
 	projectguard.Accept(path, edited)
 	return nil
+}
+
+// checkedSecretTarget verifies that path still resolves to the version's target
+// and holds the parsed existence and exact bytes, returning the link-resolved
+// target to write. Any difference is a competing edit and fails with
+// ErrSecretFileChanged naming the file and env-var name only.
+func checkedSecretTarget(path, envVar string, version secretFileVersion) (string, error) {
+	target := resolvedSecretTarget(path)
+	changed := func() error {
+		return fmt.Errorf("secret %q in %s: %w", envVar, path, ErrSecretFileChanged)
+	}
+	if target != version.target {
+		return "", changed()
+	}
+	if !version.existed {
+		if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			return "", changed()
+		}
+		return target, nil
+	}
+	current, err := configread.ReadFile(target)
+	if err != nil || !bytes.Equal(current, version.bytes) {
+		return "", changed()
+	}
+	return target, nil
 }
 
 // resolvedSecretTarget returns path's link target when it is a symlink and that
