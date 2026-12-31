@@ -399,6 +399,31 @@ func TestWorkspaceGuardConfiguredAllowProceedsWithInfo(t *testing.T) {
 	}
 }
 
+func TestWorkspaceGuardDryRunVMDoesNotOfferRemember(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "y", nil }
+	ui.ConfirmFn = func(string) bool {
+		t.Fatal("dry-run-vm must not offer to remember the answer")
+		return false
+	}
+	paths, run := workspaceGuardFixture(t, ui, cmdRun, "--dry-run-vm")
+	sentinel := errors.New("runtime prepared")
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error { return sentinel }
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("preflight error = %v, want sentinel after confirmation", err)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm calls = %v, want no remember prompt", ui.ConfirmCalls)
+	}
+	if value, ok := launcherconfig.SettingValue(paths, "repo-slug", launcherconfig.KeyWorkspaceOnSensitiveBind); ok {
+		t.Errorf("dry-run-vm wrote remembered value %q, want no config write", value)
+	}
+}
+
 func TestWorkspaceGuardInteractiveAcceptRemembersAllow(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "y", nil }

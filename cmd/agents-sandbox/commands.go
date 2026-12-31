@@ -282,10 +282,11 @@ func ensureWorkspaceBind(
 	if !commandBindsWorkspace(cmd) {
 		return nil
 	}
-	preview := runoptions.ResolveMode(cmd).Previews()
+	mode := runoptions.ResolveMode(cmd)
+	preview := mode.Previews()
 	assessment := assessWorkspaceBind(identity, paths, os.Getenv)
 	var remember workspaceguard.RememberFunc
-	if !preview {
+	if !preview && !mode.SkipsVM() {
 		remember = func(answer string) (string, error) {
 			return workspaceguard.Remember(paths, effectiveConfigSlug(identity), identity.CheckoutSlug, answer)
 		}

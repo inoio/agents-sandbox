@@ -219,9 +219,13 @@ func resolvePath(path string) string {
 	if path == "" {
 		return ""
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return filepath.Clean(path)
+	abs := path
+	if !filepath.IsAbs(abs) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return filepath.Clean(path)
+		}
+		abs = cwd + string(filepath.Separator) + path
 	}
 	volume := filepath.VolumeName(abs)
 	resolved := volume + string(filepath.Separator)

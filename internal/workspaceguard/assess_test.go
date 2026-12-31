@@ -467,6 +467,39 @@ func TestResolvePathFollowsRelativeSymlinkDotSegments(t *testing.T) {
 	}
 }
 
+func TestResolvePathFollowsSymlinkedDirectoryBeforeDotDot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realChild := filepath.Join(base, "work", "repo", "child")
+	target := filepath.Join(base, "work", "repo", "credentials.json")
+	if err := os.MkdirAll(realChild, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aliases := filepath.Join(base, "aliases")
+	if err := os.MkdirAll(aliases, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(aliases, "link")
+	if err := os.Symlink(realChild, link); err != nil {
+		t.Fatal(err)
+	}
+	absolute := link + string(filepath.Separator) + ".." + string(filepath.Separator) + "credentials.json"
+	if got := resolvePath(absolute); got != target {
+		t.Errorf("resolvePath(absolute link/../credentials.json) = %q, want %q", got, target)
+	}
+	t.Chdir(base)
+	relative := "aliases" + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." +
+		string(filepath.Separator) + "credentials.json"
+	if got := resolvePath(relative); got != target {
+		t.Errorf("resolvePath(relative link/../credentials.json) = %q, want %q", got, target)
+	}
+}
+
 func TestResolvePathTerminatesOnSymlinkLoop(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
