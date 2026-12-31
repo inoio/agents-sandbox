@@ -1688,4 +1688,6 @@ func TestSavingLosesATableEntryComparesMembersAtEveryDepth(t *testing.T) {
 	require.False(t, savingLosesATableEntry(nil, parsedEffect(t, `{}`).Root),
 		"a current without a table holds no entry to lose")
 	require.False(t, savingLosesATableEntry(nil, nil), "nothing on either side loses nothing")
+	require.False(t, savingLosesATableEntry(parsedEffect(t, `{}`).Root, nil),
+		"an empty table has no entry a missing candidate could lose")
 }
