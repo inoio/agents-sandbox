@@ -111,6 +111,16 @@ type ProjectVMCreation struct {
 	Env          envsecret.EnvSecrets
 	UI           termio.UI
 	Seams        options.Seams
+	// ApplyHomeAction runs under the exclusive project lock after the
+	// attached-client check confirms a recreate may proceed, and before the old
+	// VM is destroyed. It returns the home volume the replacement VM mounts; a
+	// failed action aborts the recreate while the old VM is still running.
+	ApplyHomeAction func(context.Context) (string, error)
+	// OnRecreateDeferred reconciles the calling run's plan when an ordinary
+	// recreate keeps the current VM because a client attached or the count is
+	// incomplete. It runs under the exclusive project lock after the held VM
+	// has been reconnected.
+	OnRecreateDeferred func()
 }
 
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
@@ -162,32 +172,111 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	}
 	defer release()
 
-	// Recreate: destroy the handle this session held, under the lock. The
-	// destroy keeps context.Background() — a cancelled run must not leave a
-	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
-	// the launcher never re-looks-up the name to adopt a replacement.
+	// Recreate: re-check attached clients, apply the home action, and destroy
+	// the handle this session held, all under the lock. The destroy keeps
+	// context.Background() — a cancelled run must not leave a half-replaced VM —
+	// and the pre-lock handle: per specs/identity/sandbox-identity.md the
+	// launcher never re-looks-up the name to adopt a replacement.
 	if found {
-		alreadyGone, destroyErr := destroyProjectVMHandle(
-			context.Background(),
-			creation.Existing,
-			name,
-			"rerun to reconfigure it",
-		)
-		if destroyErr != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="VMBootConnected is the VMBoot zero value (it is the first iota constant), so a RETURN_ZERO replacement of VMBootConnected is the identical constant"
-			return nil, VMBootConnected, destroyErr
+		outcome, err := recreateHeldVM(ctx, &creation, name)
+		if err != nil {
+			return nil, VMBootConnected, err
 		}
-		if alreadyGone {
-			creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
-		} else {
-			creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+		if outcome.done {
+			return outcome.sb, outcome.boot, nil
 		}
-		// The replaced VM may have carried a legacy name; recreate under the
-		// prefix-free scheme so the rename takes effect.
-		name = ProjectVMName(creation.Key)
+		name = outcome.name
 	}
 
 	return createOrAttachAfterLock(ctx, creation, name)
+}
+
+// recreateOutcome is either a deferred existing VM (done true with sb/boot) or
+// the name a recreate should create under (done false).
+//
+//exhaustruct:ignore
+type recreateOutcome struct {
+	name string
+	sb   msb.Sandbox
+	boot VMBoot
+	done bool
+}
+
+// recreateHeldVM destroys the held VM under the exclusive recreate lock. It
+// first re-checks attached clients immediately before the destroy: any client
+// attached or an incomplete count defers without destroying, while zero clients
+// applies the planned home action and proceeds.
+func recreateHeldVM(
+	ctx context.Context,
+	creation *ProjectVMCreation,
+	name string,
+) (recreateOutcome, error) {
+	// The exclusive project-VM lock is held across this count, the home action,
+	// and the destroy below; client lease acquisition takes the same lock shared,
+	// so no client can acquire a lease and attach between the check and destroy.
+	// An incomplete count fails closed and defers like an attached client.
+	active, countErr := state.CountActiveClientsChecked(creation.Key)
+	if countErr != nil || active > 0 {
+		return deferRecreate(ctx, *creation, name, active, countErr)
+	}
+	if creation.ApplyHomeAction != nil {
+		homeVolume, applyErr := creation.ApplyHomeAction(ctx)
+		if applyErr != nil {
+			return recreateOutcome{}, applyErr
+		}
+		creation.HomeVolume = homeVolume
+	}
+	alreadyGone, destroyErr := destroyProjectVMHandle(
+		context.Background(),
+		creation.Existing,
+		name,
+		"rerun to reconfigure it",
+	)
+	if destroyErr != nil {
+		return recreateOutcome{}, destroyErr
+	}
+	if alreadyGone {
+		creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
+	} else {
+		creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+	}
+	// The replaced VM may have carried a legacy name; recreate under the
+	// prefix-free scheme so the rename takes effect.
+	return recreateOutcome{name: ProjectVMName(creation.Key)}, nil
+}
+
+// deferRecreate keeps the held existing VM connected and defers an ordinary
+// recreate when a client attached or the active-client count is incomplete. It
+// runs under the exclusive recreate lock after the client count.
+func deferRecreate(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	active int,
+	countErr error,
+) (recreateOutcome, error) {
+	// Resolve the held VM before the deferral callback so the callback runs
+	// against a verified, connected live VM and a replaced handle fails before it
+	// can mutate the plan.
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
+	if err != nil {
+		return recreateOutcome{}, err
+	}
+	if creation.OnRecreateDeferred != nil {
+		creation.OnRecreateDeferred()
+	}
+	if countErr != nil {
+		creation.UI.Warnf(
+			"project VM config change deferred: cannot confirm no active clients (%v); keeping the current VM and deferring the change",
+			countErr,
+		)
+	} else {
+		creation.UI.Warnf(
+			"project VM config change deferred: %d active client(s) attached before recreate; keeping the current VM and deferring the change",
+			active,
+		)
+	}
+	return recreateOutcome{sb: sb, boot: boot, done: true}, nil
 }
 
 // destroyProjectVMHandle destroys a project VM handle identity-safely and

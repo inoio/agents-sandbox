@@ -367,8 +367,11 @@ func memoryAutogrowMaxMiB(opts options.RunOptions) uint32 {
 // applyReconfigHomeAction applies the home-volume action the decision resolved
 // and returns the home volume to mount. A nil HomeAction means no home-volume
 // change applies, so the current volume is returned unchanged. A "quit" action
-// aborts the run with a vm.ExitError. A skipVM prepare leaves the action
-// uncommitted, because applying it would spawn a throwaway VM.
+// aborts the run with a vm.ExitError. A real run calls this under the exclusive
+// project lock only after the attached-client check confirms its recreate
+// proceeds, so a deferred recreate leaves home state untouched; a skipVM
+// prepare leaves a migrate or reset uncommitted, because applying it would
+// spawn a throwaway VM.
 func applyReconfigHomeAction(
 	ctx context.Context,
 	client msb.Client,

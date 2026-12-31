@@ -260,7 +260,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planReconfigStage: %v", err)
 	}
-	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, plan, false, opts, &ui)
+	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui)
 	if err != nil {
 		t.Fatalf("ensureVMStage: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		image.ImageInfo{},
 		preparedHome{client: client, homeVolume: "vol"},
-		reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
+		&reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
 		false,
 		options.RunOptions{Agent: "opencode", Memory: "4G"},
 		&ui,
@@ -342,7 +342,7 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 		sessionIdentity{key: k},
 		image.ImageInfo{},
 		preparedHome{client: &msbtest.MockMsbClient{}},
-		reconfigPlan{homeVolume: "home-vol"},
+		&reconfigPlan{homeVolume: "home-vol"},
 		false,
 		options.RunOptions{Seams: seams},
 		&ui,
@@ -1263,7 +1263,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
 	)
@@ -1286,7 +1285,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
@@ -1302,7 +1300,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
@@ -1315,7 +1312,6 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		identity,
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
@@ -1336,7 +1332,6 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
 		"",
-		options.RunOptions{},
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
@@ -1376,10 +1371,6 @@ func TestSessionGuestCWD(t *testing.T) {
 // AppliedLimits, and the two differ after a same-run raise.
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
-	opts := options.RunOptions{
-		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
-		ServeHostPort: 4096,
-	}
 	plan := reconfigPlan{limits: plannedLimits{
 		memory: "12G", diskSize: "4G", workspaceQuota: "16G", tmpSize: "2G",
 		autogrowEnabled: true,
@@ -1390,7 +1381,6 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
 		"/target",
 		"sha256:runner",
-		opts,
 		plan,
 		vm.VMBootConnected,
 	)

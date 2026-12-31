@@ -1705,6 +1705,196 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	}
 }
 
+// TestPrepareSandboxRecreateDeferredByLeaseAtLockKeepsStateAndRecreatesNextLaunch
+// reproduces #1578 end to end: a client takes its lease after planning saw zero
+// clients but before the exclusive project lock, so the recreate defers and
+// keeps the VM. The deferred ActionKeep leaves ImageDigest untouched, so the
+// next launch still detects the image change, recreates the VM, and records the
+// new digest without any pending-recreate marker.
+func TestPrepareSandboxRecreateDeferredByLeaseAtLockKeepsStateAndRecreatesNextLaunch(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubPrepareSandboxImageDigest(t, "sha256:new")
+
+	slug := git.MustCheckoutSlug()
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
+	existing := existingProjectVMHandle(k)
+	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode.old"}
+	existing.Mounts = map[string]msb.MountConfig{
+		mounts.VMHomeDir: msb.Mount.Named("home-vol", msb.MountOptions{}),
+	}
+	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
+		CreatedSandbox: createdSb,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(k)}
+		}
+		return existing, nil
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:old",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	runOpts := sandboxRunOptions(t, options.RunOptions{
+		Agent:                   "opencode",
+		HomeVolumeOnImageChange: "keep",
+	})
+	var releases []func()
+	runOpts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		release, err := state.AcquireClientLease(k)
+		if err != nil {
+			return nil, err
+		}
+		releases = append(releases, release)
+		return func() {}, nil
+	}
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+
+	ui := termiotest.NewTestMock(t)
+	first, err := PrepareSandbox(context.Background(), runOpts, false, &ui)
+	if err != nil {
+		t.Fatalf("first PrepareSandbox: %v", err)
+	}
+	if first.ImageDigest() != "sha256:old" {
+		t.Errorf("deferred session ImageDigest = %q, want the kept VM's sha256:old", first.ImageDigest())
+	}
+	first.Cleanup()
+	if existing.DidDestroy() {
+		t.Fatal("first run destroyed the VM despite the late client lease")
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("first run created sandboxes = %v, want none", mock.CreatedSandboxes)
+	}
+	if !contains(joinStrings(ui.WarnCalls), "keeping the current VM and deferring the change") {
+		t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
+	}
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, "home-vol", persisted.HomeVolume)
+	require.Equal(t, "sha256:old", persisted.ImageDigest)
+
+	for _, release := range releases {
+		release()
+	}
+	releases = nil
+	runOpts.Seams.ProjectVMLock = nil
+	ui2 := termiotest.NewTestMock(t)
+	second, err := PrepareSandbox(context.Background(), runOpts, false, &ui2)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if !existing.DidDestroy() {
+		t.Errorf(
+			"second run did not recreate the VM for the still-different image; warnings=%v verbose=%v",
+			ui2.WarnCalls,
+			ui2.VerboseCalls,
+		)
+	}
+	if second.ImageDigest() != "sha256:new" {
+		t.Errorf("recreated session ImageDigest = %q, want sha256:new", second.ImageDigest())
+	}
+	persisted, err = state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, "sha256:new", persisted.ImageDigest)
+}
+
+// TestPrepareSandboxDeferredMigrateAppliesNoHomeAction pins that a deferred
+// recreate leaves the home state untouched instead of committing a migrate
+// volume and rolling it back: the late client defers before the home action
+// runs.
+func TestPrepareSandboxDeferredMigrateAppliesNoHomeAction(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stubPrepareSandboxImageDigest(t, "sha256:new")
+
+	slug := git.MustCheckoutSlug()
+	k := state.Key{Slug: slug, Agent: "opencode"}
+	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
+	existing := existingProjectVMHandle(k)
+	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode.old"}
+	existing.Mounts = map[string]msb.MountConfig{
+		mounts.VMHomeDir: msb.Mount.Named("home-vol", msb.MountOptions{}),
+	}
+	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, _ string) error { return nil },
+		Volumes:    []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		return existing, nil
+	}
+	createdVolumes := 0
+	mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVolumes++
+		return nil, errors.New("home action must not run before the client check")
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:old",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	runOpts := sandboxRunOptions(t, options.RunOptions{
+		Agent:                   "opencode",
+		HomeVolumeOnImageChange: "migrate",
+	})
+	var releases []func()
+	runOpts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		release, err := state.AcquireClientLease(k)
+		if err != nil {
+			return nil, err
+		}
+		releases = append(releases, release)
+		return func() {}, nil
+	}
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), runOpts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if existing.DidDestroy() {
+		t.Fatal("deferred migrate destroyed the VM despite the late client lease")
+	}
+	if createdVolumes != 0 {
+		t.Errorf("created %d home volumes, want 0 before the client check", createdVolumes)
+	}
+	if !contains(joinStrings(ui.WarnCalls), "keeping the current VM and deferring the change") {
+		t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
+	}
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, "home-vol", persisted.HomeVolume)
+	require.Equal(t, "sha256:old", persisted.ImageDigest)
+}
+
 // TestPrepareSandboxRunsDefaultAgentDaemon pins that a run with the default
 // agent resolves to a daemon profile and drives that profile's own start and
 // health commands. The other flow tests pin the v1 agent explicitly (their
@@ -2528,7 +2718,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					ui: interactiveUI(t, func(string) (string, error) { return "", nil }),
 				}
 			},
-			wantLastStage: lifecycle.PlanReconfig,
+			wantLastStage: lifecycle.EnsureVM,
 		},
 		{
 			name:  "project VM lookup fails",

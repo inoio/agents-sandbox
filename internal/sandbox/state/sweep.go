@@ -144,7 +144,7 @@ var removeSweepEntry = os.Remove
 // are kept, the exact rule CountActiveClients applies; the walk is shared so
 // the two cannot drift.
 func SweepClientLeases(k Key) int {
-	_, removed := sweepClientLeases(k)
+	_, removed, _ := sweepClientLeases(k)
 	return removed
 }
 

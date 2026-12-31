@@ -302,11 +302,7 @@ func PrepareSandbox(
 				return err
 			}
 			opts.Recreate = plan.decision.Recreate
-			serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
-			if err != nil {
-				return err
-			}
-			opts.ServeHostPort = serveHostPort
+			opts.ServeHostPort = plan.serveHostPort
 			return nil
 		}},
 		{ID: lifecycle.EnsureVM, Run: func() error {
@@ -317,7 +313,7 @@ func PrepareSandbox(
 			}
 			var err error
 			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
-				ctx, session, imageInfo, home, plan, skipVM, opts, ui,
+				ctx, session, imageInfo, home, &plan, skipVM, opts, ui,
 			)
 			return err
 		}},
@@ -334,7 +330,7 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
+	prepared := newSession(sb, session, sandboxTarget, imageDigest, plan, boot)
 	prepared.startupKeepAlive, startupKeepAlive = startupKeepAlive, nil
 	return prepared, nil
 }
@@ -346,7 +342,7 @@ func ensureVMStageWithKeepAlive(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -410,7 +406,6 @@ func newSession(
 	sb msb.Sandbox,
 	session sessionIdentity,
 	sandboxTarget, imageDigest string,
-	opts options.RunOptions,
 	plan reconfigPlan,
 	boot vm.VMBoot,
 ) *Session {
@@ -441,7 +436,7 @@ func newSession(
 		target:                sandboxTarget,
 		cwd:                   session.cwd,
 		guestCWD:              session.guestCWD,
-		serveHostPort:         opts.ServeHostPort,
+		serveHostPort:         plan.serveHostPort,
 		servePortDeferred:     plan.decision.ServePortDeferred,
 		key:                   session.key,
 		homeVolume:            plan.homeVolume,
@@ -647,7 +642,15 @@ type reconfigPlan struct {
 	// this run keeps it.
 	connectedImageRef string
 	decision          reconfigDecision
-	homeVolume        string
+	// serveHostPort is the published host port the agent server is reachable at
+	// in serve-only mode after resolving a free probe for a new VM (0 when not
+	// serving).
+	serveHostPort     int
+	keptServeHostPort int
+	// keptServePortDeferred is the serve-port deferral a kept VM needs when a
+	// late client defers a planned recreate.
+	keptServePortDeferred bool
+	homeVolume            string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -688,8 +691,12 @@ func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
 }
 
 // planReconfigStage is the plan-reconfig stage: it loads the merged agent
-// config, reads the live project VM, decides recreate vs restart vs nothing,
-// and applies the resulting home-volume action.
+// config, reads the live project VM and decides recreate vs restart vs nothing,
+// resolving the serve-only host port. A real run's home-volume action is
+// deferred to the ensure-vm stage, where it runs under the exclusive project
+// lock only after the attached-client check confirms the recreate proceeds; a
+// dry run applies its no-VM action here because it never enters the VM
+// lifecycle.
 func planReconfigStage(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
@@ -754,25 +761,43 @@ func planReconfigStage(
 		return reconfigPlan{}, err
 	}
 
-	homeVolume, err := applyReconfigHomeAction(
-		ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
-	)
+	if decision.HomeAction != nil && *decision.HomeAction == volume.ActionQuit {
+		ui.Infof("exiting as requested by user")
+		return reconfigPlan{}, &vm.ExitError{Code: 1}
+	}
+
+	homeVolume := home.homeVolume
+	if skipVM && decision.HomeAction != nil {
+		homeVolume, err = applyReconfigHomeAction(
+			ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
+		)
+		if err != nil {
+			return reconfigPlan{}, err
+		}
+	}
+	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
+	serveHostPort, err := resolveServeHostPort(opts, decision.ServeHostPort)
 	if err != nil {
 		return reconfigPlan{}, err
 	}
-	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	connectedImageRef := ""
 	if live.config != nil {
 		connectedImageRef = live.config.Image
 	}
+	keptServeHostPort := existingServeHostPort(live.config, decision.ServeHostPort, opts.Ports)
+	keptServePortDeferred := opts.ServeOnly && live.handle != nil &&
+		!serveBindingReachable(live, opts.Ports)
 	return reconfigPlan{
-		configFiles:       configFiles,
-		existingVM:        live.handle,
-		connectedImageRef: connectedImageRef,
-		decision:          decision,
-		homeVolume:        homeVolume,
-		limits:            plannedLimitsOf(opts),
-		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
+		configFiles:           configFiles,
+		existingVM:            live.handle,
+		connectedImageRef:     connectedImageRef,
+		decision:              decision,
+		serveHostPort:         serveHostPort,
+		keptServeHostPort:     keptServeHostPort,
+		keptServePortDeferred: keptServePortDeferred,
+		homeVolume:            homeVolume,
+		limits:                plannedLimitsOf(opts),
+		bootMaxMemoryMiB:      bootMaxMemoryMiB(live),
 	}, nil
 }
 
@@ -783,13 +808,15 @@ func ensureVMStage(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (msb.Sandbox, vm.VMBoot, error) {
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
+	opts.Recreate = plan.decision.Recreate
+	opts.ServeHostPort = plan.serveHostPort
 	sb, boot, err := vm.EnsureProjectVM(ctx, vm.ProjectVMCreation{
 		Client:       home.client,
 		DockerClient: home.dclient,
@@ -804,6 +831,23 @@ func ensureVMStage(
 		Env:          home.env,
 		UI:           ui,
 		Seams:        opts.Seams,
+		ApplyHomeAction: func(ctx context.Context) (string, error) {
+			homeVolume, err := applyReconfigHomeAction(
+				ctx, home.client, home.volumes, session.key, plan.homeVolume, imageInfo, skipVM,
+				plan.decision, ui,
+			)
+			if err != nil {
+				return "", err
+			}
+			plan.homeVolume = homeVolume
+			return homeVolume, nil
+		},
+		OnRecreateDeferred: func() {
+			plan.decision.Recreate = false
+			plan.decision.HomeAction = nil
+			plan.serveHostPort = plan.keptServeHostPort
+			plan.decision.ServePortDeferred = plan.keptServePortDeferred
+		},
 	})
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
