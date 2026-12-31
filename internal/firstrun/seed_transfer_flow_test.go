@@ -258,6 +258,55 @@ const opencode2ProviderConfig = `{
                   {"action": "*", "resource": "*", "effect": "allow"}]
 }`
 
+// A provider key equal to the provider name imports, with the key's location
+// replaced and the name left in clear text wherever else it occurs.
+func TestSeedImportsALmStudioProviderNameKey(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"provider":{"lm-studio":` +
+		`{"name":"lm-studio","options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`},
+		SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, []string{"lm-studio"}, result.PlainTextProviders)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"apiKey": "${LM_STUDIO_API_KEY}"`)
+	require.Contains(t, managed, `"name": "lm-studio"`)
+	require.Contains(t, managed, `"lm-studio": {`)
+}
+
+// A provider key equal to the provider name needs no question and imports
+// without a terminal when the rest of the unit needs no decision.
+func TestSeedImportsAProviderNameKeyWithoutATerminal(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"provider":{"openrouter":` +
+		`{"name":"openrouter","options":{"baseURL":"https://openrouter.ai/api/v1","apiKey":"openrouter"}}}}`},
+		SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, []string{"openrouter"}, result.PlainTextProviders)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"apiKey": "${OPENROUTER_API_KEY}"`)
+	require.Contains(t, managed, `"name": "openrouter"`)
+	require.Contains(t, managed, `"openrouter": {`)
+}
+
+func TestSeedImportsACodexProviderTokenEqualToItsName(t *testing.T) {
+	host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.openrouter]\n" +
+		"name = \"openrouter\"\nbase_url = \"https://openrouter.ai/api/v1\"\n" +
+		"experimental_bearer_token = \"openrouter\"\n"})
+
+	result, err := host.seed(t, true, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"openrouter"}, result.PlainTextProviders)
+	managed := host.read(t, "config.toml")
+	require.Contains(t, managed, `env_key = 'OPENROUTER_API_KEY'`)
+	require.Contains(t, managed, `name = 'openrouter'`)
+	require.Contains(t, managed, `[model_providers.openrouter]`)
+}
+
 func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
 	slugDir, result, err := opencode2Seed(
 		t,
@@ -1959,16 +2008,17 @@ func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *t
 		sourcePath string
 		value      string
 	}{
-		"opencode2 provider id equals its key": {
+		"opencode2 provider key equals another setting": {
 			seed: func(t *testing.T, opts SeedOptions) error {
 				_, _, err := opencode2SeedInOrder(t, [][2]string{{
 					"opencode.jsonc",
-					`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`,
+					`{"provider":{"lm-studio":{"name":"plainvalue42",` +
+						`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`,
 				}}, opts)
 				return err
 			},
-			kind: "member name", targetPath: "provider.<key 1>",
-			sourcePath: "provider.<key 1>.options.apiKey", value: "lm-studio",
+			kind: "value", targetPath: "provider.lm-studio.name",
+			sourcePath: "provider.lm-studio.options.apiKey", value: "plainvalue42",
 		},
 		"claude-code second env entry equals its key": {
 			seed: func(t *testing.T, opts SeedOptions) error {
@@ -1981,14 +2031,16 @@ func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *t
 			},
 			kind: "value", targetPath: "env.OTHER", sourcePath: "env.ANTHROPIC_API_KEY", value: "plainvalue42",
 		},
-		"codex provider id equals its token": {
+		"codex provider token equals another setting": {
 			seed: func(t *testing.T, opts SeedOptions) error {
-				host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = \"corp\"\n"})
+				host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.corp]\n" +
+					"name = \"plainvalue42\"\nbase_url = \"https://llm.corp.example/v1\"\n" +
+					"experimental_bearer_token = \"plainvalue42\"\n"})
 				_, err := host.seed(t, true, opts)
 				return err
 			},
-			kind: "member name", targetPath: "model_providers.<key 1>",
-			sourcePath: "model_providers.<key 1>.experimental_bearer_token", value: "corp",
+			kind: "value", targetPath: "model_providers.corp.name",
+			sourcePath: "model_providers.corp.experimental_bearer_token", value: "plainvalue42",
 		},
 		"opencode2 value recurs in another member": {
 			seed: func(t *testing.T, opts SeedOptions) error {

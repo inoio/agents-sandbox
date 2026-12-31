@@ -35,6 +35,10 @@ type locatedCredential struct {
 	file  string
 	path  []string
 	value string
+	// provider is the credential binding's provider, empty for an unclassified
+	// possible credential.
+	//exhaustruct:optional
+	provider string
 }
 
 // credentialsAt returns the values that may be credentials at or below paths in

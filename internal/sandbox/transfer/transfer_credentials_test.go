@@ -327,17 +327,19 @@ func TestStaticCredentialCollisionNamesBothSettingsAndTheKindOfMatch(t *testing.
 		sourcePath string
 		value      string
 	}{
-		"opencode2 provider id equals its key": {
+		"opencode2 provider key equals another setting": {
 			result: opencode2Seed(t,
-				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
-			file: opencode2ConfigPath, kind: "member name", targetPath: "provider.<key 1>",
-			sourcePath: "provider.<key 1>.options.apiKey", value: "lm-studio",
+				`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+					`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`),
+			file: opencode2ConfigPath, kind: "value", targetPath: "provider.lm-studio.name",
+			sourcePath: "provider.lm-studio.options.apiKey", value: "plainvalue42",
 		},
-		"codex provider id equals its token": {
+		"codex provider token equals another setting": {
 			result: codexSeed(t,
-				"[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = \"corp\"\n"),
-			file: codexConfigPath, kind: "member name", targetPath: "model_providers.<key 1>",
-			sourcePath: "model_providers.<key 1>.experimental_bearer_token", value: "corp",
+				"[model_providers.corp]\nname = \"plainvalue42\"\nbase_url = \"https://llm.corp.example/v1\"\n"+
+					"experimental_bearer_token = \"plainvalue42\"\n"),
+			file: codexConfigPath, kind: "value", targetPath: "model_providers.corp.name",
+			sourcePath: "model_providers.corp.experimental_bearer_token", value: "plainvalue42",
 		},
 		"claude-code second env entry equals its key": {
 			result: Transfer(TransferRequest{
@@ -361,6 +363,69 @@ func TestStaticCredentialCollisionNamesBothSettingsAndTheKindOfMatch(t *testing.
 			require.NotContains(t, text, test.value)
 		})
 	}
+}
+
+// A credential whose literal equals its provider's name is not a collision: the
+// credential location becomes a placeholder and the value stays in the config
+// elsewhere as plain text.
+func TestTransferAcceptsAProviderNameKeyAsPlainTextElsewhere(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result      TransferResult
+		provider    string
+		placeholder string
+		plain       string
+	}{
+		"opencode2 provider id equals its key": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"lm-studio"`,
+		},
+		"codex provider id equals its token": {
+			result: codexSeed(t,
+				"[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n"+
+					"experimental_bearer_token = \"corp\"\n"),
+			provider: "corp", placeholder: `env_key = 'CORP_API_KEY'`,
+			plain: `[model_providers.corp]`,
+		},
+		"opencode2 second setting holds the same value": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"name":"lm-studio",`+
+					`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"name": "lm-studio"`,
+		},
+		"opencode2 another member name holds the same value": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}},`+
+					`"lm-studio":"x"}`,
+				"lm-studio"),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"lm-studio": "x"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, test.result.Refusals)
+			require.NotEmpty(t, test.result.Content)
+			require.Equal(t, []string{test.provider}, test.result.PlainTextProviders)
+			content := string(test.result.Content)
+			require.Contains(t, content, test.placeholder)
+			require.Contains(t, content, test.plain)
+		})
+	}
+}
+
+func TestTransferStillRefusesADifferentValueElsewhere(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t,
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	require.Empty(t, result.PlainTextProviders)
 }
 
 // A member-level collision refusal hides a name holding another member's

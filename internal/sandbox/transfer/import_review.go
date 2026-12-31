@@ -85,6 +85,9 @@ type ImportReview struct {
 	LeftOutPaths map[string][][]string
 	// Refusals refuse the unit as a whole, whatever is left out.
 	Refusals []UnitRefusal
+	// PlainTextProviders names the providers whose key equals the provider name
+	// and stays in the imported config in clear text.
+	PlainTextProviders []string
 }
 
 // tabledPolicy is the role of a reviewed policy that divides a file into the
@@ -134,7 +137,9 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		refusals = crossFileRefusals(req.Policy, walk)
 	}
 	if len(refusals) > 0 {
-		return ImportReview{Settings: nil, LeftOutPaths: nil, Refusals: refusals}
+		return ImportReview{
+			Settings: nil, LeftOutPaths: nil, Refusals: refusals, PlainTextProviders: nil,
+		}
 	}
 	// A refused setting keeps the walk from naming what stands beside it.
 	unauthorized.LeftOut = unit.paths(indexSet(slices.Collect(maps.Keys(refused))))
@@ -143,12 +148,13 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index := range refused {
 		gone[index] = true
 	}
-	invalid, refusals := unit.refusedWithout(gone)
+	invalid, refusals, plainText := unit.refusedWithout(gone)
 	consented := approvedPaths(walk)
 	review := ImportReview{
-		Settings:     make([]ImportSetting, len(unit.settings)),
-		LeftOutPaths: unit.paths(gone),
-		Refusals:     refusals,
+		Settings:           make([]ImportSetting, len(unit.settings)),
+		LeftOutPaths:       unit.paths(gone),
+		Refusals:           refusals,
+		PlainTextProviders: plainText,
 	}
 	texts := unit.lineTexts(walk)
 	parts := make([]settingPart, len(unit.settings))
@@ -394,11 +400,14 @@ func (u *importUnit) paths(gone map[int]bool) map[string][][]string {
 
 // refusedWithout walks the unit without the settings in gone and returns the
 // refusal of each setting that stays, and those no setting accounts for.
-func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal, []UnitRefusal) {
+func (u *importUnit) refusedWithout(
+	gone map[int]bool,
+) (map[int]*TransferRefusal, []UnitRefusal, []string) {
 	req := u.request
 	req.LeftOut = u.paths(gone)
 	refused := map[int]*TransferRefusal{}
 	var refusals []UnitRefusal
+	var plainText []string
 	walk := WalkUnit(req)
 	for _, member := range walk.Copied() {
 		attributed, rest := u.attribute(member.File.Path, unofferable(member.Result))
@@ -406,11 +415,16 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 		for _, refusal := range rest {
 			refusals = append(refusals, UnitRefusal{File: member.File.Path, Refusal: refusal})
 		}
+		for _, provider := range member.Result.PlainTextProviders {
+			if !slices.Contains(plainText, provider) {
+				plainText = append(plainText, provider)
+			}
+		}
 	}
 	if residue := walk.Residue(); residue != nil {
 		refusals = append(refusals, *residue)
 	}
-	return refused, refusals
+	return refused, refusals, plainText
 }
 
 // needs are the settings in gone that the setting at index cannot stay without:
@@ -419,7 +433,7 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 func (u *importUnit) needs(index int, gone map[int]bool) []int {
 	var needs []int
 	for _, other := range slices.Sorted(maps.Keys(gone)) {
-		if refused, _ := u.refusedWithout(map[int]bool{other: true}); refused[index] != nil {
+		if refused, _, _ := u.refusedWithout(map[int]bool{other: true}); refused[index] != nil {
 			needs = append(needs, other)
 		}
 	}

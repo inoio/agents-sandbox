@@ -49,6 +49,21 @@ func namedSetting(t *testing.T, result ImportReview, name string) ImportSetting 
 	return result.Settings[settingNamed(t, result, name)]
 }
 
+func TestReviewImportReportsProviderNameValuesOfTakenSettings(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`)}}
+	result := review(t, opencode2TransferPolicy(), files)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []string{"lm-studio"}, result.PlainTextProviders)
+
+	provider := settingNamed(t, result, "provider.lm-studio")
+	left := review(t, opencode2TransferPolicy(), files, provider)
+	require.Empty(t, left.Refusals)
+	require.Empty(t, left.PlainTextProviders, "a left-out provider keeps no value in plain text")
+}
+
 func TestReviewImportListsEverySettingWithItsAdvice(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(

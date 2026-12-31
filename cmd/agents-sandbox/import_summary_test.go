@@ -399,6 +399,31 @@ func opencode2Offer(t *testing.T, pathsAndContents ...string) firstrun.SummaryOf
 	}
 }
 
+func TestImportSummaryNotesAProviderWhoseKeyEqualsItsName(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+
+	answer := chooseImportSettings(ui, opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.jsonc",
+		`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`))
+
+	require.Empty(t, answer.Refusal)
+	require.NotEmpty(t, ui.questions)
+	require.Contains(t, ui.questions[0], transfer.ProviderNameNote("lm-studio"))
+	require.Contains(t, ui.questions[0], "lm-studio")
+	require.Contains(t, ui.questions[0], "clear text")
+	require.Equal(t, 1, strings.Count(ui.questions[0], "clear text"), "one note line per provider")
+}
+
+func TestReportLeftOutSettingsNotesAProviderNameValue(t *testing.T) {
+	t.Parallel()
+	ui := &termiotest.Mock{}
+
+	reportLeftOutSettings(ui, "opencode2", false, firstrun.SeedResult{PlainTextProviders: []string{"lm-studio"}})
+
+	require.Contains(t, ui.InfoCalls, "first-run setup: "+transfer.ProviderNameNote("lm-studio"))
+}
+
 func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
 	t.Parallel()
 	ui := scripted("n")

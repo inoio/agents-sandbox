@@ -560,7 +560,11 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
   removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
   once every member passes, so a member still waiting for a secret is checked by the import's own walk. Such a refusal
   names the colliding setting's file and key path, whether the match is a value or a member name, and the credential's
-  source file and key path, never the value.
+  source file and key path, never the value. A credential literal equal to its provider's name is no collision: its own
+  location still becomes a secret reference or placeholder, the value stays in clear text everywhere else it occurs,
+  including other settings and member names, and the review names the provider (`ImportReview.PlainTextProviders`) for
+  one note. This applies across the unit and to a value recurring in a left-out credential; a value that differs from
+  its provider's name still refuses.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
@@ -583,9 +587,10 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   setting, so consent for one server does not cover another. The walk then reads that table member by member.
 
 A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
-the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. A command's arguments are quoted so that
-different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
-otherwise hide what stands beside them.
+the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. The exception
+is the provider-name note, which names the provider even though its name equals the credential. A command's arguments
+are quoted so that different argument lists read differently. What a setting authorizes is judged without the refused
+settings, which would otherwise hide what stands beside them.
 
 ### Import summary
 
@@ -638,7 +643,8 @@ entry of an env, header or query table its rule does not clear. Text beside a `$
 a secret, so such a value counts; a value that is only the reference is no literal and does not count, so another setting may use
 the same reference. Values below 8 characters never count, since they stand in any config. The refusal names the
 colliding setting's file and key path, whether the match is a value or a member name, and the credential's source file
-and key path, never the value.
+and key path, never the value. A credential literal equal to its provider's name is no collision and stays in clear text
+everywhere it occurs, so it leaves no residue and needs no refusal.
 
 ### claude-code `settings.json`
 
@@ -1022,7 +1028,11 @@ Known raw credential values remaining anywhere in output, including keys, cause 
 document-wide replacement. If such a value also equals an unrelated required setting literal, refusal
 is preferable to changing that setting. Such a refusal names the colliding setting's file and key path,
 whether the match is a value or a member name, and the credential's source file and key path, never the
-value. The write-back keeps refusing the same way. Renewing login stores remain excluded.
+value. A credential whose literal equals its provider's name is the exception: its own location is
+transformed as usual, the value stays in clear text wherever else it occurs, and the seed notes the
+provider. The write-back shares this collision check by construction, so it likewise accepts that
+literal equal to its provider's name; every other remaining credential value refuses it as before.
+Renewing login stores remain excluded.
 
 An env-var name or generated placeholder is an output binding, not a credential identity. Different
 credential values cannot share that binding. Source ids collapsed by normalization cannot silently

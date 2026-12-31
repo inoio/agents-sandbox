@@ -92,7 +92,11 @@ func replaceStaticCredentials(
 		}
 		credentials = append(credentials, credentialForNode(static, source))
 	}
+	plainText := providerNameValues(statics)
 	for _, static := range statics {
+		if plainText[static.value] {
+			continue
+		}
 		if occurrence, found := firstCollision(document.Root, static.value, nil); found {
 			refusal := FileRefusal(ReasonExcludedPath)
 			refusal.Location = renderCollisionPath(policy, nameCredentials, occurrence.path)
@@ -105,6 +109,31 @@ func replaceStaticCredentials(
 		}
 	}
 	return credentials, TransferRefusal{}, true
+}
+
+// providerNameValues are the credential literals that equal their provider's
+// name: they stay in the config as plain text wherever else they occur.
+func providerNameValues(statics []staticLocation) map[string]bool {
+	values := map[string]bool{}
+	for _, static := range statics {
+		if static.binding.Provider != "" && static.value == static.binding.Provider {
+			values[static.value] = true
+		}
+	}
+	return values
+}
+
+// plainTextProviders names the providers whose credential literal equals the
+// provider name, in document order without duplicates.
+func plainTextProviders(statics []staticLocation) []string {
+	var providers []string
+	for _, static := range statics {
+		if static.binding.Provider != "" && static.value == static.binding.Provider &&
+			!slices.Contains(providers, static.binding.Provider) {
+			providers = append(providers, static.binding.Provider)
+		}
+	}
+	return providers
 }
 
 // credentialForNode returns the credential a replaced literal names.

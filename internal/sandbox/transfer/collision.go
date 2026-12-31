@@ -75,6 +75,13 @@ func renderCollisionPath(policy TransferPolicy, credentials []string, path []str
 	return rendered
 }
 
+// ProviderNameNote is the import note naming a provider whose credential value
+// equals the provider name and therefore stands in the config in clear text.
+func ProviderNameNote(provider string) string {
+	return "The key of provider `" + termio.EscapeControl(provider) +
+		"` equals the provider name; the value stands in the config in clear text."
+}
+
 // escapeReportName escapes control and format characters, so a name cannot send
 // terminal escape sequences, reorder text, or add lines to a report.
 func escapeReportName(name string) string {

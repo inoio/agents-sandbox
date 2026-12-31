@@ -303,8 +303,17 @@ func (s *importSummary) render(notes []string) string {
 		lines = append(lines, "", "Taking over a setting that is `not reviewed` also saves its name to "+
 			"learn.safe-key-patterns for this repository.")
 	}
+	lines = append(lines, s.providerNameNotes()...)
 	lines = append(lines, s.programNotes()...)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func (s *importSummary) providerNameNotes() []string {
+	var notes []string
+	for _, provider := range s.review.PlainTextProviders {
+		notes = append(notes, "", transfer.ProviderNameNote(provider))
+	}
+	return notes
 }
 
 func (s *importSummary) programNotes() []string {

@@ -57,7 +57,9 @@ Either learning choice runs the session described on this page. "Learn from my h
 placeholders, never credentials it recognises. A file that still holds something that looks like a credential it
 cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
 `headers` table) is left out whole. So is a file with a recognised credential whose value also appears somewhere the copy does not replace; the message
-names the colliding setting and where the secret comes from, never the value. So is a file
+names the colliding setting and where the secret comes from, never the value. A provider key whose value equals the
+provider name is no collision: its own location still becomes a placeholder, the name stays in the config in clear text
+everywhere else it occurs, and a note names the provider. So is a file
 automatic transfer cannot read unambiguously: one with a duplicate
 key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
 automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML

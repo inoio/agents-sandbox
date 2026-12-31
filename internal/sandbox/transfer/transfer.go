@@ -442,6 +442,9 @@ type TransferResult struct {
 	stored []HeaderSecret
 	// storedValues are those credentials themselves, of any length.
 	storedValues []string
+	// PlainTextProviders names the providers whose credential literal equals
+	// the provider name and stays in the installed config as plain text.
+	PlainTextProviders []string
 	// renamedPaths pairs each member a credential renamed with its new path.
 	renamedPaths [][2][]string
 }
@@ -536,6 +539,7 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Credentials = credentials
+	result.PlainTextProviders = plainTextProviders(walk.statics)
 	for _, static := range walk.statics {
 		if static.binding.RenamedTo == "" {
 			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="codex is the only policy that renames, and every static it accepts renames, so breaking here never skips a later rename"

@@ -15,6 +15,16 @@ type staticNamePolicy struct{ TransferPolicy }
 
 func (staticNamePolicy) StaticSegment([]string) bool { return true }
 
+func TestProviderNameNoteNamesTheProviderAndTheClearTextValue(t *testing.T) {
+	t.Parallel()
+
+	note := ProviderNameNote("lm-studio")
+
+	require.Contains(t, note, "lm-studio")
+	require.Contains(t, note, "clear text")
+	require.NotContains(t, ProviderNameNote("bad\x1bname"), "\x1b")
+}
+
 // A name with control characters that the report can print is escaped; a name
 // holding the credential itself stays numbered as other refusal locations do.
 func TestCollisionPathsEscapeAndHideNames(t *testing.T) {

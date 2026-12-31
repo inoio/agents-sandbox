@@ -253,6 +253,7 @@ func (run seedRun) seedHeuristic(
 		Secrets:                migrated,
 		HeaderSecrets:          nil,
 		LeftOutSettings:        nil,
+		PlainTextProviders:     nil,
 		ImportDeclined:         false,
 		DroppedState:           nil,
 		LeftOutHooks:           nil,
@@ -294,7 +295,7 @@ func (run seedRun) seedStrict(
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
-	var leftOutSettings []string
+	var leftOutSettings, plainTextProviders []string
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins, nodeSettings []string
@@ -332,6 +333,7 @@ func (run seedRun) seedStrict(
 			// an import.
 			if len(admitted) > 0 {
 				leftOutSettings = decl.leftOutNames
+				plainTextProviders = plainTextProvidersOf(admitted)
 			}
 			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
@@ -351,6 +353,7 @@ func (run seedRun) seedStrict(
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
 		LeftOutSettings:        leftOutSettings,
+		PlainTextProviders:     plainTextProviders,
 		ImportDeclined:         decl.importNothing,
 		DroppedState:           droppedState,
 		CreatedSecrets:         created,
@@ -426,6 +429,20 @@ func (run seedRun) seedStrictInstructions(
 		}
 	}
 	return instructions
+}
+
+// plainTextProvidersOf names the providers whose key equals the provider name,
+// in the admitted members' order without duplicates.
+func plainTextProvidersOf(admitted []admittedTransfer) []string {
+	var providers []string
+	for _, file := range admitted {
+		for _, provider := range file.result.PlainTextProviders {
+			if !slices.Contains(providers, provider) {
+				providers = append(providers, provider)
+			}
+		}
+	}
+	return providers
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -632,6 +649,9 @@ type SeedResult struct {
 	NodeSettings []string
 	// LeftOutSettings names the settings the import summary left out.
 	LeftOutSettings []string
+	// PlainTextProviders names the providers whose key equals the provider name
+	// and therefore stands in the imported config in clear text.
+	PlainTextProviders []string
 	// ImportDeclined is true when the user chose to import nothing of the config.
 	ImportDeclined bool
 	// DroppedState names the settings the import left out because the agent

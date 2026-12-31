@@ -231,6 +231,20 @@ func TestResidueNameCredentialsIncludeCopiedOriginalsAndUncopiedDocuments(t *tes
 	}
 }
 
+// A provider-name credential value stays in plain text in every member, so it
+// leaves no residue.
+func TestWalkUnitResidueIgnoresAProviderNameValue(t *testing.T) {
+	t.Parallel()
+	walk := walkOf(t, TransferSeed, []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"lm-studio"}}}`)},
+	}, seedShared())
+
+	require.Nil(t, walk.Residue())
+	require.Equal(t, []string{"lm-studio"}, walk.Copied()[0].Result.PlainTextProviders)
+}
+
 func TestWalkUnitResidueIsNilWhenNoMemberHoldsTheLiteral(t *testing.T) {
 	t.Parallel()
 	walk := walkOf(t, TransferSeed, []UnitFile{

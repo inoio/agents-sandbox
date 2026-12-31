@@ -205,7 +205,11 @@ func (walk UnitWalk) Residue() *UnitRefusal {
 	sources := walk.residueSources()
 	nameCredentials := walk.residueNameCredentials(sources)
 	policy := walk.policy
+	plainText := walk.providerNameValues()
 	for _, source := range sources {
+		if plainText[source.value] {
+			continue
+		}
 		for _, member := range walk.Copied() {
 			if member.Result.Installed == nil {
 				continue
@@ -240,10 +244,25 @@ func (walk UnitWalk) residueSources() []locatedCredential {
 		for _, credential := range member.Result.Credentials {
 			sources = append(sources, locatedCredential{
 				file: member.File.Path, path: credential.Path, value: credential.Value,
+				provider: credential.Provider,
 			})
 		}
 	}
 	return sources
+}
+
+// providerNameValues are the credential literals equal to their provider's
+// name: they stay in the config as plain text wherever else they occur.
+func (walk UnitWalk) providerNameValues() map[string]bool {
+	values := map[string]bool{}
+	for _, member := range walk.Copied() {
+		for _, credential := range member.Result.Credentials {
+			if credential.Provider != "" && credential.Value == credential.Provider {
+				values[credential.Value] = true
+			}
+		}
+	}
+	return values
 }
 
 // residueNameCredentials are the values that may hide a name in a residue
