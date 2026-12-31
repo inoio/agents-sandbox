@@ -31,6 +31,12 @@ describes that flow and how a project's identity and state are laid out.
    VM-internal worktree, and the host checkout's `.git` records each worktree's registration. When launched from inside a git worktree or a repository
    subdirectory, `/workspace` is bound to the enclosing checkout root rather than the current directory.
 
+Before a run starts, the launcher checks whether the directory bound at `/workspace` — or an outside worktree's
+automatically mounted shared git directory — exposes sensitive host paths such as `$HOME`, the launcher's config,
+state, or secret directories, XDG/credential directories, temporary roots, or a directory containing other checkouts.
+A match asks for confirmation, default no; `--dry-run` only warns, non-interactive runs refuse unless configured, and
+`workspace.on-sensitive-bind` (`ask`, `allow`, `deny`) sets the policy.
+
 See the [Commands]({% link commands.md %}) reference for the full API and [Configuration]({% link configuration/index.md %}) for tuning
 behavior.
 
