@@ -104,6 +104,55 @@ func TestRowTableDoesNotTakeConsentFromARowAfterTheDecidingRow(t *testing.T) {
 	require.Equal(t, Consent{}, got)
 }
 
+func TestRowTableKeepsChildrenDecidedWhenItConvertsADecision(t *testing.T) {
+	t.Parallel()
+	ctx := &PolicyContext{Direction: TransferWriteBack, Document: nil}
+	withChildrenDecided := func(decision Decision) rowDecision {
+		return valueRow(func(*configdecode.TransferValue) Decision {
+			decision.ChildrenDecided = true
+			return decision
+		})
+	}
+	for name, test := range map[string]struct {
+		table rowTable
+		want  Decision
+	}{
+		"left out allowed value": {
+			table: rowTable{
+				rows:     []policyRow{row(withChildrenDecided(allow()), named("a")).leftOut()},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := unreviewed()
+				decision.ChildrenDecided = true
+				decision.LeftOutSetting = true
+				return decision
+			}(),
+		},
+		"compared endpoint": {
+			table: rowTable{
+				rows: []policyRow{
+					row(withChildrenDecided(unreviewed()), named("a")).comparingEndpoint(),
+				},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := allow()
+				decision.ChildrenDecided = true
+				return decision
+			}(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decision := test.table.decide(
+				[]string{"a"}, &configdecode.TransferValue{Kind: configdecode.TransferString}, ctx)
+
+			require.Equal(t, test.want, decision)
+		})
+	}
+}
+
 func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	t.Parallel()
 	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}

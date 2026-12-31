@@ -159,7 +159,9 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 		codexTable.compareMode(keyPath) != CompareNone {
 		// A deciding row that does not admit a seed value still holds that
 		// value at the write-back baseline; the comparison decides its change.
-		return allow()
+		allowed := allow()
+		allowed.ChildrenDecided = decision.ChildrenDecided
+		return allowed
 	}
 	return decision
 }

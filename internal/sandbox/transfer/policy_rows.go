@@ -291,9 +291,10 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 	if deciding.rule == saveLeftOut {
 		switch decision.Disposition {
 		case Allow:
-			decision = unreviewed()
-			decision.LeftOutSetting = true
-			return decision
+			leftOut := unreviewed()
+			leftOut.ChildrenDecided = decision.ChildrenDecided
+			leftOut.LeftOutSetting = true
+			return leftOut
 		case Unreviewed:
 			decision.LeftOutSetting = true
 			return decision
@@ -304,7 +305,9 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 	// requires an exact write-back comparison.
 	if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
 		t.compareMode(keyPath) == CompareEndpoint {
-		return allow()
+		allowed := allow()
+		allowed.ChildrenDecided = decision.ChildrenDecided
+		return allowed
 	}
 	return decision
 }
