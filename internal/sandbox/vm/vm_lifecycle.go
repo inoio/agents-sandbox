@@ -189,38 +189,64 @@ type ProjectVMCreation struct {
 
 // StopProjectVMForVolumeMutation stops the existing project VM before a
 // home-volume merge mutates the volume it mounts. The caller holds the
-// exclusive project-VM lock (recreateHeldVM runs ApplyHomeAction under it). An
-// inactive VM holds no runtime and is already safe; a paused or unknown status
-// fails closed so the merge never runs against a live mount. The later recreate
-// still destroys this stopped handle before creating the replacement.
+// exclusive project-VM lock (recreateHeldVM runs ApplyHomeAction under it) and
+// passes the retained handle plus the client used to re-read its current status
+// under that lock; a status captured during planning can be stale after another
+// launch started the VM. A replacement sandbox with the same name is never
+// adopted or stopped. An inactive VM holds no runtime and is already safe; a
+// paused or unknown status fails closed so the merge never runs against a live
+// mount. The later recreate still destroys this stopped handle before creating
+// the replacement.
 func StopProjectVMForVolumeMutation(
 	ctx context.Context,
+	client msb.Client,
 	handle msb.SandboxHandle,
 	ui LifecycleUI,
 ) error {
 	if handle == nil {
 		return nil
 	}
-	status := handle.Status()
+	name := handle.Name()
+	current, err := client.GetSandbox(ctx, name)
+	if msb.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("re-check project VM %q before merging the home volume: %w", name, err)
+	}
+	if !sameVMHandle(handle, current) {
+		return fmt.Errorf(
+			"project VM %q was replaced by a different sandbox since it was checked; rerun to reconfigure it",
+			name,
+		)
+	}
+	status := current.Status()
 	switch {
 	case msb.IsSandboxInactive(status):
 		return nil
 	case !msb.IsSandboxActive(status):
 		return fmt.Errorf(
 			"cannot stop project VM %q with unexpected status %q before merging the home volume",
-			handle.Name(),
+			name,
 			status,
 		)
 	case status == msb.SandboxStatusPaused:
 		return fmt.Errorf(
 			"cannot stop paused project VM %q before merging the home volume",
-			handle.Name(),
+			name,
 		)
 	}
 	if err := handle.Stop(ctx, msb.LifecycleOptions{Timeout: options.SandboxStopTimeout}); err != nil {
-		return fmt.Errorf("stop project VM %q before merging the home volume: %w", handle.Name(), err)
+		if msb.IsReplaced(err) {
+			return fmt.Errorf(
+				"project VM %q was replaced by a different sandbox since it was checked; rerun to reconfigure it: %w",
+				name,
+				err,
+			)
+		}
+		return fmt.Errorf("stop project VM %q before merging the home volume: %w", name, err)
 	}
-	ui.Verbosef("stopped project VM %s before merging the home volume", handle.Name())
+	ui.Verbosef("stopped project VM %s before merging the home volume", name)
 	return nil
 }
 

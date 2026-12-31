@@ -1745,6 +1745,7 @@ func projectVMCreationFor(
 				*plan.decision.HomeAction == volume.ActionKeep && !skipVM {
 				if stopErr := vm.StopProjectVMForVolumeMutation(
 					ctx,
+					home.client,
 					plan.existingVM,
 					ui,
 				); stopErr != nil {

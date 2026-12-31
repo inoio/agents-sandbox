@@ -2018,16 +2018,30 @@ func TestStopProjectVMForVolumeMutation(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		return &ui
 	}
+	clientFor := func(handle msb.SandboxHandle, err error) *msbtest.MockMsbClient {
+		return &msbtest.MockMsbClient{
+			GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				if err != nil {
+					return nil, err
+				}
+				return handle, nil
+			},
+		}
+	}
 
 	t.Run("nil handle is a no-op", func(t *testing.T) {
-		if err := StopProjectVMForVolumeMutation(context.Background(), nil, newUI()); err != nil {
+		if err := StopProjectVMForVolumeMutation(
+			context.Background(), &msbtest.MockMsbClient{}, nil, newUI(),
+		); err != nil {
 			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
 		}
 	})
 
 	t.Run("inactive VM is already safe", func(t *testing.T) {
 		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusStopped}
-		if err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI()); err != nil {
+		if err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(handle, nil), handle, newUI(),
+		); err != nil {
 			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
 		}
 		if handle.DidStop {
@@ -2035,10 +2049,36 @@ func TestStopProjectVMForVolumeMutation(t *testing.T) {
 		}
 	})
 
-	t.Run("running VM is stopped", func(t *testing.T) {
+	t.Run("removed VM is already safe", func(t *testing.T) {
 		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+		notFound := &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "vm"}
+		if err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(nil, notFound), handle, newUI(),
+		); err != nil {
+			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
+		}
+		if handle.DidStop {
+			t.Error("stopped a VM that no longer exists")
+		}
+	})
+
+	t.Run("status re-read failure is returned", func(t *testing.T) {
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusStopped}
+		lookupErr := errors.New("daemon unavailable")
+		err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(nil, lookupErr), handle, newUI(),
+		)
+		if !errors.Is(err, lookupErr) {
+			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want %v", err, lookupErr)
+		}
+	})
+
+	t.Run("running VM is stopped", func(t *testing.T) {
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", ID_: "vm-id", Status_: msb.SandboxStatusRunning}
 		ui := newUI()
-		if err := StopProjectVMForVolumeMutation(context.Background(), handle, ui); err != nil {
+		if err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(handle, nil), handle, ui,
+		); err != nil {
 			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
 		}
 		if !handle.DidStop || handle.StopOptions.Timeout != options.SandboxStopTimeout {
@@ -2050,10 +2090,50 @@ func TestStopProjectVMForVolumeMutation(t *testing.T) {
 		}
 	})
 
+	t.Run("stale inactive planning status stops a VM active at lock time", func(t *testing.T) {
+		retained := &msbtest.MockSandboxHandle{
+			Name_: "vm", ID_: "vm-id", Status_: msb.SandboxStatusStopped,
+		}
+		fresh := &msbtest.MockSandboxHandle{
+			Name_: "vm", ID_: "vm-id", Status_: msb.SandboxStatusRunning,
+		}
+		if err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(fresh, nil), retained, newUI(),
+		); err != nil {
+			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
+		}
+		if !retained.DidStop {
+			t.Error("retained handle was not stopped after the fresh status showed it running")
+		}
+		if fresh.DidStop {
+			t.Error("stopped the fresh observation instead of the retained handle")
+		}
+	})
+
+	t.Run("replacement VM is rejected and not stopped", func(t *testing.T) {
+		retained := &msbtest.MockSandboxHandle{
+			Name_: "vm", ID_: "old-id", Status_: msb.SandboxStatusRunning,
+		}
+		replacement := &msbtest.MockSandboxHandle{
+			Name_: "vm", ID_: "new-id", Status_: msb.SandboxStatusRunning,
+		}
+		err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(replacement, nil), retained, newUI(),
+		)
+		if err == nil || !strings.Contains(err.Error(), "replaced by a different sandbox") {
+			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want replacement refusal", err)
+		}
+		if retained.DidStop || replacement.DidStop {
+			t.Error("stopped a VM whose identity could not be confirmed")
+		}
+	})
+
 	t.Run("paused and unknown statuses fail closed", func(t *testing.T) {
 		for _, status := range []msb.SandboxStatus{msb.SandboxStatusPaused, msb.SandboxStatus("")} {
-			handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: status}
-			err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI())
+			handle := &msbtest.MockSandboxHandle{Name_: "vm", ID_: "vm-id", Status_: status}
+			err := StopProjectVMForVolumeMutation(
+				context.Background(), clientFor(handle, nil), handle, newUI(),
+			)
 			if err == nil {
 				t.Errorf("status %q: expected an error", status)
 			}
@@ -2066,9 +2146,11 @@ func TestStopProjectVMForVolumeMutation(t *testing.T) {
 	t.Run("stop failure is returned", func(t *testing.T) {
 		stopErr := errors.New("stop failed")
 		handle := &msbtest.MockSandboxHandle{
-			Name_: "vm", Status_: msb.SandboxStatusRunning, StopErr: stopErr,
+			Name_: "vm", ID_: "vm-id", Status_: msb.SandboxStatusRunning, StopErr: stopErr,
 		}
-		err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI())
+		err := StopProjectVMForVolumeMutation(
+			context.Background(), clientFor(handle, nil), handle, newUI(),
+		)
 		if !errors.Is(err, stopErr) {
 			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want %v", err, stopErr)
 		}
