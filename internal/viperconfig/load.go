@@ -287,8 +287,10 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 // a merged layer, and returns the settings it sets (keys normalized, nested
 // maps kept, explicit nulls preserved as nil). The values come from the same
 // unmarked merge the resolver sees, so a literal dotted null does not hide the
-// nested value the resolver resolves; an explicit null is added only for a path
-// that has no effective value in that merged view.
+// nested value the resolver resolves. An explicit null with no effective value
+// is added at its path; one that conflicts with an effective value is kept as a
+// separate literal dotted entry so its clearing effect on lower layers stays in
+// the projection.
 func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
@@ -303,6 +305,7 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	settings := v.AllSettings()
 	for _, nullPath := range nullPaths {
 		if _, ok := settingAtPath(settings, nullPath); ok {
+			addClearingNullSetting(settings, nullPath)
 			continue
 		}
 		addNullSetting(settings, nullPath)
@@ -363,6 +366,33 @@ func settingAtPath(settings map[string]any, path []string) (any, bool) {
 		current = value
 	}
 	return current, current != nil
+}
+
+// addClearingNullSetting records an explicit null beside an effective value at
+// the same path as root literal dotted key(s), so both contributions show in
+// the projection entries. A single-segment path can conflict with a root
+// mapping only through literal descendant keys, so that mapping is flattened to
+// free the root key for the null.
+func addClearingNullSetting(settings map[string]any, path []string) {
+	key := strings.Join(path, ".")
+	if mapping, ok := settings[key].(map[string]any); ok {
+		delete(settings, key)
+		flattenSettingMapping(settings, key, mapping)
+	}
+	settings[key] = nil
+}
+
+// flattenSettingMapping writes mapping's leaves into settings under literal
+// dotted keys prefixed with prefix.
+func flattenSettingMapping(settings map[string]any, prefix string, mapping map[string]any) {
+	for key, value := range mapping {
+		path := prefix + "." + key
+		if nested, ok := value.(map[string]any); ok {
+			flattenSettingMapping(settings, path, nested)
+			continue
+		}
+		settings[path] = value
+	}
 }
 
 // addNullSetting records nil at path in settings, creating intermediate

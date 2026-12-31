@@ -286,9 +286,9 @@ still reaches the host run:
 - An input is identified by its path **and** kind: a file read two ways (an `env` file that `home:` also
   copies) is two inputs, so a change to its raw content is gated even when its parsed form is unchanged. A
   project secret file copied by `home:` is gated by digest only, so no secret value reaches the projection.
-- A structured launcher config input projects the merged values the resolver sees: an explicit null is
-  projected only for a path with no effective value there, so a literal dotted null does not hide a nested
-  value from the approval digest.
+- A structured launcher config input projects the merged values the resolver sees, and records an explicit
+  null beside any effective value at the same path: both the resolved nested value and the null's clearing
+  effect on lower layers stay in the approval digest, so removing the null requires re-approval.
 - An input's path is **canonical** (symlink-resolved), and the guard verifies every read under the same
   resolution, so one physical layer reached through a different spelling — a symlinked checkout, or a `$PWD`
   that keeps the symlink — projects and is verified alike. The approval is keyed by the checkout slug

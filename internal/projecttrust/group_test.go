@@ -10,8 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 func writeGroupFile(t *testing.T, groupDir, name, content string) {
@@ -108,6 +111,12 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 			after:        "network.profile: null\nnetwork:\n  profile: public\n",
 			wantEntry:    `network.profile: "public"`,
 		},
+		{
+			name:         "literal null clearing effect removed beside nested value",
+			beforeConfig: "network.profile: null\nnetwork:\n  profile: none\n",
+			after:        "network:\n  profile: none\n",
+			wantEntry:    `network.profile: "none"`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
@@ -141,6 +150,70 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 			require.ErrorIs(t, err, projectguard.ErrNotApproved)
 		})
 	}
+}
+
+// TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey pins the full
+// two-layer scenario: the generic layer's literal dotted key wins when the
+// group only has a nested value, while the group's literal null clears it so
+// the nested group value resolves. Removing that null changes the group
+// projection digest, requires re-approval, and switches resolution to public.
+func TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NETWORK_PROFILE", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	homePath, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err := filepath.EvalSymlinks(homePath)
+	require.NoError(t, err)
+	groupDir := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	cp := configpaths.Get()
+	require.NoError(t, os.MkdirAll(cp.UserConfigDir(), 0o750))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(cp.UserConfigDir(), "config.yaml"),
+		[]byte("network.profile: public\n"),
+		0o600,
+	))
+	writeGroupFile(t, groupDir, "config.yaml", "network.profile: null\nnetwork:\n  profile: none\n")
+
+	profiles := func() []network.Profile {
+		t.Helper()
+		resolver, err := viperconfig.NewResolver(nil, cp, "")
+		require.NoError(t, err)
+		return resolver.Config().Network.Effective().Profiles
+	}
+
+	initial, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	approval := toApproval(initial)
+	require.True(t, Evaluate(initial, approval).Approved)
+	var entries []string
+	for _, input := range initial.Inputs {
+		if input.Kind == KindLauncherConfig {
+			entries = append(entries, input.Entries...)
+		}
+	}
+	require.Contains(t, entries, `network.profile: "none"`)
+	require.Contains(t, entries, "network.profile: null")
+	require.Equal(t, []network.Profile{network.ProfileNone}, profiles())
+
+	writeGroupFile(t, groupDir, "config.yaml", "network:\n  profile: none\n")
+	changed, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.Digest(), changed.Digest())
+	require.False(t, Evaluate(changed, approval).Approved)
+	require.Equal(t, []network.Profile{network.ProfilePublic}, profiles())
 }
 
 func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {

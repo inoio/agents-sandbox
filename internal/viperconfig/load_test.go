@@ -688,13 +688,15 @@ func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
 }
 
 // TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull pins that a
-// literal dotted null does not hide the nested value the resolver sees: viper's
-// unmarked merge skips the nil literal and resolves the nested profile. A null
-// is added only where the merged view has no effective value.
+// literal dotted null does not hide the nested value the resolver sees, and
+// that both the nested value and the literal null's clearing effect stay in the
+// projection: viper's unmarked merge skips the nil literal and resolves the
+// nested profile, while the null is recorded separately beside it.
 func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 	want := map[string]any{
-		"network": map[string]any{"profile": "none"},
-		"other":   nil,
+		"network":         map[string]any{"profile": "none"},
+		"network.profile": nil,
+		"other":           nil,
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "network.profile: null\nnetwork:\n  profile: none\nother: null\n",
@@ -709,6 +711,23 @@ func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 				t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 			}
 		})
+	}
+}
+
+// TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping pins the
+// single-segment conflict shape: an explicit null at a root key over a mapping
+// from literal descendant keys records both contributions deterministically.
+func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T) {
+	data := []byte("a: null\na.b.c: none\n")
+	want := map[string]any{"a": nil, "a.b.c": "none"}
+	for call := range 20 {
+		settings, err := ParseLayerSettings("config.yaml", data)
+		if err != nil {
+			t.Fatalf("call %d: ParseLayerSettings: %v", call, err)
+		}
+		if diff := cmp.Diff(want, settings); diff != "" {
+			t.Fatalf("call %d: settings = %#v, want %#v (-want +got):\n%s", call, settings, want, diff)
+		}
 	}
 }
 
