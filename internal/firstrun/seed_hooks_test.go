@@ -3,6 +3,7 @@ package firstrun
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
@@ -186,4 +187,36 @@ func TestSelectHooksReportsADeclinedUnsureScriptAfterAnUnselectedOne(t *testing.
 	require.Len(t, selected.leftOut, 1)
 	require.Equal(t, "declined.sh", selected.leftOut[0].Script)
 	require.Contains(t, selected.leftOut[0].Reason, "the copy was declined")
+}
+
+// TestSelectHooksReportsTheLeftOutWhenTurningNodeDownEmptiesTheSelection pins
+// that a selection the node question empties still names every hook that stays
+// out: the hook whose unsure script the question declined, and the node hook
+// the user turned down.
+func TestSelectHooksReportsTheLeftOutWhenTurningNodeDownEmptiesTheSelection(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{"check.sh": unsureHookScript})
+	unsure, node := seedUnsureHook("check.sh"), transfer.Hook{
+		Event: "Stop", Command: "node ~/.claude/hooks/done.js", Script: "done.js",
+	}
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{unsure, node},
+		Unsure:         map[transfer.Hook]UnsureSecret{unsure: {Line: 2}},
+		DeclinedUnsure: map[transfer.Hook]bool{unsure: true},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	selected, accepted := run.selectHooks(offer, SeedOptions{
+		// The question kept the declined hook out of the selection, and the
+		// user turned node down, so nothing remains to import.
+		SelectHooks:     func(HookOffer) ([]transfer.Hook, bool) { return []transfer.Hook{node}, true },
+		ImportNodeHooks: func([]transfer.Hook) bool { return false },
+	})
+
+	require.False(t, accepted)
+	if diff := cmp.Diff([]transfer.Hook{
+		{Event: "Stop", Command: "bash ~/.claude/hooks/check.sh", Script: "check.sh", Reason: declinedSecretRefusal(2)},
+		{Event: "Stop", Command: "node ~/.claude/hooks/done.js", Script: "done.js", Reason: needsNodeReason},
+	}, selected.leftOut); diff != "" {
+		t.Fatalf("leftOut (-want +got):\n%s", diff)
+	}
 }

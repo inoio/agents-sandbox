@@ -713,7 +713,10 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 			selected: []string{nodeHook, plainHook}, asked: []string{nodeHook}, installed: true,
 			imported: []string{plainHook}, leftOut: []string{nodeHook},
 		},
-		"declined alone": {selected: []string{nodeHook}, asked: []string{nodeHook}, installed: true},
+		"declined alone": {
+			selected: []string{nodeHook}, asked: []string{nodeHook}, installed: true,
+			leftOut: []string{nodeHook},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked []string
@@ -1026,6 +1029,39 @@ func TestStrictSeedReportsTheLineOfADeclinedUnsureScriptAlone(t *testing.T) {
 	require.True(t, unsure, "the declined script's hook is reported even alone")
 	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+// TestStrictSeedReportsEveryLeftOutHookWhenTurningNodeDownEmptiesTheSelection
+// pins that the report names each hook that stays out exactly once when the
+// declined unsure script's hook and the refused node hook leave nothing to
+// import.
+func TestStrictSeedReportsEveryLeftOutHookWhenTurningNodeDownEmptiesTheSelection(t *testing.T) {
+	const settings = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
+		`{"type":"command","command":"bash ~/.claude/hooks/check.sh"}]}]}}`
+	var offers []HookOffer
+
+	slugDir, result, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.js": "x\n", ".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{
+			SelectHooks:     answerUnsureScripts(&offers, map[string]bool{"check.sh": false}),
+			ImportNodeHooks: func([]transfer.Hook) bool { return false },
+		})
+
+	require.NoError(t, err)
+	require.Len(t, result.LeftOutHooks, 2, "each left-out hook is reported exactly once")
+	reasons := map[string]string{}
+	for _, hook := range result.LeftOutHooks {
+		reasons[hook.Script] = hook.Reason
+	}
+	require.Equal(t, map[string]string{
+		"check.sh": "line 2 of the script may contain a secret; the copy was declined",
+		"done.js":  needsNodeReason,
+	}, reasons)
+	require.Contains(t, managedClaudeSettings(t, slugDir), "claude-sonnet-4-5")
+	require.NotContains(t, managedClaudeSettings(t, slugDir), "command")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.js"))
 }
 
 func TestStrictSeedDoesNotCallAnUnchosenUnsureHookDeclined(t *testing.T) {

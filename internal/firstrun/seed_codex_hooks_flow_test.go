@@ -239,6 +239,29 @@ func TestCodexSeedAsksAboutNodeForTheHooksThatNeedIt(t *testing.T) {
 	}
 }
 
+// TestCodexSeedReportsTheRefusedNodeHookAlone pins that the left-out report
+// names the refused node hook exactly once when nothing else remains to
+// import.
+func TestCodexSeedReportsTheRefusedNodeHookAlone(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks/done.js": "x\n",
+		".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` +
+			`{"type":"command","command":"node ~/.codex/hooks/done.js"}]}]}}`,
+	})
+
+	result, err := host.seed(t, true, SeedOptions{
+		SelectHooks:     importAllHooks,
+		ImportNodeHooks: func([]transfer.Hook) bool { return false },
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, HookImport{Declined: true}, result.CodexHooks)
+	require.Len(t, result.LeftOutHooks, 1, "the refused node hook is reported exactly once")
+	require.Equal(t, needsNodeReason, result.LeftOutHooks[0].Reason)
+	require.NoFileExists(t, host.managed("hooks.json"))
+	require.NoFileExists(t, host.managed("hooks/done.js"))
+}
+
 // A refused config does not stop the hooks, and refused hooks not the config.
 func TestCodexSeedImportsConfigAndHooksIndependently(t *testing.T) {
 	const provider = "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\n"

@@ -133,10 +133,9 @@ type selectedHooks struct {
 
 // selectHooks asks which hooks of the offer to import and, for those that need
 // it, whether to import them without node in the default image. It reports
-// false when the user imports none although some can run.
+// false when the user imports none although some can run, and then still names
+// the hooks that stay out.
 func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks, bool) {
-	//exhaustruct:ignore // the zero selection imports nothing
-	none := selectedHooks{}
 	chosen, accepted := opts.SelectHooks(offer)
 	// The question decided about every unsure script: from here on, a script
 	// without its answer stays out, whatever a later step reads.
@@ -175,8 +174,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		nodeHooks = nil
 	}
 	if len(chosen) == 0 && len(offer.Runnable) > 0 {
-		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
-		return none, false
+		// Nothing remains to import: the hooks that stay out are still reported.
+		return selectedHooks{chosen: nil, leftOut: leftOut, scripts: nil, nodeHooks: nil}, false
 	}
 	var scripts []string
 	for _, hook := range chosen {
