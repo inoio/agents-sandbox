@@ -157,10 +157,10 @@ var opencode2Rows = func() []policyRow {
 		).comparingBelow(CompareOrderedGroup).
 			having(harmless).asOnePart(),
 		rowAndBelow(
-			wordRow(opencode2Actions...),
+			pathRow(v2PermissionActionDecision),
 			named(keyPermissions),
 			named(keyAction),
-		).havingWordList(opencode2Actions, harmless),
+		).havingEffect(v2PermissionActionEffect),
 		rowAndBelow(
 			wordRow(opencode2Effects...),
 			named(keyPermissions),
@@ -181,7 +181,7 @@ var opencode2Rows = func() []policyRow {
 			anyKey,
 		).havingWordValues(opencode2RuleEffects, undecided),
 		row(pathRow(unknownV1PermissionDecision), named(keyPermission), anyKey).
-			having(unknownWordEffect()),
+			havingEffect(v1PermissionActionEffect),
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),

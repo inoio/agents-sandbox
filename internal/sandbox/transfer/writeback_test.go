@@ -362,6 +362,28 @@ func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	require.Empty(t, result.Consents)
 }
 
+func TestWriteBackComparesAnUnknownDenyPermissionActionLikeAReviewedOne(t *testing.T) {
+	t.Parallel()
+	for name, rule := range map[string]string{
+		"v2": `{"permissions":[{"action":"future.action","resource":"*","effect":"deny"}]}`,
+		"v1": `{"permission":{"future_action":"deny"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unchanged := writeBackOf(t, rule, rule)
+			require.Empty(t, unchanged.Refusals)
+			require.Empty(t, unchanged.Changes)
+			require.Empty(t, unchanged.Consents)
+
+			added := writeBackOf(t, `{}`, rule)
+			if diff := cmp.Diff([]TransferReason{ReasonWriteBackChanged}, refusalReasons(added)); diff != "" {
+				t.Fatalf("added refusals (-want +got):\n%s", diff)
+			}
+			require.Empty(t, added.Changes)
+		})
+	}
+}
+
 func TestWriteBackReviewedIntegrations(t *testing.T) {
 	t.Parallel()
 	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`

@@ -1233,7 +1233,7 @@ func TestReviewImportAsksForAnOffListWordAtEveryImport(t *testing.T) {
 		},
 		"opencode2 permission": {
 			opencode2TransferPolicy(),
-			opencode2Files(`{"permissions":[{"action":"hunter2","resource":"*","effect":"deny"}]}`),
+			opencode2Files(`{"permissions":[{"action":"hunter2","resource":"*","effect":"ask"}]}`),
 			"permissions", "permissions.**",
 		},
 		"claude-code default mode": {

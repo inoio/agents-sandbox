@@ -201,6 +201,9 @@ structural and secrecy checks.
   line and never taken by `Save all`. A word inside a list element cannot be set aside, so write-back holds or refuses
   that list instead of offering it: opencode2 `permissions`, `permission`, `enabled_providers`/`disabled_providers`,
   `modalities` and v1 per-resource maps are offered as one whole choice on import but refuse a session change on save.
+  An opencode2 unknown permission action in a rule that only denies is admitted in the write-back walk like a known
+  action, with no write-back rule of its own: an unchanged `permissions` or `permission` block holding one passes the
+  ordered-group comparison, while an added, changed, removed or reordered block still refuses as `writeback-changed`.
   Codex's compared rows (`sandbox_mode`, `web_search`, `wire_api`, credential stores, `model_provider`) still decide by
   comparison and consent rather than becoming unreviewed lines. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
@@ -463,8 +466,12 @@ The one exception is a path the user has authorized themselves
 Entries include mapping keys, container structure, and empty containers, not only non-empty string leaves.
 Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablished policy domains refuse.
 An off-list plain string in a reviewed vocabulary row is offered as an unreviewed value instead of refused;
-wrong types and reference forms still refuse, as do exact-literal rows (`$schema`, npm/package names, `shell`,
-model references) and credential, redirect, and helper settings.
+an opencode2 permission action word outside the reviewed list is admitted like a known action when its rule only
+restricts: a v2 rule whose effect is `deny`, or a v1 action whose value, or every per-resource value of a non-empty
+map, is `deny`. A rule with `ask`, `allow` or an unknown effect, a mixed v1 map, and an empty v1 map stay unreviewed,
+since a later `ask` rule can lift an earlier `deny`. Wrong types and reference forms still refuse, as do
+exact-literal rows (`$schema`, npm/package names, `shell`, model references), credential-shaped actions, and
+credential, redirect, and helper settings.
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
 does not bypass that decision.
 
@@ -527,7 +534,8 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   [unreviewed endpoint](#endpoints-nobody-reviewed) is undecided and carries a warning.
 - An off-list plain string in a reviewed vocabulary row is undecided with a warning and `askAlways`: it is asked at
   every import, never preselected by a saved pattern, and its value is withheld from the line because it may be a
-  credential. Known words keep their effect. Wrong types and references refuse, and exact-literal rows stay refused.
+  credential. Known words keep their effect, and an opencode2 permission action admitted under its deny-only rule
+  keeps the restrict effect of `deny`. Wrong types and references refuse, and exact-literal rows stay refused.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
@@ -558,8 +566,8 @@ anything else is one part at its reviewed path or its topmost unreviewed one. Ro
   others are left out too and named with it.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
   `agent` belongs to the part `agent`, which is unreviewed as a whole. An off-list word in one rule leaves the choice
-  to the user for the whole part: taking it takes the whole block, leaving it out drops all its rules and warns when a
-  restriction is missing.
+  to the user for the whole part, except a deny-only unknown action admitted like a known one ([Authorization](#authorization)):
+  taking it takes the whole block, leaving it out drops all its rules and warns when a restriction is missing.
 
 A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless;
 an effect with a warning comes before all of them.
@@ -1019,7 +1027,8 @@ in this contract still applies to what it authorizes.
 - **Paths, not values.** Authorization admits a path; a wrong type or reference form at a reviewed path refuses and is
   not declarable, nor is a container one of whose members would still refuse once the container is authorized. A
   reviewed vocabulary's off-list plain string is an unreviewed path authorized like any other, asked at every import
-  (`askAlways`), withheld from the line, and never auto-taken by a saved pattern or `Save all`. The import summary runs
+  (`askAlways`), withheld from the line, and never auto-taken by a saved pattern or `Save all`; an opencode2 permission
+  action admitted under its deny-only rule is a known action instead. The import summary runs
   on the host seed only. On the write-back the authorized path is held at its managed value, so the agent cannot use the
   tier to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked

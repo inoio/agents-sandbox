@@ -1037,6 +1037,53 @@ func v2PermissionListDecision(keyPath []string, node *configdecode.TransferValue
 	return flatListItem(keyPath, node, ctx, allow(), v2RuleShape)
 }
 
+// v2ActionOnlyDenies reports whether every permissions rule for action word
+// has effect deny, with at least one rule naming it.
+func v2ActionOnlyDenies(document *configdecode.TransferDocument, word string) bool {
+	rules := lookupMember(document, keyPermissions)
+	if rules == nil || rules.Kind != configdecode.TransferArray {
+		return false
+	}
+	found := false
+	for _, rule := range rules.Elements {
+		action := lookupChild(rule, keyAction)
+		if action == nil || action.Kind != configdecode.TransferString || action.Scalar != word {
+			continue
+		}
+		effect := lookupChild(rule, keyEffect)
+		if effect == nil || effect.Kind != configdecode.TransferString || effect.Scalar != claudePermissionDeny {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// v2PermissionActionDecision admits a reviewed action word, or an off-list word
+// in a rule whose effect is deny, and leaves other off-list words to the user.
+func v2PermissionActionDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+		return refuseNonString(node)
+	}
+	if slices.Contains(opencode2Actions, node.Scalar) || ctx != nil && v2ActionOnlyDenies(ctx.Document, node.Scalar) {
+		return allow()
+	}
+	return unreviewed()
+}
+
+// v2PermissionActionEffect is harmless for a reviewed action word and for an
+// off-list word that appears only in deny rules, and asks for any other word.
+func v2PermissionActionEffect(
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if hasUnknownWord(node, func(word string) bool {
+		return slices.Contains(opencode2Actions, word) || v2ActionOnlyDenies(document, word)
+	}) {
+		return unknownWordEffect()
+	}
+	return harmless
+}
+
 // permissionResourceValue admits a v2 rule's resource from the bounded alphabet.
 func permissionResourceValue(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferString && permissionResourceOK(node.Scalar) {
@@ -1062,14 +1109,54 @@ func v1PermissionResourceDecision(keyPath []string, node *configdecode.TransferV
 	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
 }
 
-// unknownV1PermissionDecision leaves an action key outside the reviewed v1
-// vocabulary to the user tier while keeping its value's shape.
-func unknownV1PermissionDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+// v1UnknownActionDenies reports whether an unknown v1 action is not refused by
+// its key's wording and its value is deny, or a non-empty object whose every
+// per-resource effect is deny.
+func v1UnknownActionDenies(keyPath []string, node *configdecode.TransferValue) bool {
+	key := keyPath[1]
+	if holdsReference(key) || secretshape.LooksLikeSecretValue(key) || secretshape.NamesAStoredSecret(key) {
+		return false
+	}
+	if node.Kind == configdecode.TransferString {
+		return node.Scalar == claudePermissionDeny
+	}
+	if node.Kind != configdecode.TransferObject || len(node.Members) == 0 {
+		return false
+	}
+	for _, member := range node.Members {
+		if member.Value.Kind != configdecode.TransferString || member.Value.Scalar != claudePermissionDeny {
+			return false
+		}
+	}
+	return true
+}
+
+// unknownV1PermissionDecision admits an unknown v1 action whose rule only
+// denies, and leaves other unknown actions to the user tier while keeping their
+// value's shape.
+func unknownV1PermissionDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if node.Kind == configdecode.TransferObject ||
 		node.Kind == configdecode.TransferString && !holdsReference(node.Scalar) {
+		if v1UnknownActionDenies(keyPath, node) {
+			return allow()
+		}
 		return unreviewed()
 	}
 	return refuseNonString(node)
+}
+
+// v1PermissionActionEffect states a deny-only unknown v1 action like a reviewed
+// one, and asks for every other unknown action.
+func v1PermissionActionEffect(
+	keyPath []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+) settingEffect {
+	if v1UnknownActionDenies(keyPath, node) {
+		if effect, ok := opencode2RuleEffects[node.Scalar]; ok {
+			return effect
+		}
+		return harmless
+	}
+	return unknownWordEffect()
 }
 
 // compactionSizeDecision admits a percent of 1 to 99 or a token count.

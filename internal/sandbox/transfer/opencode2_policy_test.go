@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -2949,11 +2950,9 @@ func TestOpencode2VocabularyRowsOfferOffListStrings(t *testing.T) {
 		"provider list":                 {`{"enabled_providers":["future-provider"]}`, "enabled_providers"},
 		"provider list invalid id":      {`{"enabled_providers":["Bad_ID"]}`, "enabled_providers"},
 		"websearch provider":            {`{"websearch":{"provider":"future-provider"}}`, "websearch.provider"},
-		"permission action":             {`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"}]}`, "permissions"},
 		"permission effect":             {`{"permissions":[{"action":"read","resource":"*","effect":"sometimes"}]}`, "permissions"},
 		"v1 permission effect":          {`{"permission":{"bash":"sometimes"}}`, "permission"},
 		"v1 permission resource effect": {`{"permission":{"bash":{"git":"sometimes"}}}`, "permission"},
-		"v1 permission action":          {`{"permission":{"future_action":"deny"}}`, "permission"},
 		"share":                         {`{"share":"sometimes"}`, "share"},
 		"default agent":                 {`{"default_agent":"future-agent"}`, "default_agent"},
 		"native encoding":               {`{"providers":{"p":{"settings":{"encoding":"zstd2"}}}}`, "providers.p"},
@@ -2978,28 +2977,150 @@ func TestOpencode2VocabularyRowsOfferOffListStrings(t *testing.T) {
 	}
 }
 
+func TestOpencode2UnknownPermissionActionOnlyDenyIsTakenOverWithoutQuestion(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ document, setting string }{
+		"v2 rule": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"}]}`, "permissions",
+		},
+		"v2 rule beside reviewed rules": {
+			`{"permissions":[{"action":"read","resource":"*.env","effect":"deny"},` +
+				`{"action":"future.action","resource":"*","effect":"deny"}]}`, "permissions",
+		},
+		"v1 rule": {
+			`{"permission":{"future_action":"deny"}}`, "permission",
+		},
+		"v1 resource map": {
+			`{"permission":{"future_action":{"git *":"deny","rm *":"deny"}}}`, "permission",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed := opencode2Seed(t, test.document)
+			if diff := cmp.Diff([]TransferReason(nil), reasonsOrNil(seed.Refusals)); diff != "" {
+				t.Fatalf("seed refusals (-want +got):\n%s", diff)
+			}
+			require.NotNil(t, seed.Content, "the strict seed installs the config")
+
+			result := review(t, opencode2TransferPolicy(), opencode2Files(test.document))
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseTakeOver, setting.Advice)
+			require.Equal(t, EffectRestricts, setting.Effect)
+			require.Empty(t, setting.Warning)
+			require.NotEmpty(t, setting.Shown)
+		})
+	}
+}
+
+func TestOpencode2UnknownPermissionActionNotOnlyDenyStillAsks(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ document, setting string }{
+		"v2 rule ask": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"ask"}]}`, "permissions",
+		},
+		"v2 rule allow": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"allow"}]}`, "permissions",
+		},
+		"v2 rule unknown effect": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"sometimes"}]}`, "permissions",
+		},
+		"v2 deny then ask": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"},` +
+				`{"action":"future.action","resource":"git *","effect":"ask"}]}`, "permissions",
+		},
+		"v2 deny then allow": {
+			`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"},` +
+				`{"action":"future.action","resource":"git *","effect":"allow"}]}`, "permissions",
+		},
+		"v1 rule ask": {
+			`{"permission":{"future_action":"ask"}}`, "permission",
+		},
+		"v1 rule allow": {
+			`{"permission":{"future_action":"allow"}}`, "permission",
+		},
+		"v1 rule unknown effect": {
+			`{"permission":{"future_action":"sometimes"}}`, "permission",
+		},
+		"v1 resource map with ask": {
+			`{"permission":{"future_action":{"git *":"deny","rm *":"ask"}}}`, "permission",
+		},
+		"v1 resource map with allow": {
+			`{"permission":{"future_action":{"git *":"deny","rm *":"allow"}}}`, "permission",
+		},
+		"v1 resource map with unknown effect": {
+			`{"permission":{"future_action":{"git *":"deny","rm *":"sometimes"}}}`, "permission",
+		},
+		"v1 empty resource map": {
+			`{"permission":{"future_action":{}}}`, "permission",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, opencode2TransferPolicy(), opencode2Files(test.document))
+
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.Equal(t, EffectUndecided, setting.Effect)
+			require.NotEmpty(t, setting.Warning)
+			require.Empty(t, setting.Shown, "an unknown word may be a secret")
+
+			seed := opencode2Seed(t, test.document)
+			require.Nil(t, seed.Content)
+			require.Contains(t, reasons(seed.Refusals), ReasonUnsupportedPath)
+		})
+	}
+}
+
+func TestOpencode2UnknownPermissionActionOutsideARuleListIsNotAdmitted(t *testing.T) {
+	t.Parallel()
+	decision := opencode2Decide(t,
+		`{"permissions":{"action":"future.action","resource":"*","effect":"deny"}}`, nil,
+		"permissions", "action")
+	require.Equal(t, Unreviewed, decision.Disposition)
+}
+
 func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		document string
 		reason   TransferReason
 	}{
-		"family type":               {`{"provider":{"p":{"models":{"m":{"family":5}}}}}`, ReasonValueOutsideDomain},
-		"family reference":          {`{"provider":{"p":{"models":{"m":{"family":"${X}"}}}}}`, ReasonUnauthorizedReference},
-		"modality type":             {`{"provider":{"p":{"models":{"m":{"modalities":{"input":[5]}}}}}}`, ReasonValueOutsideDomain},
-		"modality reference":        {`{"provider":{"p":{"models":{"m":{"modalities":{"input":["${X}"]}}}}}}`, ReasonUnauthorizedReference},
-		"interleaved field type":    {`{"provider":{"p":{"models":{"m":{"interleaved":{"field":5}}}}}}`, ReasonValueOutsideDomain},
-		"provider list reference":   {`{"enabled_providers":["${X}"]}`, ReasonUnauthorizedReference},
-		"websearch provider type":   {`{"websearch":{"provider":5}}`, ReasonValueOutsideDomain},
-		"permission action type":    {`{"permissions":[{"action":5,"resource":"*","effect":"deny"}]}`, ReasonValueOutsideDomain},
-		"permission effect ref":     {`{"permissions":[{"action":"read","resource":"*","effect":"${X}"}]}`, ReasonUnauthorizedReference},
-		"v1 rule type":              {`{"permission":{"bash":5}}`, ReasonValueOutsideDomain},
-		"v1 rule reference":         {`{"permission":{"bash":"${X}"}}`, ReasonUnauthorizedReference},
-		"v1 unknown rule type":      {`{"permission":{"future":5}}`, ReasonValueOutsideDomain},
-		"v1 unknown rule reference": {`{"permission":{"future":"${X}"}}`, ReasonUnauthorizedReference},
-		"share type":                {`{"share":5}`, ReasonValueOutsideDomain},
-		"default agent reference":   {`{"default_agent":"${X}"}`, ReasonUnauthorizedReference},
-		"native encoding type":      {`{"providers":{"p":{"settings":{"encoding":5}}}}`, ReasonValueOutsideDomain},
+		"family type":             {`{"provider":{"p":{"models":{"m":{"family":5}}}}}`, ReasonValueOutsideDomain},
+		"family reference":        {`{"provider":{"p":{"models":{"m":{"family":"${X}"}}}}}`, ReasonUnauthorizedReference},
+		"modality type":           {`{"provider":{"p":{"models":{"m":{"modalities":{"input":[5]}}}}}}`, ReasonValueOutsideDomain},
+		"modality reference":      {`{"provider":{"p":{"models":{"m":{"modalities":{"input":["${X}"]}}}}}}`, ReasonUnauthorizedReference},
+		"interleaved field type":  {`{"provider":{"p":{"models":{"m":{"interleaved":{"field":5}}}}}}`, ReasonValueOutsideDomain},
+		"provider list reference": {`{"enabled_providers":["${X}"]}`, ReasonUnauthorizedReference},
+		"websearch provider type": {`{"websearch":{"provider":5}}`, ReasonValueOutsideDomain},
+		"permission action type":  {`{"permissions":[{"action":5,"resource":"*","effect":"deny"}]}`, ReasonValueOutsideDomain},
+		"permission action ref":   {`{"permissions":[{"action":"${X}","resource":"*","effect":"deny"}]}`, ReasonUnauthorizedReference},
+		"permission action secret": {
+			`{"permissions":[{"action":"sk-ant-api03-abcdefghijklmnopqrstuvwxyz","resource":"*","effect":"deny"}]}`,
+			ReasonExcludedPath,
+		},
+		"permission effect ref": {`{"permissions":[{"action":"read","resource":"*","effect":"${X}"}]}`, ReasonUnauthorizedReference},
+		"v1 rule type":          {`{"permission":{"bash":5}}`, ReasonValueOutsideDomain},
+		"v1 rule reference":     {`{"permission":{"bash":"${X}"}}`, ReasonUnauthorizedReference},
+		"v1 unknown rule type":  {`{"permission":{"future":5}}`, ReasonValueOutsideDomain},
+		"v1 unknown rule reference": {
+			`{"permission":{"future":"${X}"}}`, ReasonUnauthorizedReference,
+		},
+		"v1 unknown action secret key": {
+			`{"permission":{"api_key":"deny"}}`, ReasonExcludedPath,
+		},
+		"v1 unknown action ref key": {
+			`{"permission":{"${X}":"deny"}}`, ReasonUnauthorizedReference,
+		},
+		"v1 unknown action deny bad shape": {
+			`{"permission":{"future_action":{"rm {x}":"deny"}}}`, ReasonValueOutsideDomain,
+		},
+		"share type":              {`{"share":5}`, ReasonValueOutsideDomain},
+		"default agent reference": {`{"default_agent":"${X}"}`, ReasonUnauthorizedReference},
+		"native encoding type":    {`{"providers":{"p":{"settings":{"encoding":5}}}}`, ReasonValueOutsideDomain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
