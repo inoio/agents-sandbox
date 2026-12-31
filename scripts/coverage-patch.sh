@@ -193,7 +193,10 @@ fi
 
 script_root="$(cd "$script_dir/.." && pwd)"
 if [[ -n "${COVERAGE_PATCH_HELPER:-}" ]]; then
-  binary="$COVERAGE_PATCH_HELPER"
+  case "$COVERAGE_PATCH_HELPER" in
+    */*) binary="$COVERAGE_PATCH_HELPER" ;;
+    *) binary="./$COVERAGE_PATCH_HELPER" ;;
+  esac
   if [[ ! -x "$binary" ]]; then
     printf 'coverage-patch: COVERAGE_PATCH_HELPER is not an executable file: %s\n' "$binary" >&2
     exit 2

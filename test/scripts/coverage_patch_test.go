@@ -67,6 +67,49 @@ func TestCoveragePatchScript(t *testing.T) {
 		}
 	})
 
+	t.Run("supplied helper without slash runs the checked relative file", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeUncoveredPatchProfile(t, repo.Dir())
+		localMarker := filepath.Join(t.TempDir(), "local-ran")
+		testutil.WriteExecutable(t, filepath.Join(repo.Dir(), "coveragepatch"), []byte(
+			"#!/usr/bin/env bash\nset -eu\nprintf invoked > \"$LOCAL_HELPER_MARKER\"\nexit 7\n",
+		))
+		fakeBin := t.TempDir()
+		decoyMarker := filepath.Join(t.TempDir(), "decoy-ran")
+		testutil.WriteExecutable(t, filepath.Join(fakeBin, "coveragepatch"), []byte(
+			"#!/usr/bin/env bash\nset -eu\nprintf invoked > \"$DECOY_HELPER_MARKER\"\nexit 9\n",
+		))
+
+		result := runCoveragePatch(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"COVERAGE_PATCH_HELPER": "coveragepatch",
+				"PATH": fakeBin + string(
+					os.PathListSeparator,
+				) + os.Getenv(
+					"PATH",
+				), //testenv:allow the decoy coveragepatch runs beside the caller's tools
+				"LOCAL_HELPER_MARKER": localMarker,
+				"DECOY_HELPER_MARKER": decoyMarker,
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 7)
+		if _, err := os.Stat(localMarker); err != nil {
+			t.Fatalf("coverage-patch did not run the checked relative helper (stat err: %v)", err)
+		}
+		if _, err := os.Stat(decoyMarker); !os.IsNotExist(err) {
+			t.Fatalf("coverage-patch ran a coveragepatch from PATH instead of the checked file (stat err: %v)", err)
+		}
+	})
+
 	t.Run("supplied helper must be executable", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
