@@ -559,6 +559,31 @@ func TestReviewImportDoesNotRefuseForASecretTheImportCanOffer(t *testing.T) {
 	require.Empty(t, result.LeftOutPaths)
 }
 
+func TestReviewImportJudgesProviderNamesAcrossTheUnit(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"provider":{"local":{}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"enabled_providers":["local"],"websearch":{"provider":"local"}}`)},
+	}
+	complete := review(t, opencode2TransferPolicy(), files)
+	require.Empty(t, complete.Refusals)
+	for _, name := range []string{"enabled_providers", "websearch.provider"} {
+		setting := namedSetting(t, complete, name)
+		require.Nil(t, setting.Refusal, name)
+		require.Nil(t, setting.Invalid, name)
+		require.Empty(t, setting.Warning, name)
+		require.Equal(t, AdviseTakeOver, setting.Advice, name)
+	}
+
+	provider := settingNamed(t, complete, "provider.local")
+	without := review(t, opencode2TransferPolicy(), files, provider)
+	for _, name := range []string{"enabled_providers", "websearch.provider"} {
+		setting := namedSetting(t, without, name)
+		require.NotEmpty(t, setting.Warning, name)
+		require.Equal(t, AdviseNothing, setting.Advice, name)
+	}
+}
+
 func TestReviewImportOffersUnknownProviderListEntriesWhenTheirProvidersAreLeftOut(t *testing.T) {
 	t.Parallel()
 	files := []UnitFile{{Path: unitJSON, Content: []byte(

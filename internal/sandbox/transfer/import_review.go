@@ -140,9 +140,10 @@ type unitSetting struct {
 
 // importUnit is a unit divided into its settings.
 type importUnit struct {
-	request  UnitWalkRequest
-	table    rowTable
-	settings []unitSetting
+	request   UnitWalkRequest
+	table     rowTable
+	settings  []unitSetting
+	documents []UnitDocument
 	// missing are the offerable secrets, per setting index.
 	missing map[int][]MissingSecret
 }
@@ -322,6 +323,7 @@ func (u *importUnit) divide(walk UnitWalk) (map[int]*TransferRefusal, []UnitRefu
 		}
 		// A file that does not parse has no document and no settings.
 		if document := member.Result.Original; document != nil {
+			u.documents = append(u.documents, UnitDocument{File: member.File.Path, Document: document})
 			for _, part := range u.table.parts(document) {
 				u.settings = append(u.settings, unitSetting{file: member.File.Path, document: document, part: part})
 			}
@@ -529,10 +531,31 @@ func allBut(gone map[int]bool, index int) map[int]bool {
 // settings in gone, since an effect can depend on them.
 func (u *importUnit) judged(index int, gone map[int]bool) settingPart {
 	setting := u.settings[index]
+	remaining := u.paths(allBut(gone, index))
 	document := cloneTransferDocument(setting.document)
-	removeSettings(document, u.paths(allBut(gone, index))[setting.file])
-	parts := u.table.parts(document)
+	removeSettings(document, remaining[setting.file])
+	parts := u.table.partsWithEffect(document, u.remainingEffectDocument(remaining, setting.file, document))
 	return parts[slices.IndexFunc(parts, func(part settingPart) bool {
 		return slices.Equal(part.paths[0], setting.part.paths[0])
 	})]
+}
+
+// remainingEffectDocument merges the documents that stay in the import, with
+// current standing in for its own file's document.
+func (u *importUnit) remainingEffectDocument(
+	remaining map[string][][]string, currentFile string, current *configdecode.TransferDocument,
+) *configdecode.TransferDocument {
+	members := make([]UnitDocument, 0, len(u.documents))
+	for _, member := range u.documents {
+		document := current
+		if member.File != currentFile {
+			document = cloneTransferDocument(member.Document)
+			removeSettings(document, remaining[member.File])
+		}
+		members = append(members, UnitDocument{File: member.File, Document: document})
+	}
+	// The unit's members were checked for overlap before any setting is judged,
+	// and removing settings cannot make them overlap.
+	effect, _ := MergeUnit(u.request.Policy, members)
+	return effect
 }
