@@ -1422,6 +1422,94 @@ func mustManagedConfigFinding(t *testing.T, save *strictSave) analyser.Finding {
 	return findings[0]
 }
 
+func TestManagedConfigSelectionSaveAllKeepsAMovedModelOutByDefault(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	save := newStrictSave(t, "opencode2", baseline, map[string]string{
+		openCodeJSONC: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+	})
+	scope := configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+	}
+	dir := scope.AgentConfigDir("opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.WriteFile(t, dir, "opencode.jsonc", baseline)
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	prompts := 0
+	save.ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		prompts++
+		require.Contains(t, prompt, "moving the model from openai to anthropic")
+		require.Contains(t, prompt, "prompts and code then go to anthropic")
+		require.Contains(t, prompt, "Leave out:")
+		require.NotContains(t, prompt, "Save:")
+		require.Equal(t, choices[0].Key, defaultKey)
+		return defaultKey, nil
+	}
+
+	results := save.applyWithSelection(t, true)
+
+	require.Len(t, results, 1)
+	require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+	require.Equal(t, 1, prompts)
+	require.JSONEq(t, baseline, save.managed(t))
+	require.Empty(t, save.secrets())
+}
+
+func TestStrictSaveWritesNothingForAMovedModelInPreviewYesOrWithoutTerminal(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	for name, prepare := range map[string]func(*strictSave, *learnapply.ApplyOptions){
+		"preview": func(_ *strictSave, opts *learnapply.ApplyOptions) {
+			opts.Mode = options.ModePreview
+		},
+		"assume yes": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.SetAssumeYes(true)
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+		"no terminal": func(save *strictSave, opts *learnapply.ApplyOptions) {
+			save.ui.IsInteractiveResult = false
+			opts.UI = save.ui
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", baseline, map[string]string{
+				openCodeJSONC: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+			})
+			scope := configpaths.ConfigScope{
+				Kind: configpaths.ScopePerSlugUser, Dir: save.analysis.Paths.UserSlugConfigDir("proj"),
+			}
+			dir := scope.AgentConfigDir("opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			testutil.WriteFile(t, dir, "opencode.jsonc", baseline)
+			findings, err := save.analysis.Findings(save.ui)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			selected := false
+			//exhaustruct:ignore // a session proposal
+			opts := learnapply.ApplyOptions{
+				Paths: save.analysis.Paths, Slug: "proj", Agent: save.analysis.Agent, UI: save.ui,
+				Mode: options.ModeRun, SecretValue: save.analysis.SecretValue(),
+				SelectManagedConfig: func(proposal analyser.Finding) (analyser.Finding, bool, error) {
+					selected = true
+					return proposal, true, nil
+				},
+			}
+			prepare(save, &opts)
+
+			results := learnapply.Apply(findings, opts)
+
+			require.Len(t, results, 1)
+			require.Equal(t, learnapply.OutcomeSkipped, results[0].Outcome)
+			require.False(t, selected)
+			require.JSONEq(t, baseline, save.managed(t))
+			require.Empty(t, save.secrets())
+		})
+	}
+}
+
 func TestStrictSaveWritesNothingForAnUnreviewedSettingInPreviewYesOrWithoutTerminal(t *testing.T) {
 	for name, prepare := range map[string]func(*strictSave, *learnapply.ApplyOptions){
 		"preview": func(save *strictSave, opts *learnapply.ApplyOptions) {

@@ -42,13 +42,15 @@ func writeBackDeclaringSelection(
 	t.Helper()
 	policy, ok := WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
-	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	baselineDocument := parsedEffect(t, baseline)
+	fingerprint, err := FingerprintEffect(policy, baselineDocument)
 	require.NoError(t, err)
 	userPatternSet := patterns(t, userPatterns...)
 	return WriteBack(WriteBackRequest{
-		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), userPatternSet),
+		Policy: policy, Baseline: fingerprint, Held: HeldPaths(baselineDocument, userPatternSet),
 		Files: files, UserPatterns: userPatternSet,
 		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared), SelectedParts: selectedParts,
+		Current: baselineDocument,
 	})
 }
 
@@ -666,9 +668,144 @@ func TestWriteBackAsksConsentForAModelTargetingAProviderOutsideTheBaseline(t *te
 	result := writeBackOf(t, `{"model":"openai/gpt-4o"}`, `{"model":"anthropic/claude-fable-5"}`)
 
 	require.Empty(t, result.Refusals)
-	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic"}},
-		result.Consents)
+	if diff := cmp.Diff([]Consent{{
+		Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+	}}, result.Consents); diff != "" {
+		t.Fatalf("consents (-want +got):\n%s", diff)
+	}
 	require.Equal(t, [][]string{{"model"}}, result.Changes)
+}
+
+func TestWriteBackAsksBeforeMovingAModelToAnotherProvider(t *testing.T) {
+	t.Parallel()
+	const twoProviders = `{"provider":{"openai":{"name":"OpenAI"},"anthropic":{"name":"Anthropic"}}`
+	for name, test := range map[string]struct {
+		baseline  string
+		candidate string
+		consents  []Consent
+		changes   [][]string
+	}{
+		"same provider in the baseline": {
+			baseline:  twoProviders + `,"model":"openai/gpt-4o"}`,
+			candidate: twoProviders + `,"model":"openai/gpt-4o-mini"}`,
+			consents:  nil,
+			changes:   [][]string{{"model"}},
+		},
+		"same provider outside the baseline": {
+			baseline:  `{"model":"openai/gpt-4o"}`,
+			candidate: `{"model":"openai/gpt-4o-mini"}`,
+			consents:  []Consent{{Kind: ConsentProvider, Provider: "openai", Host: "", Integration: "", EnvVar: ""}},
+			changes:   [][]string{{"model"}},
+		},
+		"another provider in the baseline": {
+			baseline:  twoProviders + `,"model":"openai/gpt-4o"}`,
+			candidate: twoProviders + `,"model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+			}},
+			changes: [][]string{{"model"}},
+		},
+		"small model moved to another provider": {
+			baseline:  `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o","small_model":"openai/gpt-4o-mini"}`,
+			candidate: `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o","small_model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+			}},
+			changes: [][]string{{"small_model"}},
+		},
+		"model and small model moved together": {
+			baseline:  `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o","small_model":"openai/gpt-4o-mini"}`,
+			candidate: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5","small_model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+			}},
+			changes: [][]string{{"model"}, {"small_model"}},
+		},
+		"provider added in the same session": {
+			baseline:  `{"provider":{"openai":{}},"model":"openai/gpt-4o"}`,
+			candidate: `{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{
+				{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com", Integration: "", EnvVar: ""},
+				{
+					Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+				},
+			},
+			changes: [][]string{{"provider", "anthropic"}, {"model"}},
+		},
+		"provider removed in the same session": {
+			baseline:  `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`,
+			candidate: `{"provider":{"openai":{}},"model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openai", EnvVar: "",
+			}},
+			changes: [][]string{{"model"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, test.baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			if diff := cmp.Diff(test.consents, result.Consents); diff != "" {
+				t.Fatalf("consents (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.changes, result.Changes); diff != "" {
+				t.Fatalf("changes (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestWriteBackModelMoveReadsProviderFromTheModelReference(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		baseline  string
+		candidate string
+		consents  []Consent
+		changes   [][]string
+	}{
+		"slashes in the model keep the same provider": {
+			baseline:  `{"provider":{"openrouter":{}},"model":"openrouter/anthropic/claude-fable-5"}`,
+			candidate: `{"provider":{"openrouter":{}},"model":"openrouter/openai/gpt-4o"}`,
+			consents:  nil,
+			changes:   [][]string{{"model"}},
+		},
+		"slashes in the model move to another provider": {
+			baseline:  `{"provider":{"openrouter":{},"anthropic":{}},"model":"openrouter/anthropic/claude-fable-5"}`,
+			candidate: `{"provider":{"openrouter":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "anthropic", Host: "", Integration: "openrouter", EnvVar: "",
+			}},
+			changes: [][]string{{"model"}},
+		},
+		"same model id on another provider": {
+			baseline:  `{"provider":{"openai":{},"azure":{}},"model":"openai/gpt-4o"}`,
+			candidate: `{"provider":{"openai":{},"azure":{}},"model":"azure/gpt-4o"}`,
+			consents: []Consent{{
+				Kind: ConsentModelMove, Provider: "azure", Host: "", Integration: "openai", EnvVar: "",
+			}},
+			changes: [][]string{{"model"}},
+		},
+		"an added model does not move": {
+			baseline:  `{"provider":{"openai":{}}}`,
+			candidate: `{"provider":{"openai":{}},"model":"openai/gpt-4o"}`,
+			consents:  nil,
+			changes:   [][]string{{"model"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, test.baseline, test.candidate)
+
+			require.Empty(t, result.Refusals)
+			if diff := cmp.Diff(test.consents, result.Consents); diff != "" {
+				t.Fatalf("consents (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(test.changes, result.Changes); diff != "" {
+				t.Fatalf("changes (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestWriteBackNeedsNoConsentForAnUnchangedModel(t *testing.T) {
@@ -676,6 +813,31 @@ func TestWriteBackNeedsNoConsentForAnUnchangedModel(t *testing.T) {
 	const config = `{"model":"anthropic/claude-fable-5"}`
 
 	require.Empty(t, writeBackOf(t, config, config).Consents)
+}
+
+// A model move the baseline already holds at its target writes nothing, so it
+// asks no move consent even when the launch config's model names another
+// provider: the launch config moved away from the baseline since it recorded.
+func TestWriteBackNeedsNoMoveConsentWhenTheBaselineHoldsTheTarget(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baseline := parsedEffect(t, `{"model":"anthropic/claude-fable-5","compaction":{"buffer":"1%"}}`)
+	fingerprint, err := FingerprintEffect(policy, baseline)
+	require.NoError(t, err)
+
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Current: parsedEffect(t, `{"model":"openai/gpt-4o","compaction":{"buffer":"1%"}}`),
+		Files: []UnitFile{{Path: unitJSONC, Content: []byte(
+			`{"model":"anthropic/claude-fable-5","compaction":{"buffer":"2%"}}`)}},
+	})
+
+	require.Empty(t, result.Refusals)
+	if diff := cmp.Diff([]Consent(nil), result.Consents); diff != "" {
+		t.Fatalf("consents (-want +got):\n%s", diff)
+	}
+	require.Equal(t, [][]string{{"compaction", "buffer"}}, result.Changes)
 }
 
 func TestWriteBackNeedsNoConsentForAProviderTheBaselineHolds(t *testing.T) {

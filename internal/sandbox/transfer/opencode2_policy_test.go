@@ -575,6 +575,54 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	}
 }
 
+// previousModelProvider names the launch config's model provider only from a
+// string reference that carries one; every other shape names nothing.
+func TestOpencode2PreviousModelProviderNamesAProviderOnlyFromAStringReference(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		keyPath []string
+		current string
+		want    string
+		found   bool
+	}{
+		"a missing launch config": {
+			keyPath: []string{"model"}, current: "", want: "", found: false,
+		},
+		"a model that is not a string": {
+			keyPath: []string{"model"}, current: `{"model":5}`, want: "", found: false,
+		},
+		"an empty model reference": {
+			keyPath: []string{"model"}, current: `{"model":""}`, want: "", found: false,
+		},
+		"a model reference": {
+			keyPath: []string{"model"}, current: `{"model":"openai/gpt-4o"}`, want: "openai", found: true,
+		},
+		"a model id with slashes": {
+			keyPath: []string{"model"},
+			current: `{"model":"openrouter/anthropic/claude-fable-5"}`, want: "openrouter", found: true,
+		},
+		"a small model reference": {
+			keyPath: []string{"small_model"}, current: `{"small_model":"openai/gpt-4o-mini"}`,
+			want: "openai", found: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var current *configdecode.TransferDocument
+			if test.current != "" {
+				current = parsedEffect(t, test.current)
+			}
+			provider, found := previousModelProvider(test.keyPath, &PolicyContext{Current: current})
+			require.Equal(t, test.want, provider)
+			require.Equal(t, test.found, found)
+		})
+	}
+
+	provider, found := previousModelProvider([]string{"model"}, nil)
+	require.Empty(t, provider, "a nil context names no previous provider")
+	require.False(t, found)
+}
+
 func TestOpencode2RefusesIdentitiesAsCredentialHelpers(t *testing.T) {
 	t.Parallel()
 	const commandIdentity = `{"type":"command","name":"Acme","command":["print-token"]}`

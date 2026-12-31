@@ -79,7 +79,8 @@ the proposed managed effect, and write only the per-slug delta so a project- or 
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
 `Save all` accepts authorized changes that need no independent consent. New providers with their endpoint, key and
-model, provider entries, keys and targets, and the reviewed MCP and plugin additions below still ask. The remaining
+model, a model moved to another provider, provider entries, keys and targets, and the reviewed MCP and plugin
+additions below still ask. The remaining
 compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
@@ -220,7 +221,10 @@ structural and secrecy checks.
   launch, refuses the write. A chosen unreviewed setting is accepted at its own path; any other setting that depends on
   it still refuses. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
-  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. An opencode2
+  `model` or `small_model` moved to another provider than the launch config's model names needs individual consent
+  even when that provider is in the baseline; its consent names both the old and the new provider and says that
+  prompts and code then go to the new one. A model change within the same provider keeps the rule above. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent

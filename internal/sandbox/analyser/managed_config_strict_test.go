@@ -1745,7 +1745,8 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(
 		t,
 		"the provider custom reaching proxy.example, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
-			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
+			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools), "+
+			"moving the model from openai to anthropic; prompts and code then go to anthropic",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
 			{
@@ -1755,8 +1756,46 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 				EnvVar:   "ANTHROPIC_API_KEY",
 			},
 			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
+			{Kind: transfer.ConsentModelMove, Provider: "anthropic", Integration: "openai"},
 		}),
 	)
+}
+
+func TestStrictWriteBackAsksBeforeMovingAModelToAnExistingProvider(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	facts, _ := strictFacts(t, baseline,
+		`{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	setting := managed.SelectionSettings[0]
+	require.Equal(t, "model", setting.Name)
+	require.True(t, setting.Asked)
+	require.Contains(t, setting.ConsentDescription, "moving the model from openai to anthropic")
+	require.Contains(t, setting.ConsentDescription, "prompts and code then go to anthropic")
+	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
+}
+
+func TestStrictWriteBackNeedsNoAskForAModelChangeWithinAnExistingProvider(t *testing.T) {
+	const baseline = `{"provider":{"openai":{}},"model":"openai/gpt-4o"}`
+	facts, _ := strictFacts(t, baseline, `{"provider":{"openai":{}},"model":"openai/gpt-4o-mini"}`)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.False(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.False(t, managed.SelectionSettings[0].Asked)
+	require.JSONEq(t, `{"provider":{"openai":{}},"model":"openai/gpt-4o-mini"}`, string(managed.Content))
 }
 
 func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
@@ -1767,7 +1806,8 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it includes the provider anthropic\n"+
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it includes moving the model from "+
+		"openai to anthropic; prompts and code then go to anthropic\n"+
 		"Changed settings:\n  model: anthropic/claude-fable-5", findings[0].Evidence.Summary)
 }
 
@@ -1787,7 +1827,8 @@ func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T
 	endpoint := transfer.LookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
 	require.NotNil(t, endpoint)
 	require.Equal(t, "https://proxy.example/api/v1", endpoint.Scalar)
-	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
+	require.Contains(t, findings[0].Evidence.Summary, "moving the model from openai to openrouter")
+	require.Contains(t, findings[0].Evidence.Summary, "prompts and code then go to openrouter")
 	require.NotContains(t, findings[0].Evidence.Summary, "openrouter.ai")
 	require.NotContains(t, findings[0].Evidence.Summary, "proxy.example")
 }

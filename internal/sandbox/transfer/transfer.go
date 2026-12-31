@@ -205,6 +205,9 @@ const (
 	// ConsentSecurity is a security-relevant setting changed on save, such as
 	// codex's sandbox mode, approval policy or web search.
 	ConsentSecurity
+	// ConsentModelMove moves an opencode2 model to another provider: Provider
+	// is the new one and Integration the old one.
+	ConsentModelMove
 )
 
 // Consent is one individual consent a write-back change needs.
@@ -212,8 +215,9 @@ type Consent struct {
 	Kind     ConsentKind
 	Provider string
 	Host     string
-	// Integration is the reviewed endpoint, exact package selector, or the
-	// setting a ConsentSecurity changes.
+	// Integration is the reviewed endpoint, exact package selector, the
+	// setting a ConsentSecurity changes, or the old provider of a
+	// ConsentModelMove.
 	Integration string
 	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
 	// write that secret declaration. A ConsentProvider leaves it empty.

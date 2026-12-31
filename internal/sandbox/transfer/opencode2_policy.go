@@ -836,15 +836,35 @@ func apiKeyConsent(
 	return providerConsentFor(p, ConsentAPIKey, keyPath[1], ctx), true
 }
 
-// modelConsent is the consent a model target needs: the provider its id names.
+// modelConsent is the consent a model target needs: the provider its id names,
+// or both providers when the model moves to another one.
 func modelConsent(
-	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
 		return Consent{}, false
 	}
 	provider, _, _ := strings.Cut(node.Scalar, "/")
+	if previous, ok := previousModelProvider(keyPath, ctx); ok && previous != provider {
+		return Consent{
+			Kind: ConsentModelMove, Provider: provider, Host: "", EnvVar: "", Integration: previous,
+		}, true
+	}
 	return providerTargetConsent(provider), true
+}
+
+// previousModelProvider is the provider of the model the launch config holds
+// at keyPath, which the session may have moved.
+func previousModelProvider(keyPath []string, ctx *PolicyContext) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	previous := lookupMember(ctx.Current, keyPath...)
+	if previous == nil || previous.Kind != configdecode.TransferString {
+		return "", false
+	}
+	provider, _, _ := strings.Cut(previous.Scalar, "/")
+	return provider, provider != ""
 }
 
 // websearchConsent is the consent a web-search provider needs, unless it is
