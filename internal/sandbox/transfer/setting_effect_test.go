@@ -213,6 +213,16 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"codex unknown sandbox mode": {
 			codexPolicyName, `{"sandbox_mode":"someday"}`, []string{"sandbox_mode"}, EffectUndecided, AdviseNothing,
 		},
+		"codex built-in model provider": {
+			codexPolicyName, `{"model_provider":"openai"}`,
+			[]string{"model_provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"codex configured model provider": {
+			codexPolicyName, `{"model_provider":"corp","model_providers":{"corp":{}}}`,
+			[]string{"model_provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
 		"codex without its shell tool": {
 			codexPolicyName, `{"features":{"shell_tool":false}}`,
 			[]string{"features", "shell_tool"},
@@ -270,6 +280,31 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 			opencode2PolicyName, `{"websearch":{"provider":"random"}}`,
 			[]string{"websearch", "provider"},
 			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 web search on boolean": {
+			opencode2PolicyName, `{"websearch":{"provider":true}}`,
+			[]string{"websearch", "provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 web search provider named false": {
+			opencode2PolicyName, `{"provider":{"false":{}},"websearch":{"provider":"false"}}`,
+			[]string{"websearch", "provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 known model family": {
+			opencode2PolicyName, `{"provider":{"p":{"models":{"m":{"family":"gpt"}}}}}`,
+			[]string{"provider", "p", "models", "m", "family"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 native known model family": {
+			opencode2PolicyName, `{"providers":{"p":{"models":{"m":{"family":"gpt"}}}}}`,
+			[]string{"providers", "p", "models", "m", "family"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 provider list invalid declared id": {
+			opencode2PolicyName, `{"provider":{"Bad_ID":{}},"enabled_providers":["Bad_ID"]}`,
+			[]string{"enabled_providers"},
+			EffectUndecided, AdviseNothing,
 		},
 		"opencode2 command identity": {
 			opencode2PolicyName,
@@ -535,6 +570,11 @@ func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
 				Elements: []*configdecode.TransferValue{{Kind: configdecode.TransferString, Scalar: "smell"}},
 			},
 			EffectUndecided, true, true,
+		},
+		"reference is no unknown word": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${X}"},
+			EffectHarmless, false, false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

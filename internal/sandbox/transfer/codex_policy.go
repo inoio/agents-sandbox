@@ -573,7 +573,7 @@ func codexModelProviderDecision(_ []string, node *configdecode.TransferValue, ct
 			return refuse(ReasonValueOutsideDomain)
 		}
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(codexBuiltInProviders, node.Scalar))
+	return wordIn(node, slices.Contains(codexBuiltInProviders, node.Scalar))
 }
 
 func codexProviderDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {

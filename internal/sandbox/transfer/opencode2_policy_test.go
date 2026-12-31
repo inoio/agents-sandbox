@@ -1340,6 +1340,9 @@ func TestOpencode2RowsBeyondTheirReviewedDepth(t *testing.T) {
 		`{"permission":{"bash":{"git *":{"a":"allow"}}}}`, nil, "permission", "bash", "git *", "a"))
 	require.Equal(t, Unreviewed, opencode2Decide(t, `{"compaction":{"other":1}}`, nil,
 		"compaction", "other").Disposition)
+	require.Equal(t, Unreviewed, opencode2Decide(t,
+		`{"permission":{"future_action":{"git *":"allow"}}}`, nil,
+		"permission", "future_action").Disposition)
 }
 
 func TestOpencode2LiteralAPIKeyOverTheHTTPSHostGatewayIsUnclassified(t *testing.T) {

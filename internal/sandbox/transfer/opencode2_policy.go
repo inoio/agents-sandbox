@@ -651,7 +651,7 @@ func (p opencode2Policy) providerListDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
-		return wordIn(item, item.Kind == configdecode.TransferString && p.knownProvider(ctx, item.Scalar))
+		return wordIn(item, p.knownProvider(ctx, item.Scalar))
 	})
 }
 
@@ -1002,7 +1002,7 @@ func modelIDDecision(keyPath []string, node *configdecode.TransferValue, _ *Poli
 func (p opencode2Policy) familyDecision(
 	_ []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) Decision {
-	return wordIn(node, node.Kind == configdecode.TransferString && p.catalogue.HasFamily(node.Scalar))
+	return wordIn(node, p.catalogue.HasFamily(node.Scalar))
 }
 
 // interleavedDecision admits true or an object naming the reasoning field.
@@ -1017,7 +1017,7 @@ func interleavedDecision(node *configdecode.TransferValue) Decision {
 // modalityListDecision admits a list of reviewed modalities.
 func modalityListDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
-		return wordIn(item, item.Kind == configdecode.TransferString && slices.Contains(opencode2Modality, item.Scalar))
+		return wordIn(item, slices.Contains(opencode2Modality, item.Scalar))
 	})
 }
 
@@ -1028,8 +1028,7 @@ func (p opencode2Policy) websearchProviderDecision(
 	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
 		return allow()
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString &&
-		(node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar)))
+	return wordIn(node, node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar))
 }
 
 // v2PermissionListDecision admits the v2 rule list: each rule an object with
@@ -1052,7 +1051,7 @@ func v1PermissionRuleDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferObject {
 		return allow()
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(opencode2Effects, node.Scalar))
+	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
 }
 
 // v1PermissionResourceDecision admits one per-resource effect of a v1 action.
@@ -1060,7 +1059,7 @@ func v1PermissionResourceDecision(keyPath []string, node *configdecode.TransferV
 	if !permissionResourceOK(keyPath[2]) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(opencode2Effects, node.Scalar))
+	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
 }
 
 // unknownV1PermissionDecision leaves an action key outside the reviewed v1

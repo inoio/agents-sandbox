@@ -251,7 +251,7 @@ func inSetRow(values []string) rowDecision {
 // string to the user tier; wrong kinds and references still refuse.
 func wordRow(values ...string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision {
-		return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(values, node.Scalar))
+		return wordIn(node, slices.Contains(values, node.Scalar))
 	})
 }
 

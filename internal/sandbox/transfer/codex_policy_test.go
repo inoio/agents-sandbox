@@ -194,6 +194,56 @@ func TestCodexPolicyDecidesWithoutContextAndPreservesRefusals(t *testing.T) {
 	require.Equal(t, ReasonValueOutsideDomain, decision.Reason)
 }
 
+func TestCodexModelProviderDecisionUsesContextAndDeclaredProviders(t *testing.T) {
+	t.Parallel()
+	parse := func(document string) *configdecode.TransferDocument {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte(document), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		return parsed
+	}
+	declared := parse("model_provider = \"corp\"\n[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n")
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		ctx  *PolicyContext
+		want Decision
+	}{
+		"without context": {
+			node: lookupMember(parse(`model_provider = "openai"`), "model_provider"),
+			ctx:  nil,
+			want: allow(),
+		},
+		"declared provider": {
+			node: lookupMember(parse(`model_provider = "corp"`), "model_provider"),
+			ctx:  &PolicyContext{Document: declared},
+			want: allow(),
+		},
+		"non-string spelled like a declared provider": {
+			node: &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "corp"},
+			ctx:  &PolicyContext{Document: declared},
+			want: refuse(ReasonValueOutsideDomain),
+		},
+		"off-list provider with unrelated left-out path": {
+			node: lookupMember(parse(`model_provider = "ollama"`), "model_provider"),
+			ctx: &PolicyContext{
+				Document: parse(`model_provider = "ollama"`), LeftOut: [][]string{{"model_providers", "other"}},
+			},
+			want: allow(),
+		},
+		"provider left out": {
+			node: lookupMember(parse(`model_provider = "corp"`), "model_provider"),
+			ctx: &PolicyContext{
+				Document: parse(`model_provider = "corp"`), LeftOut: [][]string{{"model_providers", "corp"}},
+			},
+			want: refuse(ReasonValueOutsideDomain),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, codexModelProviderDecision(nil, test.node, test.ctx))
+		})
+	}
+}
+
 func TestCodexWriteBackSavesOnlyItsListedPlainSettings(t *testing.T) {
 	const baseline = `model = "gpt-5"
 review_model = "gpt-5"
@@ -1357,11 +1407,27 @@ func TestCodexCredentialStoreDecisionOffersUnknownStores(t *testing.T) {
 		"known store":   {&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "keyring"}, Unreviewed},
 		"file store":    {&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "file"}, Allow},
 		"not a string":  {&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "file"}, Refuse},
+		"secret-shaped": {
+			&configdecode.TransferValue{
+				Kind: configdecode.TransferString, Scalar: "sk-ant-api03-abcdefghijkl",
+			},
+			Refuse,
+		},
 	} {
 		decision := codexCredentialStoreDecision([]string{secretshape.MCPCredentialStoreKey}, test.node, nil)
 
 		require.Equal(t, test.want, decision.Disposition, name)
 	}
+}
+
+func TestCodexUnknownCredentialStoreLeafSkipsTheShapeRules(t *testing.T) {
+	t.Parallel()
+	result := codexSeed(t, `mcp_oauth_credentials_store = "ephemeral"`+"\n")
+
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
+	require.Equal(t,
+		[]DeclarablePath{{Path: []string{"mcp_oauth_credentials_store"}, Container: false}},
+		result.Declarable)
 }
 
 func TestCodexShowsTheIDOfAServerAndOfAProvider(t *testing.T) {
