@@ -22,6 +22,29 @@ func ConfigDirNames(a Agent) ([]string, error) {
 	return names, nil
 }
 
+// RegisteredConfigDirNames returns every registered agent's launcher config-dir
+// names, primary first then aliases, in agent.Names() order and deduplicated
+// preserving first-seen order. It is the set of agent config dirs a config
+// scope may contain.
+func RegisteredConfigDirNames() []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, agentName := range Names() {
+		profile, _ := Lookup(agentName)
+		// A registered profile's names are valid by construction; an invalid one
+		// fails the run where the agent config is resolved.
+		dirNames, _ := ConfigDirNames(profile)
+		for _, name := range dirNames {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // validateConfigDirName rejects a name that is not a single clean path element.
 // Without this, names like "", ".", ".." or "a/b" would resolve to the launcher
 // config root or a parent: filepath.Join cleans "..", so the config mirror could

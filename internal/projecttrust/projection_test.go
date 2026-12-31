@@ -1144,6 +1144,101 @@ func TestGuardLayersKeepsAGroupInputSymlinkedToADirectoryExactFileScoped(t *test
 	require.NoError(t, projectguard.Violation())
 }
 
+func TestGuardLayersVerifiesGroupAgentConfigReads(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(
+		t,
+		filepath.Join(groupDir, "opencode2"),
+		"snippet.json",
+		`{"model":"x"}`+"\n",
+	)
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	path := filepath.Join(groupDir, "opencode2", "snippet.json")
+	data, err := projectguard.ReadFile(path, os.ReadFile)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"x"}`, string(data))
+
+	require.NoError(t, os.WriteFile(path, []byte(`{"model":"y"}`+"\n"), 0o600))
+	_, err = projectguard.ReadFile(path, os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestGuardLayersRefusesGroupAgentConfigFileAddedAfterApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dir  string
+		file string
+	}{
+		{name: "existing agent dir", dir: "opencode2", file: "new.json"},
+		{name: "absent agent dir", dir: "codex", file: "notes.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(
+				t,
+				filepath.Join(groupDir, "opencode2"),
+				"snippet.json",
+				`{"model":"x"}`+"\n",
+			)
+			projection, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			t.Cleanup(projectguard.Install(nil, nil))
+			GuardLayers(GroupGuardLayer(groupDir, projection))
+
+			added := filepath.Join(groupDir, tc.dir, tc.file)
+			writeFile(t, added, "planted\n")
+			_, err = projectguard.ReadFile(added, os.ReadFile)
+			require.ErrorIs(t, err, projectguard.ErrNotApproved)
+		})
+	}
+}
+
+func TestGuardLayersRefusesRemovedGroupAgentConfigFile(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(
+		t,
+		filepath.Join(groupDir, "opencode2"),
+		"snippet.json",
+		`{"model":"x"}`+"\n",
+	)
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	path := filepath.Join(groupDir, "opencode2", "snippet.json")
+	require.NoError(t, os.Remove(path))
+	err = projectguard.Missing(path)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestGuardLayersKeepsUnrelatedSharedGroupFilesReadable(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	writeGroupFile(
+		t,
+		filepath.Join(groupDir, "opencode2"),
+		"snippet.json",
+		`{"model":"x"}`+"\n",
+	)
+	writeGroupFile(t, groupDir, "notes.txt", "group notes\n")
+	writeGroupFile(t, filepath.Join(groupDir, "not-an-agent"), "notes.txt", "other notes\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	for _, rel := range []string{"notes.txt", filepath.Join("not-an-agent", "notes.txt")} {
+		data, err := projectguard.ReadFile(filepath.Join(groupDir, rel), os.ReadFile)
+		require.NoError(t, err)
+		require.NotEmpty(t, data)
+	}
+}
+
 // TestGuardLayersGuardsRawGroupDirs pins the legacy GroupDirs field: an empty
 // entry is ignored and a non-empty one still guards its directory identity.
 func TestGuardLayersGuardsRawGroupDirs(t *testing.T) {

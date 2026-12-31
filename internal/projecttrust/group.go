@@ -1,26 +1,34 @@
 package projecttrust
 
 import (
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // ComputeGroup reads the project-group inputs consumed in this slice — its
-// launcher config file, env, env.secret, and env.secret.yaml — and returns
-// their projection. Secret values are never included in the projection, only
-// their names and substitution structure. A missing or empty group config dir
-// yields an empty projection.
+// launcher config file, env, env.secret, env.secret.yaml, and every file under
+// each registered agent's config dir tree — and returns their projection.
+// Secret values are never included in the projection, only their names and
+// substitution structure. Missing dirs contribute nothing; a missing group
+// config dir yields an empty projection.
 func ComputeGroup(groupDir string) (Projection, error) {
 	if groupDir == "" {
 		return Projection{}, nil
 	}
 	identity := projectguard.CaptureGroupDir(groupDir)
 	collector := inputCollector{byKey: map[string]Input{}, reads: map[string]projectguard.Approval{}}
-	if err := collector.addGroupLauncherConfigFile(resolvedPath(groupDir)); err != nil {
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: resolvedPath(groupDir)}
+	if err := collector.addGroupLauncherConfigFile(scope.Dir); err != nil {
 		return Projection{}, err
 	}
-	paths := groupInputPaths(groupDir)
+	for _, name := range agent.RegisteredConfigDirNames() {
+		if err := collector.addTree(scope.AgentConfigDir(name)); err != nil {
+			return Projection{}, err
+		}
+	}
+	paths := []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
 	adders := map[string]func(string, []byte){
 		paths[0]: collector.addEnv,
 		paths[1]: collector.addSecrets(legacySecretSpecs),
@@ -56,18 +64,12 @@ func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
 	return nil
 }
 
-// groupInputPaths returns the three env/secret files a project group
-// contributes in this slice, under its canonical config dir.
-func groupInputPaths(groupDir string) []string {
-	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: resolvedPath(groupDir)}
-	return []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
-}
-
-// GroupGuardLayer guards the group launcher config, env, and secret files
-// ComputeGroup consumes, exact-file scoped so another scope sharing the
-// directory is not guarded as a group input. Roots use the spelled group dir so
-// the guard records the location the readers will name; Install adds the
-// symlink-resolved form beside it.
+// GroupGuardLayer guards the group inputs ComputeGroup consumes: the launcher
+// config, env, and secret files through exact-file roots, and each registered
+// agent's config dir as an exact subtree root. The whole group directory is not
+// a root, so another scope sharing the directory keeps its unrelated files
+// readable. Roots use the spelled group dir so the guard records the location
+// the readers will name; Install adds the symlink-resolved form beside it.
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
 	var groupLocations []projectguard.GroupDir
@@ -79,11 +81,16 @@ func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 		}
 		groupLocations = []projectguard.GroupDir{*identity}
 	}
+	names := agent.RegisteredConfigDirNames()
+	roots := make([]string, 0, len(names))
+	for _, name := range names {
+		roots = append(roots, scope.AgentConfigDir(name))
+	}
 	exactFileRoots := configpaths.ConfigFileCandidates(scope.Dir)
 	exactFileRoots = append(exactFileRoots, scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile())
 	return GuardLayer{
 		Projection:     projection,
-		Roots:          nil,
+		Roots:          roots,
 		ExactFileRoots: exactFileRoots,
 		GroupDirs:      nil,
 		GroupLocations: groupLocations,

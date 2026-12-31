@@ -1,6 +1,8 @@
 package projecttrust
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,19 +42,37 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 		"config.yaml",
 		"memory: 8G\nhome:\n  .profile: {source: dotfiles/profile, hook: startup}\n",
 	)
-	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, "opencode2"), 0o750))
+	writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "opencode-model.json", `{"model":"x"}`+"\n")
+	writeGroupFile(t, filepath.Join(groupDir, "opencode"), "tui.json", `{"theme":"dark"}`+"\n")
+	writeGroupFile(t, groupDir, "notes.txt", "unrelated\n")
 
 	projection, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	require.NotEmpty(t, projection.Inputs)
 	for _, input := range projection.Inputs {
-		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets}, input.Kind)
+		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets, KindFile}, input.Kind)
 		if input.Kind == KindLauncherConfig {
 			require.Equal(t, filepath.Join(groupDir, "config.yaml"), input.Path)
 			require.Contains(t, input.Entries, `memory: "8G"`)
 			require.Contains(t, input.Entries, `home..profile.source: "dotfiles/profile"`)
 			require.Contains(t, input.Entries, `home..profile.hook: "startup"`)
 		}
+	}
+	for _, agentFile := range []struct {
+		rel     string
+		content string
+	}{
+		{"opencode2/opencode-model.json", `{"model":"x"}` + "\n"},
+		{"opencode/tui.json", `{"theme":"dark"}` + "\n"},
+	} {
+		path := filepath.Join(groupDir, filepath.FromSlash(agentFile.rel))
+		input := inputAt(t, projection, path, KindFile)
+		require.Equal(t, []string{strings.TrimSuffix(agentFile.content, "\n")}, input.Entries)
+		require.Equal(
+			t,
+			fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(agentFile.content))),
+			input.Digest,
+		)
 	}
 	var lines []string
 	for _, input := range projection.Inputs {
@@ -65,6 +85,81 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	require.NotContains(t, rendered, "super-secret-value")
 	require.NotContains(t, rendered, "legacy-secret")
 	require.NotContains(t, rendered, "FROM scratch")
+	require.NotContains(t, rendered, "unrelated")
+	require.False(t, hasInput(projection, filepath.Join(groupDir, "notes.txt")))
+	require.False(t, hasInput(projection, filepath.Join(groupDir, configpaths.DockerFileName)))
+}
+
+func TestComputeGroupAgentConfigTreeChangesRequireApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mutate       func(t *testing.T, groupDir string)
+		wantApproved bool
+	}{
+		{
+			name:         "unchanged",
+			mutate:       func(*testing.T, string) {},
+			wantApproved: true,
+		},
+		{
+			name: "changed content",
+			mutate: func(t *testing.T, groupDir string) {
+				writeGroupFile(
+					t,
+					filepath.Join(groupDir, "opencode2"),
+					"opencode-model.json",
+					`{"model":"other"}`+"\n",
+				)
+			},
+		},
+		{
+			name: "added file",
+			mutate: func(t *testing.T, groupDir string) {
+				writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "extra.json", `{}`+"\n")
+			},
+		},
+		{
+			name: "removed file",
+			mutate: func(t *testing.T, groupDir string) {
+				require.NoError(
+					t,
+					os.Remove(filepath.Join(groupDir, "opencode2", "opencode-model.json")),
+				)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+			writeGroupFile(
+				t,
+				filepath.Join(groupDir, "opencode2"),
+				"opencode-model.json",
+				`{"model":"x"}`+"\n",
+			)
+			initial, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			approval := toApproval(initial)
+			require.True(t, Evaluate(initial, approval).Approved)
+
+			tc.mutate(t, groupDir)
+			current, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantApproved, Evaluate(current, approval).Approved)
+		})
+	}
+}
+
+func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	content := "{not valid json\n"
+	writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "opencode-model.json", content)
+
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	input := inputAt(t, projection, filepath.Join(groupDir, "opencode2", "opencode-model.json"), KindFile)
+	require.Equal(t, []string{"{not valid json"}, input.Entries)
+	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
 }
 
 func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {

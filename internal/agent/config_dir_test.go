@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -36,6 +37,42 @@ func TestConfigDirNamesWithoutAliasesIsThePrimaryOnly(t *testing.T) {
 	if diff := cmp.Diff([]string{"widget"}, got); diff != "" {
 		t.Errorf("ConfigDirNames = %v, want %v (-want +got):\n%s", got, []string{"widget"}, diff)
 	}
+}
+
+func TestRegisteredConfigDirNamesIncludesPrimaryAndAliasesOnce(t *testing.T) {
+	const duplicateAliasAgent = "test-duplicate-config-dir-alias"
+	Register(aliasedStubAgent{
+		name:    duplicateAliasAgent,
+		aliases: []string{"opencode"},
+	})
+	t.Cleanup(func() { delete(registry, duplicateAliasAgent) })
+
+	names := RegisteredConfigDirNames()
+	// opencode2 is registered with primary "opencode2" and alias "opencode".
+	primary := slices.Index(names, "opencode2")
+	alias := slices.Index(names, "opencode")
+	if primary < 0 || alias < 0 {
+		t.Fatalf("RegisteredConfigDirNames = %v, want both opencode2 and opencode", names)
+	}
+	if primary > alias {
+		t.Errorf("RegisteredConfigDirNames = %v, want opencode2's primary before its alias", names)
+	}
+	if count := countNames(names, "opencode"); count != 1 {
+		t.Errorf("RegisteredConfigDirNames lists opencode %d times, want once: %v", count, names)
+	}
+	if count := countNames(names, "opencode2"); count != 1 {
+		t.Errorf("RegisteredConfigDirNames lists opencode2 %d times, want once: %v", count, names)
+	}
+}
+
+func countNames(names []string, want string) int {
+	count := 0
+	for _, name := range names {
+		if name == want {
+			count++
+		}
+	}
+	return count
 }
 
 // TestConfigDirNamesRejectNamesThatAreNotASinglePathElement guards the config

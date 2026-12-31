@@ -178,15 +178,7 @@ func evaluateProjectConfig(paths configpaths.ConfigPaths, identity git.Identity)
 // allAgentConfigDirNames lists every config dir name a registered agent reads
 // from the project config dir, primary names and aliases.
 func allAgentConfigDirNames() []string {
-	var names []string
-	for _, name := range agent.Names() {
-		profile, _ := agent.Lookup(name)
-		// A registered profile's names are valid by construction; an invalid one
-		// fails the run where the agent config is resolved.
-		dirNames, _ := agent.ConfigDirNames(profile)
-		names = append(names, dirNames...)
-	}
-	return names
+	return agent.RegisteredConfigDirNames()
 }
 
 // commandAppliesProjectConfig reports whether cmd turns the project config into
