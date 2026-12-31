@@ -169,7 +169,7 @@ func FullTargets(ctx context.Context, runner proc.Runner, repoRoot, makeCommand 
 	env = append(env, "MAKEFLAGS=")
 	args := []string{"-s", "--no-print-directory", "-C", repoRoot, "print-check-targets"}
 	argv := append([]string{makeCommand}, args...)
-	output, err := runner.Run(ctx, argv, proc.Options{Dir: "", Env: env, Stdin: nil, Grace: 0})
+	output, err := runner.Run(ctx, argv, proc.Options{Dir: "", Env: env, Stdin: nil, Grace: 0, Interactive: false})
 	if err != nil {
 		return nil, err
 	}

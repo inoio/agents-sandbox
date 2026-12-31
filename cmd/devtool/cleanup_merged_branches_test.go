@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
@@ -339,10 +337,19 @@ func TestParseCleanupDuration(t *testing.T) {
 }
 
 func TestDefaultCleanupStdoutIsTerminal(t *testing.T) {
-	got := defaultCleanupStdoutIsTerminal()
-	want := term.IsTerminal(int(os.Stdout.Fd()))
-	if got != want {
-		t.Fatalf("defaultCleanupStdoutIsTerminal() = %v, want %v", got, want)
+	readFile, writeFile, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	previous := os.Stdout
+	os.Stdout = writeFile
+	t.Cleanup(func() {
+		os.Stdout = previous
+		_ = readFile.Close()
+		_ = writeFile.Close()
+	})
+	if defaultCleanupStdoutIsTerminal() {
+		t.Fatal("defaultCleanupStdoutIsTerminal() = true for a pipe, want false")
 	}
 }
 

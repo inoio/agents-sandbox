@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
@@ -179,8 +180,8 @@ func (p *planner) refreshRemote() {
 		return
 	}
 	if !p.options.NoFetch {
-		if _, err := p.deps.Git.Run(
-			p.ctx, p.repo, "fetch", "--prune", "--quiet", "origin",
+		if _, err := git.RunInteractive(
+			p.ctx, p.deps.Git, p.repo, "fetch", "--prune", "--quiet", "origin",
 		); err != nil {
 			if p.ctx.Err() == nil {
 				fmt.Fprintln(p.stderr, fetchFailedWarning)

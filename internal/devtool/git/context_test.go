@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -600,6 +601,84 @@ func TestDiffNamesPropagatesError(t *testing.T) {
 	}}
 	if _, err := DiffNames(context.Background(), runner, "repo", "from", "to"); !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+}
+
+type interactiveContextRunner struct {
+	runCalls         int
+	interactiveCalls []string
+}
+
+func (r *interactiveContextRunner) Run(_ context.Context, repo string, args ...string) (string, error) {
+	r.runCalls++
+	return "regular", nil
+}
+
+func (r *interactiveContextRunner) RunInput(context.Context, string, string, ...string) (string, error) {
+	panic("unexpected RunInput call")
+}
+
+func (r *interactiveContextRunner) RunInteractive(
+	_ context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	r.interactiveCalls = append(r.interactiveCalls, repo+"|"+strings.Join(args, " "))
+	return "interactive", nil
+}
+
+func TestRunInteractive(t *testing.T) {
+	t.Run("prefers the interactive runner", func(t *testing.T) {
+		runner := &interactiveContextRunner{}
+		got, err := RunInteractive(context.Background(), runner, "repo", "fetch", "origin")
+		if err != nil || got != "interactive" {
+			t.Fatalf("RunInteractive = %q, %v; want interactive, nil", got, err)
+		}
+		if runner.runCalls != 0 {
+			t.Fatalf("Run calls = %d, want 0", runner.runCalls)
+		}
+		if len(runner.interactiveCalls) != 1 || runner.interactiveCalls[0] != "repo|fetch origin" {
+			t.Fatalf("interactive calls = %q, want repo|fetch origin", runner.interactiveCalls)
+		}
+	})
+
+	t.Run("falls back to Run", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			if repo != "repo" || !reflect.DeepEqual(args, []string{"fetch", "origin"}) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "fallback", nil
+		}}
+		got, err := RunInteractive(context.Background(), runner, "repo", "fetch", "origin")
+		if err != nil || got != "fallback" {
+			t.Fatalf("RunInteractive = %q, %v; want fallback, nil", got, err)
+		}
+	})
+}
+
+func TestDefaultRunnerRunInteractiveProcOptions(t *testing.T) {
+	previous := procRun
+	var gotArgv []string
+	var gotOpts proc.Options
+	procRun = func(_ context.Context, argv []string, opts proc.Options) (proc.Output, error) {
+		gotArgv = append([]string(nil), argv...)
+		gotOpts = opts
+		return proc.Output{Stdout: "ok\n"}, nil
+	}
+	t.Cleanup(func() { procRun = previous })
+	got, err := RunInteractive(
+		context.Background(), DefaultRunner(), "repo", "fetch", "--prune", "--quiet", "origin",
+	)
+	if err != nil || got != "ok" {
+		t.Fatalf("RunInteractive = %q, %v; want ok, nil", got, err)
+	}
+	wantArgv := []string{"git", "-C", "repo", "fetch", "--prune", "--quiet", "origin"}
+	if diff := cmp.Diff(wantArgv, gotArgv); diff != "" {
+		t.Fatalf("argv = %v, want %v (-want +got):\n%s", gotArgv, wantArgv, diff)
+	}
+	if !gotOpts.Interactive || gotOpts.Dir != "" || gotOpts.Env != nil ||
+		gotOpts.Stdin != nil || gotOpts.Grace != 0 {
+		t.Fatalf("options = %+v, want interactive with zero dir/env/stdin/grace", gotOpts)
 	}
 }
 

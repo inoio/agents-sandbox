@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
@@ -161,7 +162,10 @@ func applyRemovals(
 			args = append(args, "--force")
 		}
 		args = append(args, entry.Path)
-		if !runRemoval(ctx, deps, stderr, result, args, "error: could not remove worktree "+entry.Path) {
+		if !runRemoval(
+			ctx, deps, stderr, result, args,
+			"error: could not remove worktree "+entry.Path, false,
+		) {
 			continue
 		}
 		result.Worktrees = append(result.Worktrees, entry)
@@ -186,7 +190,10 @@ func applyRemovals(
 			"--force-with-lease=refs/heads/" + entry.Branch + ":" + entry.SHA,
 			entry.Branch,
 		}
-		if !runRemoval(ctx, deps, stderr, result, args, "error: could not delete origin/"+entry.Branch) {
+		if !runRemoval(
+			ctx, deps, stderr, result, args,
+			"error: could not delete origin/"+entry.Branch, true,
+		) {
 			continue
 		}
 		result.Remote = append(result.Remote, entry)
@@ -212,7 +219,7 @@ func removeLocalBranch(
 	}
 	if !runRemoval(
 		ctx, deps, stderr, result, []string{"branch", "-D", entry.Branch},
-		"error: could not delete local branch "+entry.Branch,
+		"error: could not delete local branch "+entry.Branch, false,
 	) {
 		return Entry{}, false
 	}
@@ -226,8 +233,15 @@ func runRemoval(
 	result *removalResult,
 	args []string,
 	failureMessage string,
+	interactive bool,
 ) bool {
-	if _, err := deps.Git.Run(ctx, ".", args...); err != nil {
+	var err error
+	if interactive {
+		_, err = git.RunInteractive(ctx, deps.Git, ".", args...)
+	} else {
+		_, err = deps.Git.Run(ctx, ".", args...)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return false
 		}

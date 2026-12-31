@@ -76,3 +76,21 @@ func (deps Deps) withDefaults() Deps {
 func defaultIsTerminal() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
+
+// birthTimeStat is the platform-neutral birth-time result.
+type birthTimeStat struct {
+	valid   bool
+	seconds int64
+}
+
+var readBirthTimeStat = platformBirthTimeStat
+
+// fileBirthTime returns path's birth time in Unix seconds when the filesystem
+// reports it.
+func fileBirthTime(path string) (int64, bool) {
+	stat := readBirthTimeStat(path)
+	if !stat.valid || stat.seconds <= 0 {
+		return 0, false
+	}
+	return stat.seconds, true
+}

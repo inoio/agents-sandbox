@@ -333,6 +333,31 @@ func (f *fakeRepository) RunInput(
 	return f.Run(ctx, repo, args...)
 }
 
+type interactiveRepository struct {
+	*fakeRepository
+
+	regular     []string
+	interactive []string
+}
+
+func (f *interactiveRepository) Run(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	f.regular = append(f.regular, strings.Join(args, " "))
+	return f.fakeRepository.Run(ctx, repo, args...)
+}
+
+func (f *interactiveRepository) RunInteractive(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	f.interactive = append(f.interactive, strings.Join(args, " "))
+	return f.fakeRepository.Run(ctx, repo, args...)
+}
+
 type cancelingGH struct {
 	*fakeGH
 
@@ -2380,6 +2405,32 @@ func TestShellMatch(t *testing.T) {
 	}
 }
 
+func TestBuildPlanFetchUsesInteractiveGit(t *testing.T) {
+	repository := newFakeRepository(t)
+	runner := &interactiveRepository{fakeRepository: repository}
+	options := testOptions()
+	options.DryRun = false
+	options.NoFetch = false
+	options.NoGH = true
+
+	result := runBuildPlanWithDeps(t, repository, newFakeGH(), options, func(deps *Deps) {
+		deps.Git = runner
+	})
+	if !result.ok || result.status != 0 {
+		t.Fatalf("BuildPlan result = %+v, want success", result)
+	}
+	wantInteractive := []string{"fetch --prune --quiet origin"}
+	if !slices.Equal(runner.interactive, wantInteractive) {
+		t.Fatalf("interactive calls = %q, want %q", runner.interactive, wantInteractive)
+	}
+	if slices.Contains(runner.regular, wantInteractive[0]) {
+		t.Fatalf("regular calls = %q, want fetch only on the interactive path", runner.regular)
+	}
+	if !slices.Contains(runner.regular, "remote set-head origin -a") {
+		t.Fatalf("regular calls = %q, want remote set-head", runner.regular)
+	}
+}
+
 func TestDefaultDeps(t *testing.T) {
 	deps := DefaultDeps()
 	if deps.Git == nil || deps.GH == nil || deps.Clock == nil || deps.IsTerminal == nil {
@@ -2459,21 +2510,56 @@ func TestCanonicalDir(t *testing.T) {
 	})
 }
 
+func stubReadBirthTimeStat(t *testing.T, replacement func(string) birthTimeStat) {
+	t.Helper()
+	previous := readBirthTimeStat
+	readBirthTimeStat = replacement
+	t.Cleanup(func() { readBirthTimeStat = previous })
+}
+
 func TestFileBirthTime(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "created")
-	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	birth, ok := fileBirthTime(path)
-	if !ok || birth <= 0 {
-		t.Fatalf("fileBirthTime(%q) = (%d, %v), want positive timestamp", path, birth, ok)
-	}
-	if _, ok := fileBirthTime(filepath.Join(t.TempDir(), "missing")); ok {
-		t.Fatal("fileBirthTime(missing) = ok, want false")
-	}
-	if _, ok := fileBirthTime("/proc/self/stat"); ok {
-		t.Fatal("fileBirthTime(/proc/self/stat) = ok, want false")
-	}
+	t.Run("positive result", func(t *testing.T) {
+		stubReadBirthTimeStat(t, func(string) birthTimeStat {
+			return birthTimeStat{valid: true, seconds: nowUnix}
+		})
+		birth, ok := fileBirthTime("ignored")
+		if !ok || birth != nowUnix {
+			t.Fatalf("fileBirthTime = (%d, %v), want (%d, true)", birth, ok, nowUnix)
+		}
+	})
+
+	t.Run("invalid stat", func(t *testing.T) {
+		stubReadBirthTimeStat(t, func(string) birthTimeStat {
+			return birthTimeStat{valid: false, seconds: nowUnix}
+		})
+		if _, ok := fileBirthTime("ignored"); ok {
+			t.Fatal("fileBirthTime(invalid) = ok, want false")
+		}
+	})
+
+	t.Run("non-positive seconds", func(t *testing.T) {
+		for _, seconds := range []int64{0, -10} {
+			stubReadBirthTimeStat(t, func(string) birthTimeStat {
+				return birthTimeStat{valid: true, seconds: seconds}
+			})
+			if _, ok := fileBirthTime("ignored"); ok {
+				t.Fatalf("fileBirthTime(seconds=%d) = ok, want false", seconds)
+			}
+		}
+	})
+
+	t.Run("real filesystem call", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "created")
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		if birth, ok := fileBirthTime(path); ok && birth <= 0 {
+			t.Fatalf("fileBirthTime(%q) = (%d, true), want positive seconds", path, birth)
+		}
+		if _, ok := fileBirthTime(filepath.Join(t.TempDir(), "missing")); ok {
+			t.Fatal("fileBirthTime(missing) = ok, want false")
+		}
+	})
 }
 
 func TestCollectProtectedPathCandidateGuards(t *testing.T) {

@@ -15,6 +15,21 @@ type Runner interface {
 	RunInput(ctx context.Context, repo, input string, args ...string) (string, error)
 }
 
+// InteractiveRunner is implemented by a Runner that can let a child read
+// credentials from the caller's terminal.
+type InteractiveRunner interface {
+	RunInteractive(ctx context.Context, repo string, args ...string) (string, error)
+}
+
+// RunInteractive runs git with terminal access when the runner supports it,
+// falling back to Run for runners that do not.
+func RunInteractive(ctx context.Context, runner Runner, repo string, args ...string) (string, error) {
+	if interactive, ok := runner.(InteractiveRunner); ok {
+		return interactive.RunInteractive(ctx, repo, args...)
+	}
+	return runner.Run(ctx, repo, args...)
+}
+
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
 
@@ -23,16 +38,32 @@ var procRun = proc.Run
 type productionRunner struct{}
 
 func (productionRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {
-	return runWithProc(ctx, repo, nil, args)
+	return runWithProc(ctx, repo, nil, args, false)
 }
 
 func (productionRunner) RunInput(ctx context.Context, repo, input string, args ...string) (string, error) {
-	return runWithProc(ctx, repo, []byte(input), args)
+	return runWithProc(ctx, repo, []byte(input), args, false)
 }
 
-func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) (string, error) {
+func (productionRunner) RunInteractive(ctx context.Context, repo string, args ...string) (string, error) {
+	return runWithProc(ctx, repo, nil, args, true)
+}
+
+func runWithProc(
+	ctx context.Context,
+	repo string,
+	stdin []byte,
+	args []string,
+	interactive bool,
+) (string, error) {
 	fullArgs := append([]string{"git", "-C", repo}, args...)
-	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
+	output, err := procRun(ctx, fullArgs, proc.Options{
+		Dir:         "",
+		Env:         nil,
+		Stdin:       stdin,
+		Grace:       0,
+		Interactive: interactive,
+	})
 	if err != nil {
 		if procErr, ok := errors.AsType[*proc.Error](err); ok {
 			procErr.Name = "git"

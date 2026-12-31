@@ -45,6 +45,21 @@ func (g *executeGit) RunInput(ctx context.Context, repo, _ string, args ...strin
 	return g.Run(ctx, repo, args...)
 }
 
+type interactiveExecuteGit struct {
+	*executeGit
+
+	interactiveCalls []string
+}
+
+func (g *interactiveExecuteGit) RunInteractive(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	g.interactiveCalls = append(g.interactiveCalls, repo+"|"+strings.Join(args, " "))
+	return g.executeGit.Run(ctx, repo, args...)
+}
+
 func executeTestOptions() Options {
 	options := testOptions()
 	options.DryRun = false
@@ -551,6 +566,24 @@ func TestExecuteAssumeYesRunsMutations(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestExecuteUsesInteractiveGitForRemotePush(t *testing.T) {
+	plan := executeTestPlan()
+	options := executeTestOptions()
+	git := &interactiveExecuteGit{executeGit: &executeGit{t: t}}
+	deps := Deps{Git: git, IsTerminal: func() bool { return false }}
+	var stdout, stderr bytes.Buffer
+	status := Execute(
+		context.Background(), plan, options, deps, strings.NewReader(""), &stdout, &stderr,
+	)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	want := ".|push --quiet origin --delete --force-with-lease=refs/heads/stale:1111111111111111111111111111111111111111 stale"
+	if len(git.interactiveCalls) != 1 || git.interactiveCalls[0] != want {
+		t.Fatalf("interactive calls = %q, want only %q", git.interactiveCalls, want)
 	}
 }
 

@@ -862,6 +862,110 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 	})
 }
 
+func TestRunInteractiveSkipsGroupCleanupOnNormalExit(t *testing.T) {
+	stubKill(t, func(pid int, signal syscall.Signal) error {
+		t.Errorf("unexpected signal %d to pid %d", signal, pid)
+		return nil
+	})
+	if _, err := Run(
+		context.Background(), []string{"/bin/true"}, Options{Interactive: true},
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestRunInteractiveCancelTerminatesAndReapsChild(t *testing.T) {
+	type result struct {
+		output Output
+		err    error
+	}
+	t.Run("child exits on SIGTERM", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "ready.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan result, 1)
+		go func() {
+			output, err := Run(ctx, helperCommand(t), Options{
+				Env:         helperEnv("term-exit", "PROC_HELPER_READY_FIFO="+fifo),
+				Grace:       time.Second,
+				Interactive: true,
+			})
+			results <- result{output: output, err: err}
+		}()
+		pid := readReadyFIFO(t, fifo)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+		cancel()
+		select {
+		case got := <-results:
+			var commandErr *Error
+			if !errors.As(got.err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+			}
+			if commandErr.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after the child exited on SIGTERM")
+		}
+		//testenv:allow probes whether the canceled helper still exists
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("canceled child %d still exists: %v", pid, err)
+		}
+	})
+
+	t.Run("child ignoring SIGTERM is killed after grace", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		fifo := filepath.Join(t.TempDir(), "ready.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan result, 1)
+		const grace = 37 * time.Millisecond
+		go func() {
+			output, err := Run(ctx, helperCommand(t), Options{
+				Env:         helperEnv("ignore-term", "PROC_HELPER_READY_FIFO="+fifo),
+				Grace:       grace,
+				Interactive: true,
+			})
+			results <- result{output: output, err: err}
+		}()
+		pid := readReadyFIFO(t, fifo)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+		cancel()
+		select {
+		case gotGrace := <-clock.afterRequested:
+			if gotGrace != grace {
+				t.Fatalf("grace wait = %s, want %s", gotGrace, grace)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not wait for the grace period")
+		}
+		clock.afterRelease <- time.Unix(1, 0)
+		select {
+		case got := <-results:
+			var commandErr *Error
+			if !errors.As(got.err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+			}
+			if commandErr.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after the grace period expired")
+		}
+		//testenv:allow probes whether the canceled helper still exists
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("term-ignoring child %d still exists: %v", pid, err)
+		}
+	})
+}
+
 func TestRealClockTimerAndEarlyTermination(t *testing.T) {
 	if now := (realClock{}).Now(); now.IsZero() {
 		t.Fatal("realClock.Now returned the zero time")

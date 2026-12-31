@@ -41,7 +41,11 @@ type defaultRunner struct{}
 var procRun = proc.Run
 
 func (defaultRunner) Run(ctx context.Context, args ...string) (string, error) {
-	output, err := procRun(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
+	output, err := procRun(
+		ctx,
+		append([]string{"gh"}, args...),
+		proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0, Interactive: false},
+	)
 	if procErr, ok := errors.AsType[*proc.Error](err); ok {
 		procErr.Name = "gh"
 	}

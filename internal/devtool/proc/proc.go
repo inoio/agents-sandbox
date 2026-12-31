@@ -48,6 +48,9 @@ type Options struct {
 	// Grace is the wait between SIGTERM and SIGKILL when ending a process
 	// group. Zero uses the default one-second grace.
 	Grace time.Duration
+	// Interactive starts the child in the caller's process group so it can
+	// read credentials from the terminal. Cancellation signals only the child.
+	Interactive bool
 }
 
 // Output is the captured output of a finished child.
@@ -155,8 +158,10 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	pid := command.Process.Pid
 	verify, release := pinProcess(command.Process)
 	defer release()
-	canceled, termination, waitErr := waitForCommand(ctx, command, pid, grace)
-	finishGroup(pid, grace, termination, verify)
+	canceled, termination, waitErr := waitForCommand(ctx, command, pid, grace, opts.Interactive)
+	if !opts.Interactive {
+		finishGroup(pid, grace, termination, verify)
+	}
 	return collectOutput(files, waitErr, canceled)
 }
 
@@ -230,8 +235,10 @@ func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cm
 	}
 	command.Stdout = files.stdout
 	command.Stderr = files.stderr
-	//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if !opts.Interactive {
+		//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	return command
 }
 
@@ -246,6 +253,7 @@ func waitForCommand(
 	command *exec.Cmd,
 	pid int,
 	grace time.Duration,
+	interactive bool,
 ) (bool, groupTermination, error) {
 	done := make(chan error)
 	go func() { done <- command.Wait() }()
@@ -254,14 +262,18 @@ func waitForCommand(
 		return false, groupTermination{termSent: false, deadline: time.Time{}, killSent: false}, waitErr
 	case <-ctx.Done():
 		deadline := procClock.Now().Add(grace)
-		_ = kill(-pid, syscall.SIGTERM)
+		target := -pid
+		if interactive {
+			target = pid
+		}
+		_ = kill(target, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
 		case waitErr := <-done:
 			stopTimer()
 			return true, groupTermination{termSent: true, deadline: deadline, killSent: false}, waitErr
 		case <-timeout:
-			_ = kill(-pid, syscall.SIGKILL)
+			_ = kill(target, syscall.SIGKILL)
 			return true, groupTermination{termSent: true, deadline: deadline, killSent: true}, <-done
 		}
 	}

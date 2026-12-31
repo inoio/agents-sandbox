@@ -201,12 +201,26 @@ func TestScanConflictMarkersStopsOnCancellation(t *testing.T) {
 			t.Fatalf("scanConflictMarkers = %v, want empty", got)
 		}
 	})
-	t.Run("canceled before read", func(t *testing.T) {
+	t.Run("canceled while opening stops traversal", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
-		canceledFS := cancelOnOpenFS{MapFS: fsys, open: cancel}
+		defer cancel()
+		canceledFS := &recordingCancelFS{
+			MapFS: fstest.MapFS{
+				"a.txt":       {Data: []byte("<<<<<<<\n")},
+				"b.txt":       {Data: []byte("=======\n")},
+				"later/c.txt": {Data: []byte(">>>>>>>\n")},
+			},
+			cancel: cancel,
+		}
 		if got := scanConflictMarkers(ctx, canceledFS); len(got) != 0 {
 			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+		if !slices.Equal(canceledFS.opened, []string{"a.txt"}) {
+			t.Fatalf("opened files = %v, want only a.txt", canceledFS.opened)
+		}
+		if !slices.Equal(canceledFS.readDirs, []string{"."}) {
+			t.Fatalf("read directories = %v, want only the root", canceledFS.readDirs)
 		}
 	})
 	t.Run("canceled after first read", func(t *testing.T) {
@@ -233,19 +247,25 @@ func TestScanConflictMarkersStopsOnCancellation(t *testing.T) {
 	})
 }
 
-type cancelOnOpenFS struct {
+type recordingCancelFS struct {
 	fstest.MapFS
 
-	open func()
+	cancel   func()
+	opened   []string
+	readDirs []string
 }
 
-func (f cancelOnOpenFS) Open(name string) (fs.File, error) {
-	file, err := f.MapFS.Open(name)
-	if err != nil {
-		return nil, err
+func (f *recordingCancelFS) Open(name string) (fs.File, error) {
+	f.opened = append(f.opened, name)
+	if name == "a.txt" {
+		f.cancel()
 	}
-	f.open()
-	return file, nil
+	return f.MapFS.Open(name)
+}
+
+func (f *recordingCancelFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	f.readDirs = append(f.readDirs, name)
+	return f.MapFS.ReadDir(name)
 }
 
 type wrapFileFS struct {
