@@ -278,6 +278,10 @@ func TestSyncHomeManifestOnKeep_MergeFailureLeavesStateAndVolumeUnchanged(t *tes
 			execErr: errors.New("exec unavailable"),
 			wantErr: "exec unavailable",
 		},
+		"unparseable result": {
+			result:  msbtest.NewTestResult(true, 0, "{not json", "", nil),
+			wantErr: "parse home merge result",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)

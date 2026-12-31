@@ -596,6 +596,49 @@ func TestApplyHomeAction_ExecutesAndKeepsOld(t *testing.T) {
 	}
 }
 
+func TestApplyHomeAction_RecordsImageManifest(t *testing.T) {
+	manifest := mergeManifest(t, "a")
+	encoded := encodedMergeManifest(t, manifest)
+	for _, testCase := range []struct {
+		name   string
+		action VolumeAction
+	}{
+		{name: "reset", action: ActionReset},
+		{name: "migrate", action: ActionMigrate},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			slug := "manifestproj"
+			oldVol := "agents-sandbox-home-manifestproj-old"
+			key := state.Key{Slug: slug, Agent: "opencode"}
+			require.NoError(t, seedHomeState(key, state.HomeState{
+				HomeVolume:   oldVol,
+				ImageDigest:  "sha256:old",
+				HomeManifest: "old-manifest",
+			}))
+			refs := useDockerManifest(t, []byte(encoded), nil)
+			mock := &msbtest.MockMsbClient{}
+
+			newVol, err := NewManager(docker.Get()).ApplyHomeAction(
+				context.Background(),
+				mock,
+				key,
+				oldVol,
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
+				testCase.action,
+				false,
+				&termiotest.Mock{},
+			)
+			require.NoError(t, err)
+			require.NotEqual(t, oldVol, newVol)
+			require.Equal(t, []string{"sha256:new"}, *refs)
+			st, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, encoded, st.HomeManifest)
+		})
+	}
+}
+
 // TestApplyHomeAction_Reset_SkipVM_NoWrites pins the skip-VM gate: the chosen
 // reset is deferred without a VM, so the old volume and the state are untouched.
 func TestApplyHomeAction_Reset_SkipVM_NoWrites(t *testing.T) {

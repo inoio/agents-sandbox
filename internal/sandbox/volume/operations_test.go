@@ -651,6 +651,66 @@ func TestCmdReset_Success(t *testing.T) {
 	}
 }
 
+func TestVolumeOp_RecordsImageManifest(t *testing.T) {
+	manifest := mergeManifest(t, "a")
+	encoded := encodedMergeManifest(t, manifest)
+	for _, testCase := range []struct {
+		name string
+		run  func(context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI) error
+	}{
+		{name: "reset", run: CmdReset},
+		{name: "migrate", run: CmdMigrate},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			key := state.Key{Slug: "manifestproj", Agent: "opencode"}
+			require.NoError(t, seedHomeState(key, state.HomeState{
+				HomeVolume:   "old-vol",
+				ImageDigest:  "sha256:old",
+				HomeManifest: "old-manifest",
+			}))
+			refs := useDockerManifest(t, []byte(encoded), nil)
+			mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+				return msbtest.NewMockSandbox(msbtest.SandboxOpts{
+					ExecOut: map[string]msb.ShellResult{
+						"sh -c " + prefillScript():  msbtest.NewTestResult(true, 0, "", "", nil),
+						"sh -c " + copyVolumeScript: msbtest.NewTestResult(true, 0, "", "", nil),
+					},
+				}), nil
+			}
+			mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+				return msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}
+
+			err := testCase.run(context.Background(), docker.Get(), key, "", info, false, false, ui)
+			require.NoError(t, err)
+			require.Equal(t, []string{"sha256:new"}, *refs)
+			st, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, encoded, st.HomeManifest)
+		})
+	}
+}
+
+func TestVolumeOp_MissingImageManifestLeavesManifestEmpty(t *testing.T) {
+	_, ui := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "oldimageproj", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{
+		HomeVolume:   "old-vol",
+		ImageDigest:  "sha256:old",
+		HomeManifest: "old-manifest",
+	}))
+
+	err := CmdReset(context.Background(), docker.Get(), key, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}, false, false, ui)
+	require.NoError(t, err)
+	require.Empty(t, ui.WarnCalls)
+	st, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Empty(t, st.HomeManifest)
+}
+
 func TestVolumeOp_RecordsCurrentImageDigest(t *testing.T) {
 	_, ui := setupVolumeOpsFixtures(t)
 

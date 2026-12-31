@@ -17,6 +17,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "myproj", Agent: "opencode"}
 		prior := priorHomeStateWithFingerprints("old-vol")
+		prior.HomeManifest = "sha256:old-manifest"
 		seedHomeState(key, prior)
 
 		if err := commitNewHomeVolume(
@@ -27,6 +28,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 			clearRecoveredMarker,
 			originUnknown,
 			nil,
+			"sha256:new-manifest",
 		); err != nil {
 			t.Fatalf("commitNewHomeVolume: %v", err)
 		}
@@ -34,6 +36,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 		want := prior
 		want.HomeVolume = "new-vol"
 		want.ImageDigest = "sha256:new"
+		want.HomeManifest = "sha256:new-manifest"
 		if clearRecoveredMarker {
 			want.RecoveredHomeVolume = ""
 		}
@@ -49,7 +52,7 @@ func TestCommitNewHomeVolumeAbortsWhenHomeVolumeChanged(t *testing.T) {
 	prior := priorHomeStateWithFingerprints("other-vol")
 	seedHomeState(key, prior)
 
-	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true, originUnknown, nil)
+	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true, originUnknown, nil, "manifest")
 	if err == nil || !strings.Contains(err.Error(), "home volume changed concurrently") {
 		t.Fatalf("err = %v, want concurrent-change error", err)
 	}
@@ -89,7 +92,7 @@ func TestCommitNewHomeVolumeKeepsOnlyAReviewOfTheNewVolume(t *testing.T) {
 			HomeVolume: "old", Learn: &state.LearnSession{HomeVolume: reviewHome},
 		}))
 
-		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil))
+		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, "manifest"))
 
 		persisted, err := state.ReadState(key)
 		require.NoError(t, err)
@@ -117,7 +120,7 @@ func TestCommitNewHomeVolumeCarriesTheHostCopyAnswerByOrigin(t *testing.T) {
 				seedHomeState(key, state.HomeState{HomeVolume: "old", HostCopySettledVolume: tc.settled}),
 			)
 
-			require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, tc.origin, nil))
+			require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, tc.origin, nil, "manifest"))
 
 			st, err := state.ReadState(key)
 			require.NoError(t, err)

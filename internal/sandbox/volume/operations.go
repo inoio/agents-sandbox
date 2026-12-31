@@ -331,6 +331,7 @@ func volumeOp(
 
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
+	homeManifest := vm.imageManifestForRecord(ctx, info.Digest, ui)
 	if err := commitNewHomeVolume(
 		k,
 		st.HomeVolume,
@@ -339,6 +340,7 @@ func volumeOp(
 		true,
 		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
 		cbs.guard,
+		homeManifest,
 	); err != nil {
 		return handleCommitFailure(
 			ctx, client, vm, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui,

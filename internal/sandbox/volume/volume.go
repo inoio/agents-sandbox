@@ -129,7 +129,10 @@ func (vm *Manager) ApplyHomeAction(
 
 	// ResolveHomeVolume settles any recovered-volume marker before a home action
 	// runs, so a marker present now was set concurrently and must be kept.
-	if err := commitNewHomeVolume(k, oldVolume, newName, info.Digest, false, originOf(action), nil); err != nil {
+	homeManifest := vm.imageManifestForRecord(ctx, info.Digest, ui)
+	if err := commitNewHomeVolume(
+		k, oldVolume, newName, info.Digest, false, originOf(action), nil, homeManifest,
+	); err != nil {
 		vm.cleanupUncommittedVolume(ctx, client, newName, err, ui)
 		return "", err
 	}

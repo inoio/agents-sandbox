@@ -414,6 +414,7 @@ func (vm *Manager) EnsureNewHome(
 
 	hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
 	hs.HostCopySettledVolume = volName
+	hs.HomeManifest = vm.imageManifestForRecord(ctx, info.Digest, ui)
 	var concurrentState *state.HomeState
 	// Replace wholesale through the recovery transaction: a fresh home volume's
 	// state is authoritative, and the path is also reached to repair a malformed
@@ -470,6 +471,30 @@ func createHomeVolume(ctx context.Context, client msb.Client, k state.Key) (stri
 		}
 		sleepForNextHomeVolumeName(homeVolumeNameGranularity)
 	}
+}
+
+// imageManifestForRecord returns the canonical home manifest carried by digest
+// for recording on a new home volume, or empty when the image has no manifest
+// or it cannot be read. A missing manifest is normal for pre-manifest images;
+// any other read failure warns and leaves the manifest empty.
+func (vm *Manager) imageManifestForRecord(
+	ctx context.Context,
+	digest string,
+	ui termio.Logger,
+) string {
+	manifest, err := image.ReadHomeManifest(ctx, vm.dclient, digest)
+	if err != nil {
+		if !errors.Is(err, image.ErrNoHomeManifest) {
+			ui.Warnf("failed to read home manifest from image %s: %v", digest, err)
+		}
+		return ""
+	}
+	encoded, err := manifest.Encode()
+	if err != nil {
+		ui.Warnf("failed to encode home manifest from image %s: %v", digest, err)
+		return ""
+	}
+	return string(encoded)
 }
 
 // RecordHomeImage updates the stored image digest for a project to the

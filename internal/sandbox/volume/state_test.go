@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -413,6 +415,123 @@ func TestEnsureNewHomeSeedsFingerprints(t *testing.T) {
 		!reflect.DeepEqual(onDisk.MountState, desired.Mount) {
 		t.Errorf("persisted state not seeded: got %+v, want %+v", onDisk, desired)
 	}
+}
+
+func TestEnsureNewHome_RecordsImageManifest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "manifestproj", Agent: "opencode"}
+	manifest := homemanifest.Manifest{
+		Version: homemanifest.Version,
+		Entries: []homemanifest.Entry{
+			{
+				Path:          "z.conf",
+				Kind:          homemanifest.KindFile,
+				Mode:          0o644,
+				Size:          2,
+				MtimeUnixNano: 7,
+				Digest:        strings.Repeat("b", 64),
+			},
+			{
+				Path:          "a.conf",
+				Kind:          homemanifest.KindFile,
+				Mode:          0o600,
+				Size:          1,
+				MtimeUnixNano: 3,
+				Digest:        strings.Repeat("a", 64),
+			},
+		},
+	}
+	canonical, err := manifest.Encode()
+	require.NoError(t, err)
+	raw, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	require.NotEqual(t, string(canonical), string(raw), "fixture must be non-canonical")
+	refs := useDockerManifest(t, raw, nil)
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		state.HomeState{},
+		ui,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sha256:abc"}, *refs)
+	require.Equal(t, string(canonical), hs.HomeManifest)
+	require.Empty(t, ui.WarnCalls)
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, string(canonical), persisted.HomeManifest)
+}
+
+func TestEnsureNewHome_MissingImageManifestLeavesManifestEmpty(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	k := state.Key{Slug: "oldimageproj", Agent: "opencode"}
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).ResolveHomeVolume(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		liveHome(""),
+		ui,
+	)
+	require.NoError(t, err)
+	require.Empty(t, hs.HomeManifest)
+	require.Empty(t, ui.WarnCalls)
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Empty(t, persisted.HomeManifest)
+}
+
+func TestEnsureNewHome_ManifestReadErrorWarnsAndContinues(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "manifesterr", Agent: "opencode"}
+	useDockerManifest(t, nil, errors.New("docker daemon unavailable"))
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		client,
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false,
+		state.Fingerprints{},
+		state.HomeState{},
+		ui,
+	)
+	require.NoError(t, err)
+	require.Empty(t, hs.HomeManifest)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "failed to read home manifest")
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Empty(t, persisted.HomeManifest)
 }
 
 // TestResolveHomeVolumeRepairsCorruptState pins that a malformed state file is
