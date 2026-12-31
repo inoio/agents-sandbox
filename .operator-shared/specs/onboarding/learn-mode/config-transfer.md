@@ -234,7 +234,8 @@ structural and secrecy checks.
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
-  names its known, checked host. The
+  names its known, checked host. Adding an opencode2 local MCP server command needs a consent naming the exact
+  command (quoted argv, bounded to 200 runes, control characters escaped). The
   finding marks each part that needs one as asked in the numbered selection, naming what it authorizes; `Save all`
   opens the selection for an asked part too, and asked parts start under `Leave out`. It also names each reviewed
   integration the write will add, as specified below.
@@ -307,6 +308,7 @@ and [remote-server.md](https://github.com/github/github-mcp-server/blob/main/doc
 
 | Policy row | Host seed | Write-back |
 | --- | --- | --- |
+| `mcp.servers.<id>` or legacy `mcp.<id>`, any grammar-fitting name | Admits exactly `type: "local"`, a non-empty `command` argv of plain strings, and at most one turn-off boolean (`disabled`, or the legacy spelling `enabled`). Another member refuses the part as before: `environment` as `value-outside-domain`, `cwd` at the user tier until it is admitted, and `codemode`, `timeout`, `protocol`, unknown fields such as `pool` as before. An entry without a `command` refuses. A local entry under a reviewed server's name dispatches on `type`. | An unchanged group stays fixed. Adding a local server command to an absent or empty slot needs consent naming the exact command (quoted argv, bounded to 200 runes, control characters escaped); a competing integration or a changed existing command refuses. Write the group intact. No `learn.safe-key-patterns` entry is saved for a command. |
 | `mcp.servers.context7` or legacy `mcp.context7` | Admits `type: "remote"`, the exact endpoint `https://mcp.context7.com/mcp`, and `oauth: false`, all required. The reviewed entry has no other fields. Mixed spellings of this server refuse. | An unchanged group stays fixed. The first server when `mcp` is absent or `{}` needs consent naming the exact endpoint. The native form can also extend `{"servers":{}}`. Write the group intact. |
 | `mcp.servers.github` or legacy `mcp.github` | Admits `type: "remote"`, the endpoint `https://api.githubcopilot.com/mcp/` or `https://api.githubcopilot.com/mcp/readonly`, `oauth: false`, and a `headers` table holding the `Authorization` header alone, all required. The header is a credential header like any other (below): a literal is stored as `MCP_GITHUB_TOKEN`, scoped to `api.githubcopilot.com` and that header; a `Bearer {env:NAME}` reference needs the declaration or the secret offer. An entry without the header, with `oauth` absent or any other value, with another header (the `X-MCP-*` headers choose toolsets and modes and are not reviewed), another path, a data-residency `ghe.com` endpoint, or any other field is an unevaluated path. | As the Context7 row; the consent names every reviewed server's endpoint in the group. A literal token in the header is refused on write-back. |
 | `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
@@ -330,14 +332,23 @@ offering the write and again before committing it. The merge must keep the propo
 and still match what the user reviewed. A proposal whose integration fails these checks is offered without the
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
-A reviewed server's entry in any other shape, a local command among them, is an unevaluated
-path. Its environment, `identity`, any `oauth` value but `false`, and every header but the credential headers
-below stay refused, as they do for any server; `oauth: false` is admitted on any server. An `identity` value
+A reviewed server's entry in any other shape is an unevaluated path; a local entry under its name dispatches
+on `type` to the local row. Its environment, `identity`, any `oauth` value but `false`, and every header but the
+credential headers below stay refused, as they do for any server; `oauth: false` is admitted on any server. An `identity` value
 names an `identities` entry whose token the harness sends instead of the server's own OAuth, so it refuses as
-a credential helper ([OpenCode 2 identities](#opencode-2-identities)). Local commands, other endpoints,
+a credential helper ([OpenCode 2 identities](#opencode-2-identities)). Other endpoints,
 OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
+
+**Local server commands.** opencode2's local MCP server commands go through their own question before the summary
+(`SeedOptions.SelectCommands`): the runnable entries are listed with their needs (the node family among them asks
+the node question), the blocked entries with their reasons, and the answer covers each whole entry. Declined and
+blocked entries are pruned and named; an imported disabled entry keeps its switch-off state with a warning that
+another config layer can switch it on. Without a terminal the question is not asked and the unit refuses, naming
+the settings whose runnable commands were not consented. A saved `mcp.**` pattern neither preselects a command nor
+answers the question; the reviewed row authorizes the shape, the interactive answer is consent to run, and the
+write-back holds the baseline digest.
 
 ### OpenCode 2 MCP header tokens
 
@@ -651,7 +662,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 (`SeedOptions.ChooseSettings`). It is shown even when everything is recommended.
 
 - **What it does not list.** A hook table the hook question decided (declined hooks are pruned), a plugin list the plugin
-  questions cover, and a plugin list the policy admits without a question.
+  questions cover, a plugin list the policy admits without a question, and each local MCP server entry the command
+  question decided (by its exact part path; an entry the review blocks for its shape stays listed).
 - **No summary.** Nothing to list, a unit whose every setting the hook or plugin questions cover, a managed copy that
   exists, or a refusal of the unit as a whole. The walk reports that refusal; a split across files is reported ahead of
   it, since an unauthorized path would hide it. A collision in a unit with no summary is not asked about and refuses as

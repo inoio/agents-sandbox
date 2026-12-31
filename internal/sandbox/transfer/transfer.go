@@ -212,6 +212,9 @@ const (
 	// ConsentModelMove moves an opencode2 model to another provider: Provider
 	// is the new one and Integration the old one.
 	ConsentModelMove
+	// ConsentMCPCommand adds an opencode2 local MCP server command: Integration
+	// carries the command.
+	ConsentMCPCommand
 )
 
 // Consent is one individual consent a write-back change needs.
@@ -345,6 +348,10 @@ type TransferRequest struct {
 	// user left out after ReviewPlugins.
 	//exhaustruct:optional
 	PrunePlugins PluginSelection
+	// PruneCommands, when its Fingerprint is set, removes the local MCP server
+	// entries the user left out, or the review blocked, after ReviewCommands.
+	//exhaustruct:optional
+	PruneCommands CommandSelection
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
 	// SetAsideUnreviewed removes each unreviewed setting the user did not
@@ -645,6 +652,13 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	if selection := req.PrunePlugins; selection.Fingerprint != "" {
 		if pluginFingerprint(document) == selection.Fingerprint {
 			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
+		}
+	}
+	if selection := req.PruneCommands; selection.Fingerprint != "" {
+		if EntryFingerprint(document, []string{keyMCP}) == selection.Fingerprint {
+			pruneCommands(document, selection.Left)
 		} else {
 			changed = true
 		}

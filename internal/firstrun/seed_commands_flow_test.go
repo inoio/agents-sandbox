@@ -1,0 +1,254 @@
+package firstrun
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+)
+
+const (
+	commandEverything = `"everything":{"type":"local","command":["npx","-y","@modelcontextprotocol/server-everything"]}`
+	commandDeno       = `"fixall":{"type":"local","command":["deno","fmt"]}`
+	commandDeclined   = `"declined":{"type":"local","command":["echo","no"]}`
+	commandRemote     = `"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+)
+
+func TestSeedOffersCommandsBeforeTheLockAndKeepsDeclinedAndBlockedOut(t *testing.T) {
+	restore := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = restore })
+	locked := false
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+		release, err := restore(slug, name, onWait)
+		locked = err == nil
+		return func() { locked = false; release() }, err
+	}
+	var offers []CommandOffer
+	askedUnderLock := false
+	var summaries []SummaryOffer
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` +
+			commandEverything + `,` + commandDeno + `,` + commandDeclined + `,` + commandRemote + `}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			askedUnderLock = locked
+			offers = append(offers, offer)
+			for _, command := range offer.Runnable {
+				if command.Slot == "mcp.servers.everything" {
+					return []transfer.Command{command}, true
+				}
+			}
+			return nil, false
+		},
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			summaries = append(summaries, offer)
+			return takeEverySetting(offer)
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.False(t, askedUnderLock, "no lock is held across the command question")
+	offer := offers[0]
+	require.Len(t, offer.Runnable, 2)
+	require.Len(t, offer.Blocked, 1)
+	require.Equal(t, "mcp.servers.fixall", offer.Blocked[0].Slot)
+	require.Equal(t, "deno is not in the sandbox image", offer.Blocked[0].Reason)
+	require.Equal(t, []transfer.Command{offer.Runnable[0]}, offer.NeedsNode)
+	require.Equal(t, "mcp.servers.everything", offer.Runnable[0].Slot)
+
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, "server-everything")
+	require.Contains(t, managed, "share")
+	require.NotContains(t, managed, "deno")
+	require.NotContains(t, managed, "echo")
+	require.ElementsMatch(t, []string{"mcp.servers.declined", "mcp.servers.fixall"}, result.LeftOutSettings)
+	require.Equal(t, []string{"`mcp.servers.everything`: npx -y @modelcontextprotocol/server-everything"},
+		result.NodeSettings)
+
+	require.Len(t, summaries, 1)
+	review := summaries[0].Review(nil, nil)
+	for index, setting := range review.Settings {
+		switch setting.Name {
+		case "mcp.servers.everything":
+			require.True(t, summaries[0].Hidden[index], "the command question decided it")
+		case "mcp.servers.context7":
+			require.False(t, summaries[0].Hidden[index],
+				"a reviewed remote server under the same mcp key stays listed")
+		}
+	}
+}
+
+func TestSeedDeclinedCommandsStayOut(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandEverything + `}}}`,
+	}, SeedOptions{
+		SelectCommands: func(CommandOffer) ([]transfer.Command, bool) { return nil, false },
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, "share")
+	require.NotContains(t, managed, "npx")
+	require.NotContains(t, managed, "mcp")
+	require.Equal(t, []string{"mcp.servers.everything"}, result.LeftOutSettings)
+}
+
+func TestSeedBlockedCommandStaysOut(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandDeno + `}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			return offer.Runnable, true
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.NotContains(t, managed, "deno")
+	require.Equal(t, []string{"mcp.servers.fixall"}, result.LeftOutSettings)
+}
+
+func TestSeedNodeCommandQuestionAcceptAndDecline(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "accepted", false: "declined"}[accepted], func(t *testing.T) {
+			var asked []string
+			slugDir, result, err := opencode2Seed(t, map[string]string{
+				"opencode.jsonc": `{"mcp":{"servers":{` + commandEverything + `}}}`,
+			}, SeedOptions{
+				SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+					return offer.Runnable, true
+				},
+				ImportNodeSettings: func(settings []string) bool {
+					asked = append(asked, settings...)
+					return accepted
+				},
+				ChooseSettings: takeEverySetting,
+			})
+
+			require.NoError(t, err)
+			require.Equal(t, []string{"`mcp.servers.everything`: npx -y @modelcontextprotocol/server-everything"},
+				asked)
+			managed, _ := managedOpencode2(slugDir, "opencode.jsonc")
+			if accepted {
+				require.Contains(t, managed, "server-everything")
+				require.Equal(t, []string{"`mcp.servers.everything`: npx -y @modelcontextprotocol/server-everything"},
+					result.NodeSettings)
+				require.Empty(t, result.LeftOutSettings)
+				return
+			}
+			require.NotContains(t, managed, "server-everything")
+			require.Empty(t, result.NodeSettings)
+			require.Equal(t, []string{"mcp.servers.everything"}, result.LeftOutSettings)
+		})
+	}
+}
+
+func TestSeedRefusesUnconsentedCommandsWithoutATerminal(t *testing.T) {
+	for name, opts := range map[string]SeedOptions{
+		"no callbacks":          {},
+		"summary without asker": {ChooseSettings: takeEverySetting},
+	} {
+		t.Run(name, func(t *testing.T) {
+			slugDir, _, err := opencode2Seed(t, map[string]string{
+				"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandEverything + `}}}`,
+			}, opts)
+
+			require.ErrorContains(t, err, "mcp.servers.everything")
+			require.ErrorContains(t, err, "without a terminal")
+			_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestSeedSavedMCPPatternNeverPreselectsACommand(t *testing.T) {
+	saved, err := keypattern.Compile("mcp.**")
+	require.NoError(t, err)
+	offered := false
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandEverything + `}}}`,
+	}, SeedOptions{
+		Patterns: []keypattern.Pattern{saved},
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offered = len(offer.Runnable) == 1
+			return nil, false
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.True(t, offered, "a saved mcp pattern neither answers nor hides the command question")
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.NotContains(t, managed, "npx")
+	require.Equal(t, []string{"mcp.servers.everything"}, result.LeftOutSettings)
+}
+
+func TestSeedDecliningTheRestWithOnlyBlockedCommandsImportsNothing(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandDeno + `}}}`,
+	}, SeedOptions{
+		SelectCommands: func(CommandOffer) ([]transfer.Command, bool) { return nil, false },
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.True(t, result.ImportDeclined)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedRefusedShapeEntryStaysOut(t *testing.T) {
+	offered := false
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{"bad":{"type":"local",` +
+			`"command":["echo"],"environment":{"LOG_LEVEL":"info"}}}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offered = true
+			return offer.Runnable, true
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.False(t, offered, "a shape the reviewed row refuses never enters the commands offer")
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, "share")
+	require.NotContains(t, managed, "bad")
+	require.Equal(t, []string{"mcp.servers.bad"}, result.LeftOutSettings)
+}
+
+func TestSeedMakesNoCommandOfferWhenTheUnitWouldNotImport(t *testing.T) {
+	offered := false
+	slugDir, _, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{` + commandEverything + `}},` +
+			`"permission":{"read":"allow"},"permissions":[]}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offered = true
+			return offer.Runnable, true
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.Error(t, err)
+	require.False(t, offered, "no consent to commands a later refusal makes useless")
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedPerProfileHookcheckAgentHasNoScriptsForOpencode2(t *testing.T) {
+	require.Empty(t, hookcheckAgent("opencode2").ScriptsDir)
+	require.Equal(t, ".claude/hooks", hookcheckAgent("claude-code").ScriptsDir)
+	require.Equal(t, ".codex/hooks", hookcheckAgent("codex").ScriptsDir)
+}

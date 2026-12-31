@@ -70,6 +70,17 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 	}
 }
 
+func TestReviewImportShowsALocalMCPCommandArgvWithQuotedWords(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local",` +
+			`"command":["npx","-y","@modelcontextprotocol/server-everything","a b"]}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.Equal(t, `npx -y @modelcontextprotocol/server-everything "a b"`, setting.Shown)
+	require.Equal(t, []string{`npx -y @modelcontextprotocol/server-everything "a b"`}, setting.Commands)
+}
+
 func TestReviewImportShowsAProgramGivenAsAList(t *testing.T) {
 	t.Parallel()
 	result := review(t, codexTransferPolicy(), codexConfigFile("notify = [\"terminal-notifier\", \"-x\"]\n"))

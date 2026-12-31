@@ -123,7 +123,10 @@ func TestSeedShowsTheSummaryBeforeItTakesTheLock(t *testing.T) {
 
 func TestSeedSavesSiblingsSharingAPrefixSeparately(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
+		{
+			"opencode.json",
+			`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."},"srv-other":{"type":"local","command":["x"],"cwd":"."}}}`,
+		},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -500,7 +503,7 @@ func TestSeedLeavesOutAKeyNoPatternCanSpell(t *testing.T) {
 
 func TestSeedSavesThePatternOfATakenOverUnreviewedSetting(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`,
+		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"],"cwd":"."}}}`,
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -517,7 +520,7 @@ func TestSeedAppliesTheLoadedPatterns(t *testing.T) {
 	require.NoError(t, err)
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"mcp":{"srv":{"type":"local"}}}`,
+		"opencode.jsonc": `{"mcp":{"srv":{"type":"remote"}}}`,
 	}, SeedOptions{Patterns: []keypattern.Pattern{pattern}})
 
 	require.NoError(t, err)
@@ -595,7 +598,10 @@ func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
 	hostHome := t.TempDir()
 	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
-	require.NoError(t, os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local"}}}`), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}}}`), 0o600),
+	)
 
 	_, err := SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
@@ -844,7 +850,7 @@ func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 
 func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`},
+		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}},"theme":"x"}`},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -1416,7 +1422,8 @@ func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingD
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"mcp":{"srv":{"type":"local"}}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}}}`)
 	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
 	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 	if existingDir {

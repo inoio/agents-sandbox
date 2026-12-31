@@ -156,8 +156,9 @@ per-agent variant in `hookcheck` beside `Exec` (hooks keep every current rule an
 - **Blocked**, named with its reason on the offer: the variant returns a reason ("`deno` is not in the sandbox
   image", "runs other code"), the command cannot be shown whole, or a word names a path outside the workspace.
   An empty `command` list is not a runnable candidate and refuses the entry. Hooks keep every current rule.
-- **Advisory** needs (never blocking): the common `absentPrograms` list via `hookcheck.Agent.CommandNeeds`, shown
-  on the offer's per-command lines exactly as `hookOffer` lines do today.
+- **Advisory** needs (never blocking): the common `absentPrograms` list via `hookcheck.Agent.Programs` (with
+  `hookcheck.Agent.CommandNeeds` for variables), shown on the offer's per-command lines exactly as `hookOffer` lines
+  do today; `CommandNeeds` itself returns no programs.
 
 ## User-visible behaviour
 

@@ -103,6 +103,11 @@ const (
 	githubEndpoint       = "https://api.githubcopilot.com/mcp/"
 	githubReadonlyURL    = "https://api.githubcopilot.com/mcp/readonly"
 	remoteServerType     = "remote"
+	localServerType      = "local"
+	keyCommand           = "command"
+	keyCwd               = "cwd"
+	keyDisabled          = "disabled"
+	keyEnabled           = "enabled"
 	jsonNone             = "none"
 	jsonFalse            = "false"
 	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
@@ -815,13 +820,49 @@ func ambiguousSpelling(keyPath []string, document *configdecode.TransferDocument
 }
 
 // mcpConsent is the consent an addition of the mcp group needs, once its
-// reviewed endpoints are all the group holds; its row spells the group alone.
+// reviewed endpoints and local server commands are all the group holds; its
+// row spells the group alone.
 func mcpConsent(
 	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
+	if command, ok := mcpLocalCommands(node); ok {
+		return Consent{
+			Kind: ConsentMCPCommand, Provider: "", Host: "", EnvVar: "", Integration: command,
+		}, true
+	}
 	return Consent{
 		Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: reviewedMCPEndpoints(node),
 	}, reviewedMCP(node)
+}
+
+// mcpLocalCommands names the commands of the local servers in the mcp group,
+// with the endpoints of reviewed remote servers beside them. It requires every
+// member to be a reviewed remote server or a reviewed local server.
+func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
+	var commands []string
+	hasLocal := false
+	for _, member := range reviewedMCPMembers(node) {
+		if isLocalMCPServer(member.Value) && reviewedLocalMCPServer(member.Value) {
+			hasLocal = true
+			quoted := make([]string, 0)
+			for _, word := range localMCPServerArgv(member.Value) {
+				quoted = append(quoted, quoteArgument(word))
+			}
+			commands = append(commands, strings.Join(quoted, " "))
+			continue
+		}
+		if reviewedMCPMember(member) {
+			continue
+		}
+		return "", false
+	}
+	if !hasLocal {
+		return "", false
+	}
+	if endpoints := reviewedMCPEndpoints(node); endpoints != "" {
+		commands = append(commands, endpoints)
+	}
+	return strings.Join(commands, ", "), true
 }
 
 // pluginConsent is the consent an addition of the plugin list needs.

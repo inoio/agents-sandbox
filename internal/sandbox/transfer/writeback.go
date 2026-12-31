@@ -310,7 +310,7 @@ func (r WriteBackResult) CurrentIntegrationConflicts(
 
 func (addition consentAt) conflict(document *configdecode.TransferDocument) string {
 	switch addition.consent.Kind {
-	case ConsentMCP:
+	case ConsentMCP, ConsentMCPCommand:
 		mcp := lookupMember(document, keyMCP)
 		if mcp != nil && !EmptyMCP(mcp) {
 			return keyMCP
@@ -872,7 +872,7 @@ func (c *writeBackComparison) collectElementConsents(
 //nolint:exhaustive // see above
 func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, node *configdecode.TransferValue) bool {
 	switch consent.Kind {
-	case ConsentMCP, ConsentPlugin:
+	case ConsentMCP, ConsentMCPCommand, ConsentPlugin:
 		// An explicit empty object or array permits the same first addition as
 		// an absent field. No existing server or plugin is replaced.
 		//exhaustruct:ignore // the empty value only needs a kind
@@ -881,7 +881,7 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		if comparison != NodeChanged {
 			return true
 		}
-		if consent.Kind == ConsentMCP {
+		if consent.Kind == ConsentMCP || consent.Kind == ConsentMCPCommand {
 			comparison, _ = c.baseline.Compare(keyPath, emptyNativeMCP)
 			return comparison == NodeEqual
 		}
@@ -1198,7 +1198,8 @@ func (c *writeBackComparison) changes(keyPath []string, node *configdecode.Trans
 
 func (c *writeBackComparison) consentedIntegration(keyPath []string) bool {
 	return slices.ContainsFunc(c.consents, func(consent consentAt) bool {
-		return (consent.consent.Kind == ConsentMCP || consent.consent.Kind == ConsentPlugin) &&
+		return (consent.consent.Kind == ConsentMCP || consent.consent.Kind == ConsentMCPCommand ||
+			consent.consent.Kind == ConsentPlugin) &&
 			slices.Equal(consent.path, keyPath)
 	})
 }

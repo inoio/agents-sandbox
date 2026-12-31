@@ -333,7 +333,8 @@ func effectAt(t *testing.T, result WriteBackResult, keyPath ...string) string {
 func TestWriteBackLeavesNoTableEmptiedByAnUnreviewedServer(t *testing.T) {
 	t.Parallel()
 
-	result := writeBackOf(t, `{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"]}}}}`,
+	result := writeBackOf(t,
+		`{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"],"cwd":"."}}}}`,
 		"mcp.servers.docs.**")
 
 	require.Empty(t, result.Refusals)
@@ -349,6 +350,52 @@ func writtenEffect(t *testing.T, result WriteBackResult) string {
 	encoded, err := configdecode.Encode(result.Effect)
 	require.NoError(t, err)
 	return string(encoded)
+}
+
+func TestWriteBackLocalMCPCommandNeedsConsentAndRefusesChanges(t *testing.T) {
+	t.Parallel()
+	const command = `{"type":"local","command":["npx","-y","@modelcontextprotocol/server-everything"]}`
+	const document = `{"mcp":{"servers":{"everything":` + command + `}}}`
+	for _, baseline := range []string{`{}`, `{"mcp":{}}`, `{"mcp":{"servers":{}}}`} {
+		result := writeBackOf(t, baseline, document)
+		require.Empty(t, result.Refusals, baseline)
+		require.Equal(t, [][]string{{"mcp"}}, result.Changes, baseline)
+		require.Equal(t, []Consent{
+			{
+				Kind:        ConsentMCPCommand,
+				Provider:    "",
+				Host:        "",
+				Integration: "npx -y @modelcontextprotocol/server-everything",
+				EnvVar:      "",
+			},
+		}, result.Consents, baseline)
+		require.Equal(t, [][]string{{"mcp"}}, result.CurrentIntegrationConflicts(result.Changes,
+			parsedEffect(t, `{"mcp":{"servers":{"other":{"type":"local","command":["echo"]}}}}`)))
+	}
+	competing := writeBackOf(t, `{"mcp":{"servers":{"other":`+command+`}}}`,
+		`{"mcp":{"servers":{"other":`+command+`,"everything":`+command+`}}}`)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(competing))
+	require.Equal(t, []string{"mcp"}, competing.Refusals[0].Refusal.Location)
+	require.Empty(t, competing.Consents)
+
+	unchanged := writeBackOf(t, document, document)
+	require.Empty(t, unchanged.Refusals)
+	require.Empty(t, unchanged.Changes)
+	require.Empty(t, unchanged.Consents)
+
+	changed := writeBackOf(t, document,
+		strings.Replace(document, "server-everything", "server-other", 1))
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(changed))
+	require.Equal(t, []string{"mcp"}, changed.Refusals[0].Refusal.Location)
+	require.Empty(t, changed.Consents)
+
+	mixed := writeBackOf(t, `{}`, `{"mcp":{"servers":{"context7":`+
+		`{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false},"everything":`+command+`}}}`)
+	require.Empty(t, mixed.Refusals)
+	require.Len(t, mixed.Consents, 1)
+	require.Equal(t, ConsentMCPCommand, mixed.Consents[0].Kind)
+	require.Contains(t, mixed.Consents[0].Integration, "npx -y @modelcontextprotocol/server-everything")
+	require.Contains(t, mixed.Consents[0].Integration, "https://mcp.context7.com/mcp")
 }
 
 func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
@@ -447,7 +494,6 @@ func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) 
 func TestContext7EntriesOutsideTheReviewedShapeFollowTheUserTier(t *testing.T) {
 	t.Parallel()
 	for name, fields := range map[string]string{
-		"local":         `"type":"local","command":["npx","@upstash/context7-mcp"]`,
 		"without oauth": `"type":"remote","url":"https://mcp.context7.com/mcp"`,
 		"without type":  `"url":"https://mcp.context7.com/mcp","oauth":false`,
 		"without url":   `"type":"remote","oauth":false`,

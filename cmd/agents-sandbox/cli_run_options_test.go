@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
@@ -593,7 +594,7 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
-	const source = `{"share":"disabled","mcp":{"srv":{"type":"local"}}}`
+	const source = `{"share":"disabled","mcp":{"srv":{"type":"remote"}}}`
 	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
 	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1358,7 +1359,7 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 		`"jira":{"type":"remote","url":"https://jira.example.com/m","headers":{"Cookie":"session-AAAAAAAA"}},` +
 		`"docs":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 		`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}},` +
-		`"srv":{"type":"local","command":["npx","server"]}}}}`
+		`"srv":{"type":"local","command":["npx","server"],"cwd":"."}}}}`
 	for name, test := range map[string]struct {
 		answers     []string
 		numbers     string
@@ -2027,6 +2028,226 @@ func TestSelectRunnableHooksNamesEveryHookAndWarnsOfALostCheck(t *testing.T) {
 		if !strings.Contains(prompts[0], want) {
 			t.Errorf("prompt = %q, want it to contain %q", prompts[0], want)
 		}
+	}
+}
+
+func commandOfferPrompt(t *testing.T, offer firstrun.CommandOffer) string {
+	t.Helper()
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, importAllCommands)}
+	chosen, accepted := selectRunnableCommands(ui, offer)
+	if !accepted || len(chosen) != len(offer.Runnable) || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %q, want one accepted prompt", accepted, chosen, prompts)
+	}
+	return prompts[0]
+}
+
+func TestSelectRunnableCommandsNamesEveryCommandAndTheServerClause(t *testing.T) {
+	everything := transfer.Command{
+		Slot: "mcp.servers.everything", Shown: "npx -y @modelcontextprotocol/server-everything",
+		Program: "npx", NeedsNode: true,
+	}
+	fixall := transfer.Command{
+		Slot: "mcp.servers.fixall", Shown: "deno fmt", Reason: "deno is not in the sandbox image",
+	}
+	localfix := transfer.Command{
+		Slot: "mcp.servers.localfix", Shown: "node ~/tools/fix.js", Reason: "names a file outside the sandbox",
+	}
+	prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+		Agent:    "opencode2",
+		HostPath: "/h/.config/opencode/opencode.json",
+		Runnable: []transfer.Command{everything},
+		Blocked:  []transfer.Command{fixall, localfix},
+	})
+
+	for _, want := range []string{
+		"/h/.config/opencode/opencode.json holds commands for opencode2.\n",
+		"These cannot run in the sandbox and are left out:\n" +
+			"  mcp.servers.fixall: deno fmt (deno is not in the sandbox image)\n" +
+			"  mcp.servers.localfix: node ~/tools/fix.js (names a file outside the sandbox)\n",
+		"These can run there:\n" +
+			"  mcp.servers.everything: npx -y @modelcontextprotocol/server-everything\n" +
+			"    needs node, which the default sandbox image lacks; an npm package installs there when the server connects\n",
+		"Import these commands? The agent runs them in the sandbox without asking; opencode2 starts an imported " +
+			"server and connects to it when the server connects. They see only the sandbox's environment, not your " +
+			"host's variables.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+}
+
+func TestSelectRunnableCommandsMarksDisabledAndWarnsAnotherLayerCanSwitchItOn(t *testing.T) {
+	command := transfer.Command{
+		Slot: "mcp.servers.off", Shown: "echo off", Disabled: true,
+	}
+
+	prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	for _, want := range []string{
+		"  mcp.servers.off: echo off (imported switched off)\n",
+		"another config layer, such as a project config in the checkout, can switch it on",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+}
+
+func TestSelectRunnableCommandsChooseEachAndDecline(t *testing.T) {
+	first := transfer.Command{Slot: "mcp.servers.one", Shown: "echo one"}
+	second := transfer.Command{Slot: "mcp.servers.two", Shown: "echo two"}
+	var confirmPrompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(new([]string), chooseCommands),
+		ConfirmFn: func(prompt string) bool {
+			confirmPrompts = append(confirmPrompts, prompt)
+			return len(confirmPrompts) == 1
+		},
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{first, second},
+	})
+
+	if !accepted || len(chosen) != 1 || chosen[0] != first {
+		t.Fatalf("accepted = %v, chosen = %v, want the first command chosen", accepted, chosen)
+	}
+	if len(confirmPrompts) != 2 || !strings.Contains(confirmPrompts[0], "Import this command?") ||
+		!strings.Contains(confirmPrompts[0], "mcp.servers.one: echo one") {
+		t.Errorf("confirm prompts = %q, want one question per command", confirmPrompts)
+	}
+
+	for name, selectFn := range map[string]func(string, []termio.Choice, string) (string, error){
+		"none":           func(string, []termio.Choice, string) (string, error) { return importNoCommands, nil },
+		"default":        func(string, []termio.Choice, string) (string, error) { return "", nil },
+		"question fails": func(string, []termio.Choice, string) (string, error) { return "", errors.New("closed") },
+		"none chosen":    func(string, []termio.Choice, string) (string, error) { return chooseCommands, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ui := &termiotest.Mock{
+				IsInteractiveResult: true, SelectFn: selectFn,
+				ConfirmFn: func(string) bool { return false },
+			}
+			chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+				Agent: "opencode2", Runnable: []transfer.Command{first},
+			})
+			if accepted || len(chosen) != 0 {
+				t.Errorf("accepted = %v, chosen = %v, want declining", accepted, chosen)
+			}
+		})
+	}
+}
+
+func TestSeedOptionsWiresTheCommandQuestionWhenInteractive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return importNoCommands, nil },
+	}
+
+	options := seedOptions(ui, paths, "widget-abc", "opencode2", newNodeAddition(paths))
+
+	if options.SelectCommands == nil {
+		t.Fatal("the interactive seed does not offer the command question")
+	}
+	chosen, accepted := options.SelectCommands(firstrun.CommandOffer{
+		Agent: "opencode2", HostPath: "opencode.jsonc",
+		Runnable: []transfer.Command{{Slot: "mcp.servers.x", Shown: "echo x"}},
+	})
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("chosen = %v, accepted = %v, want declining", chosen, accepted)
+	}
+}
+
+func TestSelectRunnableCommandsNamesMoreHostPathsAndCommandNeeds(t *testing.T) {
+	command := transfer.Command{Slot: "mcp.servers.x", Shown: "tools run", Command: "tools run"}
+	needs := hookcheck.Needs{Variables: []string{"TOKEN"}, Programs: []string{"prettier"}}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, importAllCommands)}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", HostPath: "/h/a.jsonc", MoreHostPaths: []string{"/h/b.jsonc"},
+		Runnable: []transfer.Command{command},
+		Needs:    map[transfer.Command]hookcheck.Needs{command: needs},
+	})
+
+	if !accepted || len(chosen) != 1 || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %q", accepted, chosen, prompts)
+	}
+	for _, want := range []string{
+		"/h/a.jsonc and /h/b.jsonc hold commands for opencode2.",
+		"    reads TOKEN, which the sandbox will not have\n" +
+			"    calls prettier, which the default sandbox image lacks\n",
+	} {
+		if !strings.Contains(prompts[0], want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompts[0], want)
+		}
+	}
+}
+
+func TestSelectRunnableCommandsNodeWordingFollowsTheProgram(t *testing.T) {
+	for program, want := range map[string]string{
+		"npx":  "; an npm package installs there when the server connects",
+		"npm":  "; its package scripts run there when the server connects",
+		"node": "; the command runs there when the server connects",
+	} {
+		t.Run(program, func(t *testing.T) {
+			command := transfer.Command{Slot: "mcp.servers.x", Shown: program + " x", Program: program, NeedsNode: true}
+			prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+				Agent: "opencode2", Runnable: []transfer.Command{command},
+			})
+			if !strings.Contains(prompt, "    needs node, which the default sandbox image lacks"+want) {
+				t.Errorf("prompt = %q, want the %s need line", prompt, program)
+			}
+		})
+	}
+}
+
+func TestSelectRunnableCommandsConfirmFailureReturnsDeclining(t *testing.T) {
+	command := transfer.Command{Slot: "mcp.servers.x", Shown: "echo x"}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return chooseCommands, nil },
+		ConfirmErr:          errors.New("closed"),
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("chosen = %v, accepted = %v, want declining", chosen, accepted)
+	}
+}
+
+func TestSelectRunnableCommandsAsksAboutRestWhenNoneCanRun(t *testing.T) {
+	prompt := ""
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		ConfirmFn: func(text string) bool {
+			prompt = text
+			return true
+		},
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2",
+		Blocked: []transfer.Command{
+			{Slot: "mcp.servers.x", Shown: "deno fmt", Reason: "deno is not in the sandbox image"},
+		},
+	})
+
+	if !accepted || len(chosen) != 0 {
+		t.Fatalf("accepted = %v, chosen = %v, want the rest imported", accepted, chosen)
+	}
+	if !strings.Contains(prompt, "Import the rest of the file without them?") {
+		t.Errorf("prompt = %q, want the rest question", prompt)
 	}
 }
 

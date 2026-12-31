@@ -388,7 +388,8 @@ func withoutIntegrations(result transfer.WriteBackResult, changes [][]string) []
 }
 
 func isIntegrationConsent(consent transfer.Consent) bool {
-	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentPlugin
+	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentMCPCommand ||
+		consent.Kind == transfer.ConsentPlugin
 }
 
 // strictWrite is the per-slug managed config a strict write-back proposes, with
@@ -1220,6 +1221,8 @@ func describeConsents(consents []transfer.Consent) string {
 			what = "the provider " + consent.Provider
 		case transfer.ConsentMCP:
 			what = "the remote MCP server at " + consent.Integration
+		case transfer.ConsentMCPCommand:
+			what = "the local MCP server command " + boundedConsentCommand(consent.Integration)
 		case transfer.ConsentPlugin:
 			what = "the executable plugin " + consent.Integration + " (provides session-history tools)"
 		case transfer.ConsentPermission:
@@ -1245,6 +1248,19 @@ func describeConsents(consents []transfer.Consent) string {
 		described = append(described, what)
 	}
 	return strings.Join(described, ", ")
+}
+
+// maxConsentCommandRunes bounds the command a consent line prints.
+const maxConsentCommandRunes = 200
+
+// boundedConsentCommand escapes control characters and bounds the command to
+// the display limit.
+func boundedConsentCommand(text string) string {
+	escaped := []rune(termio.EscapeControl(text))
+	if len(escaped) <= maxConsentCommandRunes {
+		return string(escaped)
+	}
+	return string(escaped[:maxConsentCommandRunes-1]) + "…"
 }
 
 // permissionModeMeaning says what the agent does without asking in a mode.

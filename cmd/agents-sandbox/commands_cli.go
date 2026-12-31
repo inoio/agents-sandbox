@@ -289,6 +289,7 @@ func seedOptions(
 		Patterns:           tier.Patterns,
 		ChooseSettings:     nil,
 		SelectHooks:        nil,
+		SelectCommands:     nil,
 		ImportNodeHooks:    nil,
 		ImportNodeSettings: nil,
 		CreateSecrets:      nil,
@@ -309,6 +310,9 @@ func seedOptions(
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 			return selectRunnableHooks(ui, offer)
+		}
+		options.SelectCommands = func(offer firstrun.CommandOffer) ([]transfer.Command, bool) {
+			return selectRunnableCommands(ui, offer)
 		}
 		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
 			return choosePlugin(ui, offer)
@@ -418,6 +422,130 @@ const (
 // selectRunnableHooks asks which of the hooks that can run in the sandbox to
 // import. It names every hook, so consent covers the commands shown and nothing
 // else. Where none can run, it asks whether to import the file without them.
+const (
+	importAllCommands = "a"
+	chooseCommands    = "c"
+	importNoCommands  = "n"
+)
+
+// selectRunnableCommands asks which local MCP server commands that can run in
+// the sandbox to import. It names every command, so consent covers the commands
+// shown and nothing else.
+func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]transfer.Command, bool) {
+	lines := []string{commandSources(offer)}
+	if len(offer.Blocked) > 0 {
+		lines = append(lines, "These cannot run in the sandbox and are left out:")
+		for _, command := range offer.Blocked {
+			lines = append(lines, "  "+commandLine(command)+" ("+command.Reason+")")
+		}
+	}
+	if len(offer.Runnable) == 0 {
+		lines = append(lines, "Import the rest of the file without them? They stay in your host config.")
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		return nil, err == nil && accepted
+	}
+	lines = append(lines, "These can run there:")
+	var needs []hookcheck.Needs
+	for _, command := range offer.Runnable {
+		lines = append(lines, runnableCommandLines(offer, command)...)
+		if need, found := offer.Needs[command]; found {
+			needs = append(needs, need)
+		}
+	}
+	lines = append(lines, needHints(needs)...)
+	if slices.ContainsFunc(offer.Runnable, func(command transfer.Command) bool { return command.Disabled }) {
+		lines = append(lines, "An imported command marked as switched off stays off in the config, but another "+
+			"config layer, such as a project config in the checkout, can switch it on.")
+	}
+	lines = append(lines, fmt.Sprintf("Import these commands? The agent runs them in the sandbox without asking; "+
+		"%s starts an imported server and connects to it when the server connects. They see only the sandbox's "+
+		"environment, not your host's variables.", offer.Agent))
+	answer, err := ui.Select(strings.Join(lines, "\n"), []termio.Choice{
+		{Key: importAllCommands, Label: "Import all", Description: "every command that can run there"},
+		{Key: chooseCommands, Label: "Choose", Description: "decide command by command"},
+		{Key: importNoCommands, Label: "Import none", Description: "leave them on your host; the checks they " +
+			"perform are then missing in the sandbox"},
+	}, importNoCommands)
+	if err != nil {
+		return nil, false
+	}
+	var chosen []transfer.Command
+	switch answer {
+	case importAllCommands:
+		chosen = offer.Runnable
+	case chooseCommands:
+		chosen = chooseEachCommand(ui, offer)
+	}
+	return chosen, len(chosen) > 0
+}
+
+func commandSources(offer firstrun.CommandOffer) string {
+	if len(offer.MoreHostPaths) == 0 {
+		return fmt.Sprintf("%s holds commands for %s.", offer.HostPath, offer.Agent)
+	}
+	paths := append([]string{offer.HostPath}, offer.MoreHostPaths...)
+	return fmt.Sprintf("%s hold commands for %s.", strings.Join(paths, " and "), offer.Agent)
+}
+
+func chooseEachCommand(ui termio.Confirmer, offer firstrun.CommandOffer) []transfer.Command {
+	var chosen []transfer.Command
+	for _, command := range offer.Runnable {
+		lines := append([]string{"Import this command?"}, runnableCommandLines(offer, command)...)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		if err != nil {
+			return nil
+		}
+		if accepted {
+			chosen = append(chosen, command)
+		}
+	}
+	return chosen
+}
+
+func commandLine(command transfer.Command) string {
+	line := command.Slot + ": " + command.Shown
+	if command.Disabled {
+		line += " (imported switched off)"
+	}
+	return line
+}
+
+func runnableCommandLines(offer firstrun.CommandOffer, command transfer.Command) []string {
+	lines := []string{"  " + commandLine(command)}
+	if command.NeedsNode {
+		lines = append(lines, "    "+nodeCommandNeedLine(command))
+	}
+	if need, found := offer.Needs[command]; found {
+		lines = append(lines, commandNeedLines(need)...)
+	}
+	return lines
+}
+
+func nodeCommandNeedLine(command transfer.Command) string {
+	const base = "needs node, which the default sandbox image lacks"
+	switch command.Program {
+	case "npx":
+		return base + "; an npm package installs there when the server connects"
+	case "npm":
+		return base + "; its package scripts run there when the server connects"
+	default:
+		return base + "; the command runs there when the server connects"
+	}
+}
+
+func commandNeedLines(need hookcheck.Needs) []string {
+	var lines []string
+	if len(need.Variables) > 0 {
+		lines = append(lines, "    reads "+termio.EscapeControl(strings.Join(need.Variables, ", "))+
+			", which the sandbox will not have")
+	}
+	if len(need.Programs) > 0 {
+		lines = append(lines, "    calls "+termio.EscapeControl(strings.Join(need.Programs, ", "))+
+			", which the default sandbox image lacks")
+	}
+	return lines
+}
+
 func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 	texts := hookTextsOf(offer.Agent)
 	lines := []string{hookSources(offer)}
