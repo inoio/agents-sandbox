@@ -1078,3 +1078,75 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 		t.Errorf("info = %v, want no tip when the agent already has a config dir", ui.InfoCalls)
 	}
 }
+
+// symlinkedResolutionSandbox answers the provisioning path-resolution exec
+// with the configured "<resolved>\x00<symlink>" answers, so a test can make a
+// home path resolve into a mount without a real VM.
+type symlinkedResolutionSandbox struct {
+	*msbtest.MockSandbox
+
+	resolutions map[string][2]string
+}
+
+func (s *symlinkedResolutionSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if !msbtest.IsPathResolutionExec(command, args) {
+		return s.MockSandbox.Exec(ctx, command, args, req)
+	}
+	var reply strings.Builder
+	for _, path := range msbtest.PathResolutionPaths(command, args) {
+		pair, ok := s.resolutions[path]
+		if !ok {
+			pair = [2]string{path, ""}
+		}
+		reply.WriteString(pair[0] + "\x00" + pair[1] + "\x00")
+	}
+	return msbtest.NewTestResult(true, 0, reply.String(), "", nil), nil
+}
+
+// TestSetUpSandboxStopsAnAttachOnAMountConflict pins that an attach (no boot
+// setup owed) still stops on a provisioning write that resolves into a mount,
+// with the mount conflict's own error rather than the usual provision-failed
+// warning.
+func TestSetUpSandboxStopsAnAttachOnAMountConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := msbtest.NewTestFS(map[string][]byte{})
+	sb := &symlinkedResolutionSandbox{
+		MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		resolutions: map[string][2]string{
+			"/workspace":             {"/workspace", ""},
+			"/home/dev/.config/tool": {"/workspace", "/home/dev/.config/tool"},
+			homeFile: {
+				"/workspace/host-data/cfg.toml",
+				"/home/dev/.config/tool",
+			},
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	target, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		options.Seams{HookInteractive: func() bool { return false }},
+		&reprovision.ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}},
+		&ui,
+		false,
+		VMBootConnected,
+		"",
+		mounts.WorkspaceMountPath,
+	)
+	if !errors.Is(err, reprovision.ErrMountConflict) {
+		t.Fatalf("SetUpSandbox error = %v, want the mount conflict", err)
+	}
+	if target != "" {
+		t.Errorf("SetUpSandbox target = %q, want none after the refused mount write", target)
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("SetUpSandbox wrote %v, want no writes after the refused mount write", fs.Writes)
+	}
+}
