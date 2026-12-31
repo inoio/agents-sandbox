@@ -237,6 +237,20 @@ func WriteLiteralSetting(dir, key string, value any) error {
 	return writeSetting(dir, []string{key}, value, false)
 }
 
+// WriteSettingForTarget writes key=value to dir, choosing a literal dotted
+// entry when another layer supplies key through a literal dotted key: viper
+// resolves a literal dotted key ahead of a nested mapping at any layer, so a
+// nested write to a higher layer would stay shadowed. A nested winner, or a
+// write to the owner's own directory where WriteSetting replaces an existing
+// literal key in place, keeps the nested write.
+func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string, value any) error {
+	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
+	if ok && literal && owner != dir {
+		return WriteLiteralSetting(dir, key, value)
+	}
+	return WriteSetting(dir, key, value)
+}
+
 // ValidateSettingAt checks the same document edit as WriteSettingAt without
 // writing anything. Filesystem failures during the later write remain possible.
 func ValidateSettingAt(dir string, keyPath []string, value any) error {

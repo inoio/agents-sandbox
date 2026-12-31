@@ -1,12 +1,18 @@
 package learnapply
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
@@ -61,4 +67,65 @@ func TestConfigFindingsJudgesAnAgentSectionOnItsOwnValues(t *testing.T) {
 
 	require.Equal(t, []string{"agents.codex.network gives codex broad egress of its own: the profile public; " +
 		"narrow that section to harden it"}, reported)
+}
+
+// TestConfigHardenWritesLiteralOverrideForLiteralGroupKey pins the harden flow
+// over a group's literal dotted network profile: the finding targets the
+// per-slug scope, the applied literal override resolves the narrowed profile,
+// and a nested group key keeps a nested per-slug write.
+func TestConfigHardenWritesLiteralOverrideForLiteralGroupKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, groupConfig, wantPerSlug string
+	}{
+		{
+			name:        "literal group key",
+			groupConfig: "network.profile: public\nnetwork:\n  egress-allow: [api.example]\n",
+			wantPerSlug: "network.profile: none\n",
+		},
+		{
+			name:        "nested group key",
+			groupConfig: "network:\n  profile: public\n  egress-allow: [api.example]\n",
+			wantPerSlug: "network:\n  profile: none\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, paths := withGroupLauncherConfig(t)
+			withNetworkEnvUnset(t)
+			testutil.WriteFile(t, groupDir, "config.yaml", tc.groupConfig)
+			resolver, err := viperconfig.NewResolver(nil, paths, testSlug)
+			require.NoError(t, err)
+			facts := analyser.ConfigFacts{
+				Paths:  paths,
+				Slug:   testSlug,
+				Config: resolver.Config(),
+				Scopes: configpaths.ConfigScopes(paths, testSlug),
+				Logger: &termiotest.Mock{},
+			}
+			findings := analyser.ConfigFindings(facts)
+			var profileFinding analyser.Finding
+			for _, finding := range findings {
+				write := finding.Writes[0].ConfigKey()
+				if write != nil && write.Key == "network.profile" {
+					profileFinding = finding
+					break
+				}
+			}
+			require.NotEmpty(t, profileFinding.Writes, "harden should propose narrowing network.profile")
+			require.Equal(t, analyser.ScopePerSlugUser, profileFinding.Writes[0].Scope)
+
+			ui, _ := interactiveUI()
+			results := Apply([]analyser.Finding{profileFinding}, ApplyOptions{
+				Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			})
+			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			content := readFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"))
+			require.Equal(t, tc.wantPerSlug, content)
+			value, owned := viperconfig.SettingValue(paths, testSlug, "network.profile")
+			require.True(t, owned)
+			require.Equal(t, "none", value)
+			resolver, err = viperconfig.NewResolver(nil, paths, testSlug)
+			require.NoError(t, err)
+			require.Equal(t, []network.Profile{network.ProfileNone}, resolver.Config().Network.Effective().Profiles)
+		})
+	}
 }

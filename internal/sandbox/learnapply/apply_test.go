@@ -70,6 +70,34 @@ func perSlugWrite(key string, value any) analyser.Finding {
 	}
 }
 
+// withGroupLauncherConfig builds a real-path layout with one project group
+// enclosing a project whose workspace-root locator reports the project root.
+// Host home and XDG dirs are pinned to temp directories, and it returns the
+// group config dir and the installed paths.
+func withGroupLauncherConfig(t *testing.T) (string, configpaths.ConfigPaths) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	homePath, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err := filepath.EvalSymlinks(homePath)
+	require.NoError(t, err)
+	groupDir := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupDir, configpaths.Get()
+}
+
 // unsetKeyEnvironment removes every environment variable bound to key for the
 // test's duration, so a developer's or CI's environment cannot shadow the write
 // a test expects to succeed.
@@ -789,6 +817,58 @@ func TestApplyPerSlugWritesThroughWriteSetting(t *testing.T) {
 	}
 	if content := readFile(t, filepath.Join(dir, "config.yaml")); !strings.Contains(content, "profile: none") {
 		t.Errorf("config.yaml = %q; want it to set network.profile to none", content)
+	}
+}
+
+// TestApplyWritesLiteralOverrideForLiteralGroupKey pins that a per-slug config
+// write over a group's literal dotted key uses a literal dotted override, while
+// a nested group key keeps a nested write that a project nested override still
+// beats.
+func TestApplyWritesLiteralOverrideForLiteralGroupKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, groupConfig, wantPerSlug string
+		checkProjectPrecedence         bool
+	}{
+		{
+			name:        "literal group key",
+			groupConfig: "memory-autogrow.enabled: false\n",
+			wantPerSlug: "memory-autogrow.enabled: true\n",
+		},
+		{
+			name:                   "nested group key",
+			groupConfig:            "memory-autogrow:\n  enabled: false\n",
+			wantPerSlug:            "memory-autogrow:\n  enabled: true\n",
+			checkProjectPrecedence: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, cp := withGroupLauncherConfig(t)
+			unsetKeyEnvironment(t, "memory-autogrow.enabled")
+			testutil.WriteFile(t, groupDir, "config.yaml", tc.groupConfig)
+			ui, _ := interactiveUI()
+
+			results := Apply([]analyser.Finding{perSlugWrite("memory-autogrow.enabled", true)}, ApplyOptions{
+				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			})
+
+			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			content := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
+			require.Equal(t, tc.wantPerSlug, content)
+			value, ok := viperconfig.SettingValue(cp, testSlug, "memory-autogrow.enabled")
+			require.True(t, ok)
+			require.Equal(t, true, value)
+			resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+			require.NoError(t, err)
+			require.True(t, resolver.Config().MemoryAutogrow.Enabled)
+
+			if tc.checkProjectPrecedence {
+				testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", tc.groupConfig)
+				resolver, err := viperconfig.NewResolver(nil, cp, testSlug)
+				require.NoError(t, err)
+				require.False(t, resolver.Config().MemoryAutogrow.Enabled,
+					"a project nested override must still beat the per-slug nested override")
+			}
+		})
 	}
 }
 

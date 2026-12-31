@@ -332,7 +332,7 @@ func persistRaiseUnlessHigher(
 	configured func(configpaths.ConfigPaths, string) (uint32, bool),
 	ui termio.Logger,
 ) (string, uint32, bool, error) {
-	dir, literalOverride, err := resolveSettingOwnerDir(paths, slug, key)
+	dir, err := resolveSettingOwnerDir(paths, slug, key)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -350,7 +350,7 @@ func persistRaiseUnlessHigher(
 			return "", configuredMiB, false, nil
 		}
 	}
-	writtenDir, err := persistSettingInDir(dir, paths, checkoutSlug, key, setting, setByFlag, literalOverride)
+	writtenDir, err := persistSettingInDir(dir, paths, slug, checkoutSlug, key, setting, setByFlag)
 	if err != nil {
 		return "", 0, false, err
 	}
