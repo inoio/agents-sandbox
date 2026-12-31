@@ -196,7 +196,13 @@ structural and secrecy checks.
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
   pattern it is fixed like every covered path, so a changed, added or removed one refuses. Codex profile-scoped `auth`,
-  `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. Equal bytes do not prove equal
+  `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. An off-list word in a reviewed
+  vocabulary row is unreviewed on write-back too: an uncompared scalar or object setting is offered as its own asked
+  line and never taken by `Save all`. A word inside a list element cannot be set aside, so write-back holds or refuses
+  that list instead of offering it: opencode2 `permissions`, `permission`, `enabled_providers`/`disabled_providers`,
+  `modalities` and v1 per-resource maps are offered as one whole choice on import but refuse a session change on save.
+  Codex's compared rows (`sandbox_mode`, `web_search`, `wire_api`, credential stores, `model_provider`) still decide by
+  comparison and consent rather than becoming unreviewed lines. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
   - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or a
@@ -456,6 +462,9 @@ The one exception is a path the user has authorized themselves
 (see [User-authorized paths](#user-authorized-paths)); user authorization does not bypass any other rule here.
 Entries include mapping keys, container structure, and empty containers, not only non-empty string leaves.
 Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablished policy domains refuse.
+An off-list plain string in a reviewed vocabulary row is offered as an unreviewed value instead of refused;
+wrong types and reference forms still refuse, as do exact-literal rows (`$schema`, npm/package names, `shell`,
+model references) and credential, redirect, and helper settings.
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
 does not bypass that decision.
 
@@ -516,6 +525,9 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
   or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over. An
   [unreviewed endpoint](#endpoints-nobody-reviewed) is undecided and carries a warning.
+- An off-list plain string in a reviewed vocabulary row is undecided with a warning and `askAlways`: it is asked at
+  every import, never preselected by a saved pattern, and its value is withheld from the line because it may be a
+  credential. Known words keep their effect. Wrong types and references refuse, and exact-literal rows stay refused.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
@@ -545,7 +557,9 @@ anything else is one part at its reviewed path or its topmost unreviewed one. Ro
   import reviews them separately. Its changed members are written all or none: when any filter leaves one out, the
   others are left out too and named with it.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
-  `agent` belongs to the part `agent`, which is unreviewed as a whole.
+  `agent` belongs to the part `agent`, which is unreviewed as a whole. An off-list word in one rule leaves the choice
+  to the user for the whole part: taking it takes the whole block, leaving it out drops all its rules and warns when a
+  restriction is missing.
 
 A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless;
 an effect with a warning comes before all of them.
@@ -586,7 +600,9 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
   authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes an undecided one
-  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since.
+  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since. An
+  `askAlways` setting, such as an off-list word in a reviewed vocabulary row or an unreviewed endpoint, stays undecided
+  and warned even when a saved pattern covers its path.
 - A mention of a left-out server is named only for settings that stay.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
   any reference is resolved. A remaining setting may mention a left-out server; the dialog names both.
@@ -597,7 +613,9 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
 - The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
 - The value on the line: a program's command with its arguments (the `command` alone where a shell reads it), a
   reviewed scalar or list, otherwise the type alone. A
-  value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
+  value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type. A setting whose effect
+  withholds its value, such as one holding an off-list word, shows no value on the line; its whole redacted value still
+  appears on request.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
   bytes. Save selection's large lines keep the whole value up to 64 KiB and show it when switched on.
 - The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
@@ -998,11 +1016,12 @@ in this contract still applies to what it authorizes.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
   user pattern authorizes its path.
-- **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
-  and a value-outside-domain refusal is not declarable, nor is a container one of whose members would still
-  refuse once the container is authorized. The import summary runs on the host seed
-  only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
-  to change what the user provisioned.
+- **Paths, not values.** Authorization admits a path; a wrong type or reference form at a reviewed path refuses and is
+  not declarable, nor is a container one of whose members would still refuse once the container is authorized. A
+  reviewed vocabulary's off-list plain string is an unreviewed path authorized like any other, asked at every import
+  (`askAlways`), withheld from the line, and never auto-taken by a saved pattern or `Save all`. The import summary runs
+  on the host seed only. On the write-back the authorized path is held at its managed value, so the agent cannot use the
+  tier to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
   as such in diagnostics, beside the reason for the refusal it overrides (for example "token pattern,
   user-approved"). The marker is launcher-generated, never from candidate content.

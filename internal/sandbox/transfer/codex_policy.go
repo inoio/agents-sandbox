@@ -159,7 +159,9 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 		codexTable.compareMode(keyPath) != CompareNone {
 		// A deciding row that does not admit a seed value still holds that
 		// value at the write-back baseline; the comparison decides its change.
-		return allow()
+		allowed := allow()
+		allowed.ChildrenDecided = decision.ChildrenDecided
+		return allowed
 	}
 	return decision
 }
@@ -292,9 +294,21 @@ var codexRows = func() []policyRow {
 	providers := named(codexConfigUnit().ProviderKey)
 	headersHelpers := named("headers_helper", "http_headers_helper")
 	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
+	reasoningSummaries := []string{keyAuto, "concise", "detailed", jsonNone}
+	verbosityLevels := []string{"low", "medium", "high"}
+	searchModes := []string{codexSearchOff, "cached", "indexed", "live"}
+	fileOpeners := []string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}
+	sandboxModes := []string{codexReadOnly, "workspace-write", codexFullAccess}
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
-			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).having(harmless),
+			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).havingWordEffect(
+			func(keyPath []string, word string, _ *configdecode.TransferDocument) bool {
+				return slices.Contains(secretshape.CredentialStores(keyPath[0]), word)
+			},
+			func([]string, *configdecode.TransferValue, *configdecode.TransferDocument) settingEffect {
+				return harmless
+			},
+		),
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
 			dependingOn(
 				[]string{"profile"}, []string{"profiles"},
@@ -302,23 +316,35 @@ var codexRows = func() []policyRow {
 			).
 			consenting(codexModelProviderConsent).having(harmless),
 		row(pathRow(codexModelProviderDecision), named("model_provider")).
-			consenting(codexModelProviderConsent).having(harmless),
+			consenting(codexModelProviderConsent).havingWordKnown(
+			func(word string, document *configdecode.TransferDocument) bool {
+				return slices.Contains(codexBuiltInProviders, word) ||
+					lookupMember(document, codexConfigUnit().ProviderKey, word) != nil
+			},
+			harmless,
+		),
 		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).saved().
 			having(harmless),
 		row(
-			inSetRow([]string{keyAuto, "concise", "detailed", jsonNone}),
+			wordRow(reasoningSummaries...),
 			named("model_reasoning_summary"),
-		).saved().having(harmless),
-		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).saved().having(harmless),
+		).saved().havingWordList(reasoningSummaries, harmless),
+		row(wordRow(verbosityLevels...), named("model_verbosity")).saved().
+			havingWordList(verbosityLevels, harmless),
 		row(
-			inSetRow([]string{codexSearchOff, "cached", "indexed", "live"}),
+			wordRow(searchModes...),
 			named(keyCodexWebSearch),
-		).saved().comparing(CompareHeld).consenting(codexSecurityConsent).havingEffect(codexWebSearchEffect),
+		).saved().comparing(CompareHeld).consenting(codexSecurityConsent).havingWordEffect(
+			func(_ []string, word string, _ *configdecode.TransferDocument) bool {
+				return slices.Contains(searchModes, word)
+			},
+			codexWebSearchEffect,
+		),
 		row(
-			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}),
+			wordRow(fileOpeners...),
 			named("file_opener"),
-		).saved().having(harmless),
+		).saved().havingWordList(fileOpeners, harmless),
 		row(valueRow(codexSizeDecision), named(codexSizes...)).leftOut().having(harmless),
 		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")).saved().having(harmless),
 		row(objectRow, named(keyCodexTUI)).saved().having(harmless),
@@ -336,9 +362,9 @@ var codexRows = func() []policyRow {
 		row(valueRow(codexApprovalDecision), named(keyCodexApprovalPolicy)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
 			havingEffect(codexApprovalEffect),
-		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
+		row(wordRow(sandboxModes...), named(keyCodexSandboxMode)).
 			saved().comparing(CompareHeld).consenting(codexSecurityConsent).
-			havingByValue(map[string]settingEffect{
+			havingWordValues(map[string]settingEffect{
 				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
 				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
 				codexFullAccess:   harmless,
@@ -350,7 +376,8 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
 		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
 			comparingEndpoint().havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
-		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
+		row(wordRow("responses"), providers, id, named("wire_api")).
+			havingWordList([]string{"responses"}, harmless),
 		// Either sends a credential the import does not scope: the user's OpenAI
 		// login, or the key outside an HTTPS request.
 		row(pathRow(falseOnly), providers, id, named("requires_openai_auth", "supports_websockets")).having(harmless),
@@ -534,11 +561,19 @@ func codexSizeDecision(node *configdecode.TransferValue) Decision {
 
 // codexModelProviderDecision admits a provider codex defines or this file does.
 func codexModelProviderDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if lookupMember(ctx.Document, codexConfigUnit().ProviderKey, node.Scalar) != nil {
-		// The provider's own row judges the id.
-		return allow()
+	if ctx != nil && node.Kind == configdecode.TransferString {
+		providerKey := codexConfigUnit().ProviderKey
+		if lookupMember(ctx.Document, providerKey, node.Scalar) != nil {
+			// The provider's own row judges the id.
+			return allow()
+		}
+		if slices.ContainsFunc(ctx.LeftOut, func(path []string) bool {
+			return slices.Equal(path, []string{providerKey, node.Scalar})
+		}) {
+			return refuse(ReasonValueOutsideDomain)
+		}
 	}
-	return inSet(node, codexBuiltInProviders)
+	return wordIn(node, slices.Contains(codexBuiltInProviders, node.Scalar))
 }
 
 func codexProviderDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
@@ -582,11 +617,17 @@ func codexEndpoint(node *configdecode.TransferValue) (*url.URL, bool) {
 // so those are the user tier's.
 func codexCredentialStoreDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	switch {
-	case node.Kind != configdecode.TransferString ||
-		!slices.Contains(secretshape.CredentialStores(keyPath[0]), node.Scalar):
+	case node.Kind != configdecode.TransferString || holdsReference(node.Scalar):
 		return refuseNonString(node)
 	case node.Scalar == "file" || node.Scalar == "auto":
 		return allow()
+	case !slices.Contains(secretshape.CredentialStores(keyPath[0]), node.Scalar):
+		if secretshape.LooksLikeSecretValue(node.Scalar) {
+			return refuse(ReasonExcludedPath)
+		}
+		decision := unreviewed()
+		decision.ChildrenDecided = true
+		return decision
 	default:
 		return unreviewed()
 	}

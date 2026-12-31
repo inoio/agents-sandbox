@@ -440,7 +440,7 @@ func TestWriteBackNamesNoSettingAfterACredential(t *testing.T) {
 		})
 	}
 
-	refused := writeBackOf(t, `{}`, key+`,"permission":{"plainvalue42":"allow"}}`)
+	refused := writeBackOf(t, `{}`, key+`,"permission":{"plainvalue42":"${X}"}}`)
 
 	require.NotEmpty(t, refused.Refusals)
 	require.Equal(t, []string{"permission", "<key 1>"}, refused.Refusals[0].Refusal.Location)
@@ -894,4 +894,38 @@ func TestDependsOnUnreviewedIgnoresAnAuthorizationOfAnotherPath(t *testing.T) {
 
 	require.True(t, dependsOnUnreviewed(policy, document, change, walked, [][]string{{"other"}}))
 	require.False(t, dependsOnUnreviewed(policy, document, change, walked, [][]string{{"fooPolicy", "a"}}))
+}
+
+func TestWriteBackOffersOffListVocabularyValuesAsAskedLines(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result WriteBackResult
+		path   []string
+	}{
+		"opencode2": {
+			result: writeBackOf(t, `{}`, `{"websearch":{"provider":"hunter2"}}`),
+			path:   []string{"websearch", "provider"},
+		},
+		"claude-code": {
+			result: claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"hunter2"}}`),
+			path:   []string{"permissions", "defaultMode"},
+		},
+		"codex": {
+			result: codexWriteBack(t, `model = "gpt-5"`,
+				"model = \"gpt-5\"\nmodel_reasoning_summary = \"hunter2\"\n"),
+			path: []string{"model_reasoning_summary"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, test.result.Refusals)
+			require.NotContains(t, test.result.Changes, test.path)
+			setting := settingByPath(test.result.Settings, test.path...)
+			require.NotNil(t, setting)
+			require.True(t, setting.Unreviewed)
+			require.True(t, setting.Asked, "Save all never takes an off-list value")
+			require.True(t, setting.Selectable)
+			require.NotContains(t, setting.Shown, "hunter2")
+		})
+	}
 }

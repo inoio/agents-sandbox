@@ -254,7 +254,7 @@ func TestOpencode2ModelReferenceDomain(t *testing.T) {
 	requireAllowed(t, opencode2Decide(t, `{"enabled_providers":["openrouter","local"],"provider":{"local":{}}}`,
 		nil, "enabled_providers"))
 	result := opencode2Seed(t, `{"disabled_providers":["openrouter","nowhere"]}`)
-	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals))
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
 }
 
 func TestOpencode2PermissionRules(t *testing.T) {
@@ -273,12 +273,12 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	for _, action := range []string{"mcp.use", "plugin.use", "integration.connect", "made_up", "bash"} {
 		require.Equal(
 			t,
-			[]TransferReason{ReasonValueOutsideDomain},
+			[]TransferReason{ReasonUnsupportedPath},
 			reasons(v2(rule(action, "*", "allow")).Refusals),
 			action,
 		)
 	}
-	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(v2(rule("read", "*", "sometimes")).Refusals))
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(v2(rule("read", "*", "sometimes")).Refusals))
 	for _, resource := range []string{"{env:HOME}", "a}b", "$HOME/*", "line\nbreak"} {
 		require.NotEmpty(t, v2(rule("read", strings.ReplaceAll(resource, "\n", `\n`), "deny")).Refusals, resource)
 	}
@@ -772,11 +772,11 @@ func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
 	for document, want := range map[string][]TransferReason{
 		model(`["text","image"]`):                    {},
 		model(`[["text"]]`):                          {ReasonValueOutsideDomain},
-		model(`["smell"]`):                           {ReasonValueOutsideDomain},
+		model(`["smell"]`):                           {ReasonUnsupportedPath},
 		`{"disabled_providers":["openrouter"]}`:      {},
 		`{"disabled_providers":"openrouter"}`:        {ReasonValueOutsideDomain},
 		`{"disabled_providers":[["openrouter"]]}`:    {ReasonValueOutsideDomain},
-		`{"enabled_providers":["no-such-provider"]}`: {ReasonValueOutsideDomain},
+		`{"enabled_providers":["no-such-provider"]}`: {ReasonUnsupportedPath},
 	} {
 		require.Equal(t, want, reasons(opencode2Seed(t, document).Refusals), document)
 	}
@@ -1055,9 +1055,9 @@ func TestOpencode2ModelRowsRefuseAMalformedReference(t *testing.T) {
 		{`{"enabled_providers":{"x":1}}`, "enabled_providers.x", unreviewedAt},
 		{`{"websearch":"x"}`, "websearch", outside},
 		{`{"websearch":{"other":1}}`, "websearch.other", unreviewedAt},
-		{`{"websearch":{"provider":"false"}}`, "websearch.provider", outside},
+		{`{"websearch":{"provider":"false"}}`, "websearch.provider", unreviewedAt},
 		{`{"websearch":{"provider":false}}`, "websearch.provider", allowed},
-		{`{"provider":{"Bad":{}},"websearch":{"provider":"Bad"}}`, "websearch.provider", outside},
+		{`{"provider":{"Bad":{}},"websearch":{"provider":"Bad"}}`, "websearch.provider", unreviewedAt},
 	})
 }
 
@@ -1069,7 +1069,7 @@ func TestOpencode2PermissionRowsBoundTheResource(t *testing.T) {
 
 	requireRows(t, []opencode2Row{
 		{`{"permission":{"bash":{"rm {x}":"deny"}}}`, "permission.bash.rm {x}", outside},
-		{`{"permission":{"bash":{"git *":"maybe"}}}`, "permission.bash.git *", outside},
+		{`{"permission":{"bash":{"git *":"maybe"}}}`, "permission.bash.git *", unreviewedAt},
 		{`{"permission":{"bash":{"git *":"deny"}}}`, "permission.bash.git *", allowed},
 		{resource(`5`), "permissions.resource", outside},
 		{resource(`""`), "permissions.resource", outside},
@@ -1340,6 +1340,9 @@ func TestOpencode2RowsBeyondTheirReviewedDepth(t *testing.T) {
 		`{"permission":{"bash":{"git *":{"a":"allow"}}}}`, nil, "permission", "bash", "git *", "a"))
 	require.Equal(t, Unreviewed, opencode2Decide(t, `{"compaction":{"other":1}}`, nil,
 		"compaction", "other").Disposition)
+	require.Equal(t, Unreviewed, opencode2Decide(t,
+		`{"permission":{"future_action":{"git *":"allow"}}}`, nil,
+		"permission", "future_action").Disposition)
 }
 
 func TestOpencode2LiteralAPIKeyOverTheHTTPSHostGatewayIsUnclassified(t *testing.T) {
@@ -2932,4 +2935,75 @@ func TestReviewedServerHostsBelongToOpencode2Alone(t *testing.T) {
 		[]string{"mcp.context7.com", "api.githubcopilot.com", "api.githubcopilot.com"},
 		ReviewedServerHosts("opencode2"))
 	require.Empty(t, ReviewedServerHosts("codex"))
+}
+
+func TestOpencode2VocabularyRowsOfferOffListStrings(t *testing.T) {
+	t.Parallel()
+	provider := func(modelMember string) string {
+		return `{"provider":{"p":{"models":{"m":{` + modelMember + `}}}}}`
+	}
+	for name, test := range map[string]struct{ document, setting string }{
+		"model family":                  {provider(`"family":"future-family"`), "provider.p"},
+		"model modality":                {provider(`"modalities":{"input":["future-modality"]}`), "provider.p"},
+		"interleaved field":             {provider(`"interleaved":{"field":"future_field"}`), "provider.p"},
+		"provider list":                 {`{"enabled_providers":["future-provider"]}`, "enabled_providers"},
+		"provider list invalid id":      {`{"enabled_providers":["Bad_ID"]}`, "enabled_providers"},
+		"websearch provider":            {`{"websearch":{"provider":"future-provider"}}`, "websearch.provider"},
+		"permission action":             {`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"}]}`, "permissions"},
+		"permission effect":             {`{"permissions":[{"action":"read","resource":"*","effect":"sometimes"}]}`, "permissions"},
+		"v1 permission effect":          {`{"permission":{"bash":"sometimes"}}`, "permission"},
+		"v1 permission resource effect": {`{"permission":{"bash":{"git":"sometimes"}}}`, "permission"},
+		"v1 permission action":          {`{"permission":{"future_action":"deny"}}`, "permission"},
+		"share":                         {`{"share":"sometimes"}`, "share"},
+		"default agent":                 {`{"default_agent":"future-agent"}`, "default_agent"},
+		"native encoding":               {`{"providers":{"p":{"settings":{"encoding":"zstd2"}}}}`, "providers.p"},
+		"native transport":              {`{"providers":{"p":{"settings":{"transport":"quic"}}}}`, "providers.p"},
+		"native family":                 {`{"providers":{"p":{"models":{"m":{"family":"future-family"}}}}}`, "providers.p"},
+		"native modality": {
+			`{"providers":{"p":{"models":{"m":{"capabilities":{"input":["future-modality"]}}}}}}`,
+			"providers.p",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, opencode2TransferPolicy(), opencode2Files(test.document))
+
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.NotEmpty(t, setting.Warning)
+			require.Empty(t, setting.Shown, "an unknown word may be a secret")
+		})
+	}
+}
+
+func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"family type":               {`{"provider":{"p":{"models":{"m":{"family":5}}}}}`, ReasonValueOutsideDomain},
+		"family reference":          {`{"provider":{"p":{"models":{"m":{"family":"${X}"}}}}}`, ReasonUnauthorizedReference},
+		"modality type":             {`{"provider":{"p":{"models":{"m":{"modalities":{"input":[5]}}}}}}`, ReasonValueOutsideDomain},
+		"modality reference":        {`{"provider":{"p":{"models":{"m":{"modalities":{"input":["${X}"]}}}}}}`, ReasonUnauthorizedReference},
+		"interleaved field type":    {`{"provider":{"p":{"models":{"m":{"interleaved":{"field":5}}}}}}`, ReasonValueOutsideDomain},
+		"provider list reference":   {`{"enabled_providers":["${X}"]}`, ReasonUnauthorizedReference},
+		"websearch provider type":   {`{"websearch":{"provider":5}}`, ReasonValueOutsideDomain},
+		"permission action type":    {`{"permissions":[{"action":5,"resource":"*","effect":"deny"}]}`, ReasonValueOutsideDomain},
+		"permission effect ref":     {`{"permissions":[{"action":"read","resource":"*","effect":"${X}"}]}`, ReasonUnauthorizedReference},
+		"v1 rule type":              {`{"permission":{"bash":5}}`, ReasonValueOutsideDomain},
+		"v1 rule reference":         {`{"permission":{"bash":"${X}"}}`, ReasonUnauthorizedReference},
+		"v1 unknown rule type":      {`{"permission":{"future":5}}`, ReasonValueOutsideDomain},
+		"v1 unknown rule reference": {`{"permission":{"future":"${X}"}}`, ReasonUnauthorizedReference},
+		"share type":                {`{"share":5}`, ReasonValueOutsideDomain},
+		"default agent reference":   {`{"default_agent":"${X}"}`, ReasonUnauthorizedReference},
+		"native encoding type":      {`{"providers":{"p":{"settings":{"encoding":5}}}}`, ReasonValueOutsideDomain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{test.reason}, reasons(opencode2Seed(t, test.document).Refusals))
+		})
+	}
 }

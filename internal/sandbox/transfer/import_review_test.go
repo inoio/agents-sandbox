@@ -559,7 +559,32 @@ func TestReviewImportDoesNotRefuseForASecretTheImportCanOffer(t *testing.T) {
 	require.Empty(t, result.LeftOutPaths)
 }
 
-func TestReviewImportNeedsEverySettingOfAList(t *testing.T) {
+func TestReviewImportJudgesProviderNamesAcrossTheUnit(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"provider":{"local":{}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"enabled_providers":["local"],"websearch":{"provider":"local"}}`)},
+	}
+	complete := review(t, opencode2TransferPolicy(), files)
+	require.Empty(t, complete.Refusals)
+	for _, name := range []string{"enabled_providers", "websearch.provider"} {
+		setting := namedSetting(t, complete, name)
+		require.Nil(t, setting.Refusal, name)
+		require.Nil(t, setting.Invalid, name)
+		require.Empty(t, setting.Warning, name)
+		require.Equal(t, AdviseTakeOver, setting.Advice, name)
+	}
+
+	provider := settingNamed(t, complete, "provider.local")
+	without := review(t, opencode2TransferPolicy(), files, provider)
+	for _, name := range []string{"enabled_providers", "websearch.provider"} {
+		setting := namedSetting(t, without, name)
+		require.NotEmpty(t, setting.Warning, name)
+		require.Equal(t, AdviseNothing, setting.Advice, name)
+	}
+}
+
+func TestReviewImportOffersUnknownProviderListEntriesWhenTheirProvidersAreLeftOut(t *testing.T) {
 	t.Parallel()
 	files := []UnitFile{{Path: unitJSON, Content: []byte(
 		`{"provider":{"acme":{},"beta":{}},"enabled_providers":["acme","beta"]}`)}}
@@ -569,7 +594,11 @@ func TestReviewImportNeedsEverySettingOfAList(t *testing.T) {
 
 	result := review(t, opencode2TransferPolicy(), files, acme, beta)
 
-	require.Equal(t, []int{acme, beta}, namedSetting(t, result, "enabled_providers").Needs)
+	setting := namedSetting(t, result, "enabled_providers")
+	require.Nil(t, setting.Invalid)
+	require.Empty(t, setting.Needs)
+	require.Equal(t, AdviseNothing, setting.Advice)
+	require.NotEmpty(t, setting.Warning)
 }
 
 func TestReviewImportNamesOnlyMentionsThatStay(t *testing.T) {
@@ -1187,4 +1216,63 @@ func TestReviewImportMarksACommandItCannotShow(t *testing.T) {
 	require.False(t, namedSetting(t, result, "subagentStatusLine").CommandHidden)
 	require.False(t, namedSetting(t, result, "hooks").CommandHidden)
 	require.False(t, namedSetting(t, result, "model").CommandHidden)
+}
+
+func TestReviewImportAsksForAnOffListWordAtEveryImport(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		policy  TransferPolicy
+		files   []UnitFile
+		setting string
+		pattern string
+	}{
+		"opencode2 share": {
+			opencode2TransferPolicy(),
+			opencode2Files(`{"share":"hunter2"}`),
+			"share", "share",
+		},
+		"opencode2 permission": {
+			opencode2TransferPolicy(),
+			opencode2Files(`{"permissions":[{"action":"hunter2","resource":"*","effect":"deny"}]}`),
+			"permissions", "permissions.**",
+		},
+		"claude-code default mode": {
+			claudeCodeTransferPolicy(),
+			claudeSettings(`{"permissions":{"defaultMode":"hunter2"}}`),
+			"permissions.defaultMode", "permissions.defaultMode",
+		},
+		"codex sandbox mode": {
+			codexTransferPolicy(),
+			codexConfigFile("sandbox_mode = \"hunter2\"\n"),
+			"sandbox_mode", "sandbox_mode",
+		},
+		"codex reasoning summary": {
+			codexTransferPolicy(),
+			codexConfigFile("model_reasoning_summary = \"hunter2\"\n"),
+			"model_reasoning_summary", "model_reasoning_summary",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first := review(t, test.policy, test.files)
+			setting := namedSetting(t, first, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.NotEmpty(t, setting.Warning)
+			require.Empty(t, setting.Shown, "an unknown word may be a secret")
+
+			saved, err := keypattern.Compile(test.pattern)
+			require.NoError(t, err)
+			shared := seedShared()
+			shared.UserPatterns = []keypattern.Pattern{saved}
+			again := ReviewImport(UnitWalkRequest{
+				Policy: test.policy, Direction: TransferSeed, Files: test.files, Shared: shared, Adjust: nil,
+			}, nil)
+			remembered := namedSetting(t, again, test.setting)
+
+			require.Equal(t, AdviseNothing, remembered.Advice, "a saved pattern never preselects an off-list word")
+			require.NotEmpty(t, remembered.Warning)
+			require.Empty(t, remembered.Shown, "an unknown word may be a secret")
+		})
+	}
 }

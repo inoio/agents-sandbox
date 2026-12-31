@@ -166,6 +166,10 @@ type PolicyContext struct {
 	// provider is new.
 	//exhaustruct:optional
 	Current *configdecode.TransferDocument
+	// LeftOut are the paths this walk left out of its files before walking, so
+	// a policy can still tell a value referred to one of them.
+	//exhaustruct:optional
+	LeftOut [][]string
 }
 
 // CompareMode is how the write-back compares a path with the baseline.
@@ -675,6 +679,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
 			Baseline:            req.Baseline,
+			LeftOut:             req.LeftOut,
 		},
 		walk:               &walk,
 		assumeAuthorized:   req.authorizeAll,
@@ -880,7 +885,7 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 		key = ""
 	}
 	if tier && !v.userAuthorized(decoded, container) {
-		v.visitUnauthorized(decoded, rendered, node, name, container, key)
+		v.visitUnauthorized(decoded, rendered, node, name, container, key, decision.ChildrenDecided)
 		return
 	}
 	switch decision.Disposition {
@@ -913,11 +918,12 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 // authorizing it would clear the refusal.
 func (v *transferVisitor) visitUnauthorized(
 	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName, container bool, key string,
+	childrenDecided bool,
 ) {
 	// A path whose own shape refuses, or a container a descendant of which
 	// would still refuse, is never offered: authorizing it could not clear the
 	// refusal.
-	if !v.admitsShape(rendered, node, container, key) {
+	if !childrenDecided && !v.admitsShape(rendered, node, container, key) {
 		return
 	}
 	if v.authorizesMembers(decoded, node) {

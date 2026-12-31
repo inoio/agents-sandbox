@@ -47,6 +47,18 @@ experimental_bearer_token = "opaque-gateway-value-without-a-shape"
 	}
 }
 
+func TestCodexWriteBackSavesAnUnrelatedChangeBesideAnImportedUnknownStore(t *testing.T) {
+	t.Parallel()
+	const store = "cli_auth_credentials_store = \"somewhere\"\n"
+	baseline := "model = \"gpt-5\"\n" + store
+	candidate := "model = \"gpt-5.6\"\n" + store
+
+	result := codexWriteBack(t, baseline, candidate)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+}
+
 func TestCodexWriteBackRefusesANewLiteralTokenForAnUninterceptedPort(t *testing.T) {
 	t.Parallel()
 	const baseline = `model = "gpt-5"`

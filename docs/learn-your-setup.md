@@ -155,6 +155,12 @@ A setting that runs a program runs in the sandbox without asking you, with acces
   token. `n` imports nothing of the config.
 - A setting under "You decide" has no recommendation. After `a` each is asked about, without a default. With more than
   five, a first question offers to leave all of them out.
+- An unknown word where a reviewed setting lists its values, such as an opencode2 permission action or codex
+  `sandbox_mode`, is not refused: it is under "You decide", asked at every import even when a saved
+  `learn.safe-key-patterns` entry covers it, and its value is hidden on the line because it could be a secret. Known
+  values keep their recommendation. Wrong types and references still refuse, and `$schema`, npm/package names, `shell`,
+  model references, and credential, redirect and helper settings stay refused. In a permission block the choice is the
+  whole block: taking it takes every rule, leaving it out drops them all.
 - A setting without a number cannot be taken over, for example a credential helper or one that needs a secret you have
   not declared.
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
@@ -843,6 +849,10 @@ so every clone of it shares the same settings. It proposes:
   session added or changed, or a permission rule for an MCP server that is not saved. A selected unreviewed setting is
   saved with the config; a setting that cannot be offered is named in a warning so you can add it to your agents-sandbox
   config yourself.
+
+  For a list whose element holds an unknown word, such as opencode2 `permissions`, `enabled_providers`/`disabled_providers`,
+  `modalities` or a v1 per-resource map, a learning session does not offer the list as its own line: it holds or refuses
+  that save, while import still offers the whole list.
 
   A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 

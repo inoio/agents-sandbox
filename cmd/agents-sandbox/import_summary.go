@@ -419,7 +419,7 @@ func (s *importSummary) reason(index int, state settingState) string {
 	setting := s.review.Settings[index]
 	var parts []string
 	reason := setting.Reason
-	if len(setting.Consent) > 0 {
+	if len(setting.Consent) > 0 && !strings.Contains(reason, "not reviewed") {
 		reason = strings.TrimPrefix(reason+", not reviewed", ", ")
 	}
 	if reason != "" {
