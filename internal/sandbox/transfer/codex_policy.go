@@ -685,7 +685,8 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 // members; it decides none of them, so the parameter rows judge each member and
 // the query-table shape rule does not judge the table as a whole.
 func codexQueryParamsDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind != configdecode.TransferObject || len(node.Members) == 0 {
+	// Only a table has members.
+	if len(node.Members) == 0 {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	decision := allow()
@@ -697,7 +698,7 @@ func codexQueryParamsDecision(node *configdecode.TransferValue) Decision {
 // version-shaped value. The row is spelled api-version, so the unsupported
 // settings row still judges every other member of the table below it.
 func codexAPIVersionDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind != configdecode.TransferString || !codexAPIVersion.MatchString(node.Scalar) {
+	if !codexAPIVersion.MatchString(node.Scalar) {
 		return refuseNonString(node)
 	}
 	return allow()
