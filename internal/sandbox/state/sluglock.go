@@ -23,7 +23,7 @@ var flockSlugLock = hostlock.Exclusive
 var flockSlugLockNonBlocking = hostlock.ExclusiveNonBlocking
 
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces retries; any positive value retries until the lock is free or ctx ends"
-const slugLockPoll = 50 * time.Millisecond
+var slugLockPoll = 50 * time.Millisecond
 
 // flockSlugLockWaiting takes the lock without blocking first, and calls onWait
 // before it blocks when another process holds it.
@@ -115,12 +115,13 @@ func AcquireSlugLockContext(ctx context.Context, slug, name string, onWait func(
 		releaseLockPath(path)
 	}
 	notified := false
-	_, _, err = hostlock.PollAcquire(ctx, slugLockPoll, func() (func(), bool, error) {
+	acquiredRelease, _, err := hostlock.PollAcquire(ctx, slugLockPoll, func() (func(), bool, error) {
 		flockErr := flockSlugLockNonBlocking(f)
 		if flockErr == nil {
 			return release, true, nil
 		}
 		if !hostlock.IsContention(flockErr) {
+			// gomutants:disable-next-line RETURN_TRUE reason="hostlock.PollAcquire returns immediately on a non-nil try error without reading the acquired flag, so its value is unobservable"
 			return nil, false, flockErr
 		}
 		if !notified {
@@ -135,5 +136,5 @@ func AcquireSlugLockContext(ctx context.Context, slug, name string, onWait func(
 		release()
 		return nil, fmt.Errorf("flock slug lock: %w", err)
 	}
-	return release, nil
+	return acquiredRelease, nil
 }
