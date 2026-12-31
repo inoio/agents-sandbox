@@ -566,6 +566,22 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 	}
 }
 
+// A harness that is gone before the prompt is typed never echoes it, and the
+// step must fail naming the unechoed prompt instead of pressing Enter anyway.
+func TestStepSendPromptFailsWhenThePromptIsNeverEchoed(t *testing.T) {
+	t.Parallel()
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "true")
+	if _, err := ses.WaitExit(5 * time.Second); err != nil {
+		t.Fatalf("the harness did not exit: %v", err)
+	}
+	c := &Context{TB: t, Session: ses}
+
+	err := StepSendPrompt("hello").Run(c)
+	if err == nil || !strings.Contains(err.Error(), "exited") {
+		t.Errorf("StepSendPrompt error = %v, want the exited harness named as the unechoed prompt", err)
+	}
+}
+
 // A harness that rejects a prompt as too early gets Enter again also where no
 // turn can reach the stub: its editor would otherwise keep the prompt.
 func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {

@@ -21,6 +21,7 @@ const promptEchoWait = 3 * time.Second
 // A TUI that gets both within milliseconds can drop the Enter, as kimi-code did
 // on every prompt. It is the gap between two keypresses, so the timeout factor
 // does not scale it.
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact pause length is not a contract; any pause of this size still separates the echoed prompt from the Enter"
 const promptSubmitPause = 500 * time.Millisecond
 
 // typeForSubmit types text until the harness echoes it (see typeUntilEchoed) and
