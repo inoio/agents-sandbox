@@ -146,13 +146,14 @@ group rules live in [Shared project groups]({% link configuration/secrets.md %}#
 Nested groups apply outer to inner, between the generic user config and the per-slug user config, so later scopes
 still override earlier ones: a per-slug or project value overrides a group value.
 
-Group scopes are approved by content per group directory, separately from project-config approval. The first run or
-shell under a group lists its shared inputs and asks you to approve them; a change to a value in the group's
-launcher config file, its `env` values, or its secret names, hosts, header fields, or dangerous flags asks again,
-while a secret `value` change does not. Approved inputs are read only as approved: adding, changing, or removing the group config file after
-approval is refused. A group with no projected entries is approved automatically on first run. Without a terminal an
-applying command refuses, `--dry-run` reports the change and leaves the group out, and other commands warn and ignore
-it. An unapproved project config layer is left out while an approved group scope stays. agents-sandbox never writes a
+Group scopes are approved by content per group directory, separately from project-config approval. The first
+applying command under a group (`run`, `shell`, `build`, `image build`) lists its shared inputs and asks you to
+approve them; a change to a value in the group's launcher config file, its `env` values, or its secret names, hosts,
+header fields, or dangerous flags asks again once for that canonical group directory, while a secret `value` change
+does not. Approved inputs are read only as approved: a command refuses if the group launcher config file is added,
+changed, or removed while it runs, rather than reading unapproved content. A group with no projected entries is
+approved automatically on first run. Without a terminal an applying command refuses, `--dry-run` reports the change
+and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope stays. agents-sandbox never writes a
 group config file automatically: an automatic setting raise for a group-owned key writes the per-slug user override
 instead.
 

@@ -115,8 +115,8 @@ Group rules:
 - Nested groups apply outer to inner, with the inner group winning. Within each format tier later scopes win, so
   per-slug user and project values override group values, while a group `env.secret.yaml` entry still outranks a
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
-- Group scopes are approved by content per group directory, separately from project-config approval. The first run or
-  shell under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
+- Group scopes are approved by content per group directory, separately from project-config approval. The first
+  applying command under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
   group's launcher config file, its `env` values, or its secret names, hosts, header fields, or dangerous flag asks
   again, while a secret `value` change does not, as with project secrets (see [launcher.md]({% link configuration/launcher.md %})).
   Edits that leave these recorded entries unchanged do not ask again, and the approved inputs are read only as

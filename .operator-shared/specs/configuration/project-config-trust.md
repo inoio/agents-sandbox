@@ -9,7 +9,8 @@ read_if: 'Working on project config trust (#229), the approve-on-change gate, co
 
 The project-config directory — `<checkout>/.agents-sandbox`, or `<bare-root>/.agents-sandbox` in a bare
 layout (`configpaths.ProjectConfigDir`) — is merged **above** the user config (`viperconfig.ConfigLayers`:
-generic user dir, per-slug user dir, project dir, env, flags) and treated as fully trusted, while the
+generic user dir, project-group dirs outer to inner, per-slug user dir, project dir, env, flags) and treated as
+fully trusted, while the
 sandbox can write into that same tree through the writable `/workspace` bind. An agent that edits a file
 there, or plants one in a repo, has the next host run act on it.
 
@@ -43,9 +44,10 @@ host-side gate on the project layer.
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
-  recorded in `RootState.group_trust` keyed by canonical group config dir. The group projection and guard cover the
-  group launcher config file (every `config.{yaml,yml,json,jsonc,json5}` candidate as an exact file) plus the three
-  consumed group env/secret files; approved group reads verify only those consumed files (not their shared
+  recorded in `RootState.group_trust` keyed by canonical group config dir. The projection binds the group's first
+  existing launcher config file (`config.{yaml,yml,json,jsonc,json5}`), while the guard covers every launcher config
+  candidate as exact file roots so a file added, changed, or removed after approval is refused; together with the
+  three consumed group env/secret files, approved group reads verify only those consumed files (not their shared
   directory) through `projectguard`, so an unrelated file sharing a group directory stays readable. They are never
   part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 

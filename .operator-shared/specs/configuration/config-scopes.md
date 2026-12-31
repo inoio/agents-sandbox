@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the launcher''s config path resolution and scope order - `internal/configpaths` is the one authority for host paths (the `ConfigPaths` seam, home and workspace root included), and `configpaths.ConfigScopes`/`ConfigScopesWithGroups` are the ordered file-based config dirs (generic user < group scopes outer to inner < per-slug user < project) that the launcher derives its config inputs from.'
-read_if: 'Changing config-scope order or precedence, project-group env/secrets, per-slug user config, host config/home path resolution, `configpaths.ConfigPaths`/`ConfigScopes`/`ConfigScopesWithGroups`/`WorkspaceRoot`/`ScopeGroup`, `viperconfig.ConfigLayers`, `envsecret.LoadEnvAndSecrets`, `homeconfig` layer loading, `reprovision.ResolveConfigSource`; or diagnosing a per-slug or group config file that is silently ignored, or a test that must not touch the real home.'
+read_if: 'Changing config-scope order or precedence, project-group launcher config/env/secrets, per-slug user config, host config/home path resolution, `configpaths.ConfigPaths`/`ConfigScopes`/`ConfigScopesWithGroups`/`WorkspaceRoot`/`ScopeGroup`, `viperconfig.ConfigLayers`, `envsecret.LoadEnvAndSecrets`, `homeconfig` layer loading, `reprovision.ResolveConfigSource`; or diagnosing a per-slug or group config file that is silently ignored, or a test that must not touch the real home.'
 ---
 
 # Config paths and scopes
