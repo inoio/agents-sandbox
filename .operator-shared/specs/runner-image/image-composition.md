@@ -63,8 +63,10 @@ lineage; the runner still builds on `agents-sandbox-base` (the managed block or 
 
 **Guest helper.** The always-emitted `agents-sandbox-guest` stage builds the `guestcmd` sources on the tool base with
 `ARG GUEST_HELPER_GO_VERSION` (pinned to the repo's Go version) and
-`CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off`, writing the static binary to `/out/agents-sandbox-guest`; it
-generates a `go.mod` in place because the helper is a standalone stdlib-only module. The toolchain install is a separate
+`CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-tags=gueststandalone`, writing the static binary to
+`/out/agents-sandbox-guest`; it generates a `go.mod` in place (`module agents-sandbox-guest`) because the helper is a
+standalone module that imports only the standard library, its own packages, and the embedded shared `homemanifest`
+package (under `guestcmd/homemanifest`, imported as `agents-sandbox-guest/homemanifest`). The toolchain install is a separate
 `RUN` layer from the source `COPY`/compile, so a source edit re-runs only the compile step. The runner copies only that
 binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, which the host launches by absolute path (never through a
 shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for the
@@ -283,11 +285,17 @@ decide whether a stale current image may be kept. Images without the label, or c
 lacks the required capabilities (such as `filesystem`, which rejects `--unix-socket`), are incompatible: normally they
 force the synchronous rebuild described above, and under `--no-rebuild` their reuse is rejected with rebuild guidance.
 
-**Source boundary.** The helper is a standalone stdlib-only `package main` under
-`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,
-`sse.go`, `disk.go`, `open.go`, the resolution verb in `resolve.go`, and the filesystem verbs in `fs.go` with the Linux descriptor traversal in
-`fs_linux.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
-checked in. It ships the `http`, `sse`, `disk`, `open`, `resolve`, `home-manifest`, `home-merge`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
+**Source boundary.** The helper is a standalone `package main` under
+`internal/sandbox/image/guestcmd`, built in the image stage with `-tags=gueststandalone` against a generated
+`go.mod` (`module agents-sandbox-guest`) and compiled by the repo module without that tag for host tests. The
+build-tag bridge (`home_bridge_guest.go` imports `agents-sandbox-guest/homemanifest`; `home_bridge_repo.go` imports
+`github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest`) selects the embedded shared source
+rather than a module dependency; the shared `homemanifest` package is stdlib-only. The rest of the helper is split by
+responsibility: `main.go` dispatch including the shim names, `http.go`, `sse.go`, `disk.go`, `open.go`,
+the resolution verb in `resolve.go`, `home_manifest.go`/`home_merge.go` for the `home-manifest` and `home-merge` verbs, and the filesystem verbs in `fs.go`
+with the Linux descriptor traversal in `fs_linux.go`. A boundary test fails if a production file gains an import
+outside the standard library, the shared `homemanifest` package, and the guest module's own packages. No prebuilt helper
+binary is generated or checked in. It ships the `http`, `sse`, `disk`, `open`, `resolve`, `home-manifest`, `home-merge`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
 
 **`open` verb and the `xdg-open` shim.** Invoking the helper under `xdg-open`, `x-www-browser`, or `sensible-browser`
 dispatches to `open`, and `agents-sandbox-guest open` exposes the same behavior explicitly. It preserves the historical

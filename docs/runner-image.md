@@ -305,12 +305,15 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   at its stable path `/opt/agents-sandbox/staged-plugins/docker-compose`. Compose is opt-in; see
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
-  base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, host-opener callback
-  replay, and the Docker API queries for dockerd readiness and running containers), the post-session disk probe
-  (`disk`, using `statfs`), the in-VM link opener (`open`), provisioning path resolution (`resolve`, reading paths
-  NUL-delimited on stdin), and its direct-argv filesystem operations (mode and ownership changes, directory
-  creation, and symlink replacement for home provisioning, rootless Docker preparation, and
-  home-volume copies). The runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links
+  base (`-tags=gueststandalone`, module `agents-sandbox-guest`, importing the embedded shared `homemanifest` package), for
+  the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, host-opener callback replay, and the
+  Docker API queries for dockerd readiness and running containers), the post-session disk probe (`disk`, using
+  `statfs`), the in-VM link opener (`open`), provisioning path resolution (`resolve`, reading paths
+  NUL-delimited on stdin), and its direct-argv filesystem operations (mode and ownership changes,
+  directory creation, and symlink replacement for home provisioning, rootless Docker preparation, and home-volume
+  copies). It also ships `home-manifest` and `home-merge`, which record the image's `/home/dev` manifest at
+  `/etc/agents-sandbox/home-manifest.json` and merge image home changes into an existing home volume per file. The
+  runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links
   `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to it, and enforces a root-owned, dev-unwritable,
   dev-traversable ancestor chain after your Dockerfile body runs. The launcher probes the Docker engine over its Unix
   socket through the helper's `http` verb, so it does not run the guest `docker` CLI on its own path. The launcher
