@@ -1165,7 +1165,7 @@ func TestRunInteractiveCancelTerminatesDescendants(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("descendant %d still exists after cancellation: %v", childPID, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //testenv:allow polls until the canceled helper descendant is reaped
 	}
 }
 
