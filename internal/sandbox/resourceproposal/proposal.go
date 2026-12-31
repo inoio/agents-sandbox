@@ -212,13 +212,26 @@ func PersistSetting(
 // selected after the lock was taken.
 func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, error) {
 	dir, ok := viperconfig.LayerSettingOwner(paths, slug, key)
-	if !ok {
+	// A group config is shared and read-only to automation, so an automatic
+	// write lands in the per-slug override, which outranks the group layer.
+	if !ok || isGroupLayerOwner(paths, slug, dir) {
 		dir = paths.UserSlugConfigDir(slug)
 	}
 	if err := requireWritableConfigDir(paths, dir); err != nil {
 		return "", err
 	}
 	return dir, nil
+}
+
+// isGroupLayerOwner reports whether dir is a group config layer in the layer
+// chain for slug.
+func isGroupLayerOwner(paths configpaths.ConfigPaths, slug, dir string) bool {
+	for _, layer := range viperconfig.ConfigLayers(paths, slug) {
+		if layer.Name == viperconfig.LayerNameGroupConfig && layer.Path == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // persistSettingInDir writes value for key to the already-resolved config

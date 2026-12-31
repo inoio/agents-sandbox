@@ -170,6 +170,71 @@ func TestLayerSettingOwnerPrefersProjectLayer(t *testing.T) {
 	}
 }
 
+// TestLayerSettingOwnerPicksGroupLayer pins that a key only a project group
+// layer sets is owned by that group directory, and SettingValue reads its value.
+func TestLayerSettingOwnerPicksGroupLayer(t *testing.T) {
+	groupDir, _ := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	for _, dir := range []string{cp.UserConfigDir(), groupDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "2G"})
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"memory": "4G"})
+
+	dir, ok := LayerSettingOwner(cp, settingSlug, "memory")
+	if !ok {
+		t.Fatal("LayerSettingOwner reported no owner, want the group layer")
+	}
+	if dir != groupDir {
+		t.Errorf("dir = %q, want the group config dir %q", dir, groupDir)
+	}
+	value, ok := SettingValue(cp, settingSlug, "memory")
+	if !ok || value != "4G" {
+		t.Errorf("SettingValue = %v, %v; want 4G from the group layer", value, ok)
+	}
+}
+
+// TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug pins the layer
+// precedence with a group present: project > per-slug > group > generic.
+func TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug(t *testing.T) {
+	groupDir, projectRoot := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	dirs := []string{cp.UserConfigDir(), groupDir, cp.UserSlugConfigDir(settingSlug)}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"memory": "2G"})
+	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{"memory": "4G"})
+	testutil.WriteYAML(t, cp.UserSlugConfigDir(settingSlug), "config.yaml", map[string]any{"memory": "6G"})
+	testutil.WriteYAML(t, projectDir, "config.yaml", map[string]any{"memory": "8G"})
+
+	assertOwner := func(want string) {
+		t.Helper()
+		dir, ok := LayerSettingOwner(cp, settingSlug, "memory")
+		if !ok {
+			t.Fatalf("LayerSettingOwner reported no owner, want %q", want)
+		}
+		if dir != want {
+			t.Errorf("dir = %q, want %q", dir, want)
+		}
+	}
+
+	assertOwner(cp.ProjectConfigDir())
+	if err := os.Remove(filepath.Join(projectDir, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner(cp.UserSlugConfigDir(settingSlug))
+	if err := os.Remove(filepath.Join(cp.UserSlugConfigDir(settingSlug), "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner(groupDir)
+}
+
 // TestLayerSettingOwnerPicksUserSlugLayer pins that a key only the per-slug user
 // layer sets resolves to that layer, not the generic user layer that lacks it.
 func TestLayerSettingOwnerPicksUserSlugLayer(t *testing.T) {

@@ -579,6 +579,99 @@ func TestPersistSettingWritesToProjectLayer(t *testing.T) {
 	}
 }
 
+// TestPersistSettingWritesPerSlugOverrideWhenGroupOwnsKey pins that a setting
+// owned by a shared group layer is written to a per-slug override instead: the
+// group file stays untouched and the override outranks it.
+func TestPersistSettingWritesPerSlugOverrideWhenGroupOwnsKey(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.UserSlugConfigDir(testSlug) {
+		t.Errorf("dir = %q; want the per-slug override dir %q", dir, cp.UserSlugConfigDir(testSlug))
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if got := resolveMemory(t, testSlug); got != "6144M" {
+		t.Errorf("resolved memory = %q; want 6144M", got)
+	}
+}
+
+// TestPersistSettingStillWritesProjectWhenProjectOverridesGroup pins that a
+// project layer setting the key still owns the write even when a group sets it
+// too: the project file is edited and the group file is left alone.
+func TestPersistSettingStillWritesProjectWhenProjectOverridesGroup(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "memory: 5G\n")
+
+	dir, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false)
+	if err != nil {
+		t.Fatalf("PersistSetting: %v", err)
+	}
+	if dir != cp.ProjectConfigDir() {
+		t.Errorf("dir = %q; want the project config dir %q", dir, cp.ProjectConfigDir())
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if got := resolveMemory(t, testSlug); got != "6144M" {
+		t.Errorf("resolved memory = %q; want 6144M", got)
+	}
+}
+
+// withGroupConfigOwner builds a real-path layout with one project group
+// enclosing a project whose workspace-root locator reports the project root.
+// Host home and XDG dirs are pinned to temp directories. It returns the group
+// config directory.
+func withGroupConfigOwner(t *testing.T) (groupConfigDir string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	homePath, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	home, err := filepath.EvalSymlinks(homePath)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", homePath, err)
+	}
+	groupConfigDir = filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "project")
+	for _, dir := range []string{groupConfigDir, filepath.Join(projectRoot, configpaths.ProjectConfigDir)} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupConfigDir
+}
+
 // approveProjectLayer records the project config layer as the user approved it.
 func approveProjectLayer(t *testing.T, cp configpaths.ConfigPaths) {
 	t.Helper()
