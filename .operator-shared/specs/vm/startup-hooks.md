@@ -30,7 +30,9 @@ and execution contract.
 ## Boot placement
 
 `vm.SetUpSandbox` reads the guest boot-setup marker `/tmp/agents-sandbox-boot-setup-done` (on the `/tmp` tmpfs
-next to the written-home-files record: every VM start empties it). A missing marker means the boot setup is owed;
+next to the written-home-files record: every VM start empties it). The marker lives on the guest's `/tmp` and is
+writable from inside the VM, like the written-home-files record; forging it only suppresses that VM's own boot setup
+and has no effect on the host or other projects, which is accepted. A missing marker means the boot setup is owed;
 a marker read error fails setup closed before the lock and never counts as missing. A present marker with no pending
 live-mount record is an ordinary connect: no boot-setup lock, no hook phases. Boot-scoped setup is
 `bootScoped := bootSetupOwed || pending.Kind == LiveModifyMounts`: a booted VM has a missing marker because its
@@ -47,8 +49,10 @@ both read the missing marker run the boot setup once. A run that did not boot th
 ownership under the project VM lock before forgetting or rewriting the home files: a superseded run writes nothing,
 writes no marker, then drops the stale record at the post-provisioning ownership check and skips the hook phases. A
 run that booted the VM still owes its boot setup even when its pending record was replaced. Only a boot-scoped run
-that provisioned writes the marker, after the ready hooks; a marker write failure warns and continues, leaving the
-marker missing if it was already missing. Every return from `SetUpSandbox`, including an interrupted hook's
+that provisioned and still owns its pending record at the ready write — the ownership is rechecked immediately before
+it — writes the marker after the ready hooks; a run that lost its record leaves the marker missing for the launch
+that replaced it, and a marker write failure warns and continues, so an already-missing marker stays missing.
+Every return from `SetUpSandbox`, including an interrupted hook's
 `ExitError{Code: 130}`, releases the lock and writes no new marker; a hard process exit drops the flock and writes no
 new marker either. A failed boot-scoped run preserves its pending obligation, and a marker that was already present
 stays until a retry completes and replaces it.
@@ -79,9 +83,12 @@ rechecks ownership again before a forced daemon restart or the `ready` phase.
    completes the pending record only while the parent context is still active (a boot-scoped
    provisioning failure aborts before the pipeline); a canceled ready hook returns `ctx.Err()` and
    leaves the pending record set and writes no new marker for the next launch. After the ready hooks and
-   active-context check, a run that provisioned writes the boot-setup marker. A launch that booted the
-   VM with a pending env record still runs the ready hooks after losing its pending record, but does
-   not complete that pending record.
+   the active-context check, the ownership is rechecked immediately before the marker write: a run that
+   provisioned and still owns its pending record completes it and writes the boot-setup marker; one that
+   lost its record — replaced while the ready hooks ran, or dropped at entry or after provisioning —
+   completes nothing and leaves the marker missing for the launch that replaced the record, connected or
+   booted; the booted run keeps the hook phases, and the progress the successor needs re-runs from the
+   still-missing marker.
 
 All hook phases, including detached hooks, are gated on `bootScoped := bootSetupOwed || pending.Kind == LiveModifyMounts`:
 connecting to an already-running VM with the marker present runs none unless it carries a pending live-mount

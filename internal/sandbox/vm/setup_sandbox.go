@@ -374,6 +374,7 @@ type SandboxSetup struct {
 	Boot               VMBoot
 	Pending            LiveModifyPending
 	bootSetupOwed      bool
+	pendingLost        bool
 	ImageDigest        string
 	GuestCWD           string
 	GuardProvisioning  ProvisionGuard
@@ -580,12 +581,14 @@ func SetUpSandbox(
 // replaced or completed it, so a stale launch must not force-restart the daemon
 // or run the pending-record follow-up for configuration it no longer owns. A
 // launch that booted the VM still keeps its boot pipeline and the boot setup it
-// owes.
+// owes. The drop marks the loss on the setup, which the ready phase uses to
+// leave the missing marker missing.
 func dropSupersededPending(ui termio.Logger, setup *SandboxSetup) bool {
 	if setup.Pending.Kind == LiveModifyNone || pendingLiveModifyStillOwned(ui, setup.Pending) {
 		return false
 	}
 	setup.Restart = false
+	setup.pendingLost = true
 	setup.Pending = LiveModifyPending{}
 	return true
 }
@@ -769,7 +772,8 @@ func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) 
 
 	if bootScoped {
 		if err := runReadyPhaseWhenOwned(
-			ctx, setup.Sandbox, setup.ConfigFiles, ui, interactive, provisioned, setup.Pending, pendingOwned, bootOwed,
+			ctx, setup.Sandbox, setup.ConfigFiles, ui, interactive, provisioned,
+			setup.Pending, setup.pendingLost, pendingOwned, bootOwed,
 		); err != nil {
 			return "", err
 		}
@@ -798,7 +802,13 @@ func pendingLiveModifyOwnedForPipeline(
 
 // runReadyPhaseWhenOwned runs the ready hooks, commits the pending record, and
 // writes the boot-setup marker only while this launch still owns the record,
-// provisioned, and the run was not canceled during the hooks.
+// provisioned, and the run was not canceled during the hooks. A ready hook can
+// take a while, so ownership is rechecked immediately before the completion and
+// the marker write, and pendingLost covers the launch's record being dropped at
+// entry or after provisioning: a run that lost its pending record must not
+// claim the boot setup or discharge the record, because the launch that
+// replaced it owns the follow-up, kept the marker missing at its entry, and
+// reruns the boot setup from there.
 func runReadyPhaseWhenOwned(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -807,6 +817,7 @@ func runReadyPhaseWhenOwned(
 	interactive bool,
 	provisioned bool,
 	pending LiveModifyPending,
+	pendingLost bool,
 	pendingOwned bool,
 	bootOwed bool,
 ) error {
@@ -824,6 +835,9 @@ func runReadyPhaseWhenOwned(
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if pendingLost || !pendingLiveModifyOwned(ui, pending) {
+		return nil
 	}
 	if provisioned && pendingOwned {
 		completeLiveModifyPending(ui, pending)

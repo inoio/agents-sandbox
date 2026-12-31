@@ -290,8 +290,11 @@ from it or that the host removed and this run's provisioning did not already rem
 the provisioning outcome's `LauncherHomeFiles`. The record, rather than the boot kind, decides so that
 a failed or interrupted first provisioning is retried by the next run. Next to it on the same `/tmp` tmpfs,
 `reprovision.MarkBootSetupDone` writes the boot-setup marker `/tmp/agents-sandbox-boot-setup-done` after the ready
-hooks of a boot-scoped run that provisioned; every VM start empties `/tmp`, so a missing marker means the boot setup is
-owed. A marker read error (`reprovision.BootSetupDone`) fails setup closed and never counts as missing. A
+hooks of a boot-scoped run that provisioned and still owns its pending record at the write — the ready phase
+rechecks ownership immediately before the marker write, so a run that lost its record there (replaced while the
+hooks ran, or its own record dropped at entry or after provisioning) completes nothing and leaves the marker
+missing for the launch that replaced the record; every VM start empties `/tmp`, so a missing marker means the boot
+setup is owed. A marker read error (`reprovision.BootSetupDone`) fails setup closed and never counts as missing. A
 marker-present connect with no other boot-scoped obligation takes the ordinary path and no boot-setup lock.
 
 A run that executes the boot hooks is boot-scoped: the marker is missing, or it carries a pending mount record it
@@ -327,7 +330,8 @@ stays missing if it was already missing, while a non-boot-scoped run keeps the n
 VM it runs the boot pipeline: startup hooks,
 starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker
 is off), the agent daemon, and ready hooks, then writes the marker and resolves the attach target, including
-`--worktree` (`ResolveTarget`). Only a run that provisioned writes the marker; a marker write failure warns and
+`--worktree` (`ResolveTarget`). Only a run that provisioned and still owns its pending record at the ready-phase
+recheck writes the marker; a marker write failure warns and
 continues, leaving the marker missing if it was already missing and otherwise keeping the existing marker. Hooks run only on a boot-scoped VM, never on an ordinary
 connect or the config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt
 sandbox gets guest `/dev/kvm` permissions from the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has
@@ -346,7 +350,8 @@ VM, uses the boot pipeline. It checks the persisted record still matches this la
 `StillOwner` at setup entry, under the project lock before provisioning for a run that did not boot the VM, and again
 before the Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check
 error, or a missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced
-restart, and completion. A connected launch whose provisioning was skipped — because it was superseded at entry or
+restart, and completion; the ready phase repeats the check immediately before its marker write, so a record lost
+after it (or dropped earlier) also leaves the marker missing. A connected launch whose provisioning was skipped — because it was superseded at entry or
 under the project lock, or its locked ownership check failed — yields those boot phases and never discharges the marker
 or the pending record. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker,
 and ready phases) when a replacement launch takes over its pending record. Startup-phase hooks run

@@ -4091,6 +4091,241 @@ func TestSetUpSandboxSupersededEnvRunWritesNoMarker(t *testing.T) {
 	}
 }
 
+// TestSetUpSandboxReadyHookOwnershipLossLeavesNoMarker pins the ready-phase
+// ownership gate: a ready hook can run long, and a later launch that replaces
+// the pending live-modify record during it owns the discharge — so this run
+// completes nothing and leaves the boot-setup marker missing for that launch,
+// connected or booted, and the next connect reruns the boot setup. A record
+// dropped at entry or after provisioning reaches the same write on a run that
+// keeps its boot phases and is likewise not claimed. A run that still owns its
+// record at the marker write keeps completing and writing.
+func TestSetUpSandboxReadyHookOwnershipLossLeavesNoMarker(t *testing.T) {
+	const hookPath = "/home/dev/.ready.sh"
+	for _, tc := range []struct {
+		name         string
+		boot         VMBoot
+		pendingKind  LiveModifyKind
+		dropAt       string
+		loseInHook   bool
+		firstEvents  []string
+		firstMarkers []string
+		completions  int
+		wantLossWarn bool
+	}{
+		{
+			name:         "connected run loses its record during the ready hook",
+			boot:         VMBootConnected,
+			pendingKind:  LiveModifyMounts,
+			loseInHook:   true,
+			firstEvents:  []string{hookPath},
+			firstMarkers: nil,
+			completions:  0,
+			wantLossWarn: true,
+		},
+		{
+			name:         "run that booted the VM loses its record during the ready hook",
+			boot:         VMBootStarted,
+			pendingKind:  LiveModifyEnv,
+			loseInHook:   true,
+			firstEvents:  []string{hookPath},
+			firstMarkers: nil,
+			completions:  0,
+			wantLossWarn: true,
+		},
+		{
+			name:         "booted run whose record was dropped at entry leaves the marker missing",
+			boot:         VMBootStarted,
+			pendingKind:  LiveModifyEnv,
+			dropAt:       "entry",
+			firstEvents:  []string{hookPath},
+			firstMarkers: nil,
+			completions:  0,
+			wantLossWarn: true,
+		},
+		{
+			name:         "connected run whose record was dropped after provisioning leaves the marker missing",
+			boot:         VMBootConnected,
+			pendingKind:  LiveModifyMounts,
+			dropAt:       "post-provision",
+			firstEvents:  []string{hookPath},
+			firstMarkers: nil,
+			completions:  0,
+			wantLossWarn: true,
+		},
+		{
+			name:         "run that kept ownership writes the marker",
+			boot:         VMBootConnected,
+			pendingKind:  LiveModifyMounts,
+			loseInHook:   false,
+			firstEvents:  []string{hookPath},
+			firstMarkers: []string{bootSetupDoneRecordPath},
+			completions:  1,
+			wantLossWarn: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := new(sync.Mutex)
+			sharedFS := newSetupTestFS(nil)
+			var firstEvents, secondEvents, firstMarkers, secondMarkers []string
+			firstFS := &recordHandoverFS{
+				TestFS: sharedFS,
+				mu:     storage,
+				onWrite: func(path string) {
+					if path == bootSetupDoneRecordPath {
+						firstMarkers = append(firstMarkers, path)
+					}
+				},
+			}
+			configpathstest.WithMockConfigPaths(t)
+			completions := 0
+			checks := 0
+			var owned atomic.Bool
+			owned.Store(true)
+			pending := LiveModifyPending{
+				Kind:  tc.pendingKind,
+				Token: "a-pending-token",
+				StillOwner: func() (bool, error) {
+					checks++
+					switch tc.dropAt {
+					case "entry":
+						return false, nil
+					case "post-provision":
+						return checks < 3, nil
+					default:
+						return owned.Load(), nil
+					}
+				},
+				Complete: func() error {
+					completions++
+					return nil
+				},
+			}
+			firstSB := &msbtest.MockSandbox{
+				Name_:    "vm",
+				FSValue_: firstFS,
+				ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+					firstEvents = append(firstEvents, command)
+					if tc.loseInHook && command == hookPath {
+						owned.Store(false)
+					}
+					return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+				},
+			}
+			seams := healthyOpencodeDaemon(t)
+			seams.HookInteractive = func() bool { return false }
+			seams.ProjectVMLock = noProjectVMLock
+			seams.BootSetupLock = noBootSetupLock
+			cfs := &reprovision.ConfigFiles{
+				HomeFiles: map[string][]byte{hookPath: []byte("#!/bin/sh\n")},
+				Hooks: []homeconfig.HookSpec{{
+					Target:     hookPath,
+					Source:     "x",
+					HasShebang: true,
+					Phase:      homeconfig.HookPhaseReady,
+				}},
+				Modes: map[string]os.FileMode{hookPath: 0o700},
+			}
+			firstUI := termiotest.NewTestMock(t)
+			if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:                testVMKey(),
+				Sandbox:            firstSB,
+				Agent:              opencodeResolved(t),
+				ConfigFiles:        cfs,
+				UI:                 &firstUI,
+				Boot:               tc.boot,
+				Pending:            pending,
+				ImageDigest:        "",
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			}); err != nil {
+				t.Fatalf("SetUpSandbox: %v", err)
+			}
+			if diff := cmp.Diff(tc.firstEvents, firstEvents); diff != "" {
+				t.Errorf("first run hook commands (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.firstMarkers, firstMarkers); diff != "" {
+				t.Errorf("first run marker writes (-want +got):\n%s", diff)
+			}
+			if completions != tc.completions {
+				t.Errorf("pending completion calls = %d, want %d", completions, tc.completions)
+			}
+			wantMarkerPresent := len(tc.firstMarkers) != 0
+			storage.Lock()
+			_, markerPresent := sharedFS.Contents[bootSetupDoneRecordPath]
+			storage.Unlock()
+			if markerPresent != wantMarkerPresent {
+				t.Errorf(
+					"boot-setup marker present after the first run = %v, want %v",
+					markerPresent,
+					wantMarkerPresent,
+				)
+			}
+			warnings := strings.Join(firstUI.WarnCalls, "\n")
+			lost := strings.Contains(warnings, "no longer owned")
+			if lost != tc.wantLossWarn {
+				t.Errorf(
+					"warnings = %v, want the lost-ownership warning: %v",
+					firstUI.WarnCalls,
+					tc.wantLossWarn,
+				)
+			}
+
+			secondFS := &recordHandoverFS{
+				TestFS: sharedFS,
+				mu:     storage,
+				onWrite: func(path string) {
+					if path == bootSetupDoneRecordPath {
+						secondMarkers = append(secondMarkers, path)
+					}
+				},
+			}
+			secondSB := &msbtest.MockSandbox{
+				Name_:    "vm",
+				FSValue_: secondFS,
+				ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+					secondEvents = append(secondEvents, hookPath)
+					return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+				},
+			}
+			secondUI := termiotest.NewTestMock(t)
+			if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:                testVMKey(),
+				Sandbox:            secondSB,
+				Agent:              opencodeResolved(t),
+				ConfigFiles:        cfs,
+				UI:                 &secondUI,
+				Boot:               VMBootConnected,
+				ImageDigest:        "",
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			}); err != nil {
+				t.Fatalf("next SetUpSandbox: %v", err)
+			}
+			var wantSecondEvents, wantSecondMarkers []string
+			if len(tc.firstMarkers) == 0 {
+				wantSecondEvents = []string{hookPath}
+				wantSecondMarkers = []string{bootSetupDoneRecordPath}
+			}
+			if diff := cmp.Diff(wantSecondEvents, secondEvents); diff != "" {
+				t.Errorf("next connect hook commands (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(wantSecondMarkers, secondMarkers); diff != "" {
+				t.Errorf("next connect marker writes (-want +got):\n%s", diff)
+			}
+			storage.Lock()
+			gotMarker := string(sharedFS.Contents[bootSetupDoneRecordPath])
+			storage.Unlock()
+			if gotMarker != "done\n" {
+				t.Errorf("boot-setup marker = %q, want done after the next connect", gotMarker)
+			}
+		})
+	}
+}
+
 // TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails pins that a
 // boot-scoped connected run whose locked ownership read fails skips
 // provisioning, runs no boot hook, and forces no daemon restart, even when a

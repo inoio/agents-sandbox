@@ -137,12 +137,15 @@ Rules:
   already running. A hook is **not** re-run when you attach to an already-running sandbox whose boot setup completed,
   nor when an agent-config or environment-only change restarts only the agent daemon on an already-running sandbox. This
   applies to every phase and to detached hooks. The VM's `/tmp` holds a boot-setup marker that every start clears; a
-  missing marker means the boot setup is owed, and the first run that completes it writes the marker after the ready
-  hooks. When two runs both see it missing, the second waits for the first to finish its boot setup and prints a notice
-  that it waits; once the first finishes, the second re-checks the marker, finds it present, and does not rerun
-  anything. If a further mount update replaces the waiter's pending setup while it waits, a run that did not boot the
-  VM writes nothing, skips the hooks, and leaves the boot setup owed for the next run; a run that booted the VM still
-  owes its boot setup. An ordinary attach with the marker present does not wait on this lock.
+  missing marker means the boot setup is owed, and the first run that finishes it writes the marker after the ready
+  hooks — but only while that run still owns the pending live-modify record it started with (rechecked right before
+  the write), so a run that lost its record while its boot setup ran, connected or booted, leaves the marker missing
+  for the launch that replaced the record. When two runs both see the marker missing, the second waits for the first
+  to finish its boot setup and prints a notice that it waits; once the first finishes, the second re-checks the
+  marker and does not rerun anything when it finds it present. If a further mount update replaces the waiter's
+  pending setup while it waits, a run that did not boot the VM writes nothing, skips the hooks, and leaves the boot
+  setup owed for the next run; a run that booted the VM still owes its boot setup. An ordinary attach with the
+  marker present does not wait on this lock.
 - **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
   with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
   expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown
