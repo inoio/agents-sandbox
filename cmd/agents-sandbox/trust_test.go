@@ -788,7 +788,7 @@ func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
 
 func mustGroupProjection(t *testing.T, groupConfig string) projecttrust.Projection {
 	t.Helper()
-	projection, err := projecttrust.ComputeGroup(groupConfig)
+	projection, err := projecttrust.ComputeGroup(groupConfig, configpaths.Get().WorkspaceRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -807,14 +807,26 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(runCmd, f.ui, groupConfig); err == nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f.ui,
+		groupConfig,
+		configpaths.Get().WorkspaceRoot(),
+	); err == nil ||
+		keep {
 		t.Errorf("applying unreadable group = keep %v, err %v; want keep false, err set", keep, err)
 	}
 	stopCmd, _, err := f.root.Find([]string{cmdStop})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(stopCmd, f.ui, groupConfig); err != nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		stopCmd,
+		f.ui,
+		groupConfig,
+		configpaths.Get().WorkspaceRoot(),
+	); err != nil ||
+		keep {
 		t.Errorf("non-applying unreadable group = keep %v, err %v; want keep false, nil", keep, err)
 	}
 
@@ -824,6 +836,7 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 		runCmd,
 		f2.ui,
 		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
 	); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) ||
 		keep {
 		t.Errorf(
@@ -838,6 +851,7 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 		runCmd,
 		f2.ui,
 		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
 	); !errors.Is(err, projecttrust.ErrGroupDeclined) ||
 		keep {
 		t.Errorf("declined group = keep %v, err %v; want keep false, ErrGroupDeclined", keep, err)
@@ -849,7 +863,13 @@ func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
 	if err := dryRunCmd.Flags().Parse([]string{"--dry-run"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, keep, err := resolveGroupLayer(dryRunCmd, f2.ui, groupConfig2); err != nil || keep {
+	if _, keep, err := resolveGroupLayer(
+		dryRunCmd,
+		f2.ui,
+		groupConfig2,
+		configpaths.Get().WorkspaceRoot(),
+	); err != nil ||
+		keep {
 		t.Errorf("preview group = keep %v, err %v; want keep false, nil", keep, err)
 	}
 }

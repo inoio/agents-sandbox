@@ -802,7 +802,7 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -824,7 +824,7 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 	require.True(t, Evaluate(projection, approval).Approved)
 
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=2\n")
-	changedProjection, err := ComputeGroup(groupDir)
+	changedProjection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	changed := Evaluate(changedProjection, approval)
 	require.False(t, changed.Approved)
@@ -837,7 +837,7 @@ func TestApproveGroupIsNoOpWhenApprovedAndReportsPromptErrors(t *testing.T) {
 
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -851,7 +851,7 @@ func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
 
@@ -866,7 +866,7 @@ func TestApproveGroupRefusesWithoutTerminalOrOnDecline(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 
@@ -902,7 +902,7 @@ func TestGroupApprovalIsKeyedByCanonicalGroupDir(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	link := filepath.Join(t.TempDir(), "link")
 	require.NoError(t, os.Symlink(groupDir, link))
@@ -920,7 +920,7 @@ func TestGroupApprovalRemedyNamesAProjectInsideTheParent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), "group", configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	decision := Evaluate(projection, state.ApprovedProjectLayer{})
 

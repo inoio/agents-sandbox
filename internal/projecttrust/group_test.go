@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,11 +47,15 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	writeGroupFile(t, filepath.Join(groupDir, "opencode"), "tui.json", `{"theme":"dark"}`+"\n")
 	writeGroupFile(t, groupDir, "notes.txt", "unrelated\n")
 
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, projection.Inputs)
 	for _, input := range projection.Inputs {
-		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets, KindFile}, input.Kind)
+		require.Contains(
+			t,
+			[]InputKind{KindLauncherConfig, KindHomeManifest, KindEnv, KindSecrets, KindFile},
+			input.Kind,
+		)
 		if input.Kind == KindLauncherConfig {
 			require.Equal(t, filepath.Join(groupDir, "config.yaml"), input.Path)
 			require.Contains(t, input.Entries, `memory: "8G"`)
@@ -58,6 +63,8 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 			require.Contains(t, input.Entries, `home..profile.hook: "startup"`)
 		}
 	}
+	manifest := inputAt(t, projection, filepath.Join(groupDir, "config.yaml"), KindHomeManifest)
+	require.Equal(t, []string{`.profile ← "dotfiles/profile" hook="startup" root=false`}, manifest.Entries)
 	for _, agentFile := range []struct {
 		rel     string
 		content string
@@ -137,13 +144,13 @@ func TestComputeGroupAgentConfigTreeChangesRequireApproval(t *testing.T) {
 				"opencode-model.json",
 				`{"model":"x"}`+"\n",
 			)
-			initial, err := ComputeGroup(groupDir)
+			initial, err := ComputeGroup(groupDir, "")
 			require.NoError(t, err)
 			approval := toApproval(initial)
 			require.True(t, Evaluate(initial, approval).Approved)
 
 			tc.mutate(t, groupDir)
-			current, err := ComputeGroup(groupDir)
+			current, err := ComputeGroup(groupDir, "")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantApproved, Evaluate(current, approval).Approved)
 		})
@@ -155,7 +162,7 @@ func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
 	content := "{not valid json\n"
 	writeGroupFile(t, filepath.Join(groupDir, "opencode2"), "opencode-model.json", content)
 
-	projection, err := ComputeGroup(groupDir)
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	input := inputAt(t, projection, filepath.Join(groupDir, "opencode2", "opencode-model.json"), KindFile)
 	require.Equal(t, []string{"{not valid json"}, input.Entries)
@@ -173,7 +180,7 @@ func TestComputeGroupRejectsUnreadableAgentConfigFile(t *testing.T) {
 		link := filepath.Join(agentDir, "opencode-model.json")
 		require.NoError(t, os.Symlink("/dev/zero", link))
 
-		_, err := ComputeGroup(groupDir)
+		_, err := ComputeGroup(groupDir, "")
 		require.Error(t, err)
 		require.ErrorIs(t, err, errNotRegularFile)
 	})
@@ -189,7 +196,7 @@ func TestComputeGroupRejectsUnreadableAgentConfigFile(t *testing.T) {
 		require.NoError(t, os.Chmod(path, 0o000))
 		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
-		_, err := ComputeGroup(groupDir)
+		_, err := ComputeGroup(groupDir, "")
 		require.Error(t, err)
 		require.ErrorIs(t, err, fs.ErrPermission)
 	})
@@ -199,7 +206,7 @@ func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, "config.yaml", "memory: [unclosed\n")
 
-	_, err := ComputeGroup(groupDir)
+	_, err := ComputeGroup(groupDir, "")
 	require.Error(t, err)
 }
 
@@ -237,7 +244,7 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 			if tc.beforeConfig != "" {
 				writeGroupFile(t, groupDir, "config.yaml", tc.beforeConfig)
 			}
-			initial, err := ComputeGroup(groupDir)
+			initial, err := ComputeGroup(groupDir, "")
 			require.NoError(t, err)
 			approval := toApproval(initial)
 			require.True(t, Evaluate(initial, approval).Approved)
@@ -246,7 +253,7 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 			GuardLayers(GroupGuardLayer(groupDir, initial))
 
 			writeGroupFile(t, groupDir, "config.yaml", tc.after)
-			changed, err := ComputeGroup(groupDir)
+			changed, err := ComputeGroup(groupDir, "")
 			require.NoError(t, err)
 			require.NotEqual(t, initial.Digest(), changed.Digest())
 			require.False(t, Evaluate(changed, approval).Approved)
@@ -269,7 +276,7 @@ func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
 	cwd := t.TempDir()
 	writeGroupFile(t, cwd, configpaths.EnvFileName, "CWD_ENV=must-not-be-read\n")
 	t.Chdir(cwd)
-	projection, err := ComputeGroup("")
+	projection, err := ComputeGroup("", "")
 	require.NoError(t, err)
 	require.Empty(t, projection.Inputs)
 
@@ -279,7 +286,7 @@ func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Truncate(configread.MaxBytes+1))
 	require.NoError(t, file.Close())
-	_, err = ComputeGroup(groupDir)
+	_, err = ComputeGroup(groupDir, "")
 	require.ErrorIs(t, err, configread.ErrTooLarge)
 }
 
@@ -294,7 +301,7 @@ func TestComputeGroupPropagatesStatErrors(t *testing.T) {
 	require.NoError(t, os.Chmod(groupDir, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(groupDir, 0o750) })
 
-	_, err := ComputeGroup(groupDir)
+	_, err := ComputeGroup(groupDir, "")
 	require.ErrorIs(t, err, fs.ErrPermission)
 }
 
@@ -302,13 +309,13 @@ func TestComputeGroupPropagatesStatErrors(t *testing.T) {
 // non-regular inputs still project as absent; only other stat failures error.
 func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
-	projection, err := ComputeGroup(missing)
+	projection, err := ComputeGroup(missing, "")
 	require.NoError(t, err)
 	require.True(t, projection.Empty())
 
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, configpaths.EnvFileName), 0o750))
-	projection, err = ComputeGroup(groupDir)
+	projection, err = ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	require.True(t, projection.Empty())
 
@@ -318,7 +325,7 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 		filepath.Join(loopDir, configpaths.EnvFileName),
 		filepath.Join(loopDir, configpaths.EnvFileName),
 	))
-	_, err = ComputeGroup(loopDir)
+	_, err = ComputeGroup(loopDir, "")
 	require.Error(t, err)
 	require.NotErrorIs(t, err, fs.ErrNotExist)
 }
@@ -327,7 +334,7 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 // yields the projection without relative roots that would resolve against the
 // process working directory.
 func TestGroupGuardLayerEmptyGroupDirHasNoRoots(t *testing.T) {
-	projection, err := ComputeGroup("")
+	projection, err := ComputeGroup("", "")
 	require.NoError(t, err)
 	layer := GroupGuardLayer("", projection)
 	require.Equal(t, projection, layer.Projection)
@@ -352,4 +359,193 @@ func TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone(t *testing.T)
 
 	err := projectguard.Missing(filepath.Join(groupDir, configpaths.EnvFileName))
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestComputeGroupProjectsHomeManifestAndGuestWritableSources(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+	outsideDir := t.TempDir()
+	workspaceFile := filepath.Join(workspaceRoot, "ws.txt")
+	outsideFile := filepath.Join(outsideDir, "host.txt")
+	linkedTarget := filepath.Join(workspaceRoot, "linked-target.txt")
+	linkedSource := filepath.Join(outsideDir, "link.txt")
+
+	writeGroupFile(t, groupDir, "local.txt", "local content\n")
+	writeFile(t, filepath.Join(groupDir, "hooks", "run.sh"), "#!/bin/sh\necho hi\n")
+	writeGroupFile(t, groupDir, "env.secret.yaml",
+		"GROUP_SECRET:\n  value: super-secret-value\n  host: api.example.com\n")
+	writeFile(t, workspaceFile, "workspace content\n")
+	writeFile(t, outsideFile, "host content\n")
+	writeFile(t, linkedTarget, "linked content\n")
+	require.NoError(t, os.Symlink(linkedTarget, linkedSource))
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf(`home:
+  .plain: {source: local.txt}
+  .plain-again: {source: local.txt}
+  bin/hook.sh: {source: hooks/run.sh, hook: startup, order: 5, root: true, detached: true}
+  .workspace: {source: %q}
+  .outside: {source: %q}
+  .secret: {source: env.secret.yaml}
+  .linked: {source: %q}
+`, workspaceFile, outsideFile, linkedSource))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+
+	manifest := inputAt(t, projection, filepath.Join(groupDir, "config.yaml"), KindHomeManifest)
+	require.ElementsMatch(t, []string{
+		`.plain ← "local.txt" hook="" root=false`,
+		`.plain-again ← "local.txt" hook="" root=false`,
+		`bin/hook.sh ← "hooks/run.sh" hook="startup" root=true detached order=5`,
+		fmt.Sprintf(`.workspace ← %q hook="" root=false`, workspaceFile),
+		fmt.Sprintf(`.outside ← %q hook="" root=false`, outsideFile),
+		`.secret ← "env.secret.yaml" hook="" root=false`,
+		fmt.Sprintf(`.linked ← %q hook="" root=false`, linkedSource),
+	}, manifest.Entries)
+
+	for path, content := range map[string]string{
+		filepath.Join(groupDir, "local.txt"):    "local content\n",
+		filepath.Join(groupDir, "hooks/run.sh"): "#!/bin/sh\necho hi\n",
+		workspaceFile:                           "workspace content\n",
+		linkedSource:                            "linked content\n",
+	} {
+		input := inputAt(t, projection, path, KindFile)
+		require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content))), input.Digest)
+		require.Equal(
+			t,
+			strings.Split(strings.TrimSuffix(content, "\n"), "\n"),
+			input.Entries,
+		)
+	}
+
+	secretPath := filepath.Join(groupDir, "env.secret.yaml")
+	secretInput := inputAt(t, projection, secretPath, KindFile)
+	require.Len(t, secretInput.Entries, 1)
+	require.Equal(t, secretInput.Digest, secretInput.Entries[0])
+	require.True(t, strings.HasPrefix(secretInput.Entries[0], "sha256:"))
+	for _, input := range projection.Inputs {
+		for _, entry := range input.Entries {
+			require.NotContains(t, entry, "super-secret-value")
+		}
+	}
+
+	require.False(t, hasInput(projection, outsideFile))
+	before := projection.Digest()
+	writeFile(t, outsideFile, "changed host content\n")
+	after, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.Equal(t, before, after.Digest())
+
+	expectedSources := []string{
+		filepath.Join(groupDir, "local.txt"),
+		filepath.Join(groupDir, "hooks/run.sh"),
+		workspaceFile,
+		secretPath,
+		linkedSource,
+	}
+	slices.Sort(expectedSources)
+	require.Equal(t, expectedSources, projection.groupHomeSources)
+}
+
+func TestComputeGroupHomeManifestChangesRequireApproval(t *testing.T) {
+	type fixture struct {
+		groupDir, workspaceRoot, workspaceFile, outsideFile string
+	}
+	writeConfig := func(t *testing.T, f fixture, rcEntry string) {
+		t.Helper()
+		writeGroupFile(t, f.groupDir, "config.yaml", fmt.Sprintf(`home:
+  .rc: %s
+  .workspace: {source: %q}
+  .host: {source: %q}
+  .later: {source: later.txt}
+`, rcEntry, f.workspaceFile, f.outsideFile))
+	}
+	for _, tc := range []struct {
+		name         string
+		mutate       func(t *testing.T, f fixture)
+		wantApproved bool
+	}{
+		{
+			name:         "unchanged",
+			mutate:       func(*testing.T, fixture) {},
+			wantApproved: true,
+		},
+		{
+			name: "manifest source change",
+			mutate: func(t *testing.T, f fixture) {
+				writeGroupFile(t, f.groupDir, "rc2", "other\n")
+				writeConfig(t, f, "{source: rc2}")
+			},
+		},
+		{
+			name: "manifest hook flag change",
+			mutate: func(t *testing.T, f fixture) {
+				writeConfig(t, f, "{source: rc, hook: startup}")
+			},
+		},
+		{
+			name: "group-local source content change",
+			mutate: func(t *testing.T, f fixture) {
+				writeGroupFile(t, f.groupDir, "rc", "changed\n")
+			},
+		},
+		{
+			name: "workspace-root source content change",
+			mutate: func(t *testing.T, f fixture) {
+				writeFile(t, f.workspaceFile, "workspace changed\n")
+			},
+		},
+		{
+			name: "missing source created later",
+			mutate: func(t *testing.T, f fixture) {
+				writeGroupFile(t, f.groupDir, "later.txt", "new\n")
+			},
+		},
+		{
+			name: "existing source removed",
+			mutate: func(t *testing.T, f fixture) {
+				require.NoError(t, os.Remove(filepath.Join(f.groupDir, "rc")))
+			},
+		},
+		{
+			name: "outside-both host source content change",
+			mutate: func(t *testing.T, f fixture) {
+				writeFile(t, f.outsideFile, "host changed\n")
+			},
+			wantApproved: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			workspaceRoot := t.TempDir()
+			outsideDir := t.TempDir()
+			f := fixture{
+				groupDir:      groupDir,
+				workspaceRoot: workspaceRoot,
+				workspaceFile: filepath.Join(workspaceRoot, "ws.txt"),
+				outsideFile:   filepath.Join(outsideDir, "host.txt"),
+			}
+			writeGroupFile(t, groupDir, "rc", "baseline\n")
+			writeFile(t, f.workspaceFile, "workspace baseline\n")
+			writeFile(t, f.outsideFile, "host baseline\n")
+			writeConfig(t, f, "{source: rc}")
+
+			initial, err := ComputeGroup(groupDir, workspaceRoot)
+			require.NoError(t, err)
+			approval := toApproval(initial)
+			require.True(t, Evaluate(initial, approval).Approved)
+
+			tc.mutate(t, f)
+			current, err := ComputeGroup(groupDir, workspaceRoot)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantApproved, Evaluate(current, approval).Approved)
+		})
+	}
+}
+
+func TestComputeGroupRejectsMalformedHomeSection(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "home: [not, a, map]\n")
+
+	_, err := ComputeGroup(groupDir, "")
+	require.Error(t, err)
 }

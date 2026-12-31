@@ -594,7 +594,7 @@ func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks(t *testi
 	groupSecret := filepath.Join(groupConfig, configpaths.EnvSecretFileName+".yaml")
 	writeHostFile(t, groupConfig, configpaths.EnvSecretFileName+".yaml",
 		"GROUP_SECRET:\n  value: original\n  host: example.com\n")
-	projection, err := projecttrust.ComputeGroup(groupConfig)
+	projection, err := projecttrust.ComputeGroup(groupConfig, projectRoot)
 	require.NoError(t, err)
 	t.Cleanup(projectguard.Install(nil, nil))
 	projecttrust.GuardLayers(projecttrust.GroupGuardLayer(groupConfig, projection))

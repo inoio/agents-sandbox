@@ -164,7 +164,7 @@ func approveGroupConfigs(t *testing.T) {
 		if scope.Kind != configpaths.ScopeGroup {
 			continue
 		}
-		projection, err := projecttrust.ComputeGroup(scope.Dir)
+		projection, err := projecttrust.ComputeGroup(scope.Dir, configpaths.Get().WorkspaceRoot())
 		if err != nil {
 			t.Fatalf("compute group config %s: %v", scope.Dir, err)
 		}

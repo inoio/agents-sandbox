@@ -1,26 +1,31 @@
 package projecttrust
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
-	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // ComputeGroup reads the project-group inputs consumed in this slice — its
-// launcher config file, env, env.secret, env.secret.yaml, and every file under
-// each registered agent's config dir tree — and returns their projection.
-// Secret values are never included in the projection, only their names and
-// substitution structure. Missing dirs contribute nothing; a missing group
-// config dir yields an empty projection.
-func ComputeGroup(groupDir string) (Projection, error) {
+// launcher config file and home: manifest, env, env.secret, env.secret.yaml,
+// every file under each registered agent's config dir tree, and each
+// guest-writable home: source inside the group dir or workspace root — and
+// returns their projection. Secret values are never included in the projection,
+// only their names and substitution structure. Missing dirs contribute nothing;
+// a missing group config dir yields an empty projection.
+func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 	if groupDir == "" {
 		return Projection{}, nil
 	}
 	identity := projectguard.CaptureGroupDir(groupDir)
 	collector := inputCollector{byKey: map[string]Input{}, reads: map[string]projectguard.Approval{}}
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: resolvedPath(groupDir)}
-	if err := collector.addGroupLauncherConfigFile(scope.Dir); err != nil {
+	manifest, err := collector.addConfigFile(scope.Dir)
+	if err != nil {
 		return Projection{}, err
 	}
 	for _, name := range agent.RegisteredConfigDirNames() {
@@ -28,6 +33,7 @@ func ComputeGroup(groupDir string) (Projection, error) {
 			return Projection{}, err
 		}
 	}
+	secretFiles := []string{scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
 	paths := []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
 	adders := map[string]func(string, []byte){
 		paths[0]: collector.addEnv,
@@ -39,38 +45,32 @@ func ComputeGroup(groupDir string) (Projection, error) {
 			return Projection{}, err
 		}
 	}
+	var groupHomeSources []string
+	for _, target := range slices.Sorted(maps.Keys(manifest)) {
+		source := homeconfig.ResolveManifestSource(target, manifest[target].Source, scope.Dir)
+		if !guestWritable(source, scope.Dir, workspaceRoot) {
+			continue
+		}
+		if err := collector.addHomeSource(source, slices.Contains(secretFiles, source)); err != nil {
+			return Projection{}, err
+		}
+		groupHomeSources = append(groupHomeSources, source)
+	}
+	slices.Sort(groupHomeSources)
+	groupHomeSources = slices.Compact(groupHomeSources)
 	projection := collector.projection()
 	projection.groupDirIdentity = &identity
+	projection.groupHomeSources = groupHomeSources
 	return projection, nil
 }
 
-// addGroupLauncherConfigFile adds the keys of the group's first existing
-// config file as one launcher config input. A group without a config file adds
-// nothing; read and parse errors are returned unchanged.
-func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
-	path, _, found := configpaths.FindConfigFile(groupDir)
-	if !found {
-		return nil
-	}
-	data, _, err := c.readParsedFile(path)
-	if err != nil {
-		return err
-	}
-	settings, err := viperconfig.ParseLayerSettings(path, data)
-	if err != nil {
-		return err
-	}
-	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: settingEntries(settings)})
-	return nil
-}
-
 // GroupGuardLayer guards the group inputs ComputeGroup consumes: the launcher
-// config, env, and secret files through exact-file roots, and each registered
-// agent's config dir as an exact subtree root. The whole group directory is not
-// a root, so another scope sharing the directory keeps its unrelated files
-// readable. Roots use the spelled group dir so the guard records the location
-// the readers will name; Install adds the symlink-resolved form beside it. An
-// empty group dir yields the projection with no roots.
+// config, home sources, env, and secret files through exact-file roots, and
+// each registered agent's config dir as an exact subtree root. The whole group
+// directory is not a root, so another scope sharing the directory keeps its
+// unrelated files readable. Roots use the spelled group dir so the guard
+// records the location the readers will name; Install adds the symlink-resolved
+// form beside it. An empty group dir yields the projection with no roots.
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	if groupDir == "" {
 		return GuardLayer{
@@ -98,6 +98,7 @@ func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	}
 	exactFileRoots := configpaths.ConfigFileCandidates(scope.Dir)
 	exactFileRoots = append(exactFileRoots, scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile())
+	exactFileRoots = append(exactFileRoots, projection.groupHomeSources...)
 	return GuardLayer{
 		Projection:     projection,
 		Roots:          roots,

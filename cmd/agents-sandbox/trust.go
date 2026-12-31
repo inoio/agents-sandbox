@@ -109,7 +109,7 @@ func gateGroupConfig(
 		if scope.Kind != configpaths.ScopeGroup {
 			continue
 		}
-		layer, keep, err := resolveGroupLayer(cmd, ui, scope.Dir)
+		layer, keep, err := resolveGroupLayer(cmd, ui, scope.Dir, paths.WorkspaceRoot())
 		if err != nil {
 			return nil, err
 		}
@@ -126,9 +126,9 @@ func gateGroupConfig(
 func resolveGroupLayer(
 	cmd *cobra.Command,
 	ui loggerPrompterUI,
-	groupDir string,
+	groupDir, workspaceRoot string,
 ) (approvedGroupLayer, bool, error) {
-	projection, err := projecttrust.ComputeGroup(groupDir)
+	projection, err := projecttrust.ComputeGroup(groupDir, workspaceRoot)
 	if err != nil {
 		if commandAppliesProjectConfig(cmd) {
 			return approvedGroupLayer{}, false, err

@@ -93,6 +93,9 @@ type Projection struct {
 	// ComputeGroup while the projection was read, so the guard verifies later
 	// reads against it instead of sampling the directory at installation.
 	groupDirIdentity *projectguard.GroupDir
+	// groupHomeSources are the guest-writable home: sources ComputeGroup
+	// projected, guarded as exact files so unrelated files stay readable.
+	groupHomeSources []string
 }
 
 // Empty reports whether the project layer contributes nothing the launcher
@@ -210,7 +213,7 @@ func (c inputCollector) projection() Projection {
 	for _, key := range slices.Sorted(maps.Keys(c.byKey)) {
 		inputs = append(inputs, c.byKey[key])
 	}
-	return Projection{Inputs: inputs, reads: c.reads, groupDirIdentity: nil}
+	return Projection{Inputs: inputs, reads: c.reads, groupDirIdentity: nil, groupHomeSources: nil}
 }
 
 // readParsedFile reads a file the projection parses, once, and records the
