@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
@@ -462,6 +463,9 @@ func TestRealClientReadImageFileMissingPath(t *testing.T) {
 	if !IsNotFound(err) {
 		t.Errorf("ReadImageFile error = %v, want a Docker not-found error", err)
 	}
+	if errors.Is(err, ErrImageNotFound) {
+		t.Errorf("ReadImageFile error = %v, must not be ErrImageNotFound for a missing file", err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if !removed {
@@ -496,6 +500,115 @@ func TestRealClientReadImageFileArchiveMissingEntry(t *testing.T) {
 	}
 	if !IsNotFound(err) {
 		t.Errorf("ReadImageFile error = %v, want a Docker not-found error", err)
+	}
+	if errors.Is(err, ErrImageNotFound) {
+		t.Errorf("ReadImageFile error = %v, must not be ErrImageNotFound for a missing archive entry", err)
+	}
+}
+
+// TestRealClientReadImageFileFullPathTarHeader pins that an archive entry
+// spelled with the full requested path, with or without a leading slash, still
+// matches the requested file.
+func TestRealClientReadImageFileFullPathTarHeader(t *testing.T) {
+	const filePath = "/etc/agents-sandbox/home-manifest.json"
+	wantData := []byte(`{"v":1}`)
+	for _, headerName := range []string{
+		filePath,
+		"etc/agents-sandbox/home-manifest.json",
+	} {
+		t.Run(headerName, func(t *testing.T) {
+			useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"Id":"container-123"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+					w.Header().Set("X-Docker-Container-Path-Stat", "e30=")
+					w.Header().Set("Content-Type", "application/x-tar")
+					_, _ = w.Write(tarWithFile(t, headerName, wantData))
+				case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+
+			got, err := (realDockerClient{}).ReadImageFile(
+				context.Background(),
+				"agents-sandbox/example:latest",
+				filePath,
+			)
+			if err != nil {
+				t.Fatalf("ReadImageFile: %v", err)
+			}
+			if !bytes.Equal(got, wantData) {
+				t.Errorf("ReadImageFile = %q, want %q", got, wantData)
+			}
+		})
+	}
+}
+
+// TestRealClientReadImageFileMissingImage pins that an absent image is
+// distinguishable from a missing file inside a present image.
+func TestRealClientReadImageFileMissingImage(t *testing.T) {
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"No such image"}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		context.Background(), "agents-sandbox/missing:latest", "/etc/agents-sandbox/home-manifest.json",
+	)
+	if err == nil {
+		t.Fatal("ReadImageFile = nil error for a missing image")
+	}
+	if !errors.Is(err, ErrImageNotFound) {
+		t.Errorf("ReadImageFile error = %v, want ErrImageNotFound", err)
+	}
+	if !IsNotFound(err) {
+		t.Errorf("ReadImageFile error = %v, want it to remain a Docker not-found error", err)
+	}
+}
+
+// TestRealClientReadImageFileRemoveSurvivesContextCancel pins that the deferred
+// container removal uses a non-cancelled bounded context, so cancelling the
+// read does not leak the temporary container.
+func TestRealClientReadImageFileRemoveSurvivesContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	removed := make(chan struct{})
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"container-123"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+			cancel()
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"read interrupted"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+			close(removed)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		ctx, "agents-sandbox/example:latest", "/etc/agents-sandbox/home-manifest.json",
+	)
+	if err == nil {
+		t.Fatal("ReadImageFile = nil error after cancelling the read")
+	}
+	select {
+	case <-removed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("temporary container was not removed after context cancellation")
 	}
 }
 

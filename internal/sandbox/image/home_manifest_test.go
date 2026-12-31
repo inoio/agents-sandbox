@@ -3,12 +3,14 @@ package image
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 )
@@ -73,6 +75,29 @@ func TestReadHomeManifestMissingFile(t *testing.T) {
 	}
 }
 
+func TestReadHomeManifestMissingImageIsNotMissingManifest(t *testing.T) {
+	missingImage := fmt.Errorf(
+		"%w: %w", docker.ErrImageNotFound,
+		cerrdefs.ErrNotFound.WithMessage("No such image"),
+	)
+	client := &dockertest.MockDockerClient{
+		ReadImageFileFn: func(context.Context, string, string) ([]byte, error) {
+			return nil, missingImage
+		},
+	}
+
+	_, err := ReadHomeManifest(context.Background(), client, "agents-sandbox/missing:latest")
+	if err == nil {
+		t.Fatal("ReadHomeManifest = nil error for a missing image")
+	}
+	if errors.Is(err, ErrNoHomeManifest) {
+		t.Fatalf("ReadHomeManifest error = %v, must not treat a missing image as ErrNoHomeManifest", err)
+	}
+	if !errors.Is(err, docker.ErrImageNotFound) {
+		t.Fatalf("ReadHomeManifest error = %v, want it to wrap docker.ErrImageNotFound", err)
+	}
+}
+
 func TestReadHomeManifestPropagatesReadError(t *testing.T) {
 	wantErr := errors.New("daemon unavailable")
 	client := &dockertest.MockDockerClient{
@@ -103,5 +128,8 @@ func TestReadHomeManifestRejectsMalformedDocument(t *testing.T) {
 	}
 	if errors.Is(err, ErrNoHomeManifest) {
 		t.Errorf("malformed manifest error = %v, must not be ErrNoHomeManifest", err)
+	}
+	if !errors.Is(err, ErrMalformedHomeManifest) {
+		t.Errorf("malformed manifest error = %v, want ErrMalformedHomeManifest", err)
 	}
 }

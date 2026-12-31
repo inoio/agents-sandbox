@@ -9,6 +9,7 @@ import (
 	"net"
 	"path"
 	"sync"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -50,7 +51,7 @@ type Client interface {
 		ref string,
 		opts client.ImagePullOptions,
 	) (client.ImagePullResponse, error)
-	ReadImageFile(ctx context.Context, imageRef, path string) ([]byte, error)
+	ReadImageFile(ctx context.Context, imageRef, filePath string) ([]byte, error)
 	Ping(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
 }
 
@@ -165,10 +166,15 @@ func (realDockerClient) ImagePull(
 	return mobyClient.ImagePull(ctx, ref, opts)
 }
 
+// containerRemoveTimeout bounds the best-effort cleanup of the temporary
+// container ReadImageFile creates, so a cancelled read does not leak it.
+const containerRemoveTimeout = 10 * time.Second
+
 // ReadImageFile reads one regular file from the image's filesystem without
 // starting a container. It creates a stopped container from the image, copies
-// the file out as a tar archive, and force-removes the container. A missing
-// file or image reports a Docker not-found error.
+// the file out as a tar archive, and force-removes the container even when the
+// read's context is cancelled. A missing file reports a Docker not-found error;
+// an absent image wraps ErrImageNotFound alongside Docker's not-found error.
 func (realDockerClient) ReadImageFile(
 	ctx context.Context,
 	imageRef, filePath string,
@@ -185,10 +191,15 @@ func (realDockerClient) ReadImageFile(
 		Image:            imageRef,
 	})
 	if err != nil {
+		if IsNotFound(err) {
+			return nil, fmt.Errorf("%w: create container for image %s: %w", ErrImageNotFound, imageRef, err)
+		}
 		return nil, fmt.Errorf("create container for image %s: %w", imageRef, err)
 	}
 	defer func() {
-		_, _ = mobyClient.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{
+		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerRemoveTimeout)
+		defer cancel()
+		_, _ = mobyClient.ContainerRemove(removeCtx, created.ID, client.ContainerRemoveOptions{
 			RemoveVolumes: false,
 			RemoveLinks:   false,
 			Force:         true,
