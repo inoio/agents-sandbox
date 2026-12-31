@@ -11,6 +11,31 @@ not here.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-31
+
+### Changed
+
+- A configuration that makes the launcher provision files at or beneath a configured bind mount now stops the run with an actionable error instead of writing into the host directory (#1572).
+
+### Fixed
+
+- Provisioning no longer writes into, or deletes from, `/workspace` or a bind mount through a symlink in the VM home: a write stops the start and names the symlink, a cleanup is skipped, and the `/workspace` conflict error names the mount target. A provisioning check that gets no answer (a refused or failing helper call, or an unparsable reply) now stops the start instead of warning and continuing, and a VM started by an older launcher must be recreated (#1572).
+- A project VM recreate now re-checks attached clients under the project lock and defers rather than destroying a VM another client attached to after planning; the home-volume action runs only after that check, so the deferred recreate retries on the next launch with home state untouched (#1578).
+- A launch that connects to an existing project VM keeps it alive from `ensure-vm` through `setup-sandbox` to the attach or serve-only handoff, so it no longer idles out between connecting and attaching; if it expires between connect and first touch, startup retries once and reports it started the VM (#838).
+- With `provision-host-config: true` and config snippets in any scope (including a project snippet alone, or one written by a first-run import), host files of the agent's config-file family are no longer copied into the VM — `opencode.json` for opencode2 and `config.yaml` for oh-my-pi; move settings you still need into a snippet. `config provision --target` no longer deletes config files of your own home when the target reaches it, and `config agent` lists the files left out as `skipped` (#1446).
+- A restart of the agent daemon waits for the old job to exit before relaunching, so a config change on a running VM no longer fails to attach with `ECONNREFUSED` (#1506).
+- Keep launcher tool binaries root-owned in runner images for agents that write into their own installation (Hermes), handing only the agent's writable subtrees to `dev` (#1395).
+- Lock launch secret reads against in-flight seed and learn writes so a same-slug launch cannot start a VM with a rolled-back secret (#1349).
+- Preserve competing edits to `env.secret.yaml` by refusing conditional secret-file writes and removals with a conflict report instead of overwriting them (#1349).
+- A first-run import with `experimental.strict-config-transfer` that fails no longer overwrites your edit of the per-repository `env.secret.yaml` made during the import when it detects the change before rolling back; it leaves the file as it is and tells you to reconcile it. An edit made after that check can still be overwritten, and the import replaces an entry of yours that has the same name as a secret it writes (#1349).
+- `config harden` moves a project secret to the per-slug scope even when an agent config references its custom `placeholder`; a rewritten secret whose source dropped its custom `placeholder` gets the default (#1262).
+- The strict config transfer, the home read-back and the instruction-file seed now treat a curl basic-auth pair (`curl -u user:password`, `--user`, `-U`, `--proxy-user`) and a scheme-less `user:password@host` pair as a credential, so neither is copied; a placeholder clears a credential flag's value only as the whole value, so `--api-key ${KEY}hunter2` is refused (#1248).
+- Provisioning leaves agent config cleanup paths covered by configured bind mounts untouched (#1538).
+- `image prune` and `prune` no longer let microsandbox's image-data sweep remove a kept runner image, such as a recently built one with no project VM; the sweep waits until a project VM holds every kept image. A kept reference reloaded under the same name after its VM was created can still be removed; the image the VM pinned survives (#1201).
+- A runner-image build that fails copying a blob of its imported registry cache (`httpReadSeeker`) runs once more without the import instead of failing (#1391).
+- The opencode (v1) runner image builds again, installing opencode from its GitHub release instead of the `opencode.ai/install` installer, which no longer serves 1.x versions (#1238).
+- `--worktree` with opencode2 now shows why the daemon refused to create a worktree instead of only `HTTP status 400` (#1325).
+
 ## [0.8.3] - 2026-12-19
 
 ### Changed
