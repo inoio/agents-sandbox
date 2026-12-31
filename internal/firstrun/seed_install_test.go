@@ -581,6 +581,57 @@ func TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails(t *testing.
 	require.Equal(t, "sk-x", secrets["X_API_KEY"].Value)
 }
 
+// TestInstallAdmittedReportsAnInstalledSecretOnErrInstalledBeforeAConflict pins
+// that a secret whose bytes were installed before an ErrInstalled is reported
+// with the later conflict's warning, while the conflicting secret is not.
+func TestInstallAdmittedReportsAnInstalledSecretOnErrInstalledBeforeAConflict(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	errInstalled := fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+	writeTransferSecret = func(_ string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		if credential.EnvVar == "A_API_KEY" {
+			return envsecret.SecretEdit{}, errInstalled
+		}
+		return envsecret.SecretEdit{}, fmt.Errorf(
+			"firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, run.secretFile(), envsecret.ErrSecretFileChanged,
+		)
+	}
+	admitted := []admittedFile{
+		{
+			hostPath:      "/host/first.yaml",
+			path:          "first.yaml",
+			placeholdered: "api_key: ${A_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${B_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}}},
+		},
+	}
+
+	outcome, failed, existing := run.installAdmitted(admitted)
+
+	require.Empty(t, existing)
+	require.Equal(t, []string{"/host/first.yaml", "/host/second.yaml"}, failed)
+	require.Equal(t, []string{"A_API_KEY"}, outcome.writtenSecrets)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.True(t, outcome.secretWriteConflict)
+	var skips seedSkips
+	skips.addInstall(outcome)
+	warning := skips.err()
+	require.ErrorContains(t, warning, run.secretFile())
+	require.ErrorContains(t, warning, "conflict")
+	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
+	require.NotContains(t, warning.Error(), "B_API_KEY")
+}
+
 func TestRollBackRestoresASecretFileOnlyTheSeedWrote(t *testing.T) {
 	const existing = "# mine\nOLD: {value: v, hosts: [h]}\n"
 	restoreCopy := writeManagedCopy

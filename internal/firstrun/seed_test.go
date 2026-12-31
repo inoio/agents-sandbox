@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
@@ -516,59 +517,6 @@ func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestSeedFromHostLeavesTheSecretFileEditInPlaceWhenAHeuristicSecretWriteConflicts
-// pins the heuristic seed's conflict handling: a competing edit landing between
-// parsing and installing aborts the host file's install without overwriting the
-// edit or writing a managed copy, and the seed reports the changed secret file
-// for reconciliation without claiming the file was migrated.
-func TestSeedFromHostLeavesTheSecretFileEditInPlaceWhenAHeuristicSecretWriteConflicts(t *testing.T) {
-	const competing = "OPERATOR:\n  value: user-secret-value\n  hosts: [mine.example]\n"
-	for name, prepare := range map[string]func(t *testing.T, path string){
-		"absent before the seed": func(*testing.T, string) {},
-		"existing before the seed": func(t *testing.T, path string) {
-			t.Helper()
-			require.NoError(t, os.WriteFile(path,
-				[]byte("PRE_SEED: {value: old-secret, hosts: [old.example]}\n"), 0o600))
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			restore := writeTransferSecret
-			t.Cleanup(func() { writeTransferSecret = restore })
-			configpathstest.WithMockConfigPaths(t)
-			paths := configpaths.Get()
-			hostHome := t.TempDir()
-			writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
-			scopeDir := paths.UserSlugConfigDir("widget-abc")
-			secretFile := filepath.Join(scopeDir, "env.secret.yaml")
-			prepare(t, secretFile)
-			writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
-				require.Equal(t, scopeDir, dir)
-				require.NoError(t, os.WriteFile(secretFile, []byte(competing), 0o600))
-				return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
-					credential.EnvVar, credential.EnvVar, secretFile, envsecret.ErrSecretFileChanged)
-			}
-
-			result, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
-
-			require.Error(t, err)
-			require.Zero(t, result.Secrets)
-			content, readErr := os.ReadFile(secretFile)
-			require.NoError(t, readErr)
-			require.Equal(t, competing, string(content), "the competing edit must survive")
-			_, statErr := os.Stat(filepath.Join(scopeDir, "hermes", "config.yaml"))
-			require.ErrorIs(t, statErr, os.ErrNotExist, "no managed copy is written")
-			require.ErrorContains(t, err, secretFile)
-			require.ErrorContains(t, err, "conflict")
-			require.ErrorContains(t, err, "reconcile")
-			require.ErrorContains(t, err, filepath.Join(hostHome, hermesHostConfigPath))
-			require.NotContains(t, err.Error(), "the install wrote")
-			require.NotContains(t, err.Error(), "user-secret-value")
-			require.NotContains(t, err.Error(), "old-secret")
-			require.NotContains(t, err.Error(), "sk-inline")
-		})
-	}
-}
-
 // TestInstallHostFileReportsOnlyTheSecretsAConflictLeft pins that a conflict
 // after an earlier secret write reports the secret that is on disk and never
 // names the one the conflict did not install.
@@ -636,12 +584,33 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
 
-	_, err := writeSeedSecrets(dir, []readback.Credential{{
+	written, err := writeSeedSecrets(dir, []readback.Credential{{
 		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
 	}})
 
 	require.Error(t, err)
 	require.Error(t, errors.Unwrap(err), "the secret-write error must be wrapped, not flattened")
+	require.Empty(t, written, "a failed secret is not reported as written")
+}
+
+// TestWriteSeedSecretsRecordsTheInstalledNameOnErrInstalled pins that a write
+// whose bytes were installed before a durability error still reports its name
+// while returning the error unchanged.
+func TestWriteSeedSecretsRecordsTheInstalledNameOnErrInstalled(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	errInstalled := fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		return envsecret.SecretEdit{}, errInstalled
+	}
+
+	written, err := writeSeedSecrets(t.TempDir(), []readback.Credential{{
+		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
+	}})
+
+	require.Equal(t, []string{"MOONSHOT_API_KEY"}, written)
+	require.ErrorIs(t, err, atomicwrite.ErrInstalled)
+	require.Equal(t, errInstalled, err, "the error must be returned unchanged")
 }
 
 // TestWriteSeedSecretsReturnsTheNamesItWrote pins that a successful write

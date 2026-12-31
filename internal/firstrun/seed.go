@@ -1060,10 +1060,13 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 func writeSeedSecrets(dir string, credentials []readback.Credential) ([]string, error) {
 	var written []string
 	for _, credential := range credentials {
-		if _, err := writeTransferSecret(dir, credential); err != nil {
+		_, err := writeTransferSecret(dir, credential)
+		if err == nil || errors.Is(err, atomicwrite.ErrInstalled) {
+			written = append(written, credential.EnvVar)
+		}
+		if err != nil {
 			return written, err
 		}
-		written = append(written, credential.EnvVar)
 	}
 	return written, nil
 }
