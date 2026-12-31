@@ -945,8 +945,9 @@ func TestCodexBearerTokenRefusesWhereNoSecretCouldReplaceIt(t *testing.T) {
 		result := codexSeed(t, test.document)
 		require.Equal(t, test.reasons, reasons(result.Refusals), name)
 		for _, refusal := range result.Refusals {
-			require.Equal(t, refusal.Reason == ReasonExcludedPath, len(refusal.Location) == 0,
-				"%s: only a copied value refuses the file as a whole", name)
+			if refusal.Reason == ReasonExcludedPath {
+				require.NotNil(t, refusal.Collision, "%s: only a copied value refuses the file as a whole", name)
+			}
 		}
 		require.Empty(t, result.Content, name)
 	}

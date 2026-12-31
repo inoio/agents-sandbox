@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -300,14 +301,25 @@ func TestCheckSavedReadsTheOtherMembersOfTheUnit(t *testing.T) {
 		},
 	},
 		result.CheckSaved([]byte(`{"snapshot":true,"compaction":{"auto":false}}`), changes))
-	require.Equal(
-		t,
-		[]UnitRefusal{{File: unitJSON, Refusal: FileRefusal(ReasonExcludedPath)}},
-		result.CheckSaved(
-			[]byte(`{"snapshot":true,"provider":{"openai":{"options":{"apiKey":"plainvalue42"}}}}`),
-			changes,
-		),
+	want := []UnitRefusal{{
+		File: unitJSON,
+		Refusal: TransferRefusal{
+			Reason:   ReasonExcludedPath,
+			Location: []string{"provider", "acme", "name"},
+			Offset:   -1,
+			Collision: &Collision{
+				Member: false, SourceFile: unitJSONC,
+				SourcePath: []string{"provider", "openai", "options", "apiKey"},
+			},
+		},
+	}}
+	got := result.CheckSaved(
+		[]byte(`{"snapshot":true,"provider":{"openai":{"options":{"apiKey":"plainvalue42"}}}}`),
+		changes,
 	)
+	if diff := cmp.Diff(want, got, cmp.AllowUnexported(TransferRefusal{})); diff != "" {
+		t.Errorf("saved refusals(-want +got):\n%s", diff)
+	}
 }
 
 func TestCheckSavedCountsAProposedSecretAsDeclaredForItsHeaders(t *testing.T) {

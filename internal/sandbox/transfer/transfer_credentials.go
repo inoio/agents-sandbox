@@ -68,10 +68,16 @@ func bindingOf(decision Decision) CredentialBinding {
 // replaceStaticCredentials replaces each accepted literal with its secret's
 // placeholder and returns the credentials. A literal that still appears
 // anywhere else in the document after the replacement would leak there, so it
-// refuses the candidate.
+// refuses the candidate and names the collision and the literal's source.
+// hideCredentials are the unit's credential values that hide a path segment.
 func replaceStaticCredentials(
-	document *configdecode.TransferDocument, source string, statics []staticLocation,
+	policy TransferPolicy, document *configdecode.TransferDocument, source string,
+	statics []staticLocation, hideCredentials []string,
 ) ([]readback.Credential, TransferRefusal, bool) {
+	nameCredentials := slices.Clone(hideCredentials)
+	for _, static := range statics {
+		nameCredentials = append(nameCredentials, static.value)
+	}
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
 		value := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
@@ -87,8 +93,15 @@ func replaceStaticCredentials(
 		credentials = append(credentials, credentialForNode(static, source))
 	}
 	for _, static := range statics {
-		if transferTreeContains(document.Root, static.value) {
-			return nil, FileRefusal(ReasonExcludedPath), false
+		if occurrence, found := firstCollision(document.Root, static.value, nil); found {
+			refusal := FileRefusal(ReasonExcludedPath)
+			refusal.Location = renderCollisionPath(policy, nameCredentials, occurrence.path)
+			refusal.Collision = &Collision{
+				Member:     occurrence.member,
+				SourceFile: source,
+				SourcePath: renderCollisionPath(policy, nameCredentials, static.path),
+			}
+			return nil, refusal, false
 		}
 	}
 	return credentials, TransferRefusal{}, true
@@ -134,27 +147,11 @@ func renameMember(document *configdecode.TransferDocument, keyPath []string, nam
 // DocumentContains reports whether any decoded scalar or member name in
 // document contains value; false for a nil document.
 func DocumentContains(document *configdecode.TransferDocument, value string) bool {
-	return document != nil && transferTreeContains(document.Root, value)
-}
-
-// transferTreeContains reports whether any scalar or member name in the tree
-// contains value. Every scalar keeps its source text in the output, so a
-// number, boolean, or null can carry a literal key too.
-func transferTreeContains(node *configdecode.TransferValue, value string) bool {
-	// Every kind but the two containers is a scalar.
-	//exhaustive:ignore
-	switch node.Kind {
-	case configdecode.TransferObject:
-		return slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return strings.Contains(member.Key, value) || transferTreeContains(member.Value, value)
-		})
-	case configdecode.TransferArray:
-		return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
-			return transferTreeContains(element, value)
-		})
-	default:
-		return strings.Contains(node.Scalar, value)
+	if document == nil {
+		return false
 	}
+	_, found := firstCollision(document.Root, value, nil)
+	return found
 }
 
 // cloneTransferDocument deep-copies a document so the replacement leaves the

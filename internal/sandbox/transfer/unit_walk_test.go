@@ -3,9 +3,11 @@ package transfer
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 func walkOf(t *testing.T, direction Direction, files []UnitFile, shared TransferRequest) UnitWalk {
@@ -146,6 +148,87 @@ func TestWalkUnitResidueRefusesALiteralAnotherMemberStillHolds(t *testing.T) {
 	require.NotNil(t, refusal)
 	require.Equal(t, ReasonExcludedPath, refusal.Refusal.Reason)
 	require.Equal(t, []string{unitJSONC}, []string{refusal.File})
+}
+
+func TestWalkUnitResidueSkipsARefusedMemberAndKeepsTheMemberPolicy(t *testing.T) {
+	t.Parallel()
+	passedAndRefused := walkOf(t, TransferSeed, []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"options":{"apiKey":"k"}}}}`)},
+	}, seedShared())
+	require.Nil(t, passedAndRefused.Copied()[1].Result.Installed)
+	require.Nil(t, passedAndRefused.Residue())
+
+	colliding := walkOf(t, TransferSeed, []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`)},
+	}, seedShared())
+	kept := UnitWalk{Members: colliding.Members, policy: opencode2TransferPolicy()}
+	refusal := kept.Residue()
+	require.NotNil(t, refusal)
+	require.Equal(t, []string{"provider", "y", "name"}, refusal.Refusal.Location)
+	require.NotNil(t, refusal.Refusal.Collision)
+}
+
+func TestWalkUnitResidueChecksEveryMemberPastANilInstalledOrAMiss(t *testing.T) {
+	t.Parallel()
+	empty, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(`{}`)})
+	require.Nil(t, refusal)
+	colliding, refusal := parseUnitDocument(UnitFile{
+		Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`),
+	})
+	require.Nil(t, refusal)
+	walk := UnitWalk{
+		Members: []WalkedMember{
+			{
+				File: UnitFile{Path: unitJSON}, Copied: true,
+				Result: TransferResult{
+					Credentials: []readback.Credential{{
+						Value: "plainvalue42", Path: []string{"provider", "x", "options", "apiKey"},
+					}},
+					Installed: empty,
+				},
+			},
+			{
+				File: UnitFile{Path: unitJSON}, Copied: true,
+				Result: TransferResult{Installed: nil},
+			},
+			{
+				File: UnitFile{Path: unitJSONC}, Copied: true,
+				Result: TransferResult{Installed: colliding},
+			},
+		},
+		policy: opencode2TransferPolicy(),
+	}
+
+	residue := walk.Residue()
+
+	require.NotNil(t, residue)
+	require.Equal(t, []string{unitJSONC}, []string{residue.File})
+	require.Equal(t, []string{"provider", "y", "name"}, residue.Refusal.Location)
+}
+
+func TestResidueNameCredentialsIncludeCopiedOriginalsAndUncopiedDocuments(t *testing.T) {
+	t.Parallel()
+	copied, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(`{"apiKey":"JiraServer"}`)})
+	require.Nil(t, refusal)
+	uncopied, refusal := parseUnitDocument(UnitFile{Path: unitConfig, Content: []byte(`{"apiKey":"UncopiedSecret"}`)})
+	require.Nil(t, refusal)
+	walk := UnitWalk{
+		Members: []WalkedMember{
+			{File: UnitFile{Path: unitJSON}, Copied: true, Result: TransferResult{Original: copied}},
+			{File: UnitFile{Path: unitConfig}, Copied: false, Document: uncopied},
+		},
+		policy: nil,
+	}
+
+	got := walk.residueNameCredentials(nil)
+
+	if diff := cmp.Diff([]string{"JiraServer", "UncopiedSecret"}, got); diff != "" {
+		t.Errorf("residue name credentials (-want +got):\n%s", diff)
+	}
 }
 
 func TestWalkUnitResidueIsNilWhenNoMemberHoldsTheLiteral(t *testing.T) {

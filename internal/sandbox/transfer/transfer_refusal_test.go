@@ -587,6 +587,88 @@ func TestRefusalLocationsHideAHeaderNameEqualToItsCredential(t *testing.T) {
 	}
 }
 
+func TestRenderAWriteBackCollisionNamesBothSettings(t *testing.T) {
+	t.Parallel()
+	text := Render(unitJSONC, "opencode2", TransferWriteBack, []TransferRefusal{{
+		Reason:   ReasonExcludedPath,
+		Location: []string{"provider", "openrouter", "name"},
+		Offset:   -1,
+		Collision: &Collision{
+			Member: false, SourceFile: unitJSON,
+			SourcePath: []string{"provider", "anthropic", "options", "apiKey"},
+		},
+	}})
+
+	require.Contains(t, text, "the value at `provider.openrouter.name` has the same value as the credential at "+
+		"`provider.anthropic.options.apiKey` in `"+unitJSON+"`")
+	require.Contains(t, text, "It stays as it was. To unblock it, remove the credential and declare it as a secret in "+
+		"`env.secret.yaml`.")
+}
+
+func TestRefusalDetailNamesACollisionOnlyForAnExcludedPath(t *testing.T) {
+	t.Parallel()
+	collision := &Collision{
+		Member: false, SourceFile: unitJSON, SourcePath: []string{"provider", "anthropic", "options", "apiKey"},
+	}
+	excluded := TransferRefusal{
+		Reason:    ReasonExcludedPath,
+		Location:  []string{"provider", "openrouter", "name"},
+		Offset:    -1,
+		Collision: collision,
+	}
+	other := TransferRefusal{
+		Reason: ReasonUnsupportedPath, Location: []string{"provider", "openrouter", "name"}, Offset: -1,
+		Collision: collision,
+	}
+
+	require.Equal(t, collisionClause(excluded), refusalDetail(excluded))
+	require.NotContains(t, refusalDetail(excluded), ReasonMeaning(ReasonExcludedPath))
+	require.Equal(t, ReasonMeaning(ReasonUnsupportedPath)+locationClause(other.Location), refusalDetail(other))
+	require.NotContains(t, refusalDetail(other), "same value")
+}
+
+func TestRenderAPrimaryCollisionIsOnlyForAnExcludedPath(t *testing.T) {
+	t.Parallel()
+	text := Render(unitJSONC, "opencode2", TransferSeed, []TransferRefusal{{
+		Reason:   ReasonCredentialUnclassified,
+		Location: []string{"provider", "x"},
+		Offset:   -1,
+		Collision: &Collision{
+			Member: false, SourceFile: unitJSON, SourcePath: []string{"provider", "y", "options", "apiKey"},
+		},
+	}})
+
+	require.Contains(t, text, "it holds a credential (at `provider.x`)")
+	require.NotContains(t, text, "same value")
+}
+
+func TestRenderAWriteBackCollisionEscapesTheFileNameAndStaysExcludedOnly(t *testing.T) {
+	t.Parallel()
+	collision := &Collision{
+		Member: false, SourceFile: unitJSON, SourcePath: []string{"provider", "anthropic", "options", "apiKey"},
+	}
+	file := "bad\x1bname.json"
+	excluded := TransferRefusal{
+		Reason:    ReasonExcludedPath,
+		Location:  []string{"provider", "openrouter", "name"},
+		Offset:    -1,
+		Collision: collision,
+	}
+
+	text := Render(file, "opencode2", TransferWriteBack, []TransferRefusal{excluded})
+
+	require.Contains(t, text, "Did not update the managed `"+escapeReportName(file)+"`: "+collisionClause(excluded)+".")
+	require.NotContains(t, text, "\x1b")
+
+	other := TransferRefusal{
+		Reason: ReasonUnsupportedPath, Location: []string{"provider", "openrouter", "name"}, Offset: -1,
+		Collision: collision,
+	}
+	otherText := Render("f.json", "opencode2", TransferWriteBack, []TransferRefusal{other})
+	require.Contains(t, otherText, ReasonMeaning(ReasonUnsupportedPath)+locationClause(other.Location))
+	require.NotContains(t, otherText, "same value")
+}
+
 func TestRenderAnExcludedPathDoesNotSuggestAReference(t *testing.T) {
 	t.Parallel()
 

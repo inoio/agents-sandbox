@@ -1947,3 +1947,74 @@ func TestStrictSeedCopiesNoCommentedOutCredential(t *testing.T) {
 		})
 	}
 }
+
+// A recurring credential value refuses the unit and names the colliding
+// setting and the secret's source, without printing the value; asking does not
+// change that refusal.
+func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *testing.T) {
+	for name, test := range map[string]struct {
+		seed       func(t *testing.T, opts SeedOptions) error
+		kind       string
+		targetPath string
+		sourcePath string
+		value      string
+	}{
+		"opencode2 provider id equals its key": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				_, _, err := opencode2SeedInOrder(t, [][2]string{{
+					"opencode.jsonc",
+					`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`,
+				}}, opts)
+				return err
+			},
+			kind: "member name", targetPath: "provider.<key 1>",
+			sourcePath: "provider.<key 1>.options.apiKey", value: "lm-studio",
+		},
+		"claude-code second env entry equals its key": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				pattern, err := keypattern.Compile("env.OTHER")
+				require.NoError(t, err)
+				opts.Patterns = append(opts.Patterns, pattern)
+				_, _, err = claudeCodeStrictSeedWith(t,
+					`{"env":{"ANTHROPIC_API_KEY":"plainvalue42","OTHER":"plainvalue42"}}`, opts)
+				return err
+			},
+			kind: "value", targetPath: "env.OTHER", sourcePath: "env.ANTHROPIC_API_KEY", value: "plainvalue42",
+		},
+		"codex provider id equals its token": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = \"corp\"\n"})
+				_, err := host.seed(t, true, opts)
+				return err
+			},
+			kind: "member name", targetPath: "model_providers.<key 1>",
+			sourcePath: "model_providers.<key 1>.experimental_bearer_token", value: "corp",
+		},
+		"opencode2 value recurs in another member": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				_, _, err := opencode2SeedInOrder(t, [][2]string{
+					{"opencode.json", `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"plainkey99"}}}}`},
+					{"opencode.jsonc", `{"provider":{"y":{"name":"plainkey99"}}}`},
+				}, opts)
+				return err
+			},
+			kind: "value", targetPath: "provider.y.name", sourcePath: "provider.xai.options.apiKey", value: "plainkey99",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for optName, opts := range map[string]SeedOptions{
+				"without a terminal": {},
+				"with the summary":   {ChooseSettings: takeEverySetting},
+			} {
+				t.Run(optName, func(t *testing.T) {
+					err := test.seed(t, opts)
+
+					require.Error(t, err)
+					require.ErrorContains(t, err, "the "+test.kind+" at `"+test.targetPath+"`")
+					require.ErrorContains(t, err, "the credential at `"+test.sourcePath+"` in `")
+					require.NotContains(t, err.Error(), test.value)
+				})
+			}
+		})
+	}
+}

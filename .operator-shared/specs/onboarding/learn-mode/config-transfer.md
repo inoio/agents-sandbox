@@ -558,7 +558,9 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
   offer to store does not count: the setting names it instead.
 - A file that does not parse, an ambiguous spelling, a setting split across files, a refusal no part accounts for and a
   removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
-  once every member passes, so a member still waiting for a secret is checked by the import's own walk.
+  once every member passes, so a member still waiting for a secret is checked by the import's own walk. Such a refusal
+  names the colliding setting's file and key path, whether the match is a value or a member name, and the credential's
+  source file and key path, never the value.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
@@ -634,7 +636,9 @@ possible credential of it, or of a checked-only file, stands in a copied setting
 a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
 entry of an env, header or query table its rule does not clear. Text beside a `${NAME}` or `{env:NAME}` reference may hold
 a secret, so such a value counts; a value that is only the reference is no literal and does not count, so another setting may use
-the same reference. Values below 8 characters never count, since they stand in any config.
+the same reference. Values below 8 characters never count, since they stand in any config. The refusal names the
+colliding setting's file and key path, whether the match is a value or a member name, and the credential's source file
+and key path, never the value.
 
 ### claude-code `settings.json`
 
@@ -1016,7 +1020,9 @@ Transformation changes only authorized credential locations. Equal text in anoth
 reason to replace it. A native-indirection rewrite that conflicts with a sibling setting is refused.
 Known raw credential values remaining anywhere in output, including keys, cause refusal rather than
 document-wide replacement. If such a value also equals an unrelated required setting literal, refusal
-is preferable to changing that setting. Renewing login stores remain excluded.
+is preferable to changing that setting. Such a refusal names the colliding setting's file and key path,
+whether the match is a value or a member name, and the credential's source file and key path, never the
+value. The write-back keeps refusing the same way. Renewing login stores remain excluded.
 
 An env-var name or generated placeholder is an output binding, not a credential identity. Different
 credential values cannot share that binding. Source ids collapsed by normalization cannot silently
@@ -1102,7 +1108,9 @@ keys have removal semantics. A stricter implementation does not retroactively ce
 configs; auditing/remediation of those is explicit and must not silently delete user settings.
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
-conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A key segment the policy
+conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A credential
+collision names both the colliding setting's file and key path, saying whether the match is a value or a
+member name, and the credential's source file and key path. A key segment the policy
 does not name statically is shown only when the policy shows it or it is a plain name (`transfer.PrintableName`), it
 holds no run that reads as a token, and it holds no value of the unit that may be a credential, including one in a
 removed or set-aside setting; any other renders as `<key N>`. Every refusal names a next step, with the agent's

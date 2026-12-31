@@ -56,6 +56,9 @@ func (member WalkedMember) Refusals() []UnitRefusal {
 // UnitWalk is a unit's members walked in the order of the request.
 type UnitWalk struct {
 	Members []WalkedMember
+	// policy renders the names of a residue refusal.
+	//exhaustruct:optional
+	policy TransferPolicy
 }
 
 // WalkUnit walks every member the same way for the seed and the write-back:
@@ -74,9 +77,11 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 			}
 		}
 	}
-	var walk UnitWalk
+	walk := UnitWalk{Members: nil, policy: req.Policy}
 	for index, file := range req.Files {
-		member := WalkedMember{File: file, Copied: false, Result: emptyResult(), Document: nil, Refusal: nil}
+		member := WalkedMember{
+			File: file, Copied: false, Result: emptyResult(), Document: nil, Refusal: nil,
+		}
 		if !req.Policy.FileSupported(file.Path) {
 			member.Document, member.Refusal = checkUncopiedMember(req, file)
 			walk.Members = append(walk.Members, member)
@@ -193,34 +198,84 @@ func (walk UnitWalk) Installed() []UnitDocument {
 // Residue refuses the unit when a literal one member's walk replaced, or what
 // may be a credential of a setting it removed or of a checked-only member, still
 // appears in a member's installed document: each walk checks only what it
-// replaced itself. The check reads decoded values, so an escaped character does
-// not hide the literal.
+// replaced itself. The refusal names the colliding setting and the credential's
+// source without printing the literal. The check reads decoded values, so an
+// escaped character does not hide the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
-	values := walk.checkedOnlyCredentials()
-	for _, source := range walk.Copied() {
-		values = append(values, source.Result.removedCredentials...)
-		for _, credential := range source.Result.Credentials {
-			values = append(values, credential.Value)
-		}
-	}
-	for _, value := range values {
+	sources := walk.residueSources()
+	nameCredentials := walk.residueNameCredentials(sources)
+	policy := walk.policy
+	for _, source := range sources {
 		for _, member := range walk.Copied() {
-			if DocumentContains(member.Result.Installed, value) {
-				return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
+			if member.Result.Installed == nil {
+				continue
 			}
+			occurrence, found := firstCollision(member.Result.Installed.Root, source.value, nil)
+			if !found {
+				continue
+			}
+			refusal := FileRefusal(ReasonExcludedPath)
+			refusal.Location = renderCollisionPath(policy, nameCredentials, occurrence.path)
+			refusal.Collision = &Collision{
+				Member:     occurrence.member,
+				SourceFile: source.file,
+				SourcePath: renderCollisionPath(policy, nameCredentials, source.path),
+			}
+			return &UnitRefusal{File: member.File.Path, Refusal: refusal}
 		}
 	}
 	return nil
 }
 
+// residueSources are the credentials and possible credentials Residue looks
+// for, with their source file and key path.
+func (walk UnitWalk) residueSources() []locatedCredential {
+	sources := walk.checkedOnlyLocatedCredentials()
+	for _, member := range walk.Copied() {
+		for _, credential := range member.Result.removedCredentials {
+			sources = append(sources, locatedCredential{
+				file: member.File.Path, path: credential.path, value: credential.value,
+			})
+		}
+		for _, credential := range member.Result.Credentials {
+			sources = append(sources, locatedCredential{
+				file: member.File.Path, path: credential.Path, value: credential.Value,
+			})
+		}
+	}
+	return sources
+}
+
+// residueNameCredentials are the values that may hide a name in a residue
+// refusal, from the sources and from every member's document.
+func (walk UnitWalk) residueNameCredentials(sources []locatedCredential) []string {
+	credentials := credentialValues(sources)
+	for _, member := range walk.Members {
+		document := member.Document
+		if member.Copied {
+			document = member.Result.Original
+		}
+		if document != nil {
+			credentials = append(credentials, documentCredentials(document)...)
+		}
+	}
+	return credentials
+}
+
 // checkedOnlyCredentials are the possible credentials of the members that are
 // checked but never installed.
 func (walk UnitWalk) checkedOnlyCredentials() []string {
-	var values []string
+	return credentialValues(walk.checkedOnlyLocatedCredentials())
+}
+
+// checkedOnlyLocatedCredentials are the possible credentials of the members
+// that are checked but never installed, with their file and key path.
+func (walk UnitWalk) checkedOnlyLocatedCredentials() []locatedCredential {
+	var found []locatedCredential
 	for _, member := range walk.Members {
 		if member.Document != nil {
-			values = append(values, documentCredentials(member.Document)...)
+			found = append(found, locatedDocumentCredentials(member.File.Path, member.Document)...)
 		}
 	}
-	return values
+	return found
 }

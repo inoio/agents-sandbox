@@ -360,6 +360,10 @@ type TransferRefusal struct {
 	// Meaning replaces the reason's generic meaning; empty keeps it.
 	//exhaustruct:optional
 	Meaning string
+	// Collision names the occurrence of a credential's value that causes an
+	// excluded-path refusal and where the credential comes from.
+	//exhaustruct:optional
+	Collision *Collision
 	// Lacks is the secret a bare variable name refers to and nothing declares,
 	// when the name can be shown.
 	//exhaustruct:optional
@@ -432,7 +436,7 @@ type TransferResult struct {
 	SetAside [][]string
 	// removedCredentials are the values that may be credentials of the settings
 	// TransferRequest.LeftOut removes, which Residue looks for too.
-	removedCredentials []string
+	removedCredentials []locatedCredential
 	// stored are the literal credentials the walk classified, also of a walk
 	// that refuses and so replaces none.
 	stored []HeaderSecret
@@ -470,7 +474,7 @@ type staticLocation struct {
 // transferWalk is what the walk collected.
 type transferWalk struct {
 	// removedCredentials is TransferResult.removedCredentials.
-	removedCredentials []string
+	removedCredentials []locatedCredential
 	document           *configdecode.TransferDocument
 	refusals           []TransferRefusal
 	statics            []staticLocation
@@ -525,7 +529,8 @@ func Transfer(req TransferRequest) TransferResult {
 	}
 	result.Original = cloneTransferDocument(walk.document)
 	removeSettings(walk.document, walk.setAside)
-	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
+	credentials, refusal, replaced := replaceStaticCredentials(
+		req.Policy, walk.document, req.Path, walk.statics, collisionNameCredentials(req, walk.removedCredentials))
 	if !replaced {
 		result.Refusals = []TransferRefusal{refusal}
 		return result
@@ -558,6 +563,18 @@ func Transfer(req TransferRequest) TransferResult {
 	return result
 }
 
+// collisionNameCredentials are the values that hide a path segment in a
+// collision refusal: the removed credentials' values, the other members'
+// parsed documents, and this file's pre-removal parse, since a key may spell a
+// value the walk removed.
+func collisionNameCredentials(req TransferRequest, removed []locatedCredential) []string {
+	format, _ := configdecode.FormatFor(path.Base(req.Path))
+	original, _ := configdecode.ParseTransfer(format, req.Content, readback.MaxHashedBytes)
+	credentials := credentialValues(removed)
+	credentials = append(credentials, documentCredentials(append(slices.Clone(req.UnitDocuments), original)...)...)
+	return slices.DeleteFunc(credentials, func(value string) bool { return value == "" })
+}
+
 // walkTransfer parses the file and walks it in document order, collecting
 // every refusal.
 func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
@@ -577,7 +594,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
-	walk.removedCredentials = credentialsAt(document, req.LeftOut)
+	walk.removedCredentials = locatedCredentialsAt(document, req.LeftOut)
 	changed := false
 	if req.PruneHooks != "" {
 		changed = EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||

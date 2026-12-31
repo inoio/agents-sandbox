@@ -224,18 +224,18 @@ func TestTransferRefusesALiteralThePolicyBindsToNoSecret(t *testing.T) {
 	require.Empty(t, result.Credentials)
 }
 
-func TestTransferTreeContainsSearchesKeysAndElements(t *testing.T) {
+func TestDocumentContainsSearchesKeysAndElements(t *testing.T) {
 	t.Parallel()
-	parse := func(document string) *configdecode.TransferValue {
+	parse := func(document string) *configdecode.TransferDocument {
 		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
-		return parsed.Root
+		return parsed
 	}
 
-	require.True(t, transferTreeContains(parse(`{"a-secret-b":1}`), "secret"))
-	require.True(t, transferTreeContains(parse(`{"a":[1,["x-secret"]]}`), "secret"))
-	require.True(t, transferTreeContains(parse(`{"a":{"b":"secret"}}`), "secret"))
-	require.False(t, transferTreeContains(parse(`{"a":[1,true,null,"x"]}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a-secret-b":1}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a":[1,["x-secret"]]}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a":{"b":"secret"}}`), "secret"))
+	require.False(t, DocumentContains(parse(`{"a":[1,true,null,"x"]}`), "secret"))
 }
 
 func TestCloneTransferDocumentCopiesEveryLevel(t *testing.T) {
@@ -312,4 +312,157 @@ func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
 	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
 	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
 	require.False(t, hostScopeCovers("*.example.com", "example.com"))
+}
+
+// A same-document occurrence of a credential's literal refuses the file and
+// names both the colliding setting and where the credential comes from, without
+// printing the value.
+func TestStaticCredentialCollisionNamesBothSettingsAndTheKindOfMatch(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result     TransferResult
+		file       string
+		kind       string
+		targetPath string
+		sourcePath string
+		value      string
+	}{
+		"opencode2 provider id equals its key": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
+			file: opencode2ConfigPath, kind: "member name", targetPath: "provider.<key 1>",
+			sourcePath: "provider.<key 1>.options.apiKey", value: "lm-studio",
+		},
+		"codex provider id equals its token": {
+			result: codexSeed(t,
+				"[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = \"corp\"\n"),
+			file: codexConfigPath, kind: "member name", targetPath: "model_providers.<key 1>",
+			sourcePath: "model_providers.<key 1>.experimental_bearer_token", value: "corp",
+		},
+		"claude-code second env entry equals its key": {
+			result: Transfer(TransferRequest{
+				Path: claudeSettingsPath, Policy: claudeCodeTransferPolicy(), Direction: TransferSeed,
+				UserPatterns:    patterns(t, "env.OTHER"),
+				DeclaredEnvVars: map[string][]string{},
+				Content:         []byte(`{"env":{"ANTHROPIC_API_KEY":"plainvalue42","OTHER":"plainvalue42"}}`),
+			}),
+			file: claudeSettingsPath, kind: "value", targetPath: "env.OTHER",
+			sourcePath: "env.ANTHROPIC_API_KEY", value: "plainvalue42",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(test.result.Refusals))
+
+			text := Render(test.file, "test-agent", TransferSeed, test.result.Refusals)
+
+			require.Contains(t, text, "the "+test.kind+" at `"+test.targetPath+"`")
+			require.Contains(t, text, "the credential at `"+test.sourcePath+"` in `"+test.file+"`")
+			require.NotContains(t, text, test.value)
+		})
+	}
+}
+
+// A member-level collision refusal hides a name holding another member's
+// credential, not only this file's credentials.
+func TestStaticCredentialCollisionHidesAnotherMembersCredentialName(t *testing.T) {
+	t.Parallel()
+	const otherSecret = "another-wordy-value"
+	other, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"provider":{"y":{"options":{"baseURL":"https://api.y.example/v1","apiKey":"`+otherSecret+`"}}}}`),
+		readback.MaxHashedBytes)
+	require.NoError(t, err)
+
+	result := Transfer(TransferRequest{
+		Path:            opencode2ConfigPath,
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
+		UserPatterns:    patterns(t, otherSecret),
+		DeclaredEnvVars: map[string][]string{},
+		UnitDocuments:   []*configdecode.TransferDocument{other},
+		Content: []byte(
+			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}},` +
+				`"` + otherSecret + `":"plainvalue42"}`,
+		),
+	})
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	require.Equal(t, []string{"<key 1>"}, result.Refusals[0].Location)
+	text := Render(opencode2ConfigPath, "test-agent", TransferSeed, result.Refusals)
+	require.NotContains(t, text, otherSecret)
+}
+
+// Residue names the colliding setting's file and path and the credential's
+// source file and path, without printing the value.
+func TestWalkUnitResidueNamesBothSettingsAndTheKindOfMatch(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		files      []UnitFile
+		leftOut    map[string][][]string
+		targetFile string
+		kind       string
+		targetPath string
+		sourceFile string
+		sourcePath string
+		value      string
+	}{
+		"a value in another member": {
+			files: []UnitFile{
+				{Path: unitJSON, Content: []byte(
+					`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+				{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`)},
+			},
+			targetFile: unitJSONC, kind: "value", targetPath: "provider.y.name",
+			sourceFile: unitJSON, sourcePath: "provider.x.options.apiKey", value: "plainvalue42",
+		},
+		"a member name in another member": {
+			files: []UnitFile{
+				{Path: unitJSON, Content: []byte(
+					`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+				{Path: unitJSONC, Content: []byte(`{"provider":{"plainvalue42":{"name":"y"}}}`)},
+			},
+			targetFile: unitJSONC, kind: "member name", targetPath: "provider.<key 1>",
+			sourceFile: unitJSON, sourcePath: "provider.x.options.apiKey", value: "plainvalue42",
+		},
+		"a left-out setting's credential": {
+			files: []UnitFile{{Path: unitJSON, Content: []byte(
+				`{"provider":{"acme":{"options":{"baseURL":"https://llm.example.com/v1","apiKey":"plainvalue42"}}},` +
+					`"note":"plainvalue42"}`)}},
+			leftOut:    map[string][][]string{unitJSON: {{"provider", "acme"}}},
+			targetFile: unitJSON, kind: "value", targetPath: "note",
+			sourceFile: unitJSON, sourcePath: "provider.acme.options.apiKey", value: "plainvalue42",
+		},
+		"a checked-only member's credential": {
+			files: []UnitFile{
+				{Path: unitConfig, Content: []byte(`{"apiKey":"rosebudpass"}`)},
+				{Path: unitJSON, Content: []byte(`{"note":"rosebudpass"}`)},
+			},
+			targetFile: unitJSON, kind: "value", targetPath: "note",
+			sourceFile: unitConfig, sourcePath: "apiKey", value: "rosebudpass",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shared := seedShared()
+			shared.UserPatterns = patterns(t, "note")
+			walk := WalkUnit(UnitWalkRequest{
+				Policy: opencode2TransferPolicy(), Direction: TransferSeed, Files: test.files,
+				Shared: shared, Adjust: nil, LeftOut: test.leftOut,
+			})
+			for _, member := range walk.Copied() {
+				require.Empty(t, member.Result.Refusals)
+			}
+
+			refusal := walk.Residue()
+			require.NotNil(t, refusal)
+			require.Equal(t, test.targetFile, refusal.File)
+			require.Equal(t, ReasonExcludedPath, refusal.Refusal.Reason)
+
+			text := Render(refusal.File, "test-agent", TransferSeed, []TransferRefusal{refusal.Refusal})
+
+			require.Contains(t, text, "the "+test.kind+" at `"+test.targetPath+"`")
+			require.Contains(t, text, "the credential at `"+test.sourcePath+"` in `"+test.sourceFile+"`")
+			require.NotContains(t, text, test.value)
+		})
+	}
 }

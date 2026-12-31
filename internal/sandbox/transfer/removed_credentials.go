@@ -29,10 +29,24 @@ var (
 	namedCredential = credentialRule{entry: isNamedCredential, pair: isNamedPair}
 )
 
+// locatedCredential is a possible credential value with the file and key path
+// it comes from. The value stays in memory and is never rendered.
+type locatedCredential struct {
+	file  string
+	path  []string
+	value string
+}
+
 // credentialsAt returns the values that may be credentials at or below paths in
 // document. It reads them by key and shape, not by the policy, so that a value
 // the walk refuses or cannot classify counts too.
 func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []string {
+	return credentialValues(locatedCredentialsAt(document, paths))
+}
+
+// locatedCredentialsAt is credentialsAt with each value's key path. The file
+// is left empty; the caller that knows it fills it in.
+func locatedCredentialsAt(document *configdecode.TransferDocument, paths [][]string) []locatedCredential {
 	var found removedValues
 	for _, path := range paths {
 		if node := lookupMember(document, path...); node != nil {
@@ -41,13 +55,25 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 				table = path[len(path)-2]
 			}
 			before := len(found)
-			found.collect(anyCredential, table, path[len(path)-1], node)
+			found.collect(anyCredential, table, path[len(path)-1], node, path)
 			if slices.Contains(claudeOmittableTopLevel, strings.Join(path, ".")) {
-				found = append(found[:before], slices.DeleteFunc(found[before:], isProgramPath)...)
+				found = append(
+					found[:before],
+					slices.DeleteFunc(found[before:], func(credential locatedCredential) bool {
+						return isProgramPath(credential.value)
+					})...)
 			}
 		}
 	}
 	return found
+}
+
+func credentialValues(found []locatedCredential) []string {
+	values := make([]string, 0, len(found))
+	for _, credential := range found {
+		values = append(values, credential.value)
+	}
+	return values
 }
 
 // documentCredentials returns every value that may be a credential anywhere in
@@ -55,11 +81,21 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 func documentCredentials(documents ...*configdecode.TransferDocument) []string {
 	var found []string
 	for _, document := range documents {
-		var paths [][]string
-		for _, member := range document.Root.Members {
-			paths = append(paths, []string{member.Key})
-		}
-		found = append(found, credentialsAt(document, paths)...)
+		found = append(found, credentialValues(locatedDocumentCredentials("", document))...)
+	}
+	return found
+}
+
+// locatedDocumentCredentials returns every value that may be a credential
+// anywhere in document, with its key path and file.
+func locatedDocumentCredentials(file string, document *configdecode.TransferDocument) []locatedCredential {
+	var paths [][]string
+	for _, member := range document.Root.Members {
+		paths = append(paths, []string{member.Key})
+	}
+	found := locatedCredentialsAt(document, paths)
+	for index := range found {
+		found[index].file = file
 	}
 	return found
 }
@@ -73,9 +109,11 @@ func NamedCredentials(path string, content []byte) []string {
 		return nil
 	}
 	var found removedValues
-	found.collect(namedCredential, "", "", document.Root)
-	found.addNested("", document.Root)
-	return slices.DeleteFunc(found, isProgramPath)
+	found.collect(namedCredential, "", "", document.Root, nil)
+	found.addNested("", document.Root, nil)
+	return credentialValues(slices.DeleteFunc(found, func(credential locatedCredential) bool {
+		return isProgramPath(credential.value)
+	}))
 }
 
 // isProgramPath reports whether a value of a credential helper's command is the
@@ -85,36 +123,39 @@ func isProgramPath(value string) bool {
 }
 
 // removedValues are the possible credentials collected so far.
-type removedValues []string
+type removedValues []locatedCredential
 
 // collect adds those of the value under key, in the table of that name, and of
 // everything below it.
-func (v *removedValues) collect(rule credentialRule, table, key string, node *configdecode.TransferValue) {
+func (v *removedValues) collect(
+	rule credentialRule, table, key string, node *configdecode.TransferValue, path []string,
+) {
 	record, _ := transferToAny(node).(map[string]any)
 	namedSecret := rule.pair(record)
 	for _, member := range node.Members {
-		v.collect(rule, key, member.Key, member.Value)
+		memberPath := append(slices.Clone(path), member.Key)
+		v.collect(rule, key, member.Key, member.Value, memberPath)
 		if namedSecret && member.Key == "value" {
-			v.addScalars(member.Value)
+			v.addScalars(member.Value, memberPath)
 		}
 	}
 	for index, element := range node.Elements {
 		// A secret-named flag makes the next argument its value.
 		if index > 0 && secretshape.ArgumentsLeakValue([]any{node.Elements[index-1].Scalar, element.Scalar}) {
-			v.add(element.Scalar)
+			v.add(element.Scalar, path)
 		}
-		v.collect(rule, table, key, element)
+		v.collect(rule, table, key, element, path)
 	}
 	if rule.entry(table, key, node) {
-		v.add(node.Scalar)
+		v.add(node.Scalar, path)
 		// A header value may lead with its scheme ("Bearer …").
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="a single word is the value itself, so adding it again changes nothing"
 		if words := strings.Fields(node.Scalar); len(words) > 1 {
-			v.add(words[len(words)-1])
+			v.add(words[len(words)-1], path)
 		}
-		v.addPairValues(node.Scalar)
+		v.addPairValues(node.Scalar, path)
 		for _, value := range secretshape.SecretFlagValues(node.Scalar) {
-			v.add(value)
+			v.add(value, path)
 		}
 	}
 }
@@ -125,7 +166,7 @@ var describingKeys = []string{"env", "file", "name", "provider", "source", "type
 
 // addNested adds the values below a member whose name is that of a stored
 // secret; under is that name, and empty outside such a member.
-func (v *removedValues) addNested(under string, node *configdecode.TransferValue) {
+func (v *removedValues) addNested(under string, node *configdecode.TransferValue, path []string) {
 	for _, member := range node.Members {
 		if under != "" && slices.Contains(describingKeys, member.Key) {
 			continue
@@ -134,25 +175,25 @@ func (v *removedValues) addNested(under string, node *configdecode.TransferValue
 		if secretshape.NamesAStoredSecret(member.Key) {
 			name = member.Key
 		}
-		v.addNested(name, member.Value)
+		v.addNested(name, member.Value, append(slices.Clone(path), member.Key))
 	}
 	for _, element := range node.Elements {
-		v.addNested(under, element)
+		v.addNested(under, element, path)
 	}
 	// Outside such a member only a value's shape counts, which collect reads too.
 	if secretshape.EntryLeaksValue(under, node.Scalar) {
-		v.add(node.Scalar)
+		v.add(node.Scalar, path)
 	}
 }
 
 // addScalars adds every scalar at or below node.
-func (v *removedValues) addScalars(node *configdecode.TransferValue) {
-	v.add(node.Scalar)
+func (v *removedValues) addScalars(node *configdecode.TransferValue, path []string) {
+	v.add(node.Scalar, path)
 	for _, member := range node.Members {
-		v.addScalars(member.Value)
+		v.addScalars(member.Value, append(slices.Clone(path), member.Key))
 	}
 	for _, element := range node.Elements {
-		v.addScalars(element)
+		v.addScalars(element, path)
 	}
 }
 
@@ -166,21 +207,21 @@ func isVariableReference(value string) bool {
 // add counts a possible credential of eight characters or more. A value that is,
 // as a whole, a ${NAME} or {env:NAME} reference names a declared variable and is
 // no literal, so a member may use the same reference.
-func (v *removedValues) add(value string) {
+func (v *removedValues) add(value string, path []string) {
 	if isVariableReference(value) {
 		return
 	}
 	if len(value) >= minSecretLength {
-		*v = append(*v, value)
+		*v = append(*v, locatedCredential{file: "", path: slices.Clone(path), value: value})
 	}
 }
 
 // addPairValues adds the value of each name=value pair in text, as a cookie, a
 // query, or a parameter list writes them.
-func (v *removedValues) addPairValues(text string) {
+func (v *removedValues) addPairValues(text string, path []string) {
 	for _, pair := range strings.FieldsFunc(text, isPairDelimiter) {
 		if _, value, paired := strings.Cut(pair, "="); paired {
-			v.add(strings.Trim(value, `"'`))
+			v.add(strings.Trim(value, `"'`), path)
 		}
 	}
 }
