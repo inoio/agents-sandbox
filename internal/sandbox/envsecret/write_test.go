@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1099,6 +1101,52 @@ func TestWriteSecretSpecFailsWhenDanglingSymlinkChangesBeforeWrite(t *testing.T)
 
 			require.ErrorIs(t, err, ErrSecretFileChanged)
 			tc.assertKept(t, dir, link)
+		})
+	}
+}
+
+// TestSecretFileReplacedByFIFOBeforeWriteFailsPromptly pins that the version
+// check rejects a non-regular replacement without opening it: opening a FIFO
+// with no writer would block instead of reporting the competing edit.
+func TestSecretFileReplacedByFIFOBeforeWriteFailsPromptly(t *testing.T) {
+	operations := map[string]func(dir string) error{
+		"write": func(dir string) error {
+			return WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "b.example"})
+		},
+		"remove": func(dir string) error {
+			return RemoveSecretSpec(dir, "FOO")
+		},
+	}
+	for name, operation := range operations {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "env.secret.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("FOO:\n  value: old\n  host: a.example\n"), 0o600))
+			var replaceErr error
+			afterSecretParsingBeforeWrite(t, func() {
+				if err := os.Remove(path); err != nil {
+					replaceErr = err
+					return
+				}
+				replaceErr = syscall.Mkfifo(path, 0o600)
+			})
+
+			done := make(chan error, 1)
+			go func() { done <- operation(dir) }()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("secret file write blocked on the FIFO instead of reporting a conflict")
+			}
+
+			require.NoError(t, replaceErr, "replace the secret file with a FIFO")
+			require.ErrorIs(t, err, ErrSecretFileChanged)
+			assert.Contains(t, err.Error(), path)
+			assert.Contains(t, err.Error(), "FOO")
+			info, lstatErr := os.Lstat(path)
+			require.NoError(t, lstatErr)
+			assert.NotZero(t, info.Mode()&os.ModeNamedPipe, "the competing FIFO must survive")
 		})
 	}
 }
