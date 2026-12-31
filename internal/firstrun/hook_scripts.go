@@ -78,15 +78,18 @@ type hookScript struct {
 const ScriptSecretRefusal = "the script looks like it holds a secret"
 
 // scriptSecretRefusal is the reason a secret find on line keeps a script out,
-// naming the line and never its text.
+// naming the line when known and never its text.
 func scriptSecretRefusal(line int) string {
+	if line == 0 {
+		return ScriptSecretRefusal
+	}
 	return fmt.Sprintf("%s from line %d", ScriptSecretRefusal, line)
 }
 
 // declinedSecretRefusal is the reason a script the hooks question declined
 // stays out for every referrer, naming the line and never its text.
 func declinedSecretRefusal(line int) string {
-	return fmt.Sprintf("from line %d of the script may contain a secret; the copy was declined", line)
+	return fmt.Sprintf("line %d of the script may contain a secret; the copy was declined", line)
 }
 
 // newRunHookScripts builds the hooks a seed screens and copies, with the

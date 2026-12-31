@@ -27,15 +27,16 @@ const (
 	SecretCertain
 )
 
-// ScriptSecret is what the secret screen read of a script. A certain or unsure
-// find reports its line; an unsure find also names the key-like variable to
-// name the value by.
+// ScriptSecret is what the secret screen read of a script. A find reports its
+// line when a single line holds it; an unsure find also names the key-like
+// variable to name the value by.
 type ScriptSecret struct {
 	// Certainty says how surely the script holds a secret.
 	Certainty SecretCertainty
-	// Line is the 1-based line of the find, 0 if none, Text that line as it is
-	// on an unsure find, shown only on request, and Variable the key-like
-	// variable the value is named by in `env.secret.yaml`.
+	// Line is the 1-based line of a find on a single line, 0 if none or when
+	// only the whole script matches, Text that line as it is on an unsure find,
+	// shown only on request, and Variable the key-like variable the value is
+	// named by in `env.secret.yaml`.
 	Line     int
 	Text     string
 	Variable string
@@ -83,9 +84,10 @@ func ScriptSecretOf(content []byte, shell bool) ScriptSecret {
 	}
 }
 
-// firstLine is the 1-based line of the first line matches accepts, or 1.
+// firstLine is the 1-based line of the first line matches accepts, or 0 if
+// none does.
 func firstLine(text string, matches func(string) bool) int {
-	return max(slices.IndexFunc(strings.Split(text, "\n"), matches)+1, 1)
+	return slices.IndexFunc(strings.Split(text, "\n"), matches) + 1
 }
 
 // lineAt is the 1-based line and its text at offset.

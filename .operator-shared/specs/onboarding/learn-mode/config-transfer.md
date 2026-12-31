@@ -707,7 +707,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   cut is certain as on main, and one only after it is unsure, with nothing else deciding. Certain finds — a known token
   shape, a literal under a secret-named name, a webhook URL, and a `${…:+…}` find with a token before the cut
   (`PASSWORD="${TOKEN:+on}<literal>"`, also across a backslash continuation) — keep hook and script out without a
-  question, and name their line in the hooks question and left-out report, never the line's content. Unsure finds — a
+  question, and name their line in the hooks question and left-out report when a single line holds the find, never
+  the line's content, and name no line when only the whole script matches. Unsure finds — a
   token only after the cut (`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`), and any command-substitution fallback of a
   key-like variable, quoted or nested alike and always asking without reading its body
   (`${API_TOKEN:-$(cat secrets-v2/token)}`) — take their line and text from the regex match offset, so a fallback split

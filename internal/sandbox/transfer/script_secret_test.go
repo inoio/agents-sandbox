@@ -387,10 +387,10 @@ func TestScriptSecretOfPinsTheLineOrderingAndCutEdges(t *testing.T) {
 			want:    ScriptSecret{Certainty: SecretCertain, Line: 2},
 		},
 		{
-			name:    "a find joined over a continuation names the first line",
+			name:    "a find joined over a continuation names no line when no single line matches",
 			content: "curl --access-token \\\nabc123def",
 			shell:   true,
-			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 0},
 		},
 		{
 			name:    "a token right after the cut is after it and unsure",

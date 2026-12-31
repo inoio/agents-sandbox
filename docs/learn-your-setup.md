@@ -247,7 +247,8 @@ line.
 A script whose check is certain — a known token shape, a literal under a secret-named name, a webhook URL, or a
 `${…:+…}` find whose operand holds a word that could be a token before the first `;`, `|` or `&`, including an
 assignment form such as `PASSWORD="${TOKEN:+on}abc123def"` — still keeps hook and script out, with no question; the
-hooks question and the report name its line without showing its content. `--yes` and runs without a terminal never copy
+hooks question and the report name its line without showing its content when a single line holds the find, and name
+no line when only the whole script matches. `--yes` and runs without a terminal never copy
 a script the screen is unsure of. The status line's script copies without a question and keeps the plain screen, so a
 `curl --tlsv1.2 …` or `cat secrets-v2/token` inside such a fallback passes there, and as an ordinary command anywhere.
 

@@ -260,6 +260,16 @@ func TestHookScriptsNameTheLineOfACertainFindWithoutItsText(t *testing.T) {
 	require.NotContains(t, reason, token)
 }
 
+func TestHookScriptsNameNoLineOfACertainFindThatMatchesOnlyAcrossLines(t *testing.T) {
+	home := scriptsHome(t, map[string]string{
+		"check.sh": "#!/bin/sh\ncurl --access-token \\\nabc123def\n",
+	})
+	scripts := newHookScripts(home, t.TempDir(), nil)
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	require.Equal(t, ScriptSecretRefusal, scripts.check(call))
+}
+
 func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {
 	home := scriptsHome(t, map[string]string{
 		"reads.py": "token=os.environ['X']\n", "holds.py": "password = \"hunter2\"\n", "reads.sh": "token=abc\n",

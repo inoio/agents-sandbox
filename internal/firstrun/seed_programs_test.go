@@ -99,7 +99,7 @@ func TestSeedCopiesNoDeclinedScriptForTheStatusLine(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hookOffers, 1)
 	require.Equal(t, []string{
-		"its script is not copied: from line 2 of the script may contain a secret; the copy was declined",
+		"its script is not copied: line 2 of the script may contain a secret; the copy was declined",
 	}, programCheck(t, offers, "statusLine").Notes)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
 }
