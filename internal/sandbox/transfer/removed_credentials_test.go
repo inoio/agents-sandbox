@@ -66,6 +66,23 @@ func TestABareEnvReferenceUnderASecretKeyIsNoCredential(t *testing.T) {
 	}
 }
 
+// A reference inside a subtree a secret-named key holds, beside a literal that
+// gives the key's table away, names a variable like the whole value does, so it
+// stays out of the removed settings' credentials.
+func TestAReferenceInsideALeakingSecretSubtreeIsNoCredential(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"apiKey":{"note":"literal-under-secret-key","fileRef":"{file:/run/secrets/acme}","bare":"BARE_SECRET_WORD"}}`,
+	)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"apiKey"}})
+
+	require.Subset(t, found, []string{"literal-under-secret-key"})
+	require.NotContains(t, found, "{file:/run/secrets/acme}")
+	require.NotContains(t, found, "BARE_SECRET_WORD")
+}
+
 func TestACredentialStoreSelectorIsNoRemovedCredential(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"cli_auth_credentials_store", "mcp_oauth_credentials_store"} {
