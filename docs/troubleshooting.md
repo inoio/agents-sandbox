@@ -412,6 +412,13 @@ anything reaches the upstream. Seven causes:
   so the proxy cannot verify the hostname. Let the application resolve the name through the sandbox's resolver; see
   [Intermittent denials for an allowed host](#intermittent-denials-for-an-allowed-host).
 
+> **Note:** The cached-DNS-answer cause is a known gap, and the failure is intermittent: the upstream answers `401`
+> only while the agent keeps the stale address. The real key never enters the sandbox, so the upstream sees only the
+> placeholder and rejects the request. The failure ends once the agent looks the name up again — after its cache
+> expires, or on the next start — because the sandbox then sees a fresh answer for the name and substitutes the
+> secret. A fix is pending in the microsandbox runtime
+> ([microsandbox#2313](https://github.com/superradcompany/microsandbox/pull/2313)).
+
 A common case is GitHub Copilot on GitHub Enterprise, where OpenCode 2 calls the enterprise domain instead of
 `api.githubcopilot.com`; see
 [GitHub Copilot with opencode2]({% link configuration/secrets.md %}#github-copilot-with-opencode2).
