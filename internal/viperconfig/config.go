@@ -294,6 +294,8 @@ const (
 	// KeyWorkspaceOnSensitiveBind is the action when /workspace would bind a
 	// sensitive host path: ask, allow, or deny.
 	KeyWorkspaceOnSensitiveBind = "workspace.on-sensitive-bind"
+	// configAnswerAsk is the shared dialog-answer value ask.
+	configAnswerAsk = "ask"
 	// keyMemoryAutogrowEnabled and keyMemoryAutogrowMax name the opt-in
 	// mid-session memory auto-grow block.
 	keyMemoryAutogrowEnabled = "memory-autogrow.enabled"

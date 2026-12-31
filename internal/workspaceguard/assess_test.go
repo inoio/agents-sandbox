@@ -48,24 +48,18 @@ func TestAssessHomeAndBroadRoots(t *testing.T) {
 	if got := Assess(git.Identity{BindRoot: "/"}, paths, env); !hasFinding(got, "/", "filesystem root") {
 		t.Errorf("root bind findings = %+v, want filesystem root finding", got.Findings)
 	}
-	if got := Assess(
-		git.Identity{BindRoot: filepath.Join(os.TempDir(), "project")},
-		paths,
-		env,
-	); hasFinding(
+	tempRoot := t.TempDir()
+	tempEnv := envFrom(map[string]string{"TMPDIR": tempRoot})
+	if got := Assess(git.Identity{BindRoot: filepath.Join(tempRoot, "project")}, paths, tempEnv); hasFinding(
 		got,
-		os.TempDir(),
+		tempRoot,
 		"temporary directory",
 	) {
 		t.Errorf("project under temp findings = %+v, want no temporary-directory finding", got.Findings)
 	}
-	if got := Assess(
-		git.Identity{BindRoot: os.TempDir()},
-		paths,
-		env,
-	); !hasFinding(
+	if got := Assess(git.Identity{BindRoot: tempRoot}, paths, tempEnv); !hasFinding(
 		got,
-		os.TempDir(),
+		tempRoot,
 		"temporary directory",
 	) {
 		t.Errorf("temp root bind findings = %+v, want temporary-directory finding", got.Findings)

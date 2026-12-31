@@ -77,7 +77,7 @@ func (r *Resolver) ManualPruneAge() time.Duration { return r.cfg.ManualPruneAge 
 // defaulting to ask when unset or when the resolver is nil.
 func (r *Resolver) WorkspaceOnSensitiveBind() string {
 	if r == nil || r.cfg.Workspace.OnSensitiveBind == "" {
-		return "ask"
+		return configAnswerAsk
 	}
 	return r.cfg.Workspace.OnSensitiveBind
 }

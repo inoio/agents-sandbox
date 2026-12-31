@@ -24,6 +24,8 @@ const (
 // falls back to ask.
 func ParsePolicy(value string) Policy {
 	switch Policy(value) {
+	case PolicyAsk:
+		return PolicyAsk
 	case PolicyAllow:
 		return PolicyAllow
 	case PolicyDeny:
@@ -66,6 +68,7 @@ func Ensure(assessment Assessment, policy Policy, preview bool, ui UI, remember 
 		return nil
 	}
 	switch policy {
+	case PolicyAsk:
 	case PolicyDeny:
 		return fmt.Errorf(
 			"%s is deny: /workspace would bind %s exposing sensitive host paths: %s; change directory to a project or change %s",
@@ -111,15 +114,19 @@ func Ensure(assessment Assessment, policy Policy, preview bool, ui UI, remember 
 		"Save %s: allow for this user?",
 		launcherconfig.KeyWorkspaceOnSensitiveBind,
 	), false)
-	if err != nil || !agreed {
-		return nil
+	if err == nil && agreed {
+		dir, rememberErr := remember(string(PolicyAllow))
+		if rememberErr != nil {
+			ui.Warnf("could not save %s: %v", launcherconfig.KeyWorkspaceOnSensitiveBind, rememberErr)
+		} else {
+			ui.Infof(
+				"saved %s: %s in %s",
+				launcherconfig.KeyWorkspaceOnSensitiveBind,
+				PolicyAllow,
+				termio.EscapeControl(dir),
+			)
+		}
 	}
-	dir, err := remember(string(PolicyAllow))
-	if err != nil {
-		ui.Warnf("could not save %s: %v", launcherconfig.KeyWorkspaceOnSensitiveBind, err)
-		return nil
-	}
-	ui.Infof("saved %s: %s in %s", launcherconfig.KeyWorkspaceOnSensitiveBind, PolicyAllow, termio.EscapeControl(dir))
 	return nil
 }
 

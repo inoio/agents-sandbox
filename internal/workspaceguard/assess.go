@@ -57,7 +57,7 @@ func Assess(identity git.Identity, paths configpaths.ConfigPaths, env func(strin
 		env = func(string) string { return "" }
 	}
 	bindRoot := resolvePath(identity.BindRoot)
-	assessment := Assessment{BindRoot: bindRoot}
+	assessment := Assessment{BindRoot: bindRoot, SharedGitDir: "", Findings: nil}
 	sources := protectedSources(paths, env)
 
 	for _, source := range sources {
@@ -98,10 +98,14 @@ func matches(source protectedSource, bindRoot string) bool {
 		return within(bindRoot, source.path)
 	case SensitiveDirectory:
 		return within(source.path, bindRoot) || within(bindRoot, source.path)
-	default:
+	case SensitiveFile:
 		return within(bindRoot, source.path)
+	default:
+		return false
 	}
 }
+
+type addProtectedSource func(path, reason string, relation Relation)
 
 func protectedSources(paths configpaths.ConfigPaths, env func(string) string) []protectedSource {
 	var sources []protectedSource
@@ -117,11 +121,20 @@ func protectedSources(paths configpaths.ConfigPaths, env func(string) string) []
 		seen[resolved] = true
 		sources = append(sources, protectedSource{path: resolved, reason: reason, relation: relation})
 	}
-
 	home, homeErr := paths.UserHomeDir()
 	if homeErr == nil {
 		home = resolvePath(home)
-		// Broad roots first so a shared path keeps the broader relation.
+	}
+	addBroadRoots(add, env, home, homeErr)
+	addLauncherDirectories(add, paths, home, homeErr)
+	addCredentialDirectories(add, env, home, homeErr)
+	addSensitiveFiles(add, env)
+	return sources
+}
+
+func addBroadRoots(add addProtectedSource, env func(string) string, home string, homeErr error) {
+	if homeErr == nil {
+		// Broad roots register first so a shared path keeps the broader relation.
 		add(home, "home directory", BroadRoot)
 	}
 	add("/", "filesystem root", BroadRoot)
@@ -130,7 +143,14 @@ func protectedSources(paths configpaths.ConfigPaths, env func(string) string) []
 	}
 	add("/tmp", "temporary directory", BroadRoot)
 	add("/var/tmp", "temporary directory", BroadRoot)
+}
 
+func addLauncherDirectories(
+	add addProtectedSource,
+	paths configpaths.ConfigPaths,
+	home string,
+	homeErr error,
+) {
 	configDir := paths.UserConfigDir()
 	dataDir := paths.UserDataDir()
 	stateDir := paths.UserStateDir()
@@ -153,21 +173,30 @@ func protectedSources(paths configpaths.ConfigPaths, env func(string) string) []
 	addXDGBase(dataDir, "XDG data base")
 	addXDGBase(stateDir, "XDG state base")
 	addXDGBase(cacheDir, "XDG cache base")
+}
 
+func addCredentialDirectories(
+	add addProtectedSource,
+	env func(string) string,
+	home string,
+	homeErr error,
+) {
 	add(env("XDG_RUNTIME_DIR"), "XDG runtime directory", SensitiveDirectory)
 	add(env("GNUPGHOME"), "GnuPG home", SensitiveDirectory)
 	add(env("DOCKER_CONFIG"), "Docker config directory", SensitiveDirectory)
 	add(env("AZURE_CONFIG_DIR"), "Azure config directory", SensitiveDirectory)
-
-	if homeErr == nil {
-		for _, name := range []string{".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store"} {
-			add(filepath.Join(home, name), "credential directory", SensitiveDirectory)
-		}
-		if goos == "darwin" {
-			add(filepath.Join(home, "Library"), "macOS Library", SensitiveDirectory)
-		}
+	if homeErr != nil {
+		return
 	}
+	for _, name := range []string{".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store"} {
+		add(filepath.Join(home, name), "credential directory", SensitiveDirectory)
+	}
+	if goos == "darwin" {
+		add(filepath.Join(home, "Library"), "macOS Library", SensitiveDirectory)
+	}
+}
 
+func addSensitiveFiles(add addProtectedSource, env func(string) string) {
 	add(env("SSH_AUTH_SOCK"), "SSH agent socket", SensitiveFile)
 	if dockerHost := env("DOCKER_HOST"); dockerHost != "" {
 		if parsed, err := url.Parse(dockerHost); err == nil && parsed.Scheme == "unix" && parsed.Path != "" {
@@ -182,8 +211,6 @@ func protectedSources(paths configpaths.ConfigPaths, env func(string) string) []
 	add(env("AWS_WEB_IDENTITY_TOKEN_FILE"), "AWS configuration", SensitiveFile)
 	add(env("GOOGLE_APPLICATION_CREDENTIALS"), "Google credentials", SensitiveFile)
 	add(env("GIT_CONFIG_GLOBAL"), "git config", SensitiveFile)
-
-	return sources
 }
 
 // resolvePath makes path absolute and resolves symlinks, falling back to the
