@@ -278,7 +278,7 @@ for filesystem setup and the disk probe. Because a pre-helper image cannot compl
 background task starts, the image disposition does not offer background or skip for such a stale image and rebuilds now.
 
 **Guest-helper capability label.** A rendered runner image carries
-`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count`; the image disposition reads the label to
+`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count-home-manifest`; the image disposition reads the label to
 decide whether a stale current image may be kept. Images without the label, or carrying an earlier value whose helper
 lacks the required capabilities (such as `filesystem`, which rejects `--unix-socket`), are incompatible: normally they
 force the synchronous rebuild described above, and under `--no-rebuild` their reuse is rejected with rebuild guidance.
@@ -287,7 +287,7 @@ force the synchronous rebuild described above, and under `--no-rebuild` their re
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,
 `sse.go`, `disk.go`, `open.go`, the resolution verb in `resolve.go`, and the filesystem verbs in `fs.go` with the Linux descriptor traversal in
 `fs_linux.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
-checked in. It ships the `http`, `sse`, `disk`, `open`, `resolve`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
+checked in. It ships the `http`, `sse`, `disk`, `open`, `resolve`, `home-manifest`, `home-merge`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
 
 **`open` verb and the `xdg-open` shim.** Invoking the helper under `xdg-open`, `x-www-browser`, or `sensible-browser`
 dispatches to `open`, and `agents-sandbox-guest open` exposes the same behavior explicitly. It preserves the historical

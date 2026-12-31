@@ -3087,3 +3087,60 @@ func TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner(t *testing.T) {
 		}
 	}
 }
+
+// TestGuestHelperLabelValueNamesHomeManifest pins the exact capability label
+// value so an image carrying a helper with the home-manifest verb is required
+// to be rebuilt when the helper is older.
+func TestGuestHelperLabelValueNamesHomeManifest(t *testing.T) {
+	const want = "filesystem-unix-socket-json-array-count-home-manifest"
+	if guestHelperLabelValue != want {
+		t.Errorf("guestHelperLabelValue = %q, want %q", guestHelperLabelValue, want)
+	}
+}
+
+// TestRunnerImageWritesHomeManifest pins the build-time manifest recording: the
+// runner writes the image's home manifest as root after the project body and
+// helper protection, after finalization, and before the runtime-library and
+// launcher-tool checks, restoring USER dev for the later blocks.
+func TestRunnerImageWritesHomeManifest(t *testing.T) {
+	a, ok := agent.Lookup("hermes")
+	if !ok {
+		t.Fatal("hermes agent not registered")
+	}
+	const bodyLine = "RUN echo home-manifest-body"
+	project := []byte("FROM debian:trixie-slim\n" + bodyLine + "\n")
+	final := finalStage(t, mustRender(t, a, project, dockerOff))
+
+	command := guest.HelperPath + " home-manifest /home/dev > " + HomeManifestPath
+	wantBlock := "USER root\nRUN set -e; " + command +
+		"; chmod 0644 " + HomeManifestPath + "\nUSER dev\n"
+	if !strings.Contains(final, wantBlock) {
+		t.Errorf("final stage missing home manifest block %q; got:\n%s", wantBlock, final)
+	}
+
+	markers := []struct {
+		name string
+		text string
+	}{
+		{"project body", bodyLine},
+		{"helper protection", "guest helper ancestor $d must be a real directory"},
+		{"finalization", "LABEL org.agents-sandbox.identity.user=$IDENTITY_USER"},
+		{"home manifest", command},
+		{"runtime libraries", "agent runtime library missing"},
+		{"launcher tools", "launcher runtime tool missing: /bin/sh"},
+	}
+	index := make(map[string]int, len(markers))
+	for _, marker := range markers {
+		at := strings.Index(final, marker.text)
+		if at < 0 {
+			t.Fatalf("final stage missing %s marker %q; got:\n%s", marker.name, marker.text, final)
+		}
+		index[marker.name] = at
+	}
+	for i := 1; i < len(markers); i++ {
+		previous, current := markers[i-1].name, markers[i].name
+		if index[previous] >= index[current] {
+			t.Errorf("%s must run before %s; got:\n%s", previous, current, final)
+		}
+	}
+}

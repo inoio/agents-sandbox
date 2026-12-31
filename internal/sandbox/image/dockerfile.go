@@ -161,13 +161,14 @@ const (
 
 // guestHelperLabelKey and guestHelperLabelValue mark a runner image that carries
 // the protected guest helper with the filesystem verbs, Unix-socket HTTP probes,
-// and JSON array counting at guest.HelperPath. The value names the required
-// capability set, so an image carrying an earlier helper (such as one that
-// rejects --unix-socket or --json-array-count) is treated as incompatible and
-// rebuilt rather than run.
+// JSON array counting, and home manifest generation at guest.HelperPath. The
+// value names the required capability set, so an image carrying an earlier
+// helper (such as one that rejects --unix-socket or --json-array-count, or
+// lacks the home-manifest verb) is treated as incompatible and rebuilt rather
+// than run.
 const (
 	guestHelperLabelKey   = "org.agents-sandbox.guest-helper"
-	guestHelperLabelValue = "filesystem-unix-socket-json-array-count"
+	guestHelperLabelValue = "filesystem-unix-socket-json-array-count-home-manifest"
 )
 
 // dockerfileIDLabelKey is the image label carrying the content identity of the
@@ -671,6 +672,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 		agentImageConfigBlock(a.Profile),
 		hookBlock(a.Profile),
 		finalizationBlock(),
+		homeManifestBlock(),
 		runtimeLibsBlock(a.Profile),
 		launcherToolsBlock(),
 	)
@@ -1087,6 +1089,16 @@ RUN groupadd -f -g "$USER_GID" dev; \
       { p=/bin/sh; for sh in bash zsh sh; do q="$(command -v "$sh" 2>/dev/null)" && { p="$q"; break; }; done; \
         useradd -m -u "$USER_UID" -g dev -s "$p" dev; }
 `
+}
+
+// homeManifestBlock records the image's home-directory manifest for the
+// launcher's per-file home merge. It runs as root after finalizationBlock, which
+// leaves USER dev, and restores USER dev for the following blocks.
+func homeManifestBlock() string {
+	return fmt.Sprintf(`USER root
+RUN set -e; %s home-manifest /home/dev > %s; chmod 0644 %s
+USER dev
+`, guest.HelperPath, HomeManifestPath, HomeManifestPath)
 }
 
 // finalizationBlock records the image contract labels and makes dev the runtime

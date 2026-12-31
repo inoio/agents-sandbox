@@ -156,7 +156,7 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
   background image store, a free per-key background-job lock at disposition (probed; a live job for another target
   omits the background option rather than promising a second build), no `--rebuild`, no changed explicit
   `--agent-version` pin for a tool-managed agent, and not `--dry-run-vm`. The current image must carry the protected
-  guest helper capability (`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count`): an image
+  guest helper capability (`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count-home-manifest`): an image
   without the label or carrying an earlier helper capability cannot keep running because fresh-home prefill or rootless
   Docker setup needs the current helper before the background task starts, so background is ineligible and skip is not
   offered; the

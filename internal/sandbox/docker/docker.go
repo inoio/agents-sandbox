@@ -1,11 +1,16 @@
 package docker
 
 import (
+	"archive/tar"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"path"
 	"sync"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 )
 
@@ -45,6 +50,7 @@ type Client interface {
 		ref string,
 		opts client.ImagePullOptions,
 	) (client.ImagePullResponse, error)
+	ReadImageFile(ctx context.Context, imageRef, path string) ([]byte, error)
 	Ping(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
 }
 
@@ -157,6 +163,77 @@ func (realDockerClient) ImagePull(
 	}
 	opts.RegistryAuth = pullRegistryAuth(ref)
 	return mobyClient.ImagePull(ctx, ref, opts)
+}
+
+// ReadImageFile reads one regular file from the image's filesystem without
+// starting a container. It creates a stopped container from the image, copies
+// the file out as a tar archive, and force-removes the container. A missing
+// file or image reports a Docker not-found error.
+func (realDockerClient) ReadImageFile(
+	ctx context.Context,
+	imageRef, filePath string,
+) ([]byte, error) {
+	if err := ensureMobyClient(); err != nil {
+		return nil, err
+	}
+	created, err := mobyClient.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:           nil,
+		HostConfig:       nil,
+		NetworkingConfig: nil,
+		Platform:         nil,
+		Name:             "",
+		Image:            imageRef,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create container for image %s: %w", imageRef, err)
+	}
+	defer func() {
+		_, _ = mobyClient.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{
+			RemoveVolumes: false,
+			RemoveLinks:   false,
+			Force:         true,
+		})
+	}()
+	archive, err := mobyClient.CopyFromContainer(ctx, created.ID, client.CopyFromContainerOptions{
+		SourcePath: filePath,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = archive.Content.Close() }()
+	return readFileFromTar(archive.Content, filePath)
+}
+
+// readFileFromTar returns the contents of the regular file matching filePath
+// in a tar archive produced by CopyFromContainer. The daemon names a copied
+// file entry by its base name, while some paths keep the full name, so either
+// spelling matches.
+func readFileFromTar(archive io.Reader, filePath string) ([]byte, error) {
+	wanted := path.Clean("/" + filePath)
+	wantedBase := path.Base(wanted)
+	reader := tar.NewReader(archive)
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read archive for %s: %w", filePath, err)
+		}
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		normalized := path.Clean("/" + header.Name)
+		if normalized != wanted && path.Clean(header.Name) != wantedBase {
+			continue
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, fmt.Errorf("read %s from archive: %w", filePath, err)
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("read image file %s: %w", filePath, cerrdefs.ErrNotFound.WithMessage("not found"))
 }
 
 func (realDockerClient) Ping(

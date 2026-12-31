@@ -1,14 +1,18 @@
 package docker
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/moby/moby/api/types/registry"
@@ -299,5 +303,214 @@ func TestRealClientImageBuildSendsRegistryCredentials(t *testing.T) {
 	}
 	if got := auths["registry.example.com"]; got.Username != "user" || got.Password != "secret" {
 		t.Errorf("X-Registry-Config[registry.example.com] = %q/%q, want user/secret", got.Username, got.Password)
+	}
+}
+
+// useMobyStubServer points the shared moby client at an httptest server running
+// handler for the duration of the test.
+func useMobyStubServer(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_ping" {
+			w.Header().Set("Api-Version", "1.57")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	mobyClientForTest, err := client.New(client.WithHost(server.URL))
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	origEnsure := ensureMobyClient
+	origClient := mobyClient
+	ensureMobyClient = func() error {
+		mobyClient = mobyClientForTest
+		return nil
+	}
+	t.Cleanup(func() {
+		ensureMobyClient = origEnsure
+		mobyClient = origClient
+	})
+}
+
+type recordedDockerRequest struct {
+	method   string
+	path     string
+	copyPath string
+	force    string
+	body     string
+}
+
+func tarWithFile(t *testing.T, name string, content []byte) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	if err := writer.WriteHeader(&tar.Header{
+		Name:     name,
+		Mode:     0o644,
+		Size:     int64(len(content)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatalf("WriteHeader: %v", err)
+	}
+	if _, err := writer.Write(content); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return archive.Bytes()
+}
+
+// TestRealClientReadImageFile pins the no-start container flow: create from the
+// image, copy the requested path out as a tar entry, and force-remove the
+// container after reading the file.
+func TestRealClientReadImageFile(t *testing.T) {
+	const imageRef = "agents-sandbox/example:latest"
+	const filePath = "/etc/agents-sandbox/home-manifest.json"
+	wantData := []byte(`{"v":1}`)
+
+	var mu sync.Mutex
+	var requests []recordedDockerRequest
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedDockerRequest{
+			method:   r.Method,
+			path:     r.URL.Path,
+			copyPath: r.URL.Query().Get("path"),
+			force:    r.URL.Query().Get("force"),
+			body:     string(body),
+		})
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"container-123","Warnings":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+			w.Header().Set("X-Docker-Container-Path-Stat", "e30=")
+			w.Header().Set("Content-Type", "application/x-tar")
+			_, _ = w.Write(tarWithFile(t, "home-manifest.json", wantData))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	got, err := (realDockerClient{}).ReadImageFile(context.Background(), imageRef, filePath)
+	if err != nil {
+		t.Fatalf("ReadImageFile: %v", err)
+	}
+	if !bytes.Equal(got, wantData) {
+		t.Errorf("ReadImageFile = %q, want %q", got, wantData)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 3 {
+		t.Fatalf("recorded %d requests (%+v), want create, copy, remove", len(requests), requests)
+	}
+	if requests[0].method != http.MethodPost || requests[0].path != "/v1.57/containers/create" {
+		t.Errorf("first request = %s %s, want POST /v1.57/containers/create", requests[0].method, requests[0].path)
+	}
+	if !strings.Contains(requests[0].body, imageRef) {
+		t.Errorf("create body = %s, want image %q", requests[0].body, imageRef)
+	}
+	if requests[1].method != http.MethodGet || requests[1].copyPath != filePath {
+		t.Errorf("second request = %s path %q, want GET copy of %q", requests[1].method, requests[1].copyPath, filePath)
+	}
+	if requests[2].method != http.MethodDelete || requests[2].force != "1" {
+		t.Errorf("third request = %s force %q, want DELETE force=1", requests[2].method, requests[2].force)
+	}
+}
+
+// TestRealClientReadImageFileMissingPath pins that a missing file surfaces as a
+// Docker not-found error and the temporary container is still removed.
+func TestRealClientReadImageFileMissingPath(t *testing.T) {
+	var mu sync.Mutex
+	removed := false
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"container-123"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"no such file"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+			mu.Lock()
+			removed = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		context.Background(), "agents-sandbox/example:latest", "/missing",
+	)
+	if err == nil {
+		t.Fatal("ReadImageFile = nil error for missing path")
+	}
+	if !IsNotFound(err) {
+		t.Errorf("ReadImageFile error = %v, want a Docker not-found error", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !removed {
+		t.Error("temporary container was not removed after the copy failure")
+	}
+}
+
+// TestRealClientReadImageFileArchiveMissingEntry pins that an archive without
+// the requested path surfaces as a Docker not-found error.
+func TestRealClientReadImageFileArchiveMissingEntry(t *testing.T) {
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"container-123"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+			w.Header().Set("X-Docker-Container-Path-Stat", "e30=")
+			w.Header().Set("Content-Type", "application/x-tar")
+			_, _ = w.Write(tarWithFile(t, "other.json", []byte("{}")))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		context.Background(), "agents-sandbox/example:latest", "/etc/agents-sandbox/home-manifest.json",
+	)
+	if err == nil {
+		t.Fatal("ReadImageFile = nil error when the archive lacks the path")
+	}
+	if !IsNotFound(err) {
+		t.Errorf("ReadImageFile error = %v, want a Docker not-found error", err)
+	}
+}
+
+// TestRealClientReadImageFileConstructionFailure pins the shared-client
+// construction failure branch ReadImageFile guards on.
+func TestRealClientReadImageFileConstructionFailure(t *testing.T) {
+	wantErr := errors.New("no docker")
+	orig := ensureMobyClient
+	ensureMobyClient = func() error { return wantErr }
+	t.Cleanup(func() { ensureMobyClient = orig })
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		context.Background(), "agents-sandbox/example:latest", "/etc/agents-sandbox/home-manifest.json",
+	)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ReadImageFile error = %v, want %v", err, wantErr)
 	}
 }

@@ -64,6 +64,7 @@ func TestFailFastDockerClientPanics(t *testing.T) {
 		{"ImageSave", func() { _, _ = f.ImageSave(ctx, nil) }},
 		{"ImageRemove", func() { _, _ = f.ImageRemove(ctx, "ref", client.ImageRemoveOptions{}) }},
 		{"ImagePull", func() { _, _ = f.ImagePull(ctx, "ref", client.ImagePullOptions{}) }},
+		{"ReadImageFile", func() { _, _ = f.ReadImageFile(ctx, "ref", "/path") }},
 		{"Ping", func() { _, _ = f.Ping(ctx, client.PingOptions{}) }},
 	}
 	for _, tc := range tests {
@@ -144,4 +145,45 @@ func TestInstallFailFastGetPanicsWithAPointerToWithDockerMock(t *testing.T) {
 	}()
 	InstallFailFastGet()
 	docker.Get().Ping(context.Background(), client.PingOptions{})
+}
+
+// TestMockDockerClientReadImageFile verifies the mock forwards ReadImageFile to
+// the configured function and returns nil data when the function is unset.
+func TestMockDockerClientReadImageFile(t *testing.T) {
+	ctx := context.Background()
+	const imageRef = "agents-sandbox/example:latest"
+	const filePath = "/etc/agents-sandbox/home-manifest.json"
+
+	t.Run("calls ReadImageFileFn with the arguments", func(t *testing.T) {
+		want := []byte(`{"v":1}`)
+		m := &MockDockerClient{
+			ReadImageFileFn: func(gotCtx context.Context, gotRef, gotPath string) ([]byte, error) {
+				if gotCtx != ctx {
+					t.Errorf("ReadImageFile ctx = %v, want %v", gotCtx, ctx)
+				}
+				if gotRef != imageRef || gotPath != filePath {
+					t.Errorf("ReadImageFile args = %q, %q, want %q, %q", gotRef, gotPath, imageRef, filePath)
+				}
+				return want, nil
+			},
+		}
+
+		got, err := m.ReadImageFile(ctx, imageRef, filePath)
+		if err != nil {
+			t.Fatalf("ReadImageFile() error = %v", err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("ReadImageFile() data = %q, want %q (-want +got):\n%s", got, want, diff)
+		}
+	})
+
+	t.Run("nil fn returns empty result", func(t *testing.T) {
+		got, err := (&MockDockerClient{}).ReadImageFile(ctx, imageRef, filePath)
+		if err != nil {
+			t.Fatalf("ReadImageFile() error = %v", err)
+		}
+		if got != nil {
+			t.Errorf("ReadImageFile() data = %q, want nil", got)
+		}
+	})
 }
