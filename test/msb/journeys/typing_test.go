@@ -87,6 +87,44 @@ func TestTypeUntilEchoedTypesOnceWhenTheFirstWriteEchoes(t *testing.T) {
 	}
 }
 
+// lateEchoTerminal echoes each write only after delay.
+type lateEchoTerminal struct {
+	fakeTerminal
+
+	delay time.Duration
+}
+
+func (l *lateEchoTerminal) Write(data []byte) error {
+	text := append([]byte(nil), data...)
+	time.AfterFunc(l.delay, func() { _ = l.fakeTerminal.Write(text) })
+	return nil
+}
+
+// The echo arrives later than the pause lasts, so a pause spent before the echo
+// cannot pass for one after it.
+func TestTypeForSubmitPausesAfterTheEcho(t *testing.T) {
+	t.Parallel()
+	const echoDelay = 600 * time.Millisecond
+	const wantPause = 500 * time.Millisecond
+	start := time.Now()
+
+	err := typeForSubmit(&lateEchoTerminal{delay: echoDelay}, "hello", 1, 5*time.Second)
+	if err != nil {
+		t.Fatalf("typeForSubmit: %v", err)
+	}
+	if spent := time.Since(start); spent < echoDelay+wantPause {
+		t.Errorf("typeForSubmit returned after %s, want a %s pause after the echo at %s", spent, wantPause, echoDelay)
+	}
+}
+
+func TestTypeForSubmitFailsWhenThePromptIsNeverEchoed(t *testing.T) {
+	t.Parallel()
+
+	if err := typeForSubmit(&fakeTerminal{swallowed: 1}, "hello", 1, fastEchoWait); err == nil {
+		t.Error("typeForSubmit succeeded although nothing was echoed")
+	}
+}
+
 // An echo is only what the terminal printed after the write: a placeholder or an
 // earlier message already on screen that contains the prompt text is not one.
 func TestTypeUntilEchoedIgnoresThePromptTextAlreadyOnScreen(t *testing.T) {

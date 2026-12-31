@@ -186,7 +186,8 @@ on screen cannot pass for the turn's reply, and a title request does not count a
 
 A TUI can paint before it takes input: opencode2 answers its terminal-capability queries first and, on the host,
 swallowed an early write whole. `StepSendPrompt` therefore types the prompt, waits for the harness to echo it (only
-output printed after the write counts), and retypes on a missing echo before it presses Enter. A partly swallowed
+output printed after the write counts), and retypes on a missing echo. It then pauses 500 ms, unscaled, before it
+presses Enter: a TUI that gets text and Enter within milliseconds can drop the Enter. A partly swallowed
 write or a late echo could leave stray characters before the retyped prompt; a journey only needs the turn to be
 sent, so it tolerates that. A prompt must be text a repaint does not print on its own, since the echo is a
 substring match. The echo also comes from the terminal itself while no harness reads it, so the step is only

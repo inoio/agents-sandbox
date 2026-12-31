@@ -566,6 +566,22 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 	}
 }
 
+// A harness that is gone before the prompt is typed never echoes it, and the
+// step must fail naming the unechoed prompt instead of pressing Enter anyway.
+func TestStepSendPromptFailsWhenThePromptIsNeverEchoed(t *testing.T) {
+	t.Parallel()
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "true")
+	if _, err := ses.WaitExit(5 * time.Second); err != nil {
+		t.Fatalf("the harness did not exit: %v", err)
+	}
+	c := &Context{TB: t, Session: ses}
+
+	err := StepSendPrompt("hello").Run(c)
+	if err == nil || !strings.Contains(err.Error(), "exited") {
+		t.Errorf("StepSendPrompt error = %v, want the exited harness named as the unechoed prompt", err)
+	}
+}
+
 // A harness that rejects a prompt as too early gets Enter again also where no
 // turn can reach the stub: its editor would otherwise keep the prompt.
 func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
@@ -577,15 +593,22 @@ func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
 			accepted := filepath.Join(t.TempDir(), "accepted")
 			c := &Context{
 				TB: t, Stub: stub, Harness: piFamilyHarness(""),
-				Spec: driver.Spec{Network: "none"}, TimeoutFactor: shortStepBudget(t),
+				Spec: driver.Spec{Network: "none"}, // The step stops watching after a few quiet rechecks; 200ms
+				// each leaves a loaded runner's shell time to print the notice.
+				TimeoutFactor: 0.2,
 				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
 					"sh", "-c", script, piStartupBusyMarker, accepted),
 			}
 			if err := StepSendPrompt("hello").Run(c); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(accepted); err != nil {
-				t.Errorf("the rejected prompt was not submitted again: %v", err)
+			// The shell creates the file only after it read the last Enter.
+			err := pollUntil(5*time.Second, 10*time.Millisecond, func() (bool, error) {
+				_, statErr := os.Stat(accepted)
+				return statErr == nil, nil
+			}, func() error { return nil })
+			if _, statErr := os.Stat(accepted); err != nil || statErr != nil {
+				t.Errorf("the rejected prompt was not submitted again: %v", statErr)
 			}
 		})
 	}
