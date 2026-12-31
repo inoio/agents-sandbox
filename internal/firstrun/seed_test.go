@@ -520,6 +520,26 @@ func TestWriteSeedSecretReturnsTheEditAndWrapsAFailure(t *testing.T) {
 	require.Error(t, errors.Unwrap(err))
 }
 
+// TestSeedSkipsNamesTheSecretsAConflictLeavesDeclared pins the reporting
+// contract: a changed secret file names only the secrets actually written, never
+// a value, and a removed secret file is reported as removed.
+func TestSeedSkipsNamesTheSecretsAConflictLeavesDeclared(t *testing.T) {
+	err := seedSkips{
+		changedSecretFile:   "/secret/env.secret.yaml",
+		secretWriteConflict: true,
+		writtenSecrets:      []string{"A_API_KEY"},
+	}.err()
+	require.ErrorContains(t, err,
+		"left /secret/env.secret.yaml as it is, because it changed during a failed install: "+
+			"a secret write conflicted with another writer's edit")
+	require.ErrorContains(t, err, "the install wrote A_API_KEY there")
+	require.ErrorContains(t, err, "bound to sessions, including this run, until you delete its entry")
+
+	removed := seedSkips{removedSecretFile: "/secret/env.secret.yaml"}.err()
+	require.ErrorContains(t, removed,
+		"/secret/env.secret.yaml was removed during a failed install and was not restored")
+}
+
 // TestSeedFromHostReportsAFailedManagedWrite pins the managed-config write
 // failure: when the target cannot be written, the file is left unseeded and
 // reported. The config holds no credential, so no secret is written first.

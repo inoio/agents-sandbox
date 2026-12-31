@@ -196,6 +196,18 @@ type SeedResult struct {
 
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
+	// changedSecretFile is the secret file a failed install left as it is,
+	// because someone else changed it.
+	changedSecretFile string
+	// secretWriteConflict is true when changedSecretFile was left because a
+	// secret write conflicted with a competing edit.
+	secretWriteConflict bool
+	// removedSecretFile is the secret file that was removed during a failed
+	// install and left removed.
+	removedSecretFile string
+	// writtenSecrets names the secrets the failed install wrote and did not
+	// undo.
+	writtenSecrets          []string
 	unseedable              []string
 	unbound                 []string
 	unmergeable             []string
@@ -217,6 +229,25 @@ func (s seedSkips) err() error {
 		if len(paths) > 0 {
 			clauses = append(clauses, fmt.Sprintf(format, len(paths), truncatedList(paths)))
 		}
+	}
+	declared := fmt.Sprintf("the install wrote %s there, and each of these it still holds stays declared and is "+
+		"bound to sessions, including this run, until you delete its entry", strings.Join(s.writtenSecrets, ", "))
+	if s.changedSecretFile != "" {
+		reason := "because it changed during a failed install"
+		if s.secretWriteConflict {
+			reason += ": a secret write conflicted with another writer's edit"
+		}
+		clause := fmt.Sprintf("left %s as it is, %s", s.changedSecretFile, reason)
+		if len(s.writtenSecrets) > 0 {
+			clause += fmt.Sprintf(". Note that %s, so reconcile it before you retry", declared)
+		} else {
+			clause += "; reconcile it before you retry"
+		}
+		clauses = append(clauses, clause)
+	}
+	if s.removedSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("%s was removed during a failed install and was not restored, so "+
+			"restore any declarations you still need before you retry", s.removedSecretFile))
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
