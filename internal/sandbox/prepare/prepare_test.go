@@ -2392,6 +2392,84 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	}
 }
 
+// bootSetupLockMapsContextKey and its sentinel mark the context the maps test
+// passes to the BootSetupLock seam; the seam reads the sentinel, so the test
+// recognizes the forwarded context without holding it.
+type bootSetupLockMapsContextKey struct{}
+
+const bootSetupLockMapsContextSentinel = "maps setup"
+
+// bootSetupLockMapsRecord records what the maps-test BootSetupLock seam was
+// invoked with and what it returned.
+type bootSetupLockMapsRecord struct {
+	calls        int
+	contextValue any
+	key          options.ProjectVMKey
+	wait         func()
+	released     bool
+	lockErr      error
+}
+
+func (record *bootSetupLockMapsRecord) release() { record.released = true }
+
+// bootSetupLockMapsSeam supplies a BootSetupLock seam that records its inputs
+// and returns a fixed release function and error, so the test can check the
+// context, key, wait callback, release function, and error are forwarded.
+func bootSetupLockMapsSeam() (func(context.Context, options.ProjectVMKey, func()) (func(), error), *bootSetupLockMapsRecord) {
+	record := &bootSetupLockMapsRecord{lockErr: errors.New("boot setup lock boom")}
+	return func(ctx context.Context, key options.ProjectVMKey, onWait func()) (func(), error) {
+		record.calls++
+		record.contextValue = ctx.Value(bootSetupLockMapsContextKey{})
+		record.key = key
+		record.wait = onWait
+		return record.release, record.lockErr
+	}, record
+}
+
+// assertBootSetupLockSeamForwarded invokes the mapped BootSetupLock seam once
+// and checks it got the context, key, and wait callback the test passed and
+// returned the injected release function and error.
+func assertBootSetupLockSeamForwarded(
+	t *testing.T,
+	seam func(context.Context, options.ProjectVMKey, func()) (func(), error),
+	seen *bootSetupLockMapsRecord,
+	key options.ProjectVMKey,
+) {
+	t.Helper()
+	if seam == nil {
+		t.Fatal("BootSetupLock seam not mapped")
+	}
+	waitInvoked := false
+	lockContext := context.WithValue(
+		context.Background(), bootSetupLockMapsContextKey{}, bootSetupLockMapsContextSentinel,
+	)
+	mappedRelease, mappedErr := seam(lockContext, key, func() { waitInvoked = true })
+	if seen.calls != 1 {
+		t.Fatalf("BootSetupLock seam invoked %d times, want 1", seen.calls)
+	}
+	if seen.contextValue != bootSetupLockMapsContextSentinel {
+		t.Error("BootSetupLock seam did not get the context the test passed")
+	}
+	if seen.key != key {
+		t.Errorf("BootSetupLock seam did not get the key the test passed: %+v", seen.key)
+	}
+	if seen.wait == nil {
+		t.Error("BootSetupLock seam did not get the wait callback the test passed")
+	} else {
+		seen.wait()
+		if !waitInvoked {
+			t.Error("BootSetupLock seam stored a different wait callback than the test passed")
+		}
+	}
+	if !errors.Is(mappedErr, seen.lockErr) {
+		t.Errorf("BootSetupLock seam error = %v, want %v", mappedErr, seen.lockErr)
+	}
+	mappedRelease()
+	if !seen.released {
+		t.Error("BootSetupLock seam returned a release function other than the injected one")
+	}
+}
+
 func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	sb := &msbtest.MockSandbox{Name_: "vm"}
@@ -2406,6 +2484,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		healthCalls++
 		return "ok", 0, nil
 	}
+	bootLockSeam, bootLockSeen := bootSetupLockMapsSeam()
 	opts := options.RunOptions{
 		ServeOnly:          true,
 		Worktree:           options.WorktreeSpec{Name: "wt", Base: "main"},
@@ -2413,6 +2492,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		DaemonReadyTimeout: 11 * time.Second,
 		Seams: options.Seams{
 			ProjectVMLock:   func(k options.ProjectVMKey) (func(), error) { return func() {}, nil },
+			BootSetupLock:   bootLockSeam,
 			HookInteractive: func() bool { return true },
 			DaemonHealth:    health,
 		},
@@ -2453,6 +2533,9 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		t.Fatalf("ProjectVMLock seam: %v", err)
 	}
 	release()
+	assertBootSetupLockSeamForwarded(
+		t, setup.Seams.BootSetupLock, bootLockSeen, options.ProjectVMKey{Slug: "proj", Agent: "opencode2"},
+	)
 	if setup.Seams.DaemonHealth == nil {
 		t.Fatal("DaemonHealth seam not mapped")
 	}
@@ -5288,5 +5371,41 @@ func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testin
 	}
 	if len(ui.VerboseCalls) == 0 {
 		t.Error("VerboseCalls empty, want Using image log")
+	}
+}
+
+// TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError pins that a
+// malformed home manifest still fails through the early mount check rather than
+// being swallowed.
+func TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), "config.yaml",
+		"home:\n  .tool/x:\n    source: 123\n")
+
+	_, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "source must be a string") {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v, want the home manifest failure", err)
+	}
+}
+
+func TestLoadConfigFilesForMountCheckReturnsLoadedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	cf, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v", err)
+	}
+	if cf == nil {
+		t.Fatal("loadConfigFilesForMountCheck = nil, want the loaded config")
 	}
 }

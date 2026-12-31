@@ -206,6 +206,13 @@ func setupHomeConflict(profile agent.Agent, scopes []configpaths.ConfigScope) er
 	main := merger.VMConfigPath(reprovision.VMHomeDir)
 	configDir := filepath.Dir(main)
 	configNames := append(slices.Clone(merger.ConfigFileNames()), filepath.Base(main))
+	// A member the import never copies cannot overlap with a mapping.
+	if hostOnly, ok := agent.AsHostOnlyConfigFilesProvider(profile); ok {
+		// gomutants:disable-next-line STATEMENT_REMOVE reason="DeleteFunc shifts in place and zeroes the tail, so a discarded result holds the same names"
+		configNames = slices.DeleteFunc(configNames, func(name string) bool {
+			return slices.Contains(hostOnly.HostOnlyConfigFiles(), name)
+		})
+	}
 	for _, mapping := range mappings {
 		target, source := mapping[0], mapping[1]
 		if filepath.Dir(target) == configDir && slices.Contains(configNames, filepath.Base(target)) {

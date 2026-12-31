@@ -38,6 +38,9 @@ type Seams struct {
 	// ProjectVMStartLock takes the same lock shared while an existing project VM
 	// is connected to or started, so a prune cannot destroy it mid-start.
 	ProjectVMStartLock func(k ProjectVMKey) (func(), error)
+	// BootSetupLock takes the per-(slug, agent) boot-setup lock for a run that
+	// owes the boot setup, waiting while ctx lasts.
+	BootSetupLock func(ctx context.Context, k ProjectVMKey, onWait func()) (func(), error)
 	// DaemonHealth runs the agent serve daemon's typed health probe request.
 	DaemonHealth func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error)
 	// AgentLatestVersion resolves an agent's newest release for the upgrade

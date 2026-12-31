@@ -30,6 +30,15 @@ environment change or a creation-time setting still recreates the VM. A failed l
 the VM when no client has attached; if a client attached before the recreate, the change is deferred instead. Writable mounts
 let sandbox processes modify host files directly, so only mount directories whose contents may be changed by sandboxed tools.
 
+A configured mount whose guest target contains anything the launcher would provision — a `home:` entry, an agent
+drop-in or mirror file, or an agent state default — is an invalid configuration and stops the run before any VM is
+stopped, recreated, or created and before any state is written. The error names the config file declaring the mount,
+the mount's guest target and host source, and every conflicting entry or file (with the config file declaring a
+`home:` entry, or the host source path of a drop-in or mirror file). Mount a subdirectory instead, or remove those
+entries or files. A mount with nothing to write beneath it stays valid, such as mounting `~/.m2/repository` while a
+`home:` entry writes `.m2/settings.xml`. Stale-file cleanup and main-config reconciliation still skip mounted paths
+without failing.
+
 The `/workspace` bind mount mirrors ordinary `rwx` permission bits set inside the VM onto the real host files (ownership
 and setuid/setgid are never propagated). This keeps host git working trees consistent with the VM, which otherwise
 silently drop the executable bit on rewritten files while the VM still sees a clean tree. Configured mounts keep

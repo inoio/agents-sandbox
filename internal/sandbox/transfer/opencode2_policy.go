@@ -204,14 +204,14 @@ var opencode2ConfigUnit = sync.OnceValue(func() agent.ConfigUnit { return config
 const opencode2PolicyName = "opencode2"
 
 // FileSupported admits the config files the profile's unit says the transfer
-// copies (opencode.json and opencode.jsonc); config.json and every other
-// opencode*.json* name are outside.
+// copies (opencode.json and opencode.jsonc); every other opencode*.json* name,
+// config.json included, is outside.
 func (opencode2Policy) FileSupported(filePath string) bool {
 	return opencode2ConfigUnit().Copies(path.Base(filePath))
 }
 
-// UnitMember admits every file opencode2 reads: config.json is in the unit
-// though the seed never copies it.
+// UnitMember admits every file the profile's unit names: the files opencode2
+// reads together.
 func (opencode2Policy) UnitMember(filePath string) bool {
 	return opencode2ConfigUnit().Reads(path.Base(filePath))
 }

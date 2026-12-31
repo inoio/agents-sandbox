@@ -29,6 +29,10 @@ const (
 type BindMount struct {
 	Source   string `mapstructure:"source"`
 	Readonly bool   `mapstructure:"readonly"`
+	// ConfiguredSource is Source before resolution, for diagnostics.
+	ConfiguredSource string `mapstructure:"-"`
+	// ConfigFile is the config file that declared this mount, for diagnostics.
+	ConfigFile string `mapstructure:"-"`
 }
 
 // Mounts maps absolute guest target paths to host bind-mount settings.
@@ -46,7 +50,7 @@ func stringToBindMountHook() mapstructure.DecodeHookFuncType {
 		if !ok {
 			return nil, errors.New("bind mount source must be a string")
 		}
-		return BindMount{Source: source, Readonly: false}, nil
+		return BindMount{Source: source, Readonly: false, ConfiguredSource: "", ConfigFile: ""}, nil
 	}
 }
 
@@ -97,6 +101,9 @@ func ResolveBindMounts(mounts Mounts) (Mounts, error) {
 		}
 		if _, exists := resolved[target]; exists {
 			return nil, fmt.Errorf("duplicate mount target %q", target)
+		}
+		if mount.ConfiguredSource == "" {
+			mount.ConfiguredSource = mount.Source
 		}
 		mount.Source = source
 		resolved[target] = mount

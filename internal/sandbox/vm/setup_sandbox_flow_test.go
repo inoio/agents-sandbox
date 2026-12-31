@@ -1049,13 +1049,19 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 	signal.Notify(guard, os.Interrupt)
 	defer signal.Stop(guard)
 
+	var bootLockHeld, bootLockHeldDuringHook atomic.Bool
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return true }
+	seams.BootSetupLock = func(context.Context, options.ProjectVMKey, func()) (func(), error) {
+		bootLockHeld.Store(true)
+		return func() { bootLockHeld.Store(false) }, nil
+	}
 	configpathstest.WithMockConfigPaths(t)
 	sb := &msbtest.MockSandbox{
 		Name_:    "test-vm",
 		FSValue_: newSetupTestFS(nil),
 		AttachFn: func(ctx context.Context) (int, error) {
+			bootLockHeldDuringHook.Store(bootLockHeld.Load())
 			//testenv:allow sends SIGINT to this process to exercise the signal scope
 			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
 				return 0, err
@@ -1100,6 +1106,12 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 	}
 	if exitErr.Code != 130 {
 		t.Errorf("exit code = %d, want 130", exitErr.Code)
+	}
+	if !bootLockHeldDuringHook.Load() {
+		t.Error("the boot-setup lock was not held while the hook ran")
+	}
+	if bootLockHeld.Load() {
+		t.Error("the boot-setup lock is still held after the interrupted hook aborted the run")
 	}
 }
 
@@ -2783,6 +2795,7 @@ type recordHandoverFS struct {
 	onRecordRemove func()
 	onRecordRead   func()
 	onRecordWrite  func()
+	onWrite        func(path string)
 }
 
 func (f *recordHandoverFS) Exists(ctx context.Context, path string) (bool, error) {
@@ -2826,6 +2839,9 @@ func (f *recordHandoverFS) Write(ctx context.Context, path string, data []byte) 
 	f.Contents[path] = data
 	err := f.TestFS.Write(ctx, path, data)
 	f.mu.Unlock()
+	if err == nil && f.onWrite != nil {
+		f.onWrite(path)
+	}
 	if path == writtenHomeFilesRecordPath && err == nil && f.onRecordWrite != nil {
 		f.onRecordWrite()
 	}
@@ -3194,5 +3210,484 @@ func TestSetUpSandboxProvisionsTheWrittenHomeFilesUnderTheProjectLock(t *testing
 	}
 	if string(fs.Writes[hookPath]) != snapshot {
 		t.Errorf("the VM home hook script = %q, want %q", fs.Writes[hookPath], snapshot)
+	}
+}
+
+// TestSetUpSandboxSerializesBootSetupRuns pins the #1633 race: two runs that
+// owe the boot setup must not rewrite the provisioned hook scripts while the
+// first is still running its hooks. The first run parks inside its first
+// startup hook; the second must block at the boot-setup lock before it forgets
+// or rewrites the home files, printing one wait note. Without that lock the
+// second run rewrites the shared VM home, so the first run's second hook
+// executes the second run's snapshot.
+//
+//nolint:gocyclo,cyclop // the choreography has explicit branches for each interleaving
+func TestSetUpSandboxSerializesBootSetupRuns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const (
+		firstHook      = "/home/dev/.01-first.sh"
+		secondHook     = "/home/dev/.02-second.sh"
+		firstSnapshot  = "#!/bin/sh\necho first\n"
+		secondSnapshot = "#!/bin/sh\necho second\n"
+		waitNotice     = "Waiting for another agents-sandbox run to finish the project VM's boot setup…"
+	)
+
+	sharedFS := newSetupTestFS(nil)
+	storage := new(sync.Mutex)
+	bootFS := &recordHandoverFS{TestFS: sharedFS, mu: storage}
+	secondFS := &recordHandoverFS{TestFS: sharedFS, mu: storage}
+	readScript := func(path string) string {
+		storage.Lock()
+		defer storage.Unlock()
+		return string(sharedFS.Contents[path])
+	}
+
+	firstHookStarted := make(chan struct{})
+	releaseFirstHook := make(chan struct{})
+	secondHookStarted := make(chan struct{})
+	var releaseFirstOnce sync.Once
+	releaseFirst := func() { releaseFirstOnce.Do(func() { close(releaseFirstHook) }) }
+
+	var firstExecutedSecond, secondExecutedFirst string
+	firstSB := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: bootFS,
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			if command == firstHook {
+				close(firstHookStarted)
+				<-releaseFirstHook
+			}
+			if command == secondHook {
+				firstExecutedSecond = readScript(secondHook)
+			}
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	var secondHookOnce sync.Once
+	secondSB := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: secondFS,
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			if command == firstHook {
+				secondExecutedFirst = readScript(firstHook)
+				secondHookOnce.Do(func() { close(secondHookStarted) })
+			}
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+
+	bootLockToken := make(chan struct{}, 1)
+	bootLockToken <- struct{}{}
+	secondWait := make(chan struct{})
+	var secondWaitOnce sync.Once
+	lockSeam := func(ctx context.Context, _ options.ProjectVMKey, onWait func()) (func(), error) {
+		select {
+		case <-bootLockToken:
+			return func() { bootLockToken <- struct{}{} }, nil
+		default:
+		}
+		if onWait != nil {
+			onWait()
+		}
+		secondWaitOnce.Do(func() { close(secondWait) })
+		select {
+		case <-bootLockToken:
+			return func() { bootLockToken <- struct{}{} }, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	bootSeams := healthyOpencodeDaemon(t)
+	bootSeams.HookInteractive = func() bool { return false }
+	bootSeams.ProjectVMLock = noProjectVMLock
+	bootSeams.BootSetupLock = lockSeam
+	secondSeams := healthyOpencodeDaemon(t)
+	secondSeams.HookInteractive = func() bool { return false }
+	secondSeams.ProjectVMLock = noProjectVMLock
+	secondSeams.BootSetupLock = lockSeam
+
+	configFor := func(snapshot string) *reprovision.ConfigFiles {
+		return &reprovision.ConfigFiles{
+			HomeFiles: map[string][]byte{
+				firstHook:  []byte(snapshot),
+				secondHook: []byte(snapshot),
+			},
+			Hooks: []homeconfig.HookSpec{
+				{Target: firstHook, Source: "x", HasShebang: true},
+				{Target: secondHook, Source: "x", HasShebang: true},
+			},
+			Modes: map[string]os.FileMode{firstHook: 0o700, secondHook: 0o700},
+		}
+	}
+	bootUI := termiotest.NewTestMock(t)
+	secondUI := termiotest.NewTestMock(t)
+
+	firstFailed, firstSettled := make(chan error, 1), make(chan struct{})
+	secondFailed, secondSettled := make(chan error, 1), make(chan struct{})
+	var runs sync.WaitGroup
+	const choreographyTimeout = 5 * time.Second
+	t.Cleanup(func() {
+		releaseFirst()
+		settled := make(chan struct{})
+		go func() {
+			runs.Wait()
+			close(settled)
+		}()
+		select {
+		case <-settled:
+		case <-time.After(choreographyTimeout):
+			t.Errorf(
+				"the two SetUpSandbox runs did not settle within %s after the choreography released them",
+				choreographyTimeout,
+			)
+		}
+	})
+
+	runs.Go(func() {
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            firstSB,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        configFor(firstSnapshot),
+			UI:                 &bootUI,
+			Boot:               VMBootStarted,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              bootSeams,
+		})
+		if err != nil {
+			firstFailed <- err
+			return
+		}
+		close(firstSettled)
+	})
+
+	select {
+	case <-firstHookStarted:
+	case err := <-firstFailed:
+		t.Fatalf("the first run's SetUpSandbox failed before its first hook: %v", err)
+	case <-time.After(choreographyTimeout):
+		t.Fatalf("the first run did not reach its first startup hook within %s", choreographyTimeout)
+	}
+
+	runs.Go(func() {
+		_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            secondSB,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        configFor(secondSnapshot),
+			UI:                 &secondUI,
+			Boot:               VMBootStarted,
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              secondSeams,
+		})
+		if err != nil {
+			secondFailed <- err
+			return
+		}
+		close(secondSettled)
+	})
+
+	raceReproduced := false
+	select {
+	case <-secondWait:
+		if got := readScript(secondHook); got != firstSnapshot {
+			t.Errorf(
+				"the waiting run rewrote the hook script before acquiring the boot-setup lock: %q, want %q",
+				got,
+				firstSnapshot,
+			)
+		}
+	case <-secondHookStarted:
+		raceReproduced = true
+	case err := <-firstFailed:
+		t.Fatalf("the first run's SetUpSandbox failed while the second started: %v", err)
+	case err := <-secondFailed:
+		t.Fatalf("the second run's SetUpSandbox failed before it waited or ran a hook: %v", err)
+	case <-time.After(choreographyTimeout):
+		t.Fatalf(
+			"the second run neither waited for the boot-setup lock nor started its hook within %s",
+			choreographyTimeout,
+		)
+	}
+
+	releaseFirst()
+	await := func(failed chan error, settled chan struct{}, run string) error {
+		t.Helper()
+		select {
+		case err := <-failed:
+			return err
+		case <-settled:
+			return nil
+		case <-time.After(choreographyTimeout):
+			t.Fatalf("%s's SetUpSandbox did not settle within %s", run, choreographyTimeout)
+			return nil
+		}
+	}
+	if err := await(firstFailed, firstSettled, "the first run"); err != nil {
+		t.Errorf("the first run's SetUpSandbox = %v, want nil", err)
+	}
+	if err := await(secondFailed, secondSettled, "the second run"); err != nil {
+		t.Errorf("the second run's SetUpSandbox = %v, want nil", err)
+	}
+
+	if raceReproduced {
+		t.Errorf(
+			"the second boot-owing run rewrote the hook scripts while the first was still running its hooks, so the first run's next hook executed the second run's snapshot",
+		)
+	}
+	if got, want := firstExecutedSecond, firstSnapshot; got != want {
+		t.Errorf("the first run's second hook executed %q, want its own snapshot %q", got, want)
+	}
+	if got, want := secondExecutedFirst, secondSnapshot; got != want {
+		t.Errorf("the second run's hook executed %q, want its own snapshot %q", got, want)
+	}
+	waitNotes := 0
+	for _, call := range secondUI.InfoCalls {
+		if call == waitNotice {
+			waitNotes++
+		}
+	}
+	if waitNotes != 1 {
+		t.Errorf(
+			"the second run printed the boot-setup wait note %d times, want once (info calls %v)",
+			waitNotes,
+			secondUI.InfoCalls,
+		)
+	}
+}
+
+// TestSetUpSandboxHoldsTheBootSetupLockThroughReadyHooksAndProvisioning pins
+// that a boot-scoped run takes the boot-setup lock before the written-home-files
+// handover (before the ensure-vm lock it nests inside) and keeps it through the
+// ready hooks, releasing it when setup returns.
+func TestSetUpSandboxHoldsTheBootSetupLockThroughReadyHooksAndProvisioning(t *testing.T) {
+	const hookPath = "/home/dev/.ready.sh"
+	for name, tc := range map[string]struct {
+		boot    VMBoot
+		pending LiveModifyPending
+	}{
+		"booted VM": {boot: VMBootStarted},
+		"pending mount record": {
+			boot: VMBootConnected,
+			pending: ownedPendingLiveModify(
+				LiveModifyMounts, "mount-token", func() error { return nil },
+			),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			var lockHeld atomic.Bool
+			var acquired, released atomic.Int32
+			var forgetHeld, writeHeld, hookWriteHeld, readyHookHeld, projectLockSawBootLock bool
+			fs := &recordHandoverFS{
+				TestFS: newSetupTestFS(nil),
+				mu:     new(sync.Mutex),
+				onRecordRemove: func() {
+					forgetHeld = lockHeld.Load()
+				},
+				onRecordWrite: func() {
+					writeHeld = lockHeld.Load()
+				},
+				onWrite: func(path string) {
+					if path == hookPath {
+						hookWriteHeld = lockHeld.Load()
+					}
+				},
+			}
+			seams := healthyOpencodeDaemon(t)
+			seams.HookInteractive = func() bool { return false }
+			seams.BootSetupLock = func(context.Context, options.ProjectVMKey, func()) (func(), error) {
+				acquired.Add(1)
+				lockHeld.Store(true)
+				return func() {
+					released.Add(1)
+					lockHeld.Store(false)
+				}, nil
+			}
+			seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+				projectLockSawBootLock = lockHeld.Load()
+				return func() {}, nil
+			}
+			sb := &msbtest.MockSandbox{
+				Name_:    "vm",
+				FSValue_: fs,
+				ExecStreamFn: func(
+					_ context.Context, command string, _ []string, _ msb.ExecRequest,
+				) (msb.StreamHandle, error) {
+					if command == hookPath {
+						readyHookHeld = lockHeld.Load()
+					}
+					return msbtest.NewScriptedStreamHandle(
+						msb.StreamEvent{Kind: msb.StreamEventExited},
+					), nil
+				},
+			}
+			ui := termiotest.NewTestMock(t)
+			if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:     testVMKey(),
+				Sandbox: sb,
+				Agent:   opencodeResolved(t),
+				ConfigFiles: &reprovision.ConfigFiles{
+					HomeFiles: map[string][]byte{hookPath: []byte("#!/bin/sh\n")},
+					Hooks: []homeconfig.HookSpec{{
+						Target:     hookPath,
+						Source:     "x",
+						HasShebang: true,
+						Phase:      homeconfig.HookPhaseReady,
+					}},
+					Modes: map[string]os.FileMode{hookPath: 0o700},
+				},
+				UI:                 &ui,
+				Boot:               tc.boot,
+				Pending:            tc.pending,
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			}); err != nil {
+				t.Fatalf("SetUpSandbox: %v", err)
+			}
+
+			if acquired.Load() != 1 || released.Load() != 1 {
+				t.Errorf("boot-setup lock acquired/released = %d/%d, want 1/1", acquired.Load(), released.Load())
+			}
+			if lockHeld.Load() {
+				t.Error("the boot-setup lock is still held after SetUpSandbox returned")
+			}
+			for operation, held := range map[string]bool{
+				"record removal":         forgetHeld,
+				"hook script write":      hookWriteHeld,
+				"written-home record":    writeHeld,
+				"ready hook":             readyHookHeld,
+				"ensure-vm lock acquire": projectLockSawBootLock,
+			} {
+				if !held {
+					t.Errorf("%s ran without the boot-setup lock held", operation)
+				}
+			}
+		})
+	}
+}
+
+// TestSetUpSandboxOrdinaryConnectDoesNotTakeTheBootSetupLock pins that a run
+// that owes no boot setup never touches boot-setup.lock, so it neither blocks
+// behind a booting run nor fails when that lock is unavailable.
+func TestSetUpSandboxOrdinaryConnectDoesNotTakeTheBootSetupLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	bootLockCalled := false
+	seams.BootSetupLock = func(context.Context, options.ProjectVMKey, func()) (func(), error) {
+		bootLockCalled = true
+		return nil, errors.New("ordinary connect must not take the boot-setup lock")
+	}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)}
+	ui := termiotest.NewTestMock(t)
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                testVMKey(),
+		Sandbox:            sb,
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		UI:                 &ui,
+		Boot:               VMBootConnected,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	}); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if bootLockCalled {
+		t.Error("an ordinary connect took the boot-setup lock")
+	}
+}
+
+// TestSetUpSandboxStopsWaitingForTheBootSetupLockWhenCanceled pins the
+// interruptible wait: a run canceled while waiting for boot-setup.lock prints
+// one note and fails before provisioning anything.
+func TestSetUpSandboxStopsWaitingForTheBootSetupLockWhenCanceled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seams := healthyOpencodeDaemon(t)
+	seams.BootSetupLock = func(
+		lockCtx context.Context, _ options.ProjectVMKey, onWait func(),
+	) (func(), error) {
+		onWait()
+		cancel()
+		<-lockCtx.Done()
+		return nil, lockCtx.Err()
+	}
+	fs := newSetupTestFS(nil)
+	ui := termiotest.NewTestMock(t)
+	_, _, err := SetUpSandbox(ctx, SandboxSetup{
+		Key:                testVMKey(),
+		Sandbox:            &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		UI:                 &ui,
+		Boot:               VMBootStarted,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "acquire boot setup lock") {
+		t.Fatalf("SetUpSandbox error = %v, want the wrapped context cancellation", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("provisioning ran after the canceled wait: writes %v removed %v", fs.Writes, fs.Removed)
+	}
+	waitNotes := slices.DeleteFunc(slices.Clone(ui.InfoCalls), func(call string) bool {
+		return call != bootSetupLockWaitNotice
+	})
+	if len(waitNotes) != 1 {
+		t.Errorf("wait notes = %v, want one %q", ui.InfoCalls, bootSetupLockWaitNotice)
+	}
+}
+
+// TestSetUpSandboxReleasesTheBootSetupLockOnSetupError pins that a setup error
+// after acquiring the lock releases it.
+func TestSetUpSandboxReleasesTheBootSetupLockOnSetupError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	var lockHeld atomic.Bool
+	var releases atomic.Int32
+	seams.BootSetupLock = func(context.Context, options.ProjectVMKey, func()) (func(), error) {
+		lockHeld.Store(true)
+		return func() {
+			releases.Add(1)
+			lockHeld.Store(false)
+		}, nil
+	}
+	seams.ProjectVMLock = noProjectVMLock
+	fs := removeFailingFS{newSetupTestFS(map[string][]byte{writtenHomeFilesRecordPath: []byte("{}")})}
+	ui := termiotest.NewTestMock(t)
+	_, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                testVMKey(),
+		Sandbox:            &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+		Agent:              opencodeResolved(t),
+		ConfigFiles:        &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		UI:                 &ui,
+		Boot:               VMBootStarted,
+		GuestCWD:           mounts.WorkspaceMountPath,
+		DockerReadyTimeout: testReadinessTimeout,
+		DaemonReadyTimeout: testReadinessTimeout,
+		Seams:              seams,
+	})
+	if !errors.Is(err, errRemoveBoom) {
+		t.Fatalf("SetUpSandbox error = %v, want the failed home-record removal", err)
+	}
+	if releases.Load() != 1 || lockHeld.Load() {
+		t.Errorf(
+			"boot-setup lock releases=%d held=%v, want 1/false after a setup error",
+			releases.Load(),
+			lockHeld.Load(),
+		)
 	}
 }

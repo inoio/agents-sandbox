@@ -74,12 +74,18 @@ type WriteBackResult struct {
 	request WriteBackRequest
 	// renames pairs each renamed member's candidate path with its effect path.
 	renames [][2][]string
+	// settingsDocument, settingsWalk, and settingsParts rendered Settings, so
+	// SettingsFor can render them narrowed to the changes it is given.
+	settingsDocument *configdecode.TransferDocument
+	settingsWalk     UnitWalk
+	settingsParts    []settingPart
 }
 
 // SettingsFor returns the changed parts that contain any of the paths to write,
-// with stored credentials limited to paths those writes contain. Write-back
-// changes are at or below their row part because changed objects are divided
-// before the comparison records their paths.
+// with each line narrowed to the values those writes hold and stored
+// credentials limited to paths those writes contain. Write-back changes are at
+// or below their row part because changed objects are divided before the
+// comparison records their paths.
 func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 	settings := slices.DeleteFunc(slices.Clone(r.Settings), func(setting ImportSetting) bool {
 		return !slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
@@ -90,6 +96,13 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 			})
 		})
 	})
+	if r.settingsDocument != nil {
+		rendered := writeBackSettingLines(
+			r.request.Policy, r.settingsDocument, r.settingsWalk, r.request.Files, r.settingsParts,
+			candidateChangePaths(r.renames, changes),
+		)
+		settings = narrowSettingsToChanges(settings, rendered)
+	}
 	for index := range settings {
 		settings[index].Secrets = slices.DeleteFunc(
 			slices.Clone(settings[index].Secrets),
@@ -101,6 +114,49 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 		)
 	}
 	return settings
+}
+
+// narrowSettingsToChanges replaces each setting's display with the rendered
+// line for its surviving changes, keeping the setting's paths as its selection
+// identity.
+func narrowSettingsToChanges(settings, rendered []ImportSetting) []ImportSetting {
+	narrowed := make([]ImportSetting, 0, len(settings))
+	for _, setting := range settings {
+		index := slices.IndexFunc(rendered, func(line ImportSetting) bool {
+			return slices.ContainsFunc(line.Paths, func(linePath []string) bool {
+				return slices.ContainsFunc(setting.Paths, func(path []string) bool {
+					return slices.Equal(path, linePath)
+				})
+			})
+		})
+		if index < 0 {
+			narrowed = append(narrowed, setting)
+			continue
+		}
+		line := rendered[index]
+		line.Paths = setting.Paths
+		narrowed = append(narrowed, line)
+	}
+	return narrowed
+}
+
+// candidateChangePaths maps effect change paths back to the candidate paths
+// the setting lines are rendered from.
+func candidateChangePaths(renames [][2][]string, changes [][]string) [][]string {
+	candidate := make([][]string, len(changes))
+	for index, change := range changes {
+		candidate[index] = candidateChangePath(renames, change)
+	}
+	return candidate
+}
+
+func candidateChangePath(renames [][2][]string, change []string) []string {
+	for _, rename := range renames {
+		if PathWithin(change, rename[1]) {
+			return append(slices.Clone(rename[0]), change[len(rename[1]):]...)
+		}
+	}
+	return change
 }
 
 // pathVariants returns the candidate path and its renamed effect path.
@@ -370,6 +426,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
 		savedTogether: savedTogether, renames: walked.renames,
+		settingsDocument: original, settingsWalk: walked.walk, settingsParts: parts,
 	}
 	for _, consent := range comparison.consents {
 		result.Consents = appendUniqueConsent(result.Consents, consent.consent)

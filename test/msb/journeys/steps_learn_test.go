@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -1525,6 +1526,9 @@ func TestStepAnswerHomeVolumeOfferReportsAnEarlyExitAfterTheTUI(t *testing.T) {
 	shortStepBudget(t)
 	script := "printf 'launcher output\\n\\033[?1049h drawn tui\\n'; exit 4"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	// A drawn TUI counts as progress while the launcher runs, so the exit must
+	// be observed before the step looks.
+	require.Eventually(t, ses.HasExited, 10*time.Second, time.Millisecond)
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err == nil ||
 		!strings.Contains(err.Error(), "exited before") {
 		t.Fatalf("err = %v, want the exited-before-any-progress failure", err)
