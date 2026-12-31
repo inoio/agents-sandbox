@@ -25,7 +25,7 @@ import (
 // they compose in precedence order. Each layer sets a key only it sets (so all
 // three values prove all three were read) plus a shared log-level key (so the
 // highest layer wins). The env and flag layers are not file layers; they reach
-// viper through binding, not mergeDir.
+// viper through binding, not mergeDirFile.
 func TestNewResolverMergesEveryFileLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -1021,6 +1021,42 @@ func TestResolverMountsMergeByTarget(t *testing.T) {
 	}
 	if got := r.cfg.Mounts["/home/dev/shared"]; got.Source != "/host/shared" {
 		t.Errorf("user mount = %+v", got)
+	}
+}
+
+// TestResolverMountsRecordDeclaringConfigFile pins that each effective mount
+// carries the config file whose layer supplied it, with later layers winning.
+func TestResolverMountsRecordDeclaringConfigFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
+		"mounts": map[string]any{
+			"/home/dev/.m2":    "~/.m2",
+			"/home/dev/shared": "/host/shared",
+		},
+	})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{
+		"mounts": map[string]any{
+			"/home/dev/.m2": "/project/.m2",
+		},
+	})
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	userFile := filepath.Join(cp.UserConfigDir(), "config.yaml")
+	projectFile := filepath.Join(cp.ProjectConfigDir(), "config.yaml")
+	want := map[string]string{
+		"/home/dev/.m2":    projectFile,
+		"/home/dev/shared": userFile,
+	}
+	got := make(map[string]string, len(r.cfg.Mounts))
+	for target, mount := range r.cfg.Mounts {
+		got[target] = mount.ConfigFile
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("mount declaring config files (-want +got):\n%s", diff)
 	}
 }
 
