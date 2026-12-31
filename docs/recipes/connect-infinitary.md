@@ -22,6 +22,7 @@ The recipe was tested end to end on Linux x86-64 with [Infinitary 0.8.20](https:
 
 Create `.agents-sandbox/config.yaml` in the checkout:
 
+<!-- doc-example: config -->
 ```yaml
 agent: opencode2
 cpus: 2

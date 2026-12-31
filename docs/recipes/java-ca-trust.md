@@ -66,6 +66,7 @@ The trust store lives in the image, not in the home volume, so the import is los
 config change, or a reset). Import it again on every boot with a
 [startup hook]({% link configuration/home-provisioning.md %}):
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
