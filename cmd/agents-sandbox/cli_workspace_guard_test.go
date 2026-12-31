@@ -21,6 +21,9 @@ import (
 )
 
 func TestCommandBindsWorkspaceNamesRunAndShellCommands(t *testing.T) {
+	if commandBindsWorkspace(nil) {
+		t.Error("commandBindsWorkspace(nil) = true, want false")
+	}
 	want := []string{
 		"agents-sandbox",
 		"agents-sandbox run",
