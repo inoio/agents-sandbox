@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,70 @@ func TestEnsureProjectVMRecreateDefersForLateClientLease(t *testing.T) {
 	}
 	if strings.Contains(warnings, "recreated") || strings.Contains(warnings, "recreating the project VM") {
 		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+	}
+}
+
+// TestEnsureProjectVMRecreateDeferralFailsWhenTheKeptVMWillNotResolve pins that
+// a deferred recreate does not run its deferral callback or warn when
+// reconnecting the held VM fails: the error reaches the caller instead of
+// reporting a kept VM that is not connected.
+func TestEnsureProjectVMRecreateDeferralFailsWhenTheKeptVMWillNotResolve(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	connectErr := os.ErrPermission
+	existing := &msbtest.MockSandboxHandle{
+		Name_:      existingVMName,
+		Status_:    msb.SandboxStatusRunning,
+		ConnectErr: connectErr,
+	}
+	client := &msbtest.MockMsbClient{}
+	creation := missingVMCreation(t, client, &ui)
+	creation.Existing = existing
+	creation.Config.Recreate = true
+
+	var releaseLease func()
+	creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		release, err := state.AcquireClientLease(creation.Key)
+		if err != nil {
+			return nil, err
+		}
+		releaseLease = release
+		return func() {}, nil
+	}
+	defer func() {
+		if releaseLease != nil {
+			releaseLease()
+		}
+	}()
+	deferred := 0
+	creation.OnRecreateDeferred = func() { deferred++ }
+	applied := 0
+	creation.ApplyHomeAction = func(context.Context) (string, error) {
+		applied++
+		return "new-home", nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err == nil || !strings.Contains(err.Error(), "connect or start sandbox") ||
+		!errors.Is(err, connectErr) {
+		t.Fatalf("EnsureProjectVM error = %v, want the kept-VM connect failure", err)
+	}
+	if sb != nil || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want no sandbox and VMBootConnected", sb, boot)
+	}
+	if existing.DidDestroy() {
+		t.Error("recreate destroyed the VM despite the late client lease")
+	}
+	if applied != 0 {
+		t.Errorf("ApplyHomeAction calls = %d, want 0 on deferral", applied)
+	}
+	if deferred != 0 {
+		t.Errorf("OnRecreateDeferred calls = %d, want 0 when the held VM cannot resolve", deferred)
+	}
+	if len(client.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", client.CreatedSandboxes)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("warnings = %v, want none when resolution fails", ui.WarnCalls)
 	}
 }
 
