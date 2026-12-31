@@ -627,11 +627,18 @@ func TestResolveProvisioningPathsFailsClosed(t *testing.T) {
 		},
 		"missing location": {
 			FSFn: func() msb.SandboxFS { return newProvisionTestFS(nil) },
-			ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+			ExecFn: func(_ context.Context, command string, args []string, req msb.ExecRequest) (msb.ShellResult, error) {
 				if !resolutionExec(command, args) {
 					return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
 				}
-				return msbtest.NewTestResult(true, guest.ExitOK, resolutionReply([2]string{"", ""}), "", nil), nil
+				// One pair per requested path, none of them a location: the
+				// parsed count matches, so the empty-location rejection is what
+				// fails the answer, not the field count.
+				pairs := make([][2]string, 0, len(msbtest.PathResolutionPaths(req.StdinBytes)))
+				for range msbtest.PathResolutionPaths(req.StdinBytes) {
+					pairs = append(pairs, [2]string{"", ""})
+				}
+				return msbtest.NewTestResult(true, guest.ExitOK, resolutionReply(pairs...), "", nil), nil
 			},
 		},
 		"extra field": {
