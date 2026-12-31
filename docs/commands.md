@@ -636,9 +636,9 @@ List the resolved home-file mappings from the config `home:` key (VM target path
 agents-sandbox config home
 ```
 
-The list merges the generic user, project-group (outer to inner), per-slug user, and project `home:` mappings per
-VM target, so project-group mappings are listed in precedence order. Unapproved project groups are warned about and
-omitted.
+The mappings merge in precedence order — generic user < project groups (outer to inner) < per-slug user < project —
+with later scopes winning per VM target; the merged list is sorted by VM target. Unapproved project groups are warned
+about and omitted.
 
 #### config learn
 
