@@ -54,30 +54,37 @@ func trustHelperScript() []byte { return embeddedTrustHelperScript }
 func trustHelperLicense() []byte { return embeddedTrustHelperLicense }
 
 // guestHelperSourceFiles returns the guest helper's production .go sources in
-// deterministic name order as build-context entries under guestcmd/. Test files
-// stay out of the image context.
+// deterministic name order as build-context entries under guestcmd/, including
+// nested packages such as guestcmd/homemanifest. Test files stay out of the
+// image context.
 func guestHelperSourceFiles() []buildContextFile {
-	entries, err := guestHelperSources.ReadDir(guestHelperSourceDir)
+	var files []buildContextFile
+	appendGuestHelperSources(guestHelperSourceDir, &files)
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].name < files[j].name
+	})
+	return files
+}
+
+func appendGuestHelperSources(directory string, files *[]buildContextFile) {
+	entries, err := guestHelperSources.ReadDir(directory)
 	if err != nil {
-		panic(fmt.Sprintf("read embedded %s sources: %v", guestHelperSourceDir, err))
+		panic(fmt.Sprintf("read embedded %s sources: %v", directory, err))
 	}
-	var names []string
 	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		asset := path.Join(directory, entry.Name())
+		if entry.IsDir() {
+			appendGuestHelperSources(asset, files)
 			continue
 		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	files := make([]buildContextFile, 0, len(names))
-	for _, name := range names {
-		asset := path.Join(guestHelperSourceDir, name)
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
 		content, err := guestHelperSources.ReadFile(asset)
 		if err != nil {
 			panic(fmt.Sprintf("read embedded %s: %v", asset, err))
 		}
-		files = append(files, buildContextFile{name: asset, content: content, mode: dockerfileMode})
+		*files = append(*files, buildContextFile{name: asset, content: content, mode: dockerfileMode})
 	}
-	return files
 }

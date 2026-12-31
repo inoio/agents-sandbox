@@ -440,6 +440,7 @@ func (e fakeGuestHelperDirEntry) Info() (fs.FileInfo, error) {
 
 type fakeGuestHelperTree struct {
 	entries        []fs.DirEntry
+	nestedEntries  map[string][]fs.DirEntry
 	files          map[string][]byte
 	readDirErr     error
 	readFileErrors map[string]error
@@ -451,7 +452,11 @@ func (t fakeGuestHelperTree) Open(string) (fs.File, error) {
 
 func (t fakeGuestHelperTree) ReadDir(name string) ([]fs.DirEntry, error) {
 	if name != guestHelperSourceDir {
-		return nil, fmt.Errorf("unexpected ReadDir(%q)", name)
+		entries, ok := t.nestedEntries[name]
+		if !ok {
+			return nil, fmt.Errorf("unexpected ReadDir(%q)", name)
+		}
+		return entries, nil
 	}
 	if t.readDirErr != nil {
 		return nil, t.readDirErr
@@ -477,23 +482,35 @@ func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 	tree := fakeGuestHelperTree{
 		entries: []fs.DirEntry{
 			fakeGuestHelperDirEntry{name: "sse.go"},
-			fakeGuestHelperDirEntry{name: "nested.go", dir: true},
+			fakeGuestHelperDirEntry{name: "homemanifest", dir: true},
 			fakeGuestHelperDirEntry{name: "README.md"},
 			fakeGuestHelperDirEntry{name: "main.go"},
 			fakeGuestHelperDirEntry{name: "http_test.go"},
 			fakeGuestHelperDirEntry{name: "http.go"},
 		},
+		nestedEntries: map[string][]fs.DirEntry{
+			"guestcmd/homemanifest": {
+				fakeGuestHelperDirEntry{name: "manifest_test.go"},
+				fakeGuestHelperDirEntry{name: "manifest.go"},
+			},
+		},
 		files: map[string][]byte{
-			"guestcmd/http.go":   []byte("package main\n// http"),
-			"guestcmd/main.go":   []byte("package main\n// main"),
-			"guestcmd/sse.go":    []byte("package main\n// sse"),
-			"guestcmd/nested.go": []byte("directory contents must not be read"),
+			"guestcmd/http.go":                       []byte("package main\n// http"),
+			"guestcmd/main.go":                       []byte("package main\n// main"),
+			"guestcmd/sse.go":                        []byte("package main\n// sse"),
+			"guestcmd/homemanifest/manifest.go":      []byte("package homemanifest\n// manifest"),
+			"guestcmd/homemanifest/manifest_test.go": []byte("package homemanifest\n// test"),
 		},
 	}
 	guestHelperSources = tree
 
 	got := guestHelperSourceFiles()
-	wantNames := []string{"guestcmd/http.go", "guestcmd/main.go", "guestcmd/sse.go"}
+	wantNames := []string{
+		"guestcmd/homemanifest/manifest.go",
+		"guestcmd/http.go",
+		"guestcmd/main.go",
+		"guestcmd/sse.go",
+	}
 	if len(got) != len(wantNames) {
 		t.Fatalf("guestHelperSourceFiles() returned %d files, want %d: %+v", len(got), len(wantNames), got)
 	}
@@ -508,6 +525,20 @@ func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 		if file.mode != dockerfileMode {
 			t.Errorf("file %s mode = %o, want %o", name, file.mode, dockerfileMode)
 		}
+	}
+}
+
+func TestGuestHelperSourceFilesIncludesSharedHomemanifest(t *testing.T) {
+	files := guestHelperSourceFiles()
+	names := make([]string, len(files))
+	for index, file := range files {
+		names[index] = file.name
+	}
+	if !slices.Contains(names, "guestcmd/homemanifest/manifest.go") {
+		t.Errorf("guest helper sources %v omit guestcmd/homemanifest/manifest.go", names)
+	}
+	if slices.Contains(names, "guestcmd/homemanifest/manifest_test.go") {
+		t.Errorf("guest helper sources %v include the homemanifest test file", names)
 	}
 }
 
