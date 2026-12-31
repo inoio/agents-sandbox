@@ -6,7 +6,7 @@ read_if: 'Working on #1461 or pi strict transfer: settings.json, models.json, mc
 # Strict config transfer for pi (#1461)
 
 Part of #1227 and #1405. It adds a seed policy and a save policy for pi's config files, including per-setting selection
-([import plan](2026-12-26-per-setting-selection.md), [save plan](2026-12-28-save-selection.md)), and closes the gap
+([import plan](2026-12-26-per-setting-selection.md), [save spec](../specs/onboarding/learn-mode/config-transfer.md)), and closes the gap
 that pi is the most used harness without a reviewed policy (#249). Compared with the
 codex/opencode2 policies in `internal/sandbox/transfer` ([config transfer](../specs/onboarding/learn-mode/config-transfer.md)).
 
@@ -145,7 +145,7 @@ runs a program leaves out and never saves). The root is open, so unknown keys ar
   `settings.json` only; report changed `models.json`/`mcp.json` separately as not saved, outside `WriteBack`.
 - Import selection already exists on main (row parts, effects, import summary). #1461 is the step after import
   selection and after save selection. Network rules: none for pi; it has no host allow/deny setting (the proxy is
-  refused). Save follows the [save plan](2026-12-28-save-selection.md): harmless and added restrictions preselected;
+  refused). Save follows the [config transfer spec](../specs/onboarding/learn-mode/config-transfer.md): harmless and added restrictions preselected;
   new provider/model/reviewed remote MCP off by default; commands, packages, extensions, `httpProxy`, changed endpoint,
   removed restriction never saved. Changed `models.json`/`mcp.json` are reported as not saved without blocking a settings save.
 

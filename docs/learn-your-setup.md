@@ -764,7 +764,10 @@ so every clone of it shares the same settings. It proposes:
   opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
   another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
-  configured is asked about before it is saved. Consent for a provider or model target names the provider, not a host,
+  configured is asked about before it is saved. Moving `model` or `small_model` to another provider is asked about
+  even when that provider is already configured: the question names the old and the new provider and says that
+  prompts and code then go to the new one. A model change within the same provider is asked only when the provider is
+  not in your start config. Consent for a provider or model target names the provider, not a host,
   because another snippet can supply its endpoint in the final merged config. API-key consent still names its checked
   host. Adding a reviewed MCP server (Context7 or GitHub) or Fro Bot plugin to a group that was absent or empty at the
   start and still is in your managed config and its snippets also requires consent.

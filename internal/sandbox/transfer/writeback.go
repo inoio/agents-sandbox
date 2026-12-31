@@ -328,7 +328,8 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 		if configuredPluginList(document, addition.path[0]) {
 			return addition.path[0]
 		}
-	case ConsentProvider, ConsentAPIKey, ConsentPermission, ConsentPermissionMode, ConsentSecurity:
+	case ConsentProvider, ConsentAPIKey, ConsentModelMove, ConsentPermission, ConsentPermissionMode,
+		ConsentSecurity:
 	}
 	return ""
 }
@@ -893,6 +894,9 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		return comparison != NodeEqual
 	case ConsentAPIKey:
 		return !c.baseline.Holds(keyPath)
+	case ConsentModelMove:
+		comparison, _ := c.baseline.Compare(keyPath, node)
+		return comparison != NodeEqual
 	case ConsentProvider:
 		comparison, _ := c.baseline.Compare(keyPath, node)
 		if comparison == NodeEqual {
