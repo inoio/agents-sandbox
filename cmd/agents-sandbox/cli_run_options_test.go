@@ -2705,14 +2705,14 @@ func TestSelectRunnableHooksAsksAboutTheScriptItIsUnsureOf(t *testing.T) {
 		)
 	}
 	for _, want := range []string{
-		"Stop: bash ~/.claude/hooks/check.sh\n    its script `check.sh` line 3 may contain a secret; the question below decides about it",
+		"Stop: bash ~/.claude/hooks/check.sh\n    its script `check.sh` from line 3 may contain a secret; the question below decides about it",
 	} {
 		if !strings.Contains(prompts[0], want) {
 			t.Errorf("prompt = %q, want %q", prompts[0], want)
 		}
 	}
 	for _, want := range []string{
-		"`check.sh` line 3 may contain a secret. Copy it anyway?",
+		"`check.sh` from line 3 may contain a secret. Copy it anyway?",
 		"The value can go into .agents-sandbox/env.secret.yaml, and the script reads it by name, $PLUS_KEY:",
 	} {
 		if !strings.Contains(prompts[1], want) {
@@ -2791,7 +2791,11 @@ func TestSelectRunnableHooksLeavesTheUnsureScriptOutWhenTheQuestionFails(t *test
 }
 
 func TestSelectRunnableHooksNamesTheEnvFileForAScriptASecretFindKeepsOut(t *testing.T) {
-	hook := transfer.Hook{Event: "Stop", Shown: "bash ~/.claude/hooks/check.sh", Reason: firstrun.ScriptSecretRefusal}
+	hook := transfer.Hook{
+		Event:  "Stop",
+		Shown:  "bash ~/.claude/hooks/check.sh",
+		Reason: firstrun.ScriptSecretRefusal + " from line 3",
+	}
 	prompt := hookOfferPrompt(t, firstrun.HookOffer{
 		Agent:    "claude-code",
 		HostPath: "settings.json",
@@ -2800,7 +2804,7 @@ func TestSelectRunnableHooksNamesTheEnvFileForAScriptASecretFindKeepsOut(t *test
 	})
 
 	for _, want := range []string{
-		"Stop: bash ~/.claude/hooks/check.sh (" + firstrun.ScriptSecretRefusal + ")",
+		"Stop: bash ~/.claude/hooks/check.sh (" + firstrun.ScriptSecretRefusal + " from line 3)",
 		"The value can go into .agents-sandbox/env.secret.yaml, and the script reads it by name, $NAME:",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -2834,7 +2838,7 @@ func TestSelectRunnableHooksAsksOnceForTwoHooksOfOneUnsureScript(t *testing.T) {
 			prompts,
 		)
 	}
-	if count := strings.Count(prompts[1], "`check.sh` line 3 may contain a secret"); count != 1 {
+	if count := strings.Count(prompts[1], "`check.sh` from line 3 may contain a secret"); count != 1 {
 		t.Errorf("the script question = %q, asks %d times, want once", prompts[1], count)
 	}
 }
@@ -2858,7 +2862,8 @@ func TestSelectRunnableHooksAsksAboutEachUnsureScript(t *testing.T) {
 	if len(prompts) != 3 {
 		t.Fatalf("prompts = %q, want the hook question and one question per script", prompts)
 	}
-	if !strings.Contains(prompts[1], "`check.sh` line 3") || !strings.Contains(prompts[2], "`same.sh` line 3") {
+	if !strings.Contains(prompts[1], "`check.sh` from line 3") ||
+		!strings.Contains(prompts[2], "`same.sh` from line 3") {
 		t.Errorf("prompts = %q, want one question per script", prompts)
 	}
 	if diff := cmp.Diff([]transfer.Hook{check}, chosen); diff != "" || !accepted {
@@ -2874,7 +2879,7 @@ func TestSelectRunnableHooksNamesTheEnvFileWhenASecretFindFollowsAnotherBlockedH
 	refusal := transfer.Hook{
 		Event:  "Stop",
 		Shown:  "bash ~/.claude/hooks/check.sh",
-		Reason: firstrun.ScriptSecretRefusal,
+		Reason: firstrun.ScriptSecretRefusal + " from line 3",
 	}
 	other := transfer.Hook{Event: "Stop", Shown: "say x", Reason: "drives the host desktop"}
 
@@ -2908,7 +2913,7 @@ func TestAnswersToUnsureScriptsAsksOnlyForChosenHooks(t *testing.T) {
 	if len(prompts) != 1 {
 		t.Fatalf("prompts = %q, want only the chosen hook's script asked", prompts)
 	}
-	if !strings.Contains(prompts[0], "`chosen.sh` line 3") {
+	if !strings.Contains(prompts[0], "`chosen.sh` from line 3") {
 		t.Errorf("prompt = %q, want the chosen script asked", prompts[0])
 	}
 }
@@ -2930,7 +2935,7 @@ func TestAnswersToUnsureScriptsSkipsAHookWithoutAnUnsureFind(t *testing.T) {
 	if diff := cmp.Diff([]transfer.Hook{plain, chosen}, got); diff != "" {
 		t.Fatalf("chosen (-want +got):\n%s", diff)
 	}
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "`chosen.sh` line 3") {
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "`chosen.sh` from line 3") {
 		t.Fatalf("prompts = %q, want the chosen script asked after the plain hook", prompts)
 	}
 }

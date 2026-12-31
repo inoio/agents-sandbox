@@ -73,7 +73,7 @@ func TestSelectHooksHoldsUnansweredUnsureScriptsOut(t *testing.T) {
 	})
 
 	require.False(t, accepted)
-	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+	require.Equal(t, scriptSecretRefusal(2), scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
 }
 
 func TestSelectHooksDoesNotApproveAScriptOfANonUnsureHook(t *testing.T) {
@@ -91,7 +91,7 @@ func TestSelectHooksDoesNotApproveAScriptOfANonUnsureHook(t *testing.T) {
 
 	require.True(t, accepted)
 	require.Len(t, chosen.chosen, 1)
-	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+	require.Equal(t, scriptSecretRefusal(2), scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
 }
 
 func TestSelectHooksApprovesNoUnsureScriptWhenNotAccepted(t *testing.T) {
@@ -111,7 +111,7 @@ func TestSelectHooksApprovesNoUnsureScriptWhenNotAccepted(t *testing.T) {
 	})
 
 	require.False(t, accepted)
-	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+	require.Equal(t, declinedSecretRefusal(2), scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
 }
 
 func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
@@ -136,6 +136,32 @@ func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
 	require.Len(t, chosen.chosen, 2)
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "one.sh", Interpreter: "sh"}))
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "two.sh", Interpreter: "sh"}))
+}
+
+const fallbackHookScript = "#!/bin/sh\n" +
+	`echo "${API_TOKEN:-$(cat secrets-v2/token)}"` + "\n"
+
+func TestSelectHooksKeepsADeclinedUnsureScriptOutForEveryReferrer(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{"check.sh": fallbackHookScript})
+	hook := seedUnsureHook("check.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{hook},
+		Unsure: map[transfer.Hook]UnsureSecret{hook: {
+			Line: 2, Text: `echo "${API_TOKEN:-$(cat secrets-v2/token)}"`, Variable: "API_TOKEN",
+		}},
+		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	selected, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return []transfer.Hook{hook}, false },
+	})
+
+	require.False(t, accepted)
+	require.Len(t, selected.leftOut, 1)
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+	require.Equal(t, declinedSecretRefusal(2), scripts.checkUnaskable(call), "a status line does not copy it")
+	require.Equal(t, declinedSecretRefusal(2), scripts.check(call))
 }
 
 func TestSelectHooksReportsADeclinedUnsureScriptAfterAnUnselectedOne(t *testing.T) {

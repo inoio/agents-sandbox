@@ -1004,7 +1004,7 @@ func TestStrictSeedLeavesAHookOutWhenTheAnswerLeavesItsUnsureScriptOut(t *testin
 	require.Len(t, offers, 1)
 	leftOut, unsure := hookWithScript(result.LeftOutHooks)
 	require.True(t, unsure)
-	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined",
+	require.Equal(t, "from line 2 of the script may contain a secret; the copy was declined",
 		leftOut.Reason, "the answer is told")
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
 	require.Contains(t, managedClaudeSettings(t, slugDir), "echo done", "the other hook imports")
@@ -1024,7 +1024,7 @@ func TestStrictSeedReportsTheLineOfADeclinedUnsureScriptAlone(t *testing.T) {
 	require.Len(t, offers, 1)
 	leftOut, unsure := hookWithScript(result.LeftOutHooks)
 	require.True(t, unsure, "the declined script's hook is reported even alone")
-	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.Equal(t, "from line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
 }
 
@@ -1052,6 +1052,30 @@ func TestStrictSeedCopiesNoUnsureHookScriptWithoutTheQuestion(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotEmpty(t, offers)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+func TestStrictSeedReportsTheLineOfACertainScriptSecretWithoutItsText(t *testing.T) {
+	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	var offers []HookOffer
+	slugDir, result, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": "#!/bin/sh\necho ok\nexport API_TOKEN=" + token + "\n"},
+		SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			offers = append(offers, offer)
+			return offer.Runnable, true
+		}})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	blocked, found := hookWithScript(offers[0].Blocked)
+	require.True(t, found)
+	require.Equal(t, "the script looks like it holds a secret from line 3", blocked.Reason)
+	require.NotContains(t, blocked.Reason, token)
+	require.NotContains(t, blocked.Reason, "API_TOKEN")
+	leftOut, found := hookWithScript(result.LeftOutHooks)
+	require.True(t, found)
+	require.Equal(t, "the script looks like it holds a secret from line 3", leftOut.Reason)
+	require.NotContains(t, leftOut.Reason, token)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
 }
 

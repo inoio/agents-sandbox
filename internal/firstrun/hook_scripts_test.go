@@ -240,10 +240,24 @@ func TestHookScriptsRefuseAnUnsureScriptOnlyUntilAnsweredOrApproved(t *testing.T
 	require.Empty(t, scripts.check(call), "the question is not answered yet, so the script is offered")
 
 	scripts.answered = true
-	require.Equal(t, ScriptSecretRefusal, scripts.check(call), "an answered script without a yes stays out")
+	require.Equal(t, scriptSecretRefusal(2), scripts.check(call), "an answered script without a yes stays out")
 
 	scripts.approveUnsure("check.sh")
 	require.Empty(t, scripts.check(call), "an approved script copies")
+}
+
+func TestHookScriptsNameTheLineOfACertainFindWithoutItsText(t *testing.T) {
+	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	home := scriptsHome(t, map[string]string{
+		"check.sh": "#!/bin/sh\necho ok\nexport API_TOKEN=" + token + "\n",
+	})
+	scripts := newHookScripts(home, t.TempDir(), nil)
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	reason := scripts.check(call)
+
+	require.Equal(t, "the script looks like it holds a secret from line 3", reason)
+	require.NotContains(t, reason, token)
 }
 
 func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {

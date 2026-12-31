@@ -1,7 +1,6 @@
 package firstrun
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -149,7 +148,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 			continue
 		}
 		// The question copied this hook's script only where it answered yes:
-		// a chosen hook stays, a declined one names its script's line.
+		// a chosen hook stays, a declined one names its script's line and keeps
+		// the script out for every referrer.
 		if accepted && slices.Contains(chosen, hook) {
 			run.hookScripts.approveUnsure(hook.Script)
 			continue
@@ -157,7 +157,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		if !offer.DeclinedUnsure[hook] {
 			continue
 		}
-		hook.Reason = fmt.Sprintf("line %d of the script may contain a secret; the copy was declined", secret.Line)
+		run.hookScripts.declineUnsure(hook.Script)
+		hook.Reason = declinedSecretRefusal(secret.Line)
 		declined = append(declined, hook)
 	}
 	if !accepted {

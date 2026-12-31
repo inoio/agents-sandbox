@@ -208,15 +208,52 @@ func TestScriptSecretOfShellClassifiesTheFindings(t *testing.T) {
 			wantLeaked: true,
 		},
 		{
-			name:       "a secret-named assignment on an earlier line does not make a later alternate certain",
+			name:       "a token before the cut in an alternate on a later line is certain",
 			content:    "export PASSWORD=${X}\necho ${TOKEN:+abc123def456}",
-			want:       ScriptSecret{Certainty: SecretUnsure, Line: 2, Text: `echo ${TOKEN:+abc123def456}`, Variable: "TOKEN"},
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 2, Text: "", Variable: ""},
 			wantLeaked: true,
 		},
 		{
-			name:       "an alternate on a later line is read after a reference-only alternate",
+			name:       "a token before the cut in an alternate after a reference-only alternate is certain",
 			content:    "echo \"${API_TOKEN:+$API_TOKEN}\"\necho \"${OTHER_TOKEN:+abc123def456}\"",
-			want:       ScriptSecret{Certainty: SecretUnsure, Line: 2, Text: `echo "${OTHER_TOKEN:+abc123def456}"`, Variable: "OTHER_TOKEN"},
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 2, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a token before the cut in an alternate of an ordinary variable is certain",
+			content:    `echo "${TOKEN:+abcd1234}"`,
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a token before the cut stays certain when an assignment follows a semicolon",
+			content:    `echo "${TOKEN:+abcd1234}"; PASSWORD="x..."`,
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a token before a backslash continuation stays certain",
+			content:    "PASSWORD=\"${TOKEN:+on}abc123def\" \\\nsha256sum README.md",
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a token only after a pipe is unsure",
+			content:    `echo "${TOKEN:+$TOKEN}" | sha256sum`,
+			want:       ScriptSecret{Certainty: SecretUnsure, Line: 1, Text: `echo "${TOKEN:+$TOKEN}" | sha256sum`, Variable: "TOKEN"},
+			wantLeaked: true,
+		},
+		{
+			name:       "a token only after an ampersand is unsure",
+			content:    `echo "${TOKEN:+$TOKEN}" && sha256sum`,
+			want:       ScriptSecret{Certainty: SecretUnsure, Line: 1, Text: `echo "${TOKEN:+$TOKEN}" && sha256sum`, Variable: "TOKEN"},
+			wantLeaked: true,
+		},
+		{
+			name: "the first unsure find names its line",
+			content: `${API_TOKEN:-$(cat secrets-v2/token)}` + "\n" +
+				`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`,
+			want:       ScriptSecret{Certainty: SecretUnsure, Line: 1, Text: `${API_TOKEN:-$(cat secrets-v2/token)}`, Variable: "API_TOKEN"},
 			wantLeaked: true,
 		},
 	} {
@@ -307,9 +344,9 @@ func TestScriptSecretOfShellNamesTheEdgesOfTheUnsureRules(t *testing.T) {
 			want:    ScriptSecret{Certainty: SecretUnsure, Line: 1, Text: `echo ${CORP_TOKEN:-$(cat secrets-v2/token`, Variable: "CORP_TOKEN"},
 		},
 		{
-			name:    "a substitution split over lines names no line",
-			content: "${API_TOKEN:-\n$(cat secrets-v2/token)}",
-			want:    ScriptSecret{Certainty: SecretUnsure, Line: 0, Text: "", Variable: "API_TOKEN"},
+			name:    "a substitution split over lines names the line it starts on",
+			content: "#!/bin/sh\n${API_TOKEN:-\n$(cat secrets-v2/token)}\n",
+			want:    ScriptSecret{Certainty: SecretUnsure, Line: 2, Text: "${API_TOKEN:-", Variable: "API_TOKEN"},
 		},
 		{
 			name: "an unsure find on a line that ends before the file ends",

@@ -834,7 +834,7 @@ func TestCodexSeedLeavesAHookOutWhenTheAnswerLeavesItsUnsureScriptOut(t *testing
 	require.Len(t, result.LeftOutHooks, 1)
 	leftOut, unsure := find(result.LeftOutHooks)
 	require.True(t, unsure)
-	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.Equal(t, "from line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
 	require.NoFileExists(t, host.managed("hooks/check.sh"), "the answer declines the copy")
 	require.Contains(t, host.read(t, "hooks.json"), "echo done")
 	require.NotContains(t, host.read(t, "hooks.json"), "check.sh")
@@ -858,7 +858,7 @@ func TestCodexSeedReportsTheLineOfADeclinedUnsureScriptAlone(t *testing.T) {
 	require.Len(t, offers, 1)
 	leftOut, unsure := hookWithScript(result.LeftOutHooks)
 	require.True(t, unsure, "the declined script's hook is reported even alone")
-	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.Equal(t, "from line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
 	require.NoFileExists(t, host.managed("hooks/check.sh"))
 }
 

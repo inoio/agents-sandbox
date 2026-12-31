@@ -420,7 +420,7 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 		for _, hook := range offer.Blocked {
 			lines = append(lines, "  "+hookLine(hook)+" ("+hook.Reason+")")
 			guards = guards || hook.Event == "PreToolUse" || hook.Event == "PermissionRequest"
-			scriptKeptOut = scriptKeptOut || hook.Reason == firstrun.ScriptSecretRefusal
+			scriptKeptOut = scriptKeptOut || strings.HasPrefix(hook.Reason, firstrun.ScriptSecretRefusal)
 		}
 		if guards {
 			lines = append(lines, "A check before a tool call that you rely on is then not active in the sandbox.")
@@ -520,7 +520,7 @@ func answersToUnsureScripts(ui termio.Prompter, offer firstrun.HookOffer, chosen
 // It reports whether the answer copies it; a failed question copies nothing,
 // and the line is shown only on request.
 func askAboutUnsureScript(ui termio.Prompter, script string, secret firstrun.UnsureSecret) bool {
-	question := fmt.Sprintf("`%s` line %d may contain a secret. Copy it anyway? %s",
+	question := fmt.Sprintf("`%s` from line %d may contain a secret. Copy it anyway? %s",
 		termio.EscapeControl(script), secret.Line, scriptSecretHint(secret.Variable))
 	shown := ""
 	for {
@@ -605,7 +605,7 @@ func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 	if secret, unsure := offer.Unsure[hook]; unsure {
 		lines = append(
 			lines,
-			fmt.Sprintf("    its script `%s` line %d may contain a secret; the question below decides about it",
+			fmt.Sprintf("    its script `%s` from line %d may contain a secret; the question below decides about it",
 				termio.EscapeControl(hook.Script), secret.Line),
 		)
 	}

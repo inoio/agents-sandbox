@@ -46,84 +46,106 @@ type ScriptSecret struct {
 var secretFallback = regexp.MustCompile(
 	`(?i)\$\{([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*):?[-=]\s*['"]?\$\(`)
 
-// secretAssignmentBefore matches a secret-named assignment ending the text
-// before an alternate find, within one statement.
-var secretAssignmentBefore = regexp.MustCompile(
-	`(?i)(password|passwd|token|secret|api_?key)\w*=[^;&|]*$`)
-
 // ScriptSecretOf applies the screen's rules to a script's content. The shell
 // rules split the finds by certainty as the issue decided; the code rules find
 // what they found before, all of it certain.
 func ScriptSecretOf(content []byte, shell bool) ScriptSecret {
-	classify := codeFind
-	if shell {
-		classify = shellFind
-	}
 	text := string(content)
-	certainty, variable := classify(text)
+	if !shell {
+		if codeFind(text) != SecretCertain {
+			return ScriptSecret{}
+		}
+		return ScriptSecret{
+			Certainty: SecretCertain,
+			Line: firstLine(text, func(line string) bool {
+				return codeFind(line) == SecretCertain
+			}),
+			Text:     "",
+			Variable: "",
+		}
+	}
+	certainty, variable, offset := shellFind(text)
 	if certainty == SecretNothing {
 		return ScriptSecret{}
 	}
-	for number, line := range strings.Split(text, "\n") {
-		if lineCertainty, lineVariable := classify(line); lineCertainty == certainty {
-			secret := ScriptSecret{Certainty: certainty, Line: number + 1, Text: "", Variable: ""}
-			if certainty == SecretUnsure {
-				secret.Text, secret.Variable = line, lineVariable
-			}
-			return secret
-		}
+	if certainty == SecretUnsure {
+		line, lineText := lineAt(text, offset)
+		return ScriptSecret{Certainty: SecretUnsure, Line: line, Text: lineText, Variable: variable}
 	}
-	return ScriptSecret{Certainty: certainty, Line: 0, Text: "", Variable: variable}
+	return ScriptSecret{
+		Certainty: SecretCertain,
+		Line: firstLine(text, func(line string) bool {
+			lineCertainty, _, _ := shellFind(line)
+			return lineCertainty == SecretCertain
+		}),
+		Text:     "",
+		Variable: "",
+	}
+}
+
+// firstLine is the 1-based line of the first line matches accepts, or 1.
+func firstLine(text string, matches func(string) bool) int {
+	return max(slices.IndexFunc(strings.Split(text, "\n"), matches)+1, 1)
+}
+
+// lineAt is the 1-based line and its text at offset.
+func lineAt(text string, offset int) (int, string) {
+	lineStart := strings.LastIndexByte(text[:offset], '\n') + 1
+	lineEnd := strings.IndexByte(text[offset:], '\n')
+	if lineEnd < 0 {
+		return strings.Count(text[:offset], "\n") + 1, text[lineStart:]
+	}
+	return strings.Count(text[:offset], "\n") + 1, text[lineStart : offset+lineEnd]
 }
 
 // codeFind is the secret screen of python and node content as a verdict.
-func codeFind(text string) (SecretCertainty, string) {
+func codeFind(text string) SecretCertainty {
 	withoutReferences := quotedOrReference.ReplaceAll([]byte(text), []byte("${1}"))
 	if secretshape.TextLeaksSecret(withoutReferences) || secretLiteral.MatchString(text) ||
 		holdsWebhook(string(withoutReferences)) {
-		return SecretCertain, ""
+		return SecretCertain
 	}
 	// gomutants:disable-next-line RETURN_ZERO reason="SecretNothing is the zero value of SecretCertainty"
-	return SecretNothing, ""
+	return SecretNothing
 }
 
-// shellFind classifies the shell screen's finds: a known shape is certain, and
-// each alternate find is certain after a secret-named assignment on its line,
-// else unsure; a command-substitution fallback of a key-like variable is
-// unsure.
-func shellFind(text string) (SecretCertainty, string) {
+// shellFind classifies the shell screen's finds: a known shape is certain, an
+// alternate find's token before the first statement separator is certain and
+// one only after it is unsure; a command-substitution fallback of a key-like
+// variable is unsure. An unsure find reports its match offset.
+func shellFind(text string) (SecretCertainty, string, int) {
 	if secretshape.TextLeaksSecret([]byte(text)) || secretAssignment.MatchString(text) ||
 		holdsExpansionSecret(text) || holdsWebhook(text) {
-		return SecretCertain, ""
+		return SecretCertain, "", 0
 	}
-	unsure, variable := false, ""
+	certainty, variable, offset := SecretNothing, "", 0
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
 	for _, match := range secretAlternate.FindAllStringSubmatchIndex(text, -1) {
-		if !alternateOperandHoldsToken(text[match[2]:match[3]]) {
+		operand := text[match[2]:match[3]]
+		if !alternateOperandHoldsToken(operand) {
 			continue
 		}
-		matchStart := match[0]
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="HasPrefix and alternateVariable read the same from the prefix up to the operand"
-		matched := text[matchStart:match[1]]
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="the whole match lies on one line, so its end finds the same line start"
-		lineStart := lineStartAt(text, match[0])
-		if !strings.HasPrefix(matched, "${") ||
-			secretAssignmentBefore.MatchString(text[lineStart:match[0]]) {
-			return SecretCertain, ""
+		if alternateOperandHoldsToken(beforeStatementCut(operand)) {
+			return SecretCertain, "", match[0]
 		}
-		if !unsure {
-			variable = alternateVariable(matched)
+		if certainty == SecretNothing {
+			certainty, variable, offset = SecretUnsure, alternateVariable(text[match[0]:match[2]]), match[0]
 		}
-		unsure = true
 	}
-	if unsure {
-		return SecretUnsure, variable
+	if match := secretFallback.FindStringSubmatchIndex(text); match != nil {
+		if certainty == SecretNothing || match[0] < offset {
+			certainty, variable, offset = SecretUnsure, text[match[2]:match[3]], match[0]
+		}
 	}
-	if match := secretFallback.FindStringSubmatch(text); match != nil {
-		return SecretUnsure, match[1]
+	return certainty, variable, offset
+}
+
+// beforeStatementCut is the operand up to the first statement separator.
+func beforeStatementCut(operand string) string {
+	if cut := strings.IndexAny(operand, ";|&"); cut >= 0 {
+		return operand[:cut]
 	}
-	// gomutants:disable-next-line RETURN_ZERO reason="SecretNothing is the zero value of SecretCertainty"
-	return SecretNothing, ""
+	return operand
 }
 
 // alternateOperandHoldsToken reports whether an alternate operand holds a word
@@ -136,13 +158,9 @@ func alternateOperandHoldsToken(operand string) bool {
 	})
 }
 
-// alternateVariable is the secret-named variable of an alternate find.
-func alternateVariable(matched string) string {
-	name, _, _ := strings.Cut(strings.TrimPrefix(matched, "${"), "+")
+// alternateVariable is the secret-named variable of an alternate find, read
+// from the match up to its operand.
+func alternateVariable(prefix string) string {
+	name, _, _ := strings.Cut(prefix[strings.LastIndex(prefix, "${")+2:], "+")
 	return strings.TrimSuffix(name, ":")
-}
-
-// lineStartAt is the offset of the line the offset is on.
-func lineStartAt(text string, offset int) int {
-	return strings.LastIndexByte(text[:offset], '\n') + 1
 }

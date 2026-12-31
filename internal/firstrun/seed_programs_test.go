@@ -81,6 +81,29 @@ func TestSeedCopiesNoScriptOfAStatusLineThatIsLeftOut(t *testing.T) {
 	require.NotContains(t, managedClaudeSettings(t, slugDir), "statusLine")
 }
 
+func TestSeedCopiesNoDeclinedScriptForTheStatusLine(t *testing.T) {
+	settings := `{"hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"echo done"},` +
+		`{"type":"command","command":"bash ~/.claude/hooks/check.sh"}]}]},` +
+		`"statusLine":{"type":"command","command":"~/.claude/hooks/check.sh"}}`
+	var offers []SummaryOffer
+	var hookOffers []HookOffer
+
+	slugDir, _, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/check.sh": fallbackHookScript},
+		SeedOptions{
+			SelectHooks:    answerUnsureScripts(&hookOffers, map[string]bool{"check.sh": false}),
+			ChooseSettings: takePrograms(&offers, "statusLine"),
+		})
+
+	require.NoError(t, err)
+	require.Len(t, hookOffers, 1)
+	require.Equal(t, []string{
+		"its script is not copied: from line 2 of the script may contain a secret; the copy was declined",
+	}, programCheck(t, offers, "statusLine").Notes)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
 func TestSeedSaysWhyTheScriptOfAProgramIsNotCopied(t *testing.T) {
 	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
 	for name, test := range map[string]struct {
@@ -95,13 +118,13 @@ func TestSeedSaysWhyTheScriptOfAProgramIsNotCopied(t *testing.T) {
 		"a secret in it": {
 			command: "~/.claude/hooks/status.sh",
 			files:   map[string]string{".claude/hooks/status.sh": "#!/bin/sh\nTOKEN=" + token + "\n"},
-			note:    "its script is not copied: the script looks like it holds a secret",
+			note:    "its script is not copied: the script looks like it holds a secret from line 2",
 		},
 		"a line the screen is unsure of": {
 			command: "~/.claude/hooks/status.sh",
 			files: map[string]string{".claude/hooks/status.sh": "#!/bin/sh\n" +
 				`echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md` + "\n"},
-			note: "its script is not copied: the script looks like it holds a secret",
+			note: "its script is not copied: the script looks like it holds a secret from line 2",
 		},
 		"the value of a referenced variable": {
 			command: "~/.claude/hooks/status.sh",
@@ -311,7 +334,7 @@ func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 		"managed": {
 			existing: "claude/hooks/status.sh",
 			files:    map[string]string{".claude/hooks/status.sh": "#!/bin/sh\nPASSWORD=hunter2hunter2\n"},
-			note:     "its script is not copied: the script looks like it holds a secret" + runsThere,
+			note:     "its script is not copied: the script looks like it holds a secret from line 2" + runsThere,
 		},
 		"project": {
 			existing: "project",
