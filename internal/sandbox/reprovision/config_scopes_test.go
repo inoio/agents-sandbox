@@ -121,6 +121,7 @@ func TestDescribeUsesConfigSlug(t *testing.T) {
 // fixture.
 func withNestedGroupAgentConfigs(t *testing.T) (outerConfigDir, innerConfigDir, projectRoot string) {
 	t.Helper()
+	//testenv:allow lists the host's launcher variables only to clear them
 	for _, entry := range os.Environ() {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "AGENTS_SANDBOX_") {
 			testutil.UnsetEnv(t, name)
