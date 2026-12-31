@@ -94,6 +94,7 @@ Subcommands:
   wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
   enqueue-pr                Enqueue a pull request or stack into the merge queue.
   journeys-summary          Render the harness-journey test2json stream as a report.
+  docs-examples             Validate fenced YAML examples in the documentation.
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.

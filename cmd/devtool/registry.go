@@ -257,6 +257,20 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "docs-examples",
+		helpLine:                "  docs-examples             Validate fenced YAML examples in the documentation.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runDocsExamples(
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+			)
+		},
+	},
+	{
 		name:                    "brain-check",
 		helpLine:                "  brain-check               Check the Operator brain's structural rules.",
 		cancellationAware:       false,
