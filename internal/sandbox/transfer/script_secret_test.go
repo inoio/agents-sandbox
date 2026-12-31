@@ -3,6 +3,7 @@ package transfer
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -363,6 +364,67 @@ func TestScriptSecretOfShellNamesTheEdgesOfTheUnsureRules(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, test.want, ScriptSecretOf([]byte(test.content), true), "content")
+		})
+	}
+}
+
+// TestScriptSecretOfPinsTheLineOrderingAndCutEdges pins the remaining edges:
+// a code find on a later line, a find joined over a continuation, a token
+// right after the statement cut, and which find wins between an alternate and
+// a fallback on the same line.
+func TestScriptSecretOfPinsTheLineOrderingAndCutEdges(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		content string
+		shell   bool
+		want    ScriptSecret
+	}{
+		{
+			name:    "a code find on a later line names that line",
+			content: "const value = 1\npassword: \"x\"",
+			shell:   false,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 2},
+		},
+		{
+			name:    "a find joined over a continuation names the first line",
+			content: "curl --access-token \\\nabc123def",
+			shell:   true,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1},
+		},
+		{
+			name:    "a token right after the cut is after it and unsure",
+			content: `echo "${TOKEN:+;abc123def}"`,
+			shell:   true,
+			want: ScriptSecret{
+				Certainty: SecretUnsure, Line: 1,
+				Text: `echo "${TOKEN:+;abc123def}"`, Variable: "TOKEN",
+			},
+		},
+		{
+			name:    "an earlier alternate keeps the variable over a later fallback on its line",
+			content: `echo "${TOKEN:+$TOKEN}" | sha256sum ${API_TOKEN:-$(cat secrets-v2/token)}`,
+			shell:   true,
+			want: ScriptSecret{
+				Certainty: SecretUnsure, Line: 1,
+				Text: `echo "${TOKEN:+$TOKEN}" | sha256sum ${API_TOKEN:-$(cat secrets-v2/token)}`, Variable: "TOKEN",
+			},
+		},
+		{
+			name:    "a fallback right before an alternate names its variable",
+			content: `${API_KEY:-$(${TOKEN:+$TOKEN};sha256sum)}`,
+			shell:   true,
+			want: ScriptSecret{
+				Certainty: SecretUnsure, Line: 1,
+				Text: `${API_KEY:-$(${TOKEN:+$TOKEN};sha256sum)}`, Variable: "API_KEY",
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.want, ScriptSecretOf([]byte(test.content), test.shell)); diff != "" {
+				t.Errorf("ScriptSecretOf() mismatch (-want +got):\n%s", diff)
+			}
 		})
 	}
 }

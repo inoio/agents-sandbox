@@ -91,11 +91,8 @@ func firstLine(text string, matches func(string) bool) int {
 // lineAt is the 1-based line and its text at offset.
 func lineAt(text string, offset int) (int, string) {
 	lineStart := strings.LastIndexByte(text[:offset], '\n') + 1
-	lineEnd := strings.IndexByte(text[offset:], '\n')
-	if lineEnd < 0 {
-		return strings.Count(text[:offset], "\n") + 1, text[lineStart:]
-	}
-	return strings.Count(text[:offset], "\n") + 1, text[lineStart : offset+lineEnd]
+	line, _, _ := strings.Cut(text[lineStart:], "\n")
+	return strings.Count(text[:offset], "\n") + 1, line
 }
 
 // codeFind is the secret screen of python and node content as a verdict.
@@ -116,9 +113,11 @@ func codeFind(text string) SecretCertainty {
 func shellFind(text string) (SecretCertainty, string, int) {
 	if secretshape.TextLeaksSecret([]byte(text)) || secretAssignment.MatchString(text) ||
 		holdsExpansionSecret(text) || holdsWebhook(text) {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller reads the offset only for an unsure find"
 		return SecretCertain, "", 0
 	}
-	certainty, variable, offset := SecretNothing, "", 0
+	certainty, variable := SecretNothing, ""
+	var offset int
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
 	for _, match := range secretAlternate.FindAllStringSubmatchIndex(text, -1) {
 		operand := text[match[2]:match[3]]
@@ -126,6 +125,7 @@ func shellFind(text string) (SecretCertainty, string, int) {
 			continue
 		}
 		if alternateOperandHoldsToken(beforeStatementCut(operand)) {
+			// gomutants:disable-next-line INTEGER_INCREMENT,RETURN_ZERO reason="the caller reads the offset only for an unsure find"
 			return SecretCertain, "", match[0]
 		}
 		if certainty == SecretNothing {
@@ -133,6 +133,7 @@ func shellFind(text string) (SecretCertainty, string, int) {
 		}
 	}
 	if match := secretFallback.FindStringSubmatchIndex(text); match != nil {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="an alternate and fallback match cannot begin at the same offset"
 		if certainty == SecretNothing || match[0] < offset {
 			certainty, variable, offset = SecretUnsure, text[match[2]:match[3]], match[0]
 		}
