@@ -37,6 +37,62 @@ A saved review remains available if agents-sandbox recovers the same sandbox hom
 that the home is unresolved or missing, start a normal run for that agent to resolve it, then retry the review. The
 pending session keeps the first-run setup menu from opening during recovery.
 
+## Quick start: learn from your host setup
+
+Use this path when the agent you want already runs on this machine and you want its host configuration in the sandbox.
+
+One experimental setting, off by default, is all you need to set. `experimental.strict-config-transfer` makes the import
+of opencode2, Claude Code, and Codex follow a reviewed list of what may be copied instead of the default copy:
+
+```console
+export AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER=true
+```
+
+or `experimental.strict-config-transfer: true` in your
+[configuration file]({% link configuration/launcher.md %}).
+
+Then open the setup menu in an interactive terminal and choose **Learn from my host setup**:
+
+```console
+agents-sandbox run --setup --agent claude-code
+```
+
+Name the agent whose host setup you want, such as `opencode2`, `claude-code` or `codex`; without `--agent` and no
+configured agent, `run` uses opencode2. `--setup` turns learn mode on for that run. To get the menu by itself on a first run in a checkout with no managed
+config, also set `experimental.learn-mode: true`.
+
+What you see:
+
+1. Questions that come first: an offer to store a credential as a secret, which hooks to import, which plugins to keep,
+   and an offer to add Node.js.
+2. An import summary that groups the settings into **Take over**, **Leave out**, and **You decide**, then asks about
+   each **You decide** setting ([Choosing what to import](#choosing-what-to-import)).
+3. The learning session the import seeds. When you exit it, agents-sandbox reports what the session needed and asks
+   what to save ([Learn from a session](#learn-from-a-session)).
+
+Your host files are never edited. If the import refuses something, its report names the file and the reason, never a
+value. Fix what it names and run `agents-sandbox run --setup` again;
+[Troubleshooting a refused import](#troubleshooting-a-refused-import) lists the common reasons.
+
+## What each agent imports and saves
+
+The import and everything a learning session saves go to your per-slug user config
+(`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
+recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
+value. Logins are not imported — sign in inside the sandbox.
+
+| Agent | The import copies | A learning session saves |
+| --- | --- | --- |
+| opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
+| Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
+| Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
+| Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
+
+The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
+the import uses the default copy. An import also copies the instruction files of the agents that declare them — a rules
+file such as `CLAUDE.md` or `AGENTS.md`, and the agent, command, prompt, skill, and workflow trees — up to 200 files
+and 2 MiB. The full save rules, including what refuses a save, are in [What it proposes](#what-it-proposes).
+
 ## Your first run
 
 On a first run in a checkout with no managed config — with the experimental learn gate on — agents-sandbox asks how to
@@ -664,6 +720,21 @@ that still uses a project-local `opencode/` directory stops using that legacy di
 Use `--setup` on a run that attaches to the agent. `--learn` starts a learning session directly and cannot be combined
 with `--setup`. If the pending session's home is unresolved, start a normal run for that agent first. Review any session
 that run preserves with `agents-sandbox config learn`, then reopen setup.
+
+## Troubleshooting a refused import
+
+The import report names each refused file or setting and the reason, never a value. A refusal no setting holds refuses
+the whole transfer unit; one a setting holds leaves that setting out and imports the rest. The common reasons:
+
+| The report names ... | What to do |
+| --- | --- |
+| A file that holds a credential the import cannot replace: a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or `headers` table | Remove the credential from the host file |
+| A file automatic transfer cannot read unambiguously: a duplicate key, trailing data, a second YAML document, or JSON5-only syntax | Fix the file so one reading is unambiguous |
+| A secret the config needs but nothing declares | Declare the secret in the per-slug `env.secret.yaml` with its host and header |
+| A symlink in the path to the per-slug agent config directory | Remove the symlink; the import is refused before its questions |
+
+After the fix, run `agents-sandbox run --setup` again. It checks the host files against the current policy even when
+the files have not changed since a refusal; a launcher update does not retry the import by itself.
 
 ## Learn from a session
 

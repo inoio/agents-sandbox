@@ -56,7 +56,8 @@ host-seed choice nor re-arms the decision. The agent's instruction files (`Instr
 setup for the offer, so a claude-code host whose `settings.json` is withheld but which has a `CLAUDE.md` or `skills/` is
 offered the seed; they are kept out of `HostSourceHash`, so editing one never re-arms the decision. A managed config layer
 in any scope the merge reads (generic user, per-slug user, project) counts, not just the per-slug scope. For an agent
-the seed routes through the strict transfer (opencode2 with `experimental.strict-config-transfer` on), a secret declaration (`env.secret.yaml`, legacy `env.secret`) alone is not
+the seed routes through the strict transfer (opencode2, claude-code, and codex with
+`experimental.strict-config-transfer` on), a secret declaration (`env.secret.yaml`, legacy `env.secret`) alone is not
 a managed config layer: the strict seed needs it to authorize a reference, so it must not hide the menu that runs the
 seed. A managed config
 dir holding only the agent's top-level instruction files (and instruction trees, which were never counted) is **not** a

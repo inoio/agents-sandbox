@@ -979,7 +979,7 @@ in this contract still applies to what it authorizes.
   pattern ships now; a manual cross-harness extension is a later, optional addition, and the interactive
   surface never writes one.
 - **What it authorizes.** Unknown paths only. It is available for any harness, including one with no
-  reviewed policies, and is orthogonal to the automatic opencode2-only transfer: it is the user's own
+  reviewed policies, and is orthogonal to the automatic strict transfer: it is the user's own
   authorization, not automatic support. It never overrides a path a reviewed policy marks as
   credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
@@ -1202,25 +1202,25 @@ private. Existing file-mode and scope/trust rules are not relaxed by transfer au
 
 ## Support and compatibility acceptance
 
-Today the heuristic transfer serves every harness that declares read-back or seed config paths (opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict boundary refuses a harness
-without policies, so enabling it without coverage silently ends automatic transfer for those harnesses.
-Each harness whose config the heuristic transfers today either gets policies for at least its provider
-entry and credential form before the strict path replaces the heuristic, or its loss of automatic transfer
-is an explicit, documented release decision reported per run ("automatic transfer is not supported for
-<harness> yet"). Once the strict path ships, the heuristic remains the path for no harness.
+The strict boundary has reviewed policies for opencode2, claude-code, and codex. With
+`experimental.strict-config-transfer` on, those three seed and write back through their policy; every other harness
+that declares read-back or seed config paths (hermes, kimi-code, oh-my-pi, pi, among others) keeps the heuristic
+transfer, which the strict boundary does not replace for them. Before the strict path replaces the heuristic for a
+harness, that harness either gets policies for at least its provider entry and credential form, or its loss of
+automatic transfer is an explicit, documented release decision. Once the strict path is the default, the heuristic
+remains the path for no harness.
 
-**Scope.** The strict boundary has policies for the initial evidence harness only, with the
-no-weaker-fallback rule and a per-run report for every other harness. That loss of automatic transfer
-for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
-notes. Policies for further harnesses are added one harness at a time. Until a harness has
+**Scope.** Policies for further harnesses are added one harness at a time. Until a harness has
 policies, a user can still transfer a specific path by authorizing it themselves
-(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support.
+(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support. The
+no-weaker-fallback rule applies when the strict path becomes the default: the loss of automatic transfer
+for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
+notes.
 
-The initial evidence harness is `opencode2`, with v1-compatible and native-v2 forms assessed separately.
-The repository provider journey and both documented permission examples are inputs to the assessment,
-not an automatic grant for arbitrary values at similar paths. Finite enum support does not authorize
-arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domains need concrete reviewed
-rules before they can be enabled; until then those candidates are refused.
+Support for a policy is granted by reviewed evidence, not by a version number. The repository provider journey and
+both documented permission examples are inputs to the assessment, not an automatic grant for arbitrary values at
+similar paths. Finite enum support does not authorize arbitrary resource patterns or dynamic keys. Endpoint-path and
+identifier domains need concrete reviewed rules before they can be enabled; until then those candidates are refused.
 
 The old accepted set is retained only where explicit policies justify it. Compatibility evidence
 separates unit fixtures, documentation examples, and host-validated complete setups. Necessary refusals are documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider
