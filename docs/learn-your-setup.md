@@ -54,10 +54,11 @@ or `experimental.strict-config-transfer: true` in your
 Then open the setup menu in an interactive terminal and choose **Learn from my host setup**:
 
 ```console
-agents-sandbox run --setup
+agents-sandbox run --setup --agent claude-code
 ```
 
-`--setup` turns learn mode on for that run. To get the menu by itself on a first run in a checkout with no managed
+Name the agent whose host setup you want, such as `opencode2`, `claude-code` or `codex`; without `--agent` and no
+configured agent, `run` uses opencode2. `--setup` turns learn mode on for that run. To get the menu by itself on a first run in a checkout with no managed
 config, also set `experimental.learn-mode: true`.
 
 What you see:
