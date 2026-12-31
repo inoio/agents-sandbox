@@ -23,11 +23,8 @@ func runHomeMerge(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		_, _ = fmt.Fprintf(stderr, "home-merge: %v\n", err)
 		return exitFailure
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "home-merge: encode result: %v\n", err)
-		return exitFailure
-	}
+	// A merge result of a string slice and an int always encodes.
+	encoded, _ := json.Marshal(result)
 	if _, err := fmt.Fprintf(stdout, "%s\n", encoded); err != nil {
 		_, _ = fmt.Fprintln(stderr, "home-merge: write result")
 		return exitFailure

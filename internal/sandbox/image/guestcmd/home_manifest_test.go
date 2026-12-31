@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,4 +298,67 @@ func TestHomeMergeVerbRejectsInvalidInput(t *testing.T) {
 			t.Fatal("stderr is empty, want failure detail")
 		}
 	})
+}
+
+func TestHomeManifestVerbReportsEncodeFailure(t *testing.T) {
+	root := t.TempDir()
+	original := encodeHomeManifest
+	encodeHomeManifest = func(mergeManifest) ([]byte, error) {
+		return nil, errors.New("encode boom")
+	}
+	t.Cleanup(func() { encodeHomeManifest = original })
+
+	var stdout, stderr bytes.Buffer
+	code := runProgram(
+		"agents-sandbox-guest",
+		[]string{"home-manifest", root},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+	)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "encode boom") {
+		t.Fatalf("stderr = %q, want encode error", stderr.String())
+	}
+}
+
+func TestHomeManifestVerbReportsWriteFailure(t *testing.T) {
+	root := t.TempDir()
+	var stderr bytes.Buffer
+	code := runProgram(
+		"agents-sandbox-guest",
+		[]string{"home-manifest", root},
+		strings.NewReader(""),
+		failWriter{},
+		&stderr,
+	)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "write manifest") {
+		t.Fatalf("stderr = %q, want write failure", stderr.String())
+	}
+}
+
+func TestHomeMergeVerbReportsWriteFailure(t *testing.T) {
+	volume := t.TempDir()
+	var stderr bytes.Buffer
+	code := runProgram(
+		"agents-sandbox-guest",
+		[]string{"home-merge", volume},
+		strings.NewReader(`{"theirs":{"v":1}}`),
+		failWriter{},
+		&stderr,
+	)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "write result") {
+		t.Fatalf("stderr = %q, want write failure", stderr.String())
+	}
 }

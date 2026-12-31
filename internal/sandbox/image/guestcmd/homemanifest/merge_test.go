@@ -3,11 +3,14 @@ package homemanifest
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -739,4 +742,661 @@ func TestEnsureParentDirectoriesUsesManifestDirectoryMode(t *testing.T) {
 	if got := mergePathMode(t, root, "first/second"); got != 0o711 {
 		t.Fatalf("first/second mode = %#o, want %#o", got, 0o711)
 	}
+}
+
+func TestMergeRejectsInvalidRoot(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	if _, err := Merge(missing, MergeRequest{Theirs: mergeManifest()}); err == nil {
+		t.Fatal("Merge(missing) succeeded, want error")
+	}
+
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if _, err := Merge(file, MergeRequest{Theirs: mergeManifest()}); err == nil {
+		t.Fatal("Merge(file) succeeded, want error")
+	}
+}
+
+func TestMergePlanPropagatesDigestErrors(t *testing.T) {
+	t.Run("removed path errors computing base digest", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("gone.txt", "base", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "gone.txt", "user-edited", 0o644)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+			return "", errors.New("digest boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()}); err == nil {
+			t.Fatal("Merge succeeded, want digest error")
+		}
+	})
+
+	t.Run("added path errors computing theirs digest", func(t *testing.T) {
+		theirs := mergeManifest(mergeFileEntry("new.txt", "theirs", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "new.txt", "user-content", 0o644)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+			return "", errors.New("digest boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: new(mergeManifest()), Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want digest error")
+		}
+	})
+
+	t.Run("changed path errors computing theirs digest", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("app.txt", "base", 0o644))
+		theirs := mergeManifest(mergeFileEntry("app.txt", "new-content", 0o600))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "app.txt", "user", 0o600)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+			return "", errors.New("digest boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want digest error")
+		}
+	})
+
+	t.Run("changed path errors computing base digest", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("app.txt", "base", 0o644))
+		theirs := mergeManifest(mergeFileEntry("app.txt", "new-content", 0o600))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "app.txt", "user-edited", 0o644)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+			return "", errors.New("digest boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want digest error")
+		}
+	})
+
+	t.Run("load volume entry stat failure", func(t *testing.T) {
+		volume := t.TempDir()
+		target := filepath.Join(volume, "file.txt")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == target {
+				return nil, errors.New("stat boom")
+			}
+			return original(name)
+		})
+		theirs := mergeManifest(mergeFileEntry("file.txt", "x", 0o644))
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		if _, err := Merge(volume, MergeRequest{Base: new(mergeManifest()), Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want stat error")
+		}
+	})
+}
+
+func TestVolumeMatchDefaultsAndDigestError(t *testing.T) {
+	matchingFile := mergeFileEntry("x", "a", 0o600)
+	volume := &volumeEntry{
+		kind:          KindFile,
+		mode:          0o600,
+		size:          matchingFile.Size,
+		mtimeUnixNano: mergeTestMtime,
+	}
+	if ok, err := volumeMatchesTheirs(volume, matchingFile); err != nil || !ok {
+		t.Fatalf("volumeMatchesTheirs matching file = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	bogus := Kind("bogus")
+	if ok, err := volumeMatchesBase(&volumeEntry{kind: bogus}, Entry{Kind: bogus}); err != nil || ok {
+		t.Fatalf("volumeMatchesBase unknown kind = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := volumeMatchesTheirs(&volumeEntry{kind: bogus}, Entry{Kind: bogus}); err != nil || ok {
+		t.Fatalf("volumeMatchesTheirs unknown kind = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+		return "", errors.New("digest boom")
+	})
+	if _, err := volumeDigest(&volumeEntry{fullPath: "x"}); err == nil {
+		t.Fatal("volumeDigest succeeded, want hook error")
+	}
+}
+
+func TestMergeSkipsWriteUnderDeletedDirectoryAndKeepsSiblingWrite(t *testing.T) {
+	base := mergeManifest(mergeDirEntry("deleted"))
+	theirs := mergeManifest(
+		mergeDirEntry("deleted"),
+		mergeFileEntry("deleted/new.txt", "new", 0o644),
+		mergeFileEntry("fresh.txt", "fresh", 0o644),
+	)
+	source := t.TempDir()
+	writeMergeFile(t, source, "deleted/new.txt", "new", 0o644)
+	writeMergeFile(t, source, "fresh.txt", "fresh", 0o644)
+	withMergeImageHome(t, source)
+
+	volume := t.TempDir()
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if got := readMergeFile(t, volume, "fresh.txt"); got != "fresh" {
+		t.Fatalf("fresh.txt = %q, want copied", got)
+	}
+	if _, err := os.Lstat(filepath.Join(volume, "deleted")); !os.IsNotExist(err) {
+		t.Fatalf("deleted lstat error = %v, want not exist", err)
+	}
+}
+
+func TestMergeImageRemovesPathAlreadyAbsentFromVolume(t *testing.T) {
+	base := mergeManifest(mergeFileEntry("gone.txt", "old", 0o644))
+	source := t.TempDir()
+	withMergeImageHome(t, source)
+	volume := t.TempDir()
+
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+}
+
+func TestMergeApplyPlanErrors(t *testing.T) {
+	t.Run("remove file failure", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("gone.txt", "old", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "gone.txt", "old", 0o644)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return errors.New("remove boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()}); err == nil {
+			t.Fatal("Merge succeeded, want remove error")
+		}
+	})
+
+	t.Run("dir removal read failure", func(t *testing.T) {
+		base := mergeManifest(mergeDirEntry("gone"))
+		volume := t.TempDir()
+		makeMergeDir(t, volume, "gone", 0o755)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
+			return nil, errors.New("readdir boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()}); err == nil {
+			t.Fatal("Merge succeeded, want readdir error")
+		}
+	})
+
+	t.Run("write failure propagates", func(t *testing.T) {
+		theirs := mergeManifest(mergeFileEntry("missing.txt", "x", 0o644))
+		volume := t.TempDir()
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+		if _, err := Merge(volume, MergeRequest{Base: new(mergeManifest()), Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want write failure")
+		}
+	})
+}
+
+func TestApplyDirRemovalsBranches(t *testing.T) {
+	t.Run("missing directory is skipped", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		plan.dirRemovals = []string{"gone"}
+		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err != nil {
+			t.Fatalf("applyDirRemovals: %v", err)
+		}
+	})
+
+	t.Run("stat failure is returned", func(t *testing.T) {
+		root := t.TempDir()
+		plan := newMergePlan()
+		plan.dirRemovals = []string{"target"}
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err == nil {
+			t.Fatal("applyDirRemovals succeeded, want stat error")
+		}
+	})
+
+	t.Run("non-directory is skipped", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "target"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write target: %v", err)
+		}
+		plan := newMergePlan()
+		plan.dirRemovals = []string{"target"}
+		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err != nil {
+			t.Fatalf("applyDirRemovals: %v", err)
+		}
+	})
+
+	t.Run("remove failure is returned", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeDir(t, root, "target", 0o755)
+		plan := newMergePlan()
+		plan.dirRemovals = []string{"target"}
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return errors.New("remove boom")
+		})
+		if err := applyDirRemovals(root, &plan, map[string]struct{}{}); err == nil {
+			t.Fatal("applyDirRemovals succeeded, want remove error")
+		}
+	})
+}
+
+func TestMergeSkipsRequiredDirRemovalWithUserContent(t *testing.T) {
+	base := mergeManifest(mergeDirEntry("q"))
+	theirs := mergeManifest(mergeFileEntry("q", "now a file", 0o600))
+	source := t.TempDir()
+	writeMergeFile(t, source, "q", "now a file", 0o600)
+	withMergeImageHome(t, source)
+
+	volume := t.TempDir()
+	makeMergeDir(t, volume, "q", 0o755)
+	writeMergeFile(t, volume, "q/user.txt", "user data", 0o600)
+
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if want := []string{"q"}; !reflect.DeepEqual(result.Conflicts, want) {
+		t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+	}
+	if got := readMergeFile(t, volume, "q/user.txt"); got != "user data" {
+		t.Fatalf("q/user.txt = %q, want kept", got)
+	}
+}
+
+func TestMergeRemovesDirectoriesDeepestFirst(t *testing.T) {
+	base := mergeManifest(
+		mergeDirEntry("deep"),
+		mergeDirEntry("deep/nested"),
+		mergeDirEntry("shallow"),
+	)
+	source := t.TempDir()
+	withMergeImageHome(t, source)
+	volume := t.TempDir()
+	makeMergeDir(t, volume, "deep/nested", 0o755)
+	makeMergeDir(t, volume, "shallow", 0o755)
+
+	if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()}); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	for _, relative := range []string{"deep/nested", "deep", "shallow"} {
+		if _, err := os.Lstat(filepath.Join(volume, filepath.FromSlash(relative))); !os.IsNotExist(err) {
+			t.Fatalf("%s lstat error = %v, want not exist", relative, err)
+		}
+	}
+}
+
+func TestApplyWriteBranches(t *testing.T) {
+	t.Run("ancestor stat failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		if _, err := applyWrite(root, t.TempDir(), Entry{Path: "a/b.txt", Kind: KindFile}, nil); err == nil {
+			t.Fatal("applyWrite succeeded, want ancestor stat error")
+		}
+	})
+
+	for _, kind := range []Kind{KindFile, KindSymlink} {
+		t.Run("parent directory failure for "+string(kind), func(t *testing.T) {
+			root := t.TempDir()
+			makeMergeDir(t, root, "a", 0o755)
+			parent := filepath.Join(root, "a")
+			original := lstatPath
+			calls := 0
+			stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+				if name == parent {
+					calls++
+					if calls > 1 {
+						return nil, errors.New("parent stat boom")
+					}
+				}
+				return original(name)
+			})
+			entry := Entry{Path: "a/leaf", Kind: kind, Mode: 0o644, Target: "target"}
+			if _, err := applyWrite(root, t.TempDir(), entry, nil); err == nil {
+				t.Fatalf("applyWrite(%s) succeeded, want parent failure", kind)
+			}
+		})
+	}
+
+	t.Run("unknown kind", func(t *testing.T) {
+		root := t.TempDir()
+		if _, err := applyWrite(root, t.TempDir(), Entry{Path: "x", Kind: Kind("bogus")}, nil); err == nil {
+			t.Fatal("applyWrite succeeded, want unknown kind error")
+		}
+	})
+}
+
+func TestWriteDirectoryEntryErrors(t *testing.T) {
+	t.Run("parent directory failure", func(t *testing.T) {
+		root := t.TempDir()
+		writeMergeFile(t, root, "a", "file", 0o644)
+		entry := mergeDirEntry("a/b")
+		if err := writeDirectoryEntry(root, entry, filepath.Join(root, "a", "b"), nil); err == nil {
+			t.Fatal("writeDirectoryEntry succeeded, want parent failure")
+		}
+	})
+
+	t.Run("path exists as file", func(t *testing.T) {
+		root := t.TempDir()
+		writeMergeFile(t, root, "p", "file", 0o644)
+		entry := mergeDirEntry("p")
+		if err := writeDirectoryEntry(root, entry, filepath.Join(root, "p"), nil); err == nil {
+			t.Fatal("writeDirectoryEntry succeeded, want non-directory error")
+		}
+	})
+
+	t.Run("mkdir failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &makeDirectory, func(string, fs.FileMode) error {
+			return errors.New("mkdir boom")
+		})
+		entry := mergeDirEntry("new")
+		if err := writeDirectoryEntry(root, entry, filepath.Join(root, "new"), nil); err == nil {
+			t.Fatal("writeDirectoryEntry succeeded, want mkdir error")
+		}
+	})
+
+	t.Run("stat failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		entry := mergeDirEntry("p")
+		if err := writeDirectoryEntry(root, entry, filepath.Join(root, "p"), nil); err == nil {
+			t.Fatal("writeDirectoryEntry succeeded, want stat error")
+		}
+	})
+
+	t.Run("chmod failure", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeDir(t, root, "p", 0o755)
+		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+			return errors.New("chmod boom")
+		})
+		entry := mergeDirEntry("p")
+		if err := writeDirectoryEntry(root, entry, filepath.Join(root, "p"), nil); err == nil {
+			t.Fatal("writeDirectoryEntry succeeded, want chmod error")
+		}
+	})
+}
+
+func TestWriteFileEntryErrors(t *testing.T) {
+	const content = "content"
+	cases := []struct {
+		name    string
+		prepare func(t *testing.T, source string)
+		hook    func(t *testing.T, source, fullPath string)
+	}{
+		{
+			name:    "missing source",
+			prepare: func(*testing.T, string) {},
+			hook:    nil,
+		},
+		{
+			name: "source not regular",
+			prepare: func(t *testing.T, source string) {
+				makeMergeDir(t, source, "file.txt", 0o755)
+			},
+			hook: nil,
+		},
+		{
+			name: "open source failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &openPath, func(string) (*os.File, error) {
+					return nil, errors.New("open boom")
+				})
+			},
+		},
+		{
+			name: "create temp failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &createTempFile, func(string, string) (*os.File, error) {
+					return nil, errors.New("create temp boom")
+				})
+			},
+		},
+		{
+			name: "copy failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &copyContents, func(io.Writer, io.Reader) (int64, error) {
+					return 0, errors.New("copy boom")
+				})
+			},
+		},
+		{
+			name: "content mismatch",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", "different", 0o644)
+			},
+			hook: nil,
+		},
+		{
+			name: "close temp failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &closeTempFile, func(*os.File) error {
+					return errors.New("close boom")
+				})
+			},
+		},
+		{
+			name: "chtimes failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &chtimesPath, func(string, time.Time, time.Time) error {
+					return errors.New("chtimes boom")
+				})
+			},
+		},
+		{
+			name: "chmod failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+					return errors.New("chmod boom")
+				})
+			},
+		},
+		{
+			name: "rename failure",
+			prepare: func(t *testing.T, source string) {
+				writeMergeFile(t, source, "file.txt", content, 0o644)
+			},
+			hook: func(t *testing.T, _, _ string) {
+				stubHomemanifestHook(t, &renamePath, func(string, string) error {
+					return errors.New("rename boom")
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := t.TempDir()
+			destination := t.TempDir()
+			tc.prepare(t, source)
+			fullPath := filepath.Join(destination, "file.txt")
+			if tc.hook != nil {
+				tc.hook(t, source, fullPath)
+			}
+			entry := mergeFileEntry("file.txt", content, 0o644)
+			if err := writeFileEntry(source, entry, fullPath); err == nil {
+				t.Fatalf("writeFileEntry succeeded, want error")
+			}
+		})
+	}
+}
+
+func TestWriteSymlinkEntryErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		hook func(t *testing.T)
+	}{
+		{
+			name: "create temp failure",
+			hook: func(t *testing.T) {
+				stubHomemanifestHook(t, &createTempFile, func(string, string) (*os.File, error) {
+					return nil, errors.New("create temp boom")
+				})
+			},
+		},
+		{
+			name: "close temp failure",
+			hook: func(t *testing.T) {
+				stubHomemanifestHook(t, &closeTempFile, func(*os.File) error {
+					return errors.New("close boom")
+				})
+			},
+		},
+		{
+			name: "remove temp failure",
+			hook: func(t *testing.T) {
+				stubHomemanifestHook(t, &removePath, func(string) error {
+					return errors.New("remove boom")
+				})
+			},
+		},
+		{
+			name: "symlink failure",
+			hook: func(t *testing.T) {
+				stubHomemanifestHook(t, &symlinkPath, func(string, string) error {
+					return errors.New("symlink boom")
+				})
+			},
+		},
+		{
+			name: "rename failure",
+			hook: func(t *testing.T) {
+				stubHomemanifestHook(t, &renamePath, func(string, string) error {
+					return errors.New("rename boom")
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			destination := t.TempDir()
+			tc.hook(t)
+			entry := Entry{Path: "link", Kind: KindSymlink, Mode: 0o777, Target: "target"}
+			if err := writeSymlinkEntry(entry, filepath.Join(destination, "link")); err == nil {
+				t.Fatalf("writeSymlinkEntry succeeded, want error")
+			}
+		})
+	}
+}
+
+func TestEnsureParentDirectoriesErrors(t *testing.T) {
+	t.Run("file parent", func(t *testing.T) {
+		root := t.TempDir()
+		writeMergeFile(t, root, "a", "file", 0o644)
+		if err := ensureParentDirectories(root, "a/b", nil); err == nil {
+			t.Fatal("ensureParentDirectories succeeded, want non-directory error")
+		}
+	})
+
+	t.Run("mkdir failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &makeDirectory, func(string, fs.FileMode) error {
+			return errors.New("mkdir boom")
+		})
+		if err := ensureParentDirectories(root, "a/b", nil); err == nil {
+			t.Fatal("ensureParentDirectories succeeded, want mkdir error")
+		}
+	})
+
+	t.Run("chmod failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+			return errors.New("chmod boom")
+		})
+		if err := ensureParentDirectories(root, "a/b", nil); err == nil {
+			t.Fatal("ensureParentDirectories succeeded, want chmod error")
+		}
+	})
+
+	t.Run("stat failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		if err := ensureParentDirectories(root, "a/b", nil); err == nil {
+			t.Fatal("ensureParentDirectories succeeded, want stat error")
+		}
+	})
+}
+
+func TestLoadVolumeEntryErrors(t *testing.T) {
+	t.Run("ancestor stat failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &lstatPath, func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		})
+		if _, _, err := loadVolumeEntry(root, "a/b"); err == nil {
+			t.Fatal("loadVolumeEntry succeeded, want ancestor stat error")
+		}
+	})
+
+	t.Run("entry stat failure", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "file")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == target {
+				return nil, errors.New("stat boom")
+			}
+			return original(name)
+		})
+		if _, _, err := loadVolumeEntry(root, "file"); err == nil {
+			t.Fatal("loadVolumeEntry succeeded, want stat error")
+		}
+	})
+
+	t.Run("symlink read failure", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeSymlink(t, root, "link", "target")
+		stubHomemanifestHook(t, &readlinkPath, func(string) (string, error) {
+			return "", errors.New("readlink boom")
+		})
+		if _, _, err := loadVolumeEntry(root, "link"); err == nil {
+			t.Fatal("loadVolumeEntry succeeded, want readlink error")
+		}
+	})
+
+	t.Run("unsupported type", func(t *testing.T) {
+		root := t.TempDir()
+		if err := syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		if _, _, err := loadVolumeEntry(root, "fifo"); err == nil {
+			t.Fatal("loadVolumeEntry succeeded, want unsupported type error")
+		}
+	})
 }

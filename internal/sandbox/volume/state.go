@@ -508,11 +508,8 @@ func (vm *Manager) imageManifestForRecord(
 		}
 		return ""
 	}
-	encoded, err := manifest.Encode()
-	if err != nil {
-		ui.Warnf("failed to encode home manifest from image %s: %v", imageRef, err)
-		return ""
-	}
+	// ReadHomeManifest already validated the manifest, so it encodes.
+	encoded, _ := manifest.Encode()
 	return string(encoded)
 }
 

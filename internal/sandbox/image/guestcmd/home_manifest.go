@@ -5,6 +5,11 @@ import (
 	"io"
 )
 
+// encodeHomeManifest is a seam so tests can exercise the encoding error path.
+var encodeHomeManifest = func(manifest mergeManifest) ([]byte, error) {
+	return manifest.Encode()
+}
+
 // runHomeManifest prints the canonical manifest of the home tree at args[0] to
 // stdout.
 func runHomeManifest(args []string, stdout, stderr io.Writer) int {
@@ -17,7 +22,7 @@ func runHomeManifest(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "home-manifest: %v\n", err)
 		return exitFailure
 	}
-	encoded, err := manifest.Encode()
+	encoded, err := encodeHomeManifest(manifest)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "home-manifest: %v\n", err)
 		return exitFailure

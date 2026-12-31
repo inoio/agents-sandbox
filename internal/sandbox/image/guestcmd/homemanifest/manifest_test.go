@@ -4,13 +4,23 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func stubHomemanifestHook[T any](t *testing.T, hook *T, replacement T) {
+	t.Helper()
+	original := *hook
+	*hook = replacement
+	t.Cleanup(func() { *hook = original })
+}
 
 func unixTime(nanoseconds int64) time.Time {
 	return time.Unix(0, nanoseconds)
@@ -359,6 +369,24 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 			}}),
 		},
 		{
+			name: "dir target set",
+			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
+				{Path: "a", Kind: KindDir, Mode: 0o755, Target: "x"},
+			}}),
+		},
+		{
+			name: "symlink digest set",
+			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
+				{Path: "a", Kind: KindSymlink, Mode: 0o777, Target: "x", Digest: validDigest},
+			}}),
+		},
+		{
+			name: "path with NUL byte",
+			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
+				{Path: "a\x00b", Kind: KindDir, Mode: 0o755},
+			}}),
+		},
+		{
 			name: "malformed json",
 			data: []byte(`{`),
 		},
@@ -444,4 +472,101 @@ func TestEqualIgnoresOrdering(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWalkPropagatesFilesystemErrors(t *testing.T) {
+	t.Run("read directory failure", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
+			return nil, errors.New("readdir boom")
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read directory") {
+			t.Fatalf("Walk error = %v, want read directory failure", err)
+		}
+	})
+
+	t.Run("child lstat failure", func(t *testing.T) {
+		root := t.TempDir()
+		child := filepath.Join(root, "file.txt")
+		if err := os.WriteFile(child, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == child {
+				return nil, errors.New("lstat boom")
+			}
+			return original(name)
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "stat file.txt") {
+			t.Fatalf("Walk error = %v, want child stat failure", err)
+		}
+	})
+
+	t.Run("nested read directory failure", func(t *testing.T) {
+		root := t.TempDir()
+		nested := filepath.Join(root, "nested")
+		if err := os.Mkdir(nested, 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		original := readDirectory
+		stubHomemanifestHook(t, &readDirectory, func(name string) ([]os.DirEntry, error) {
+			if name == nested {
+				return nil, errors.New("nested boom")
+			}
+			return original(name)
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read directory") {
+			t.Fatalf("Walk error = %v, want nested read directory failure", err)
+		}
+	})
+
+	t.Run("unsupported entry type", func(t *testing.T) {
+		root := t.TempDir()
+		if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
+			t.Skipf("mkfifo unsupported: %v", err)
+		}
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "unsupported file type") {
+			t.Fatalf("Walk error = %v, want unsupported type failure", err)
+		}
+	})
+
+	t.Run("file open failure", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		stubHomemanifestHook(t, &openPath, func(string) (*os.File, error) {
+			return nil, errors.New("open boom")
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "open ") {
+			t.Fatalf("Walk error = %v, want open failure", err)
+		}
+	})
+
+	t.Run("file hash failure", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		stubHomemanifestHook(t, &copyContents, func(io.Writer, io.Reader) (int64, error) {
+			return 0, errors.New("copy boom")
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "hash ") {
+			t.Fatalf("Walk error = %v, want hash failure", err)
+		}
+	})
+
+	t.Run("readlink failure", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Symlink("target", filepath.Join(root, "link")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		stubHomemanifestHook(t, &readlinkPath, func(string) (string, error) {
+			return "", errors.New("readlink boom")
+		})
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read symlink link") {
+			t.Fatalf("Walk error = %v, want readlink failure", err)
+		}
+	})
 }

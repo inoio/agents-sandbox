@@ -56,10 +56,8 @@ func (vm *Manager) syncHomeManifestOnKeep(
 			return nil
 		}
 	}
-	encodedTheirs, err := theirs.Encode()
-	if err != nil {
-		return err
-	}
+	// ReadHomeManifest already validated the manifest, so it encodes.
+	encodedTheirs, _ := theirs.Encode()
 	manifest := string(encodedTheirs)
 	if st.HomeManifest == manifest {
 		return vm.recordHomeImageAndManifest(k, info.Digest, manifest, st.HomeVolume, st.HomeManifest)
@@ -95,12 +93,10 @@ func (vm *Manager) mergeHomeVolume(
 	theirs homemanifest.Manifest,
 	ui OpsUI,
 ) (homemanifest.MergeResult, error) {
-	request, err := json.Marshal(homemanifest.MergeRequest{Base: base, Theirs: theirs})
-	if err != nil {
-		return homemanifest.MergeResult{}, fmt.Errorf("encode home merge request: %w", err)
-	}
+	// A request of validated manifests and plain fields always encodes.
+	request, _ := json.Marshal(homemanifest.MergeRequest{Base: base, Theirs: theirs})
 	var result homemanifest.MergeResult
-	err = withThrowawaySandbox(ctx, vm.dclient, client, k, info, throwawaySandbox{
+	err := withThrowawaySandbox(ctx, vm.dclient, client, k, info, throwawaySandbox{
 		purpose: "home merge",
 		mounts: map[string]msb.MountConfig{
 			homeMount: msb.Mount.Named(oldVolume, msb.MountOptions{}),

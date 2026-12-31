@@ -3113,7 +3113,20 @@ func (s *keepMergeOrderSandbox) Exec(
 	}
 }
 
-func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
+type keepMergeTestSetup struct {
+	key           state.Key
+	handle        *msbtest.MockSandboxHandle
+	mergeSandbox  *keepMergeOrderSandbox
+	home          preparedHome
+	session       sessionIdentity
+	opts          options.RunOptions
+	ui            termiotest.Mock
+	imageInfo     image.ImageInfo
+	theirsEncoded []byte
+}
+
+func setupKeepMergeTest(t *testing.T, stopErr error) keepMergeTestSetup {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	key := testVMKey()
 	oldVolume := "agents-sandbox-home-testproj-old"
@@ -3149,6 +3162,7 @@ func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{Image: "img:old", CPUs: 4, MemoryMiB: 4096},
 		ConnectSb: &msbtest.MockSandbox{},
+		StopErr:   stopErr,
 	}
 	handle.OnStop = func() { stopped = true }
 	mergeSandbox := &keepMergeOrderSandbox{
@@ -3186,42 +3200,77 @@ func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
 			HomeManifest: string(baseEncoded),
 		},
 	}
-	imageInfo := image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"}
+	return keepMergeTestSetup{
+		key:           key,
+		handle:        handle,
+		mergeSandbox:  mergeSandbox,
+		home:          home,
+		session:       session,
+		opts:          opts,
+		ui:            ui,
+		imageInfo:     image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
+		theirsEncoded: theirsEncoded,
+	}
+}
+
+func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
+	setup := setupKeepMergeTest(t, nil)
 
 	plan, err := planReconfigForTest(
-		t, context.Background(), configpaths.Get(), session, imageInfo, home, false, opts, &ui,
+		t, context.Background(), configpaths.Get(), setup.session, setup.imageInfo, setup.home, false,
+		setup.opts, &setup.ui,
 	)
 	if err != nil {
 		t.Fatalf("planReconfigForTest: %v", err)
 	}
-	if handle.DidStop || mergeSandbox.mergeRan {
+	if setup.handle.DidStop || setup.mergeSandbox.mergeRan {
 		t.Fatal("plan stage stopped the VM or ran the keep merge before the recreate is confirmed")
 	}
 	if _, _, err := ensureVMStage(
-		context.Background(), session, imageInfo, home, &plan, false, opts, &ui,
+		context.Background(), setup.session, setup.imageInfo, setup.home, &plan, false, setup.opts, &setup.ui,
 	); err != nil {
 		t.Fatalf("ensureVMStage: %v", err)
 	}
-	if !handle.DidStop {
+	if !setup.handle.DidStop {
 		t.Error("project VM was not stopped before the keep merge")
 	}
-	if !mergeSandbox.mergeRan {
+	if !setup.mergeSandbox.mergeRan {
 		t.Fatal("home merge did not run")
 	}
-	if !mergeSandbox.stoppedAtMerge {
+	if !setup.mergeSandbox.stoppedAtMerge {
 		t.Error("home merge ran while the old project VM was still running")
 	}
-	if !mergeSandbox.chownAfterMerge {
+	if !setup.mergeSandbox.chownAfterMerge {
 		t.Error("home merge result was not chowned after the merge")
 	}
-	if plan.homeVolume != oldVolume {
-		t.Errorf("plan.homeVolume = %q, want %q", plan.homeVolume, oldVolume)
+	if plan.homeVolume != setup.home.homeVolume {
+		t.Errorf("plan.homeVolume = %q, want %q", plan.homeVolume, setup.home.homeVolume)
 	}
-	st, err := state.ReadState(key)
+	st, err := state.ReadState(setup.key)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if st.ImageDigest != "sha256:new" || st.HomeManifest != string(theirsEncoded) {
+	if st.ImageDigest != "sha256:new" || st.HomeManifest != string(setup.theirsEncoded) {
 		t.Errorf("state digest/manifest = %q/%q, want recorded new image", st.ImageDigest, st.HomeManifest)
+	}
+}
+
+func TestEnsureVMKeepMergeStopFailureAbortsMerge(t *testing.T) {
+	setup := setupKeepMergeTest(t, errors.New("stop boom"))
+
+	plan, err := planReconfigForTest(
+		t, context.Background(), configpaths.Get(), setup.session, setup.imageInfo, setup.home, false,
+		setup.opts, &setup.ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigForTest: %v", err)
+	}
+	if _, _, err := ensureVMStage(
+		context.Background(), setup.session, setup.imageInfo, setup.home, &plan, false, setup.opts, &setup.ui,
+	); err == nil || !strings.Contains(err.Error(), "stop boom") {
+		t.Fatalf("ensureVMStage error = %v, want stop failure", err)
+	}
+	if setup.mergeSandbox.mergeRan {
+		t.Error("home merge ran after the project VM stop failed")
 	}
 }

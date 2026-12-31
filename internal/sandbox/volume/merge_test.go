@@ -699,3 +699,13 @@ func TestImageManifestForRecordUsesDockerTagFallback(t *testing.T) {
 	require.Equal(t, []string{"fallback-img:latest"}, *refs)
 	require.Empty(t, ui.WarnCalls)
 }
+
+func TestRecordHomeImageAndManifestMissingStateIsNoOp(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	vm := NewManager(docker.Get())
+
+	require.NoError(t, vm.recordHomeImageAndManifest(
+		k, mergeTestNewDigest, "manifest", mergeTestOldVolume, "",
+	))
+}

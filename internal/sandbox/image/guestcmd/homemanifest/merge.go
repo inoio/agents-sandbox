@@ -35,6 +35,18 @@ type MergeResult struct {
 // volume. Tests substitute a fixture tree.
 var imageHomePath = "/home/dev"
 
+// Filesystem operations are variables so tests can exercise their error paths.
+var (
+	removePath     = os.Remove
+	createTempFile = os.CreateTemp
+	closeTempFile  = func(file *os.File) error { return file.Close() }
+	chtimesPath    = os.Chtimes
+	chmodPath      = os.Chmod
+	renamePath     = os.Rename
+	symlinkPath    = os.Symlink
+	makeDirectory  = os.Mkdir
+)
+
 // Merge applies the three-way merge of Theirs against Base onto the home tree
 // at root, reading image file contents from imageHomePath.
 func Merge(root string, req MergeRequest) (MergeResult, error) {
@@ -104,7 +116,7 @@ func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
 }
 
 func validateMergeRoot(root string) error {
-	info, err := os.Lstat(root)
+	info, err := lstatPath(root)
 	if err != nil {
 		return fmt.Errorf("stat home root: %w", err)
 	}
@@ -289,7 +301,7 @@ func applyPlan(root, source string, plan *mergePlan) error {
 	skippedWrites := map[string]struct{}{}
 	for _, relative := range plan.removals {
 		fullPath := filepath.Join(root, filepath.FromSlash(relative))
-		if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %s: %w", relative, err)
 		}
 	}
@@ -338,7 +350,7 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 	})
 	for _, relative := range directories {
 		fullPath := filepath.Join(root, filepath.FromSlash(relative))
-		info, err := os.Lstat(fullPath)
+		info, err := lstatPath(fullPath)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -348,7 +360,7 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 		if !info.IsDir() {
 			continue
 		}
-		children, err := os.ReadDir(fullPath)
+		children, err := readDirectory(fullPath)
 		if err != nil {
 			return fmt.Errorf("read directory %s: %w", relative, err)
 		}
@@ -359,7 +371,7 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 			}
 			continue
 		}
-		if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove directory %s: %w", relative, err)
 		}
 	}
@@ -398,20 +410,20 @@ func writeDirectoryEntry(root string, entry Entry, fullPath string, directoryMod
 	if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
 		return err
 	}
-	info, err := os.Lstat(fullPath)
+	info, err := lstatPath(fullPath)
 	switch {
 	case err == nil:
 		if !info.IsDir() {
 			return fmt.Errorf("create directory %s: path exists as non-directory", entry.Path)
 		}
 	case errors.Is(err, fs.ErrNotExist):
-		if mkdirErr := os.Mkdir(fullPath, entry.Mode); mkdirErr != nil {
+		if mkdirErr := makeDirectory(fullPath, entry.Mode); mkdirErr != nil {
 			return fmt.Errorf("create directory %s: %w", entry.Path, mkdirErr)
 		}
 	default:
 		return fmt.Errorf("stat %s: %w", entry.Path, err)
 	}
-	if chmodErr := os.Chmod(fullPath, entry.Mode); chmodErr != nil {
+	if chmodErr := chmodPath(fullPath, entry.Mode); chmodErr != nil {
 		return fmt.Errorf("chmod %s: %w", entry.Path, chmodErr)
 	}
 	return nil
@@ -419,20 +431,20 @@ func writeDirectoryEntry(root string, entry Entry, fullPath string, directoryMod
 
 func writeFileEntry(source string, entry Entry, fullPath string) error {
 	sourcePath := filepath.Join(source, filepath.FromSlash(entry.Path))
-	sourceInfo, err := os.Lstat(sourcePath)
+	sourceInfo, err := lstatPath(sourcePath)
 	if err != nil {
 		return fmt.Errorf("stat image file %s: %w", entry.Path, err)
 	}
 	if !sourceInfo.Mode().IsRegular() {
 		return fmt.Errorf("image entry %s is not a regular file", entry.Path)
 	}
-	sourceFile, err := os.Open(sourcePath)
+	sourceFile, err := openPath(sourcePath)
 	if err != nil {
 		return fmt.Errorf("open image file %s: %w", entry.Path, err)
 	}
 	defer func() { _ = sourceFile.Close() }()
 
-	tempFile, err := os.CreateTemp(filepath.Dir(fullPath), ".home-merge-*")
+	tempFile, err := createTempFile(filepath.Dir(fullPath), ".home-merge-*")
 	if err != nil {
 		return fmt.Errorf("create temporary file for %s: %w", entry.Path, err)
 	}
@@ -440,32 +452,32 @@ func writeFileEntry(source string, entry Entry, fullPath string) error {
 	renamed := false
 	defer func() {
 		if !renamed {
-			_ = os.Remove(tempName)
+			_ = removePath(tempName)
 		}
 	}()
 
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tempFile, hash), sourceFile)
+	written, err := copyContents(io.MultiWriter(tempFile, hash), sourceFile)
 	if err != nil {
-		_ = tempFile.Close()
+		_ = closeTempFile(tempFile)
 		return fmt.Errorf("copy image file %s: %w", entry.Path, err)
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
 	if written != entry.Size || digest != entry.Digest {
-		_ = tempFile.Close()
+		_ = closeTempFile(tempFile)
 		return fmt.Errorf("image file %s does not match its manifest entry", entry.Path)
 	}
-	if err := tempFile.Close(); err != nil {
+	if err := closeTempFile(tempFile); err != nil {
 		return fmt.Errorf("close temporary file for %s: %w", entry.Path, err)
 	}
 	mtime := time.Unix(0, entry.MtimeUnixNano)
-	if err := os.Chtimes(tempName, mtime, mtime); err != nil {
+	if err := chtimesPath(tempName, mtime, mtime); err != nil {
 		return fmt.Errorf("set mtime of %s: %w", entry.Path, err)
 	}
-	if err := os.Chmod(tempName, entry.Mode); err != nil {
+	if err := chmodPath(tempName, entry.Mode); err != nil {
 		return fmt.Errorf("chmod %s: %w", entry.Path, err)
 	}
-	if err := os.Rename(tempName, fullPath); err != nil {
+	if err := renamePath(tempName, fullPath); err != nil {
 		return fmt.Errorf("install %s: %w", entry.Path, err)
 	}
 	renamed = true
@@ -473,23 +485,23 @@ func writeFileEntry(source string, entry Entry, fullPath string) error {
 }
 
 func writeSymlinkEntry(entry Entry, fullPath string) error {
-	tempFile, err := os.CreateTemp(filepath.Dir(fullPath), ".home-merge-*")
+	tempFile, err := createTempFile(filepath.Dir(fullPath), ".home-merge-*")
 	if err != nil {
 		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
 	}
 	tempName := tempFile.Name()
-	if err := tempFile.Close(); err != nil {
-		_ = os.Remove(tempName)
+	if err := closeTempFile(tempFile); err != nil {
+		_ = removePath(tempName)
 		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
 	}
-	if err := os.Remove(tempName); err != nil {
+	if err := removePath(tempName); err != nil {
 		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
 	}
-	if err := os.Symlink(entry.Target, tempName); err != nil {
+	if err := symlinkPath(entry.Target, tempName); err != nil {
 		return fmt.Errorf("create symlink %s: %w", entry.Path, err)
 	}
-	if err := os.Rename(tempName, fullPath); err != nil {
-		_ = os.Remove(tempName)
+	if err := renamePath(tempName, fullPath); err != nil {
+		_ = removePath(tempName)
 		return fmt.Errorf("install symlink %s: %w", entry.Path, err)
 	}
 	return nil
@@ -504,7 +516,7 @@ func ensureParentDirectories(root, relative string, directoryModes map[string]fs
 	for index := range segments {
 		prefix := strings.Join(segments[:index+1], "/")
 		fullPath := filepath.Join(root, filepath.FromSlash(prefix))
-		info, err := os.Lstat(fullPath)
+		info, err := lstatPath(fullPath)
 		switch {
 		case err == nil:
 			if !info.IsDir() {
@@ -516,10 +528,10 @@ func ensureParentDirectories(root, relative string, directoryModes map[string]fs
 			if manifestMode, ok := directoryModes[prefix]; ok {
 				mode = manifestMode
 			}
-			if mkdirErr := os.Mkdir(fullPath, mode); mkdirErr != nil {
+			if mkdirErr := makeDirectory(fullPath, mode); mkdirErr != nil {
 				return fmt.Errorf("create parent directory for %s: %w", relative, mkdirErr)
 			}
-			if chmodErr := os.Chmod(fullPath, mode); chmodErr != nil {
+			if chmodErr := chmodPath(fullPath, mode); chmodErr != nil {
 				return fmt.Errorf("chmod parent directory %s: %w", prefix, chmodErr)
 			}
 		default:
@@ -544,7 +556,7 @@ func ancestorBlocks(root, relative string) (bool, error) {
 	for index := 1; index < len(segments); index++ {
 		prefix := strings.Join(segments[:index], "/")
 		fullPath := filepath.Join(root, filepath.FromSlash(prefix))
-		info, err := os.Lstat(fullPath)
+		info, err := lstatPath(fullPath)
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
@@ -567,7 +579,7 @@ func loadVolumeEntry(root, relative string) (*volumeEntry, bool, error) {
 		return nil, false, nil
 	}
 	fullPath := filepath.Join(root, filepath.FromSlash(relative))
-	info, err := os.Lstat(fullPath)
+	info, err := lstatPath(fullPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -590,7 +602,7 @@ func loadVolumeEntry(root, relative string) (*volumeEntry, bool, error) {
 	case mode.IsDir():
 		entry.kind = KindDir
 	case mode&os.ModeSymlink != 0:
-		target, err := os.Readlink(fullPath)
+		target, err := readlinkPath(fullPath)
 		if err != nil {
 			return nil, false, fmt.Errorf("read symlink %s: %w", relative, err)
 		}

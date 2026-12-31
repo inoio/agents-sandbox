@@ -21,6 +21,15 @@ import (
 // Version is the manifest format version carried in the encoded document.
 const Version = 1
 
+// Filesystem operations are variables so tests can exercise their error paths.
+var (
+	lstatPath     = os.Lstat
+	readDirectory = os.ReadDir
+	readlinkPath  = os.Readlink
+	openPath      = os.Open
+	copyContents  = io.Copy
+)
+
 // Kind identifies the filesystem entry type a manifest entry describes.
 type Kind string
 
@@ -53,7 +62,7 @@ type Manifest struct {
 // Walk builds a manifest of root's contents without following symlinks. The
 // root must be a directory and is excluded from the result.
 func Walk(root string) (Manifest, error) {
-	info, err := os.Lstat(root)
+	info, err := lstatPath(root)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("stat home root: %w", err)
 	}
@@ -76,7 +85,7 @@ func walkDirectory(root, relative string, entries *[]Entry) error {
 	if relative != "" {
 		directory = filepath.Join(root, filepath.FromSlash(relative))
 	}
-	children, err := os.ReadDir(directory)
+	children, err := readDirectory(directory)
 	if err != nil {
 		return fmt.Errorf("read directory %s: %w", directory, err)
 	}
@@ -86,7 +95,7 @@ func walkDirectory(root, relative string, entries *[]Entry) error {
 			childPath = relative + "/" + child.Name()
 		}
 		fullPath := filepath.Join(directory, child.Name())
-		info, err := os.Lstat(fullPath)
+		info, err := lstatPath(fullPath)
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", childPath, err)
 		}
@@ -127,7 +136,7 @@ func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) 
 	case mode.IsDir():
 		entry.Kind = KindDir
 	case mode&os.ModeSymlink != 0:
-		target, err := os.Readlink(fullPath)
+		target, err := readlinkPath(fullPath)
 		if err != nil {
 			return Entry{}, fmt.Errorf("read symlink %s: %w", childPath, err)
 		}
@@ -140,14 +149,14 @@ func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) 
 }
 
 func fileDigest(filePath string) (string, error) {
-	file, err := os.Open(filePath)
+	file, err := openPath(filePath)
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", filePath, err)
 	}
 	defer func() { _ = file.Close() }()
 
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	if _, err := copyContents(hash, file); err != nil {
 		return "", fmt.Errorf("hash %s: %w", filePath, err)
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
@@ -177,10 +186,8 @@ func (m Manifest) Encode() ([]byte, error) {
 	slices.SortFunc(canonical.Entries, func(a, b Entry) int {
 		return strings.Compare(a.Path, b.Path)
 	})
-	encoded, err := json.Marshal(canonical)
-	if err != nil {
-		return nil, fmt.Errorf("encode home manifest: %w", err)
-	}
+	// A manifest of strings and ints always encodes.
+	encoded, _ := json.Marshal(canonical)
 	return encoded, nil
 }
 

@@ -627,3 +627,70 @@ func TestRealClientReadImageFileConstructionFailure(t *testing.T) {
 		t.Fatalf("ReadImageFile error = %v, want %v", err, wantErr)
 	}
 }
+
+// TestRealClientReadImageFileCreateError pins that a non-not-found container
+// creation failure is returned as a create error and not as ErrImageNotFound.
+func TestRealClientReadImageFileCreateError(t *testing.T) {
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"daemon exploded"}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	_, err := (realDockerClient{}).ReadImageFile(
+		context.Background(), "agents-sandbox/example:latest", "/etc/agents-sandbox/home-manifest.json",
+	)
+	if err == nil {
+		t.Fatal("ReadImageFile = nil error for a failed create")
+	}
+	if errors.Is(err, ErrImageNotFound) {
+		t.Errorf("ReadImageFile error = %v, must not be ErrImageNotFound", err)
+	}
+	if !strings.Contains(err.Error(), "create container for image agents-sandbox/example:latest") {
+		t.Errorf("ReadImageFile error = %v, want create failure detail", err)
+	}
+}
+
+// TestReadFileFromTarErrors pins the archive corruption and non-regular entry
+// branches of readFileFromTar.
+func TestReadFileFromTarErrors(t *testing.T) {
+	t.Run("malformed archive", func(t *testing.T) {
+		_, err := readFileFromTar(strings.NewReader("not a tar archive"), "/file")
+		if err == nil || !strings.Contains(err.Error(), "read archive for /file") {
+			t.Fatalf("readFileFromTar error = %v, want archive read failure", err)
+		}
+	})
+
+	t.Run("truncated file payload", func(t *testing.T) {
+		complete := tarWithFile(t, "file.json", bytes.Repeat([]byte("a"), 100))
+		if len(complete) <= 522 {
+			t.Fatalf("tar archive length = %d, want more than one header plus a short payload", len(complete))
+		}
+		truncated := complete[:522]
+		_, err := readFileFromTar(bytes.NewReader(truncated), "/file.json")
+		if err == nil || !strings.Contains(err.Error(), "read /file.json from archive") {
+			t.Fatalf("readFileFromTar error = %v, want payload read failure", err)
+		}
+	})
+
+	t.Run("non-regular entry is skipped", func(t *testing.T) {
+		var archive bytes.Buffer
+		writer := tar.NewWriter(&archive)
+		if err := writer.WriteHeader(&tar.Header{
+			Name: "file.json", Mode: 0o755, Typeflag: tar.TypeDir,
+		}); err != nil {
+			t.Fatalf("WriteHeader: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		_, err := readFileFromTar(bytes.NewReader(archive.Bytes()), "/file.json")
+		if err == nil || !strings.Contains(err.Error(), "read image file /file.json") {
+			t.Fatalf("readFileFromTar error = %v, want not-found error", err)
+		}
+	})
+}
