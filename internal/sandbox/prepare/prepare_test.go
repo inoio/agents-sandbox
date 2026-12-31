@@ -1386,6 +1386,59 @@ func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
+// TestResolveIdentityStageRefusesAssessedWorkspaceBindChange pins the
+// preflight guard: a bind root re-resolved after preflight must match the root
+// the sensitive-bind policy assessed, or preparation stops before any VM work.
+func TestResolveIdentityStageRefusesAssessedWorkspaceBindChange(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := resolvedRunOptions(t, options.RunOptions{
+		Agent:         "opencode2",
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: identity.BindRoot},
+	})
+	if _, err := resolveIdentityStage(context.Background(), opts, &termiotest.Mock{}); err != nil {
+		t.Fatalf("resolveIdentityStage with matching assessment: %v", err)
+	}
+	opts.WorkspaceBind = &options.AssessedWorkspaceBind{
+		BindRoot: filepath.Join(dir, "moved"),
+	}
+	_, err = resolveIdentityStage(context.Background(), opts, &termiotest.Mock{})
+	if err == nil {
+		t.Fatal("resolveIdentityStage succeeded after the bind root moved, want refusal")
+	}
+	if !strings.Contains(err.Error(), viperconfig.KeyWorkspaceOnSensitiveBind) {
+		t.Errorf("error %q does not name %s", err, viperconfig.KeyWorkspaceOnSensitiveBind)
+	}
+}
+
+// TestCheckAssessedWorkspaceBind covers the bind-root comparison and the bypass
+// when no preflight assessment is carried.
+func TestCheckAssessedWorkspaceBind(t *testing.T) {
+	identity := git.Identity{BindRoot: "/work"}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{}, identity); err != nil {
+		t.Fatalf("unassessed options refused: %v", err)
+	}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work"},
+	}, identity); err != nil {
+		t.Fatalf("matching assessment refused: %v", err)
+	}
+	err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/other"},
+	}, identity)
+	if err == nil || !strings.Contains(err.Error(), "/other") {
+		t.Errorf("bind root change error = %v, want refusal naming assessed bind root", err)
+	}
+}
+
 // TestResolveIdentityStageRefusesOutsideWorktree pins that an outside worktree
 // is refused before any state or VM work, naming both roots and the
 // bare-worktree layout recipe that the error points to.
@@ -1572,7 +1625,8 @@ func TestGuestWorkspacePath(t *testing.T) {
 		{"cwd is bind root", "/workspace", "/workspace", "/workspace"},
 		{"nested directory", "/repo", "/repo/internal/foo", "/workspace/internal/foo"},
 		{"nested worktree root", "/root/wt", "/root/wt", "/workspace"},
-		{"rel error falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
+		{"cwd ancestor of bind root", "/repo/internal", "/repo", mounts.WorkspaceMountPath},
+		{"relative bind falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := guestWorkspacePath(tc.bindRoot, tc.cwd); got != tc.want {
@@ -1580,6 +1634,41 @@ func TestGuestWorkspacePath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("mixed spelling aligns by component identity", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		realParent := filepath.Join(base, "RealParent")
+		bindRoot := filepath.Join(realParent, "Checkout")
+		if err := os.MkdirAll(filepath.Join(bindRoot, "wt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		aliasParent := filepath.Join(base, "alias-parent")
+		if err := os.Symlink(realParent, aliasParent); err != nil {
+			t.Fatal(err)
+		}
+		cwd := filepath.Join(aliasParent, "Checkout", "wt")
+		if got := guestWorkspacePath(bindRoot, cwd); got != "/workspace/wt" {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want /workspace/wt", bindRoot, cwd, got)
+		}
+	})
+	t.Run("sibling directories fall back to mount path", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindRoot := filepath.Join(base, "bind")
+		sibling := filepath.Join(base, "sibling")
+		for _, dir := range []string{bindRoot, sibling} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := guestWorkspacePath(bindRoot, sibling); got != mounts.WorkspaceMountPath {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want %q", bindRoot, sibling, got, mounts.WorkspaceMountPath)
+		}
+	})
 }
 
 // TestResolveServeHostPort pins the host port a run publishes the agent server

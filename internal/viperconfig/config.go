@@ -36,6 +36,8 @@ type Config struct {
 	ImageCacheTo   string `mapstructure:"image-cache-to"`
 	// Image holds the runner-image rebuild policy.
 	Image ImageConfig `mapstructure:"image"`
+	// Workspace holds workspace-bind safety settings.
+	Workspace WorkspaceConfig `mapstructure:"workspace"`
 	// BuildCACertificates lists extra CA files the runner-image build trusts in
 	// its tool stages. The sandbox's interception CA and any host CA bundle it
 	// publishes are detected without configuration; these files cover a host
@@ -161,6 +163,14 @@ type ImageConfig struct {
 	Rebuild string `mapstructure:"rebuild"`
 }
 
+// WorkspaceConfig holds the settings for binding a host directory at
+// /workspace.
+type WorkspaceConfig struct {
+	// OnSensitiveBind is the action when the bind source overlaps a sensitive
+	// host path: ask, allow, or deny. Empty means ask.
+	OnSensitiveBind string `mapstructure:"on-sensitive-bind"`
+}
+
 // UpgradeConfig holds self-upgrade settings.
 type UpgradeConfig struct {
 	Mode     string        `mapstructure:"mode"`
@@ -281,6 +291,11 @@ const (
 	// KeyImageRebuild selects how a stale runner image is handled on an
 	// eligible reconnect: now, background, or ask.
 	KeyImageRebuild = "image.rebuild"
+	// KeyWorkspaceOnSensitiveBind is the action when /workspace would bind a
+	// sensitive host path: ask, allow, or deny.
+	KeyWorkspaceOnSensitiveBind = "workspace.on-sensitive-bind"
+	// configAnswerAsk is the shared dialog-answer value ask.
+	configAnswerAsk = "ask"
 	// keyMemoryAutogrowEnabled and keyMemoryAutogrowMax name the opt-in
 	// mid-session memory auto-grow block.
 	keyMemoryAutogrowEnabled = "memory-autogrow.enabled"

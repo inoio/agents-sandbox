@@ -827,6 +827,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		}
 		opts.Args = args
 		opts.Trace = newLifecycleTrace()
+		opts.WorkspaceBind = workspaceBindFromContext(cmd.Context())
 		opts = withRunSeams(opts)
 
 		ctx := cmd.Context()
@@ -1291,6 +1292,7 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 				return err
 			}
 			opts.Trace = newLifecycleTrace()
+			opts.WorkspaceBind = workspaceBindFromContext(cmd.Context())
 			opts = withRunSeams(opts)
 			mode := runoptions.ResolveMode(cmd)
 			exit, err := runStartupStages(cmd.Context(), cmd, mode, opts, ui)
