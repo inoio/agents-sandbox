@@ -64,6 +64,22 @@ func TestReviewImportReportsProviderNameValuesOfTakenSettings(t *testing.T) {
 	require.Empty(t, left.PlainTextProviders, "a left-out provider keeps no value in plain text")
 }
 
+// A left-out provider's key that equals its provider name still stays plain
+// text in another setting, so it neither asks nor leaves residue.
+func TestReviewImportKeepsAProviderNameValuePlainWhenTheProviderIsLeftOut(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}},` +
+			`"note":"lm-studio"}`)}}
+	complete := review(t, opencode2TransferPolicy(), files)
+	provider := settingNamed(t, complete, "provider.lm-studio")
+
+	left := review(t, opencode2TransferPolicy(), files, provider)
+
+	require.Empty(t, left.Refusals)
+	require.Empty(t, left.PlainTextCollisions)
+}
+
 func TestReviewImportGroupsCollisionsByValueAndHonoursApprovals(t *testing.T) {
 	t.Parallel()
 	files := []UnitFile{{Path: unitJSONC, Content: []byte(

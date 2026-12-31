@@ -270,9 +270,9 @@ func (walk UnitWalk) PlainTextCollisions() []PlainTextCollision {
 func (walk UnitWalk) residueCollisions() []PlainTextCollision {
 	sources := walk.residueSources()
 	plainText := map[string]bool{}
-	for _, member := range walk.Copied() {
-		for _, provider := range member.Result.PlainTextProviders {
-			plainText[provider] = true
+	for _, source := range sources {
+		if source.provider != "" && source.value == source.provider {
+			plainText[source.value] = true
 		}
 	}
 	var collisions []PlainTextCollision
@@ -308,6 +308,7 @@ func (walk UnitWalk) residueSources() []locatedCredential {
 		for _, credential := range member.Result.removedCredentials {
 			sources = append(sources, locatedCredential{
 				file: member.File.Path, path: credential.path, value: credential.value,
+				provider: credential.provider,
 			})
 		}
 		for _, credential := range member.Result.Credentials {

@@ -614,6 +614,9 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 		walk.droppedState = dropper.DropState(document)
 	}
 	walk.removedCredentials = locatedCredentialsAt(document, req.LeftOut)
+	for index := range walk.removedCredentials {
+		walk.removedCredentials[index].provider = providerOfPath(policy, walk.removedCredentials[index].path)
+	}
 	changed := false
 	if req.PruneHooks != "" {
 		changed = EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||

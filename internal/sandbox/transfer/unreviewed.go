@@ -176,8 +176,13 @@ func namesMember(node *configdecode.TransferValue, name string) bool {
 	})
 }
 
+// providerEntries names the path of each provider's entry.
+type providerEntries interface {
+	ProviderEntry(provider string) []string
+}
+
 // providerEntryOf is the provider entry keyPath names or lies in; nil outside one.
-func providerEntryOf(policy WriteBackPolicy, keyPath []string) []string {
+func providerEntryOf(policy providerEntries, keyPath []string) []string {
 	for index := range keyPath {
 		if entry := policy.ProviderEntry(keyPath[index]); PathWithin(keyPath, entry) {
 			return entry

@@ -44,6 +44,19 @@ type locatedCredential struct {
 	provider string
 }
 
+// providerOfPath returns the provider whose entry keyPath lies in, empty
+// outside a provider entry.
+func providerOfPath(policy TransferPolicy, keyPath []string) string {
+	providers, ok := policy.(providerEntries)
+	if !ok {
+		return ""
+	}
+	if entry := providerEntryOf(providers, keyPath); len(entry) > 0 {
+		return entry[len(entry)-1]
+	}
+	return ""
+}
+
 // credentialsAt returns the values that may be credentials at or below paths in
 // document. It reads them by key and shape, not by the policy, so that a value
 // the walk refuses or cannot classify counts too.

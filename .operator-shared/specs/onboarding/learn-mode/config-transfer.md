@@ -566,7 +566,8 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
   hide every credential including the colliding value. A credential literal equal to its provider's name is no
   collision: its own location still becomes a secret reference or placeholder, the value stays in clear text
   everywhere else it occurs, including other settings and member names, and the review names the provider
-  (`ImportReview.PlainTextProviders`) for one note. A value that differs from its provider's name still collides.
+  (`ImportReview.PlainTextProviders`) for one note when the provider is taken. It stays plain text and leaves no residue
+  also when the provider setting is left out. A value that differs from its provider's name still collides.
   Values shorter than 8 characters are compared as whole scalars or member names only; longer values also match a
   substring, as before.
 - `UnitWalkRequest.PlainTextApprovals` approves exact occurrences of a value (file, decoded path, member or value, and the
@@ -660,7 +661,8 @@ only as whole scalars or member names; the copied-file screen, which compares su
 summary hides them where they stand as a whole scalar or member name. The refusal names the colliding setting's file
 and key path, whether the match is a value or a member name, and the credential's source file and key path, never the
 value. A credential literal equal to its provider's name is no
-collision and stays in clear text everywhere it occurs, so it leaves no residue and needs no refusal.
+collision and stays in clear text everywhere it occurs, also when the provider setting is left out, so it leaves no
+residue and needs no refusal.
 
 ### claude-code `settings.json`
 

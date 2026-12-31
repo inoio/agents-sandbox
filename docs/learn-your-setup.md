@@ -62,8 +62,9 @@ occurrences for that value as plain text, not another value at the same path; No
 yourself in the per-slug agent config, with the secret in `env.secret.yaml` and a placeholder in the config. The
 question shows the value in clear text; the summary, warnings, logs, refusals and non-interactive runs never show it,
 only the colliding setting and where the secret comes from. Values shorter than eight characters are compared only as
-whole values. A provider key whose value equals the provider name is no collision: its own location still becomes a
-placeholder, the name stays in the config in clear text everywhere else it occurs, and a note names the provider. So is a file
+whole values. A provider key whose value equals the provider name is no collision: when the provider is taken its own
+location still becomes a placeholder and a note names the provider, and the name stays in the config in clear text
+everywhere else it occurs, also when the provider is left out, leaving no residue. So is a file
 automatic transfer cannot read unambiguously: one with a duplicate
 key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
 automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
