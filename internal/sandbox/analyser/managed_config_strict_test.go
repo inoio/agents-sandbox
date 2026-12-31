@@ -1785,7 +1785,7 @@ func TestStrictWriteBackStoresTheSecretOfALiteralBesideAnotherUnitFile(t *testin
 	require.Equal(t, "ANTHROPIC_API_KEY", findings[0].Writes[0].Secret().EnvVar)
 }
 
-func TestStrictWriteBackLeavesTheUncopiedMemberOutOfTheOtherFiles(t *testing.T) {
+func TestStrictWriteBackLeavesAStaleConfigJSONOutOfTheOtherFiles(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%","auto":false}}`, `{"compaction":{"buffer":"2%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"compaction":{"buffer":"1%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":false}}`)
@@ -1816,7 +1816,7 @@ func TestEncodedConfigWritesAConfigAtTheCap(t *testing.T) {
 	require.Empty(t, ui.WarnCalls)
 }
 
-func TestStrictWriteBackSkipsAChangeInAnotherUnitFileBesideTheUncopiedOne(t *testing.T) {
+func TestStrictWriteBackSkipsAChangeInAnotherUnitFileBesideAStaleConfigJSON(t *testing.T) {
 	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":true}}`, `{"share":"manual","compaction":{"buffer":"2%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"theme":"x"}`)
 	writePerSlugConfig(t, facts.Paths, `{"share":"manual"}`)

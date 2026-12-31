@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,7 +84,7 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 	unit, _ := agent.ConfigUnitOf(run.profile)
 	var screen secretScreen
 	var unreadable, named []string
-	for _, path := range unit.HomePaths() {
+	for _, path := range screenPaths(run.profile, unit) {
 		hostPath := filepath.Join(hostHome, path)
 		content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
 		if !ok && exists(hostPath) {
@@ -102,6 +103,23 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 	}
 	// Last, so that a value with a variable is reported by it.
 	return screen.withUnnamed(named), unreadable
+}
+
+// screenPaths are the config files the screen reads: the unit's files, and
+// beside them the unit's host-only config-file family members (for opencode2,
+// the v1 config.json), whose host copy never reaches the VM, so the screen
+// learns its values beside the unit's to keep them out of the copied
+// instruction files and hook scripts.
+func screenPaths(profile agent.Agent, unit agent.ConfigUnit) []string {
+	paths := unit.HomePaths()
+	hostOnly, ok := agent.AsHostOnlyConfigFilesProvider(profile)
+	if !ok {
+		return paths
+	}
+	for _, name := range hostOnly.HostOnlyConfigFiles() {
+		paths = append(paths, path.Join(unit.Dir, name))
+	}
+	return paths
 }
 
 // exists reports whether there is something at path, or it cannot be ruled out.

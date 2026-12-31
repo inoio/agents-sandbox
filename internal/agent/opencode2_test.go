@@ -544,6 +544,46 @@ func TestOpencode2ProvisionRules(t *testing.T) {
 	}
 }
 
+// TestOpencode2HostOnlyConfigFiles pins the config-file family member whose
+// host copy stays on the host: the v1 config.json, which the unit no longer
+// reads, so the seed's secret screen reads it beside the unit's files while no
+// transfer copies, imports, or reports it.
+func TestOpencode2HostOnlyConfigFiles(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	screened, ok := agent.AsHostOnlyConfigFilesProvider(a)
+	if !ok {
+		t.Fatal("opencode2 should implement HostOnlyConfigFilesProvider")
+	}
+	names := screened.HostOnlyConfigFiles()
+	want := []string{"config.json"}
+	if diff := cmp.Diff(want, names); diff != "" {
+		t.Errorf("HostOnlyConfigFiles = %v, want %v (-want +got):\n%s", names, want, diff)
+	}
+}
+
+// TestOpencode2ProvisionRuleKeepsConfigJSONOutOfTheVM pins the rule that keeps
+// a host config.json out of the VM: opencode2 (v2.2.5-checked schema and the
+// v2.6.6 behavior record in the config-transfer spec) does not read it, so it
+// must never be selected, while the unit's files are.
+func TestOpencode2ProvisionRuleKeepsConfigJSONOutOfTheVM(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	provisioner, ok := agent.AsProvisioner(a)
+	if !ok {
+		t.Fatal("opencode2 should implement Provisioner")
+	}
+	rule := provisioner.ProvisionRules()[0]
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+		if !agent.SelectProvisionRule(rule, name, false) {
+			t.Errorf("config unit file %s is not provisioned by %+v", name, rule)
+		}
+	}
+	for _, name := range []string{"config.json", "node_modules/dep.js"} {
+		if agent.SelectProvisionRule(rule, name, false) {
+			t.Errorf("%s must not be provisioned by %+v", name, rule)
+		}
+	}
+}
+
 func TestOpencode2EventStream(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	provider, ok := agent.AsEventStreamProvider(a)
@@ -747,4 +787,11 @@ func mustChecker(t *testing.T, a agent.Agent) agent.UpgradeChecker {
 		t.Fatal("profile should implement UpgradeChecker")
 	}
 	return checker
+}
+
+func TestAsHostOnlyConfigFilesProviderWithoutTheCapability(t *testing.T) {
+	a, _ := agent.Lookup("codex")
+	if _, ok := agent.AsHostOnlyConfigFilesProvider(a); ok {
+		t.Fatal("codex has no host-only config file")
+	}
 }

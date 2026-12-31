@@ -20,7 +20,10 @@ import (
 )
 
 func TestReopenSetupProtectsTheEffectiveAgentConfig(t *testing.T) {
-	for _, existing := range []string{"opencode2/opencode-extra.jsonc", "opencode2/config.json", "opencode/opencode.jsonc"} {
+	// A per-slug config.json no longer protects a stale transfer unit: it is
+	// not a unit member any more (opencode2 v2.6.6 does not read it), so only
+	// snippet files and the unit's other files refuse an import.
+	for _, existing := range []string{"opencode2/opencode-extra.jsonc", "opencode/opencode.jsonc"} {
 		t.Run(existing, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			paths := configpaths.Get()
@@ -585,11 +588,17 @@ func TestReopenSetupProtectsConfigFromHomeMapping(t *testing.T) {
 	facts.ReopenSetup(paths, hostHome, false)
 	require.NoError(t, facts.seedConflict)
 
+	// The import never writes config.json, so a mapping onto it overlaps nothing.
 	writeHostFile(t, slugDir, "config.yaml", "home:\n  .config/opencode/config.json: current.json\n")
+	writeHostFile(t, slugDir, "current.json", `{"share":"manual"}`)
+	facts.ReopenSetup(paths, hostHome, false)
+	require.NoError(t, facts.seedConflict)
+
+	writeHostFile(t, slugDir, "config.yaml", "home:\n  .config/opencode/opencode.json: current.json\n")
 	writeHostFile(t, slugDir, "current.json", `{"share":"manual"}`)
 	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
 	require.ErrorContains(t, err, "home: mapping for")
-	require.ErrorContains(t, err, ".config/opencode/config.json")
+	require.ErrorContains(t, err, ".config/opencode/opencode.json")
 	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 
 	facts.ReopenSetup(paths, hostHome, false)

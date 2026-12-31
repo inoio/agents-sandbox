@@ -121,7 +121,7 @@ func TestStrictWriteBackCreatesNoSnippetThatWouldDisplaceAProvisionedFile(t *tes
 	}
 }
 
-func TestStrictWriteBackCreatesASnippetBesideAnUncopiedMember(t *testing.T) {
+func TestStrictWriteBackCreatesASnippetBesideAStaleConfigJSON(t *testing.T) {
 	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
 	facts.BaselineMembers = []string{".config/opencode/config.json"}
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"theme":"x"}`)

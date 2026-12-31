@@ -522,6 +522,9 @@ func TestStrictSeedCopiesNoInstructionFileBesideAConfigItCannotRead(t *testing.T
 		"a directory": {
 			"codex", ".codex/config.toml/inside", "x", ".codex/AGENTS.md",
 		},
+		"an over-cap opencode2 member": {
+			"opencode2", ".config/opencode/opencode.jsonc", oversizedConfig, ".config/opencode/AGENTS.md",
+		},
 		"a member that is never copied": {
 			"opencode2", ".config/opencode/config.json", oversizedConfig, ".config/opencode/AGENTS.md",
 		},
