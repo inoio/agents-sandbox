@@ -246,6 +246,8 @@ func (e Entry) validate() error {
 		if e.Size != 0 {
 			return fmt.Errorf("home manifest symlink %q has a size", e.Path)
 		}
+	case kindOpaque:
+		return fmt.Errorf("home manifest entry %q has unknown kind %q", e.Path, e.Kind)
 	default:
 		return fmt.Errorf("home manifest entry %q has unknown kind %q", e.Path, e.Kind)
 	}

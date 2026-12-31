@@ -374,12 +374,12 @@ func recoverInterruptedReplacements(root string, paths []string) error {
 			return fmt.Errorf("stat replacement backup for %s: %w", relative, err)
 		}
 		target := filepath.Join(root, filepath.FromSlash(relative))
-		if _, err := lstatPath(target); err == nil {
-			if err := removeTree(target); err != nil {
-				return fmt.Errorf("remove unfinished replacement %s: %w", relative, err)
+		if _, targetErr := lstatPath(target); targetErr == nil {
+			if removeErr := removeTree(target); removeErr != nil {
+				return fmt.Errorf("remove unfinished replacement %s: %w", relative, removeErr)
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("stat unfinished replacement %s: %w", relative, err)
+		} else if !errors.Is(targetErr, fs.ErrNotExist) {
+			return fmt.Errorf("stat unfinished replacement %s: %w", relative, targetErr)
 		}
 		if err := renamePath(backup, target); err != nil {
 			return fmt.Errorf("restore interrupted replacement %s: %w", relative, err)
@@ -419,23 +419,24 @@ func rollbackReplacements(root string, plan *mergePlan) error {
 	for _, relative := range relativePaths {
 		backup := plan.replacementBackups[relative]
 		target := filepath.Join(root, filepath.FromSlash(relative))
-		if _, err := lstatPath(target); err == nil {
-			if err := removeTree(target); err != nil {
-				errs = append(errs, fmt.Errorf("remove unfinished replacement %s: %w", relative, err))
+		if _, targetErr := lstatPath(target); targetErr == nil {
+			if removeErr := removeTree(target); removeErr != nil {
+				errs = append(errs, fmt.Errorf("remove unfinished replacement %s: %w", relative, removeErr))
 				continue
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, fmt.Errorf("stat unfinished replacement %s: %w", relative, err))
+		} else if !errors.Is(targetErr, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("stat unfinished replacement %s: %w", relative, targetErr))
 			continue
 		}
-		if err := renamePath(backup, target); err != nil {
-			errs = append(errs, fmt.Errorf("restore replacement %s: %w", relative, err))
+		if renameErr := renamePath(backup, target); renameErr != nil {
+			errs = append(errs, fmt.Errorf("restore replacement %s: %w", relative, renameErr))
 			continue
 		}
 		delete(plan.replacementBackups, relative)
 	}
 	return errors.Join(errs...)
 }
+
 func resultOfPlan(plan *mergePlan) MergeResult {
 	conflicts := plan.conflicts
 	slices.Sort(conflicts)
@@ -457,38 +458,44 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 		return strings.Compare(b, a)
 	})
 	for _, relative := range directories {
-		fullPath := filepath.Join(root, filepath.FromSlash(relative))
-		info, err := lstatPath(fullPath)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		if err := applyDirRemoval(root, plan, relative, skippedWrites); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", relative, err)
-		}
-		if !info.IsDir() {
-			continue
-		}
-		children, err := readDirectory(fullPath)
-		if err != nil {
-			return fmt.Errorf("read directory %s: %w", relative, err)
-		}
-		if _, required := plan.requiredDirRemovals[relative]; required {
-			if len(children) > 0 {
-				plan.conflicts = append(plan.conflicts, relative)
-				skippedWrites[relative] = struct{}{}
-				continue
-			}
-			if err := renameAsideReplacement(root, plan, relative, fullPath); err != nil {
-				return err
-			}
-			continue
-		}
+	}
+	return nil
+}
+
+func applyDirRemoval(
+	root string, plan *mergePlan, relative string, skippedWrites map[string]struct{},
+) error {
+	fullPath := filepath.Join(root, filepath.FromSlash(relative))
+	info, err := lstatPath(fullPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", relative, err)
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	children, err := readDirectory(fullPath)
+	if err != nil {
+		return fmt.Errorf("read directory %s: %w", relative, err)
+	}
+	if _, required := plan.requiredDirRemovals[relative]; required {
 		if len(children) > 0 {
-			continue
+			plan.conflicts = append(plan.conflicts, relative)
+			skippedWrites[relative] = struct{}{}
+			return nil
 		}
-		if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove directory %s: %w", relative, err)
-		}
+		return renameAsideReplacement(root, plan, relative, fullPath)
+	}
+	if len(children) > 0 {
+		return nil
+	}
+	if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove directory %s: %w", relative, err)
 	}
 	return nil
 }
@@ -516,6 +523,8 @@ func applyWrite(root, source string, entry Entry, directoryModes map[string]fs.F
 			return false, err
 		}
 		return false, writeSymlinkEntry(entry, fullPath)
+	case kindOpaque:
+		return false, fmt.Errorf("write %s: unknown entry kind %q", entry.Path, entry.Kind)
 	default:
 		return false, fmt.Errorf("write %s: unknown entry kind %q", entry.Path, entry.Kind)
 	}
@@ -750,6 +759,8 @@ func volumeMatchesBase(volume *volumeEntry, base Entry) (bool, error) {
 		return volume.mode == base.Mode, nil
 	case KindSymlink:
 		return volume.mode == base.Mode && volume.target == base.Target, nil
+	case kindOpaque:
+		return false, nil
 	default:
 		return false, nil
 	}
@@ -776,6 +787,8 @@ func volumeMatchesTheirs(volume *volumeEntry, theirs Entry) (bool, error) {
 		return volume.mode == theirs.Mode, nil
 	case KindSymlink:
 		return volume.mode == theirs.Mode && volume.target == theirs.Target, nil
+	case kindOpaque:
+		return false, nil
 	default:
 		return false, nil
 	}

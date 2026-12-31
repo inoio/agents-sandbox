@@ -186,6 +186,7 @@ func (realDockerClient) ReadImageFile(
 	// A placeholder command lets ContainerCreate succeed for images with
 	// neither CMD nor ENTRYPOINT; the container is never started.
 	created, err := mobyClient.ContainerCreate(ctx, client.ContainerCreateOptions{
+		//exhaustruct:ignore // only a placeholder command is needed; the container is never started
 		Config:           &container.Config{Cmd: []string{"/"}},
 		HostConfig:       nil,
 		NetworkingConfig: nil,

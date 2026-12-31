@@ -425,7 +425,10 @@ func TestRealClientReadImageFile(t *testing.T) {
 		t.Errorf("create body = %s, want image %q", requests[0].body, imageRef)
 	}
 	if !strings.Contains(requests[0].body, `"Cmd":["/"]`) {
-		t.Errorf("create body = %s, want placeholder Cmd [\"/\"] so images without CMD/ENTRYPOINT can be inspected", requests[0].body)
+		t.Errorf(
+			"create body = %s, want placeholder Cmd [\"/\"] so images without CMD/ENTRYPOINT can be inspected",
+			requests[0].body,
+		)
 	}
 	if requests[1].method != http.MethodGet || requests[1].copyPath != filePath {
 		t.Errorf("second request = %s path %q, want GET copy of %q", requests[1].method, requests[1].copyPath, filePath)
