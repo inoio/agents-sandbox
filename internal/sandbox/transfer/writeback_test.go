@@ -815,6 +815,31 @@ func TestWriteBackNeedsNoConsentForAnUnchangedModel(t *testing.T) {
 	require.Empty(t, writeBackOf(t, config, config).Consents)
 }
 
+// A model move the baseline already holds at its target writes nothing, so it
+// asks no move consent even when the launch config's model names another
+// provider: the launch config moved away from the baseline since it recorded.
+func TestWriteBackNeedsNoMoveConsentWhenTheBaselineHoldsTheTarget(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baseline := parsedEffect(t, `{"model":"anthropic/claude-fable-5","compaction":{"buffer":"1%"}}`)
+	fingerprint, err := FingerprintEffect(policy, baseline)
+	require.NoError(t, err)
+
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Current: parsedEffect(t, `{"model":"openai/gpt-4o","compaction":{"buffer":"1%"}}`),
+		Files: []UnitFile{{Path: unitJSONC, Content: []byte(
+			`{"model":"anthropic/claude-fable-5","compaction":{"buffer":"2%"}}`)}},
+	})
+
+	require.Empty(t, result.Refusals)
+	if diff := cmp.Diff([]Consent(nil), result.Consents); diff != "" {
+		t.Fatalf("consents (-want +got):\n%s", diff)
+	}
+	require.Equal(t, [][]string{{"compaction", "buffer"}}, result.Changes)
+}
+
 func TestWriteBackNeedsNoConsentForAProviderTheBaselineHolds(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t,

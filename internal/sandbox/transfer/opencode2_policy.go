@@ -859,7 +859,7 @@ func modelConsent(
 // previousModelProvider is the provider of the model the launch config holds
 // at keyPath, which the session may have moved.
 func previousModelProvider(keyPath []string, ctx *PolicyContext) (string, bool) {
-	if ctx == nil || ctx.Current == nil {
+	if ctx == nil {
 		return "", false
 	}
 	previous := lookupMember(ctx.Current, keyPath...)
