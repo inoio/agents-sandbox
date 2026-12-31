@@ -1,8 +1,10 @@
 package viperconfig
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -310,10 +312,18 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 
 // nullSettingPaths collects the dotted key paths of explicit null leaves in
 // decoded config values. Keys split on dots the way viper's key delimiter does,
-// so a literal dotted key and a nested mapping produce the same path.
+// so a literal dotted key and a nested mapping produce the same path. Paths are
+// sorted shallow before deep, then lexically, so conflicting ancestor and
+// descendant nulls produce one projection shape regardless of map iteration.
 func nullSettingPaths(values map[string]any) [][]string {
 	var paths [][]string
 	collectNullSettingPaths(values, nil, &paths)
+	slices.SortFunc(paths, func(a, b []string) int {
+		if diff := cmp.Compare(len(a), len(b)); diff != 0 {
+			return diff
+		}
+		return cmp.Compare(strings.Join(a, "."), strings.Join(b, "."))
+	})
 	return paths
 }
 

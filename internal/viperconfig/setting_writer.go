@@ -219,9 +219,8 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 }
 
 // WriteLiteralSetting writes key as one literal dotted entry in the config in
-// dir, matching an existing entry case-insensitively. A redirect from a group
-// owner uses it so the per-slug override is not nested under a path a group's
-// literal dotted key would keep shadowing.
+// dir, matching an existing entry case-insensitively. A group-owned redirect
+// uses it so the per-slug override beats the group key however it is spelled.
 func WriteLiteralSetting(dir, key string, value any) error {
 	return writeSetting(dir, []string{key}, value, false)
 }

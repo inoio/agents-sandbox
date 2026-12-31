@@ -712,6 +712,23 @@ func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 	}
 }
 
+// TestParseLayerSettingsProjectsConflictingNullsDeterministically pins that
+// ancestor and descendant explicit nulls yield one projection shape on every
+// call: the shallower null owns the path and is recorded alone.
+func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.T) {
+	data := []byte("a: null\na.b: null\n")
+	want := map[string]any{"a": nil}
+	for call := range 200 {
+		settings, err := ParseLayerSettings("config.yaml", data)
+		if err != nil {
+			t.Fatalf("call %d: ParseLayerSettings: %v", call, err)
+		}
+		if diff := cmp.Diff(want, settings); diff != "" {
+			t.Fatalf("call %d: settings = %#v, want %#v (-want +got):\n%s", call, settings, want, diff)
+		}
+	}
+}
+
 // TestNewResolverStillClearsALowerLayerWithAnExplicitNull pins that the
 // resolver's merge keeps clearing a lower layer's value when a higher layer
 // sets the key to null.

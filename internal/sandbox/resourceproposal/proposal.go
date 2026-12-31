@@ -260,10 +260,9 @@ func persistSettingInDir(
 	if dir == paths.ProjectConfigDir() {
 		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
 	}
-	// A per-slug override of a group-owned key is written as a literal dotted
-	// entry: viper resolves a literal dotted key before a nested mapping at any
-	// layer, so only a literal entry at this higher layer defeats the group's
-	// own literal dotted key.
+	// A per-slug override of a group-owned key is always written as a literal
+	// dotted entry: viper resolves a literal dotted key before a nested mapping
+	// at any layer, so the override beats the group key however it is spelled.
 	var err error
 	if groupOverride {
 		err = viperconfig.WriteLiteralSetting(dir, key, value)
