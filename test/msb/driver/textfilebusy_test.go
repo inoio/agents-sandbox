@@ -52,7 +52,7 @@ func TestRunCombinedOutputDoesNotRetryAnExitError(t *testing.T) {
 	attempts := 0
 	output, err := RunCombinedOutput(func() *exec.Cmd {
 		attempts++
-		return exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf failed; exit 7")
+		return exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf failed; exit 7") //testenv:allow probes a real command that exits non-zero
 	})
 	if err == nil {
 		t.Fatal("RunCombinedOutput = nil error, want the command's exit error")
