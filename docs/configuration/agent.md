@@ -105,8 +105,10 @@ paths, so a fresh install shows where launcher config goes. Creating one silence
 
 Group agent config dirs are approved by content per group directory, separately from project-config approval, and are
 never written by the launcher: changing, adding, or removing a file under a consumed group agent config dir requires
-re-approving that group, and `run`/`shell` list the approved and changed group inputs before reading them (`config agent`
-and fallback warnings label those dirs `group:` rather than `user:`; an unapproved group is warned about and omitted).
+re-approving that group, and applying commands (`run`, `shell`, `build`, `image build`) show the changed group inputs
+in the approval prompt, or refuse without a terminal. `config agent`, `config provision`, and other non-applying
+commands warn about and omit an unapproved group. `config agent` and fallback warnings label group dirs `group:` rather
+than `user:`.
 
 > **Note:** Legacy fallback, migrating from an older version — the `opencode2` launcher config dir is new. While **no**
 > `opencode2` dir exists in **any** scope, `opencode2` reads the legacy `opencode` dir and warns on every run while it

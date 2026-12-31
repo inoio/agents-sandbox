@@ -34,8 +34,8 @@ the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spe
 | `~/.config/agents-sandbox/<slug>/<agent>/*`             | Per-project agent config dir, shared by every clone (see [Agent configuration]({% link configuration/agent.md %})) |
 
 `env` uses `KEY=value` format. `env.secret` uses `KEY=value@host` (see [Secrets]({% link configuration/secrets.md %})).
-Project-group `.agents-sandbox` directories contribute the launcher config file, `env`, and secret files; see
-[Shared project groups](#shared-project-groups).
+Project-group `.agents-sandbox` directories contribute the launcher config file, `env`, secret files, and agent
+config dirs; see [Shared project groups](#shared-project-groups).
 
 Supported configuration formats/filenames: YAML (`config.yaml`, `config.yml`), JSON(`config.json`, `config.jsonc`, `config.json5`). The
 first one found is used. All three JSON extensions are parsed as JSON5, so they also accept comments and trailing commas.
@@ -149,9 +149,9 @@ still override earlier ones: a per-slug or project value overrides a group value
 
 Group scopes are approved by content per group directory, separately from project-config approval. The first
 applying command under a group (`run`, `shell`, `build`, `image build`) lists its shared inputs and asks you to
-approve them; a change to a value in the group's launcher config file, its `env` values, or its secret names, hosts,
-header fields, dangerous flags, or a file under its agent config directories asks again once for that canonical group
-directory, while a secret `value` change does not. Approved inputs are read only as approved: a command refuses if the
+approve them; a change to the group's launcher config file or its `env` values, a change to its secret names, hosts,
+header fields, or dangerous flags, or any added, removed, or changed file under its agent config directories asks
+again once for that canonical group directory, while a secret `value` change does not. Approved inputs are read only as approved: a command refuses if the
 group launcher config file or an agent config file is added, changed, or removed while it runs, rather than reading
 unapproved content. A group with no projected entries is
 approved automatically on first run. Without a terminal an applying command refuses, `--dry-run` reports the change

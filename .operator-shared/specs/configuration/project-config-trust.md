@@ -53,7 +53,9 @@ host-side gate on the project layer.
   file roots plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group directory — so an
   added, removed, or replaced file under a consumed agent-config tree is refused while unrelated files in a shared
   group directory stay readable. Approved group reads verify only those consumed inputs through `projectguard`.
-  Malformed or unreadable agent config content keeps the existing read, parse-skip, and warning behavior. They are
+  Malformed agent config content is projected as content and keeps the existing read, parse-skip, and warning
+  behavior; an unreadable agent config file fails `ComputeGroup`, so applying commands error while non-applying
+  commands warn and ignore the group. They are
   never part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated

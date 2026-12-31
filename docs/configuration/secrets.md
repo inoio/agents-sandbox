@@ -90,8 +90,8 @@ not read, so it cannot stop a run.
 ## Shared project groups
 
 A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
-under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file; see
-[launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
+under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file and
+agent config directories; see [launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
 
 ```text
 ~/projects/
