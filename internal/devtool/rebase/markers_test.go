@@ -2,6 +2,7 @@ package rebase
 
 import (
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -200,12 +201,34 @@ func TestScanConflictMarkersStopsOnCancellation(t *testing.T) {
 			t.Fatalf("scanConflictMarkers = %v, want empty", got)
 		}
 	})
-	t.Run("canceled during read", func(t *testing.T) {
+	t.Run("canceled before read", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
 		canceledFS := cancelOnOpenFS{MapFS: fsys, open: cancel}
 		if got := scanConflictMarkers(ctx, canceledFS); len(got) != 0 {
 			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+	})
+	t.Run("canceled after first read", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		data := []byte("<<<<<<<\ntail\n")
+		files := fstest.MapFS{"marker.txt": {Data: data}}
+		opened, err := files.Open("marker.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = opened.Close() })
+		file := &cancelAfterFirstReadFile{File: opened, data: data, cancel: cancel}
+		canceledFS := wrapFileFS{MapFS: files, file: file}
+		if got := scanConflictMarkers(ctx, canceledFS); len(got) != 0 {
+			t.Fatalf("scanConflictMarkers = %v, want empty", got)
+		}
+		if file.reachedEOF {
+			t.Fatal("scan read the canceled file to EOF")
+		}
+		if file.reads != 1 {
+			t.Fatalf("file reads = %d, want 1", file.reads)
 		}
 	})
 }
@@ -223,6 +246,43 @@ func (f cancelOnOpenFS) Open(name string) (fs.File, error) {
 	}
 	f.open()
 	return file, nil
+}
+
+type wrapFileFS struct {
+	fstest.MapFS
+
+	file fs.File
+}
+
+func (f wrapFileFS) Open(name string) (fs.File, error) {
+	if name == "marker.txt" {
+		return f.file, nil
+	}
+	return f.MapFS.Open(name)
+}
+
+type cancelAfterFirstReadFile struct {
+	fs.File
+
+	data       []byte
+	offset     int
+	reads      int
+	reachedEOF bool
+	cancel     func()
+}
+
+func (f *cancelAfterFirstReadFile) Read(p []byte) (int, error) {
+	f.reads++
+	if f.offset >= len(f.data) {
+		f.reachedEOF = true
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[f.offset:])
+	f.offset += n
+	if f.reads == 1 {
+		f.cancel()
+	}
+	return n, nil
 }
 
 func writeMarkerTestFile(t *testing.T, path, content string) {

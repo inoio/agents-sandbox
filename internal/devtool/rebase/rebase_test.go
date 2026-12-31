@@ -438,6 +438,34 @@ func TestRunConflictMarkerIntegration(t *testing.T) {
 	}
 }
 
+func TestRunCancellationDuringMarkerScan(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	writeStateFile(t, repo, "conflict.txt", "<<<<<<<\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := cleanRepoRunner(t, repo, "", "")
+	respond := runner.respond
+	runner.respond = func(call gitCall) (string, error) {
+		if call.command() == "diff --name-only --diff-filter=U" {
+			cancel()
+		}
+		return respond(call)
+	}
+	var stdout, stderr bytes.Buffer
+
+	status := Run(ctx, runner, Options{Repo: repo}, &stdout, &stderr)
+
+	if status == 0 {
+		t.Fatalf("status = %d, want nonzero", status)
+	}
+	if !strings.Contains(stderr.String(), "context canceled") {
+		t.Fatalf("stderr = %q, want cancellation diagnostic", stderr.String())
+	}
+	if strings.Contains(stdout.String(), "files with conflict markers") {
+		t.Fatalf("stdout = %q, must not print incomplete marker count", stdout.String())
+	}
+}
+
 func TestRunPassesContextAndRepo(t *testing.T) {
 	t.Parallel()
 	type contextKey struct{}

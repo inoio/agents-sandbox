@@ -60,6 +60,10 @@ func Run(
 	}
 
 	markers := scanConflictMarkers(ctx, os.DirFS(repo))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		fmt.Fprintf(stderr, "rebase-status: %v\n", ctxErr)
+		return 1
+	}
 	fmt.Fprintf(stdout, "  files with conflict markers: %d\n", len(markers))
 	for _, path := range markers {
 		fmt.Fprintf(stdout, "    %s\n", path)

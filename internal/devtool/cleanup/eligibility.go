@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
@@ -1080,17 +1081,19 @@ func shellMatch(pattern, name string) bool {
 			patternIndex++
 			continue
 		}
-		nextPattern, matched := matchShellAtom(pattern, patternIndex, name[nameIndex])
+		char, charSize := utf8.DecodeRuneInString(name[nameIndex:])
+		nextPattern, matched := matchShellAtom(pattern, patternIndex, char)
 		if matched {
 			patternIndex = nextPattern
-			nameIndex++
+			nameIndex += charSize
 			continue
 		}
 		if starIndex == -1 {
 			return false
 		}
 		patternIndex = starIndex + 1
-		starNameIndex++
+		_, starSize := utf8.DecodeRuneInString(name[starNameIndex:])
+		starNameIndex += starSize
 		nameIndex = starNameIndex
 	}
 	for patternIndex < len(pattern) && pattern[patternIndex] == '*' {
@@ -1099,7 +1102,7 @@ func shellMatch(pattern, name string) bool {
 	return patternIndex == len(pattern)
 }
 
-func matchShellAtom(pattern string, index int, char byte) (int, bool) {
+func matchShellAtom(pattern string, index int, char rune) (int, bool) {
 	if index >= len(pattern) {
 		return index, false
 	}
@@ -1112,14 +1115,16 @@ func matchShellAtom(pattern string, index int, char byte) (int, bool) {
 		if index+1 >= len(pattern) {
 			return index + 1, char == '\\'
 		}
-		return index + 2, char == pattern[index+1]
+		literal, size := utf8.DecodeRuneInString(pattern[index+1:])
+		return index + 1 + size, char == literal
 	default:
-		return index + 1, char == pattern[index]
+		literal, size := utf8.DecodeRuneInString(pattern[index:])
+		return index + size, char == literal
 	}
 }
 
 type shellBracketAtom struct {
-	literal byte
+	literal rune
 	class   string
 }
 
@@ -1129,7 +1134,8 @@ func nextShellBracketAtom(pattern string, index int) (shellBracketAtom, int, boo
 	}
 	if pattern[index] == '\\' {
 		if index+1 < len(pattern) {
-			return shellBracketAtom{literal: pattern[index+1], class: ""}, index + 2, true
+			literal, size := utf8.DecodeRuneInString(pattern[index+1:])
+			return shellBracketAtom{literal: literal, class: ""}, index + 1 + size, true
 		}
 		return shellBracketAtom{literal: '\\', class: ""}, index + 1, true
 	}
@@ -1141,10 +1147,11 @@ func nextShellBracketAtom(pattern string, index int) (shellBracketAtom, int, boo
 			}
 		}
 	}
-	return shellBracketAtom{literal: pattern[index], class: ""}, index + 1, true
+	literal, size := utf8.DecodeRuneInString(pattern[index:])
+	return shellBracketAtom{literal: literal, class: ""}, index + size, true
 }
 
-func matchShellClass(pattern string, start int, char byte) (int, bool) {
+func matchShellClass(pattern string, start int, char rune) (int, bool) {
 	index := start + 1
 	if index >= len(pattern) {
 		return start + 1, char == '['
@@ -1164,7 +1171,7 @@ func matchShellClass(pattern string, start int, char byte) (int, bool) {
 	return end, matched
 }
 
-func matchShellClassAtoms(pattern string, index int, char byte) (int, bool, bool) {
+func matchShellClassAtoms(pattern string, index int, char rune) (int, bool, bool) {
 	matched := false
 	first := true
 	for index < len(pattern) {
@@ -1196,7 +1203,7 @@ func matchShellBracketRange(
 	pattern string,
 	next int,
 	low shellBracketAtom,
-	char byte,
+	char rune,
 ) (int, bool, bool) {
 	if low.class != "" || next+1 >= len(pattern) ||
 		pattern[next] != '-' || pattern[next+1] == ']' {
@@ -1209,7 +1216,7 @@ func matchShellBracketRange(
 	return highNext, low.literal <= char && char <= high.literal, true
 }
 
-func matchShellBracketAtom(atom shellBracketAtom, char byte) bool {
+func matchShellBracketAtom(atom shellBracketAtom, char rune) bool {
 	if atom.class != "" {
 		return matchShellPOSIXClass(atom.class, char)
 	}
@@ -1226,7 +1233,7 @@ func isShellPOSIXClass(name string) bool {
 	}
 }
 
-func matchShellPOSIXClass(name string, char byte) bool {
+func matchShellPOSIXClass(name string, char rune) bool {
 	switch name {
 	case "alnum":
 		return isASCIIAlpha(char) || isASCIIDigit(char)
@@ -1257,32 +1264,32 @@ func matchShellPOSIXClass(name string, char byte) bool {
 	}
 }
 
-func isASCIIAlpha(char byte) bool {
+func isASCIIAlpha(char rune) bool {
 	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
 }
 
-func isASCIIDigit(char byte) bool {
+func isASCIIDigit(char rune) bool {
 	return char >= '0' && char <= '9'
 }
 
-func isASCIIGraph(char byte) bool {
+func isASCIIGraph(char rune) bool {
 	return char >= 0x21 && char <= 0x7e
 }
 
-func isASCIIPrint(char byte) bool {
+func isASCIIPrint(char rune) bool {
 	return char >= 0x20 && char <= 0x7e
 }
 
-func isASCIIPunct(char byte) bool {
+func isASCIIPunct(char rune) bool {
 	return isASCIIGraph(char) && !isASCIIAlpha(char) && !isASCIIDigit(char)
 }
 
-func isASCIISpace(char byte) bool {
+func isASCIISpace(char rune) bool {
 	return char == ' ' || char == '\t' || char == '\n' ||
 		char == '\v' || char == '\f' || char == '\r'
 }
 
-func isASCIIHexDigit(char byte) bool {
+func isASCIIHexDigit(char rune) bool {
 	return isASCIIDigit(char) ||
 		(char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')
 }

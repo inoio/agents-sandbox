@@ -1278,16 +1278,22 @@ func TestBuildPlan(t *testing.T) {
 		repository.addLocalBranch("release-x")
 		repository.setBranchTime("release-x", 20*24*60*60)
 		repository.markMerged("release-x")
+		repository.addLocalBranch("feature-é")
+		repository.setBranchTime("feature-é", 20*24*60*60)
+		repository.markMerged("feature-é")
+		repository.addLocalBranch("feature-a")
+		repository.setBranchTime("feature-a", 20*24*60*60)
+		repository.markMerged("feature-a")
 
 		options := testOptions()
 		options.NoGH = true
 		options.Excludes = []string{
 			"keep-*", "feature/*", "*keep-detached*", "release-[0-9]",
-			`escaped-\a`, "posix-[[:digit:]]",
+			`escaped-\a`, "posix-[[:digit:]]", "feature-?",
 		}
 		plan := mustBuildPlan(t, repository, newFakeGH(), options)
 
-		for _, branch := range []string{"keep-me", "feature/one", "escaped-a", "posix-7"} {
+		for _, branch := range []string{"keep-me", "feature/one", "escaped-a", "posix-7", "feature-é", "feature-a"} {
 			entry := findLocalEntry(t, plan, branch)
 			if entry.Remove || entry.Reason != "excluded (merged)" {
 				t.Fatalf("excluded local branch %s = %+v, want retained excluded", branch, entry)
@@ -1782,6 +1788,13 @@ func TestShellMatch(t *testing.T) {
 		{pattern: "feature-[![:digit:]]", name: "feature-a", want: true},
 		{pattern: "feature-[![:digit:]]", name: "feature-1", want: false},
 		{pattern: "feature-[[:alnum:]-]", name: "feature--", want: true},
+		{pattern: "feature-?", name: "feature-é", want: true},
+		{pattern: "feature-?", name: "feature-a", want: true},
+		{pattern: "feature-?", name: "feature-éx", want: false},
+		{pattern: "feature-[é]", name: "feature-é", want: true},
+		{pattern: "feature-[à-é]", name: "feature-ç", want: true},
+		{pattern: "feature-[à-é]", name: "feature-z", want: false},
+		{pattern: `feature-\é`, name: "feature-é", want: true},
 	}
 	for _, tc := range cases {
 		if got := shellMatch(tc.pattern, tc.name); got != tc.want {
