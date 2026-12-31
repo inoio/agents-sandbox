@@ -243,7 +243,7 @@ func (p *RemovalPlan) Execute(ctx context.Context, force, dryRun bool, ui termio
 
 	removedVolumes, volumeErrs := p.removeVolumes(ctx, client, ui)
 	errs = append(errs, volumeErrs...)
-	errs = append(errs, p.removeState(ctx, client, removedVolumes, ui)...)
+	errs = append(errs, p.removeState(ctx, removedVolumes, ui)...)
 
 	errs = append(errs, p.removeEmptyDirs(ui)...)
 
@@ -1005,25 +1005,35 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 // volume no longer exists does not keep the state.
 func (p *RemovalPlan) removeState(
 	ctx context.Context,
-	client msb.Client,
 	removedVolumes map[string]struct{},
 	ui termio.Logger,
 ) []error {
-	handles, err := client.ListVolumes(ctx)
-	if err != nil {
-		ui.Warnf("failed to list home volumes before removing state: %v", err)
-		return []error{err}
-	}
-	existingVolumes := volumeNameSet(handles)
 	var errs []error
 	for _, key := range p.Keys {
-		goneRetained := goneRetainedNamesForState(key, existingVolumes)
+		var lookupErr error
 		if err := removeHomeStateIf(
 			key,
-			stateRemovableAfterVolumes(removedVolumes, goneRetained),
+			func(cur *state.HomeState) bool {
+				goneRetained, err := goneRetainedNamesInRuntime(ctx, cur.RetainedHomeVolumes)
+				if err != nil {
+					lookupErr = err
+					return false
+				}
+				return stateRemovableAfterVolumes(removedVolumes, goneRetained)(cur)
+			},
 		); err != nil {
 			ui.Warnf("failed to remove state for key (slug %s, agent %s): %v", key.Slug, key.Agent, err)
 			errs = append(errs, err)
+			continue
+		}
+		if lookupErr != nil {
+			ui.Warnf(
+				"failed to check the retained replacement volume for key (slug %s, agent %s): %v",
+				key.Slug,
+				key.Agent,
+				lookupErr,
+			)
+			errs = append(errs, lookupErr)
 		}
 	}
 	return errs

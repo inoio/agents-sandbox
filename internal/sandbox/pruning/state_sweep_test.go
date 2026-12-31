@@ -686,3 +686,73 @@ func TestPruneStateArtifactsCountsLeasesAcrossAgents(t *testing.T) {
 		t.Errorf("LeasesRemoved = %d, want 2 (one per agent)", report.LeasesRemoved)
 	}
 }
+
+// TestPruneStateArtifactsRechecksRetainedVolumeAtRemoval pins the safe sweep's
+// runtime re-check under the home lock: a retained volume that appears after
+// the pre-read lookup and before the locked removal keeps the state instead of
+// being deleted as gone.
+func TestPruneStateArtifactsRechecksRetainedVolumeAtRemoval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	const retained = "agents-sandbox-home-sweep-reread-opencode-20260806T143022"
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+	key := state.Key{Slug: "sweep-reread", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		client.Volumes = append(client.Volumes, &msbtest.MockVolumeHandle{Name_: retained})
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	report, err := PruneStateArtifacts(context.Background(), &testUI)
+	if err != nil {
+		t.Fatalf("PruneStateArtifacts: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0 (the retained volume reappeared)", report.StatesRemoved)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state whose retained volume reappeared must survive, err = %v", err)
+	}
+}
+
+// TestPruneStateArtifactsFailsClosedWhenTheRemovalLookupFails pins the runtime
+// re-check's fail-closed path: when the retained volume was gone at the
+// pre-read but its lookup errors at the locked removal, the state survives and
+// the sweep surfaces the error.
+func TestPruneStateArtifactsFailsClosedWhenTheRemovalLookupFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	const retained = "agents-sandbox-home-sweep-reread-fail-opencode-20260806T143022"
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+	key := state.Key{Slug: "sweep-reread-fail", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		client.GetVolumeFn = func(context.Context, string) (msb.VolumeHandle, error) {
+			return nil, errors.New("daemon unavailable")
+		}
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	if _, err := PruneStateArtifacts(context.Background(), &testUI); err == nil {
+		t.Fatal("PruneStateArtifacts error = nil, want the fail-closed lookup error")
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state should survive the failed removal lookup, err = %v", err)
+	}
+}

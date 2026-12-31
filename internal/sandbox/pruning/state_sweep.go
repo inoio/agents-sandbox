@@ -180,18 +180,27 @@ func (r *StateSweepReport) sweepKeyState(
 		}
 		return err
 	}
-	goneRetained, err := goneRetainedNamesInRuntime(ctx, cur.RetainedHomeVolumes)
+	removable, err := stateHasNoLiveVolumeInRuntime(ctx, cur)
 	if err != nil {
 		return err
 	}
-	if !stateHasNoLiveVolume(cur, goneRetained) {
+	if !removable {
 		r.StaleStatesKept++
 		return nil
 	}
+	var lookupErr error
 	if err := removeHomeStateIf(key, func(latest *state.HomeState) bool {
-		return stateHasNoLiveVolume(latest, goneRetained)
+		removable, err := stateHasNoLiveVolumeInRuntime(ctx, latest)
+		if err != nil {
+			lookupErr = err
+			return false
+		}
+		return removable
 	}); err != nil {
 		return err
+	}
+	if lookupErr != nil {
+		return lookupErr
 	}
 	if _, err := state.ReadState(key); errors.Is(err, state.ErrStateNotFound) {
 		r.StatesRemoved++

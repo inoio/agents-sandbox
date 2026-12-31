@@ -47,18 +47,9 @@ func PruneVolumes(
 	}
 	removed := pruneHomeVolumes(ctx, client, handles, pruneState, ownership, dryRun, ui, &report)
 	if !dryRun {
-		removeStateForGoneKeys(ui, removed, exists, volumeNameSet(handles))
+		removeStateForGoneKeys(ctx, ui, removed, exists)
 	}
 	return report, nil
-}
-
-// volumeNameSet returns the set of volume names in handles.
-func volumeNameSet(handles []msb.VolumeHandle) map[string]struct{} {
-	names := make(map[string]struct{}, len(handles))
-	for _, handle := range handles {
-		names[handle.Name()] = struct{}{}
-	}
-	return names
 }
 
 // countVolumesByKey returns how many home volumes each project/agent key
@@ -140,49 +131,35 @@ func pruneHomeVolumes(
 // orphaned. Keys are visited in a stable order so a skipped key never
 // determines whether a later one is processed.
 func removeStateForGoneKeys(
+	ctx context.Context,
 	ui termio.Reporter,
 	removed, exists map[state.Key]int,
-	existingVolumes map[string]struct{},
 ) {
 	for _, key := range slices.SortedFunc(maps.Keys(removed), compareStateKey) {
 		if removed[key] < exists[key] {
 			continue
 		}
-		goneRetained := goneRetainedNamesForState(key, existingVolumes)
+		var lookupErr error
 		if err := removeHomeStateIf(key, func(cur *state.HomeState) bool {
-			return stateHasNoLiveVolume(cur, goneRetained)
+			removable, err := stateHasNoLiveVolumeInRuntime(ctx, cur)
+			if err != nil {
+				lookupErr = err
+				return false
+			}
+			return removable
 		}); err != nil {
 			ui.Warnf("failed to remove state file for key (slug %s, agent %s): %v", key.Slug, key.Agent, err)
-		}
-	}
-}
-
-// goneRetainedNames returns the retained names that are not in existingVolumes.
-func goneRetainedNames(names []string, existingVolumes map[string]struct{}) map[string]struct{} {
-	gone := make(map[string]struct{})
-	for _, name := range names {
-		if name == "" {
 			continue
 		}
-		if _, exists := existingVolumes[name]; !exists {
-			gone[name] = struct{}{}
+		if lookupErr != nil {
+			ui.Warnf(
+				"failed to check the retained replacement volume for key (slug %s, agent %s): %v",
+				key.Slug,
+				key.Agent,
+				lookupErr,
+			)
 		}
 	}
-	return gone
-}
-
-// goneRetainedNamesForState returns goneRetainedNames for the state currently
-// stored under key. A record added concurrently after this read is absent from
-// the returned set, so it keeps the state instead of being treated as gone.
-func goneRetainedNamesForState(
-	key state.Key,
-	existingVolumes map[string]struct{},
-) map[string]struct{} {
-	cur, err := state.ReadState(key)
-	if err != nil {
-		return nil
-	}
-	return goneRetainedNames(cur.RetainedHomeVolumes, existingVolumes)
 }
 
 // goneRetainedNamesInRuntime checks each retained name against the runtime: a
@@ -201,6 +178,20 @@ func goneRetainedNamesInRuntime(ctx context.Context, names []string) (map[string
 		gone[name] = struct{}{}
 	}
 	return gone, nil
+}
+
+// stateHasNoLiveVolumeInRuntime reports whether cur records no home volume and
+// every retained replacement is proven absent at the runtime. Lookup errors
+// fail closed: the state is kept and the error returned.
+func stateHasNoLiveVolumeInRuntime(ctx context.Context, cur *state.HomeState) (bool, error) {
+	if cur.HomeVolume != "" || cur.RecoveredHomeVolume != "" {
+		return false, nil
+	}
+	goneRetained, err := goneRetainedNamesInRuntime(ctx, cur.RetainedHomeVolumes)
+	if err != nil {
+		return false, err
+	}
+	return stateHasNoLiveVolume(cur, goneRetained), nil
 }
 
 // stateHasNoLiveVolume reports whether cur records no home volume — settled or

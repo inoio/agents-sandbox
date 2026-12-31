@@ -832,7 +832,7 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 		t.Cleanup(func() { removeHomeStateIf = stub })
 
 		ui := termiotest.NewTestMock(t)
-		removeStateForGoneKeys(&ui, map[state.Key]int{key: 1}, map[state.Key]int{key: 1}, nil)
+		removeStateForGoneKeys(context.Background(), &ui, map[state.Key]int{key: 1}, map[state.Key]int{key: 1})
 		if !called {
 			t.Error("removeStateForGoneKeys did not route through removeHomeStateIf")
 		}
@@ -1069,29 +1069,21 @@ func TestStateRemovableAfterVolumes(t *testing.T) {
 	}
 }
 
-// TestExecutePurgeJoinsStateVolumeListFailure pins that failing to list the
-// runtime volumes while deciding which states to drop warns, joins the error,
-// and leaves the remaining state files in place.
-func TestExecutePurgeJoinsStateVolumeListFailure(t *testing.T) {
+// TestExecutePurgeJoinsStateRetainedLookupFailure pins that failing to check a
+// retained replacement at the runtime while deciding which states to drop
+// warns, joins the error, and leaves the state file in place.
+func TestExecutePurgeJoinsStateRetainedLookupFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	const slug = "purge-listfail-1mjusbm3wikhb0"
-	volumeName := naming.HomeVolumeName(slug, "opencode", "20260101T000000")
+	const slug = "purge-lookupfail-1mjusbm3wikhb0"
+	retained := naming.HomeVolumeName(slug, "opencode", "20260101T000000")
 	key := state.Key{Slug: slug, Agent: "opencode"}
-	if err := seedHomeState(key, state.HomeState{HomeVolume: volumeName}); err != nil {
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
 		t.Fatalf("seed state: %v", err)
 	}
-	listCalls := 0
-	client := &msbtest.MockMsbClient{
-		ListVolumesFn: func(context.Context) ([]msb.VolumeHandle, error) {
-			listCalls++
-			if listCalls == 1 {
-				return []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: volumeName}}, nil
-			}
-			return nil, errBoom
-		},
-	}
-	msbtest.WithMsbMock(t, client)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{GetVolumeErr: errBoom})
 
 	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
 	if err != nil {
@@ -1101,12 +1093,62 @@ func TestExecutePurgeJoinsStateVolumeListFailure(t *testing.T) {
 		t.Fatalf("Execute error = %v, want %v", err, errBoom)
 	}
 	if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
-		return strings.Contains(s, "failed to list home volumes before removing state")
+		return strings.Contains(s, "failed to check the retained replacement volume")
 	}) {
-		t.Errorf("WarnCalls = %v, want the volume-list failure warning", ui.WarnCalls)
+		t.Errorf("WarnCalls = %v, want the retained-volume lookup failure warning", ui.WarnCalls)
 	}
 	if _, err := state.ReadState(key); err != nil {
-		t.Errorf("state should survive the failed volume listing, err = %v", err)
+		t.Errorf("state should survive the failed retained-volume lookup, err = %v", err)
+	}
+}
+
+// TestExecutePurgeKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot
+// pins the #1043 purge data-loss race: the earlier volume list omits the
+// replacement a concurrent edit created and retained after the list was taken.
+// The state is its only retention record and must survive because the
+// replacement exists at the runtime when the state is decided.
+func TestExecutePurgeKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	const (
+		slug        = "purge-lateretained-1mjusbm3wikhb0"
+		staleVolume = "agents-sandbox-home-purge-lateretained-1mjusbm3wikhb0-opencode-20260806T143022"
+		newRetained = "agents-sandbox-home-purge-lateretained-1mjusbm3wikhb0-opencode-20260806T143099"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		ListVolumesFn: func(context.Context) ([]msb.VolumeHandle, error) {
+			return []msb.VolumeHandle{staleHomeHandle(staleVolume)}, nil
+		},
+	}
+	client.RemoveVolumeFn = func(_ context.Context, name string) error {
+		if name != staleVolume {
+			return nil
+		}
+		client.Volumes = append(client.Volumes, &msbtest.MockVolumeHandle{Name_: newRetained})
+		return seedHomeState(key, state.HomeState{RetainedHomeVolumes: []string{newRetained}})
+	}
+	msbtest.WithMsbMock(t, client)
+
+	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if err := plan.Execute(context.Background(), false, false, &ui); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !slices.Contains(client.RemovedVolumes, staleVolume) {
+		t.Errorf("RemovedVolumes = %v, want the stale volume removed", client.RemovedVolumes)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("state whose retained replacement appeared after the snapshot must survive, got err=%v", err)
+	}
+	if diff := cmp.Diff([]string{newRetained}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
 }
 
