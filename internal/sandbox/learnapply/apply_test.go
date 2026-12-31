@@ -2133,7 +2133,7 @@ func TestApplyHomeFileWriteAliasingGroupConfigRefusesBeforeWriting(t *testing.T)
 				Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 			})
 
-			require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 			require.Contains(t, results[0].Err, "group config")
 			require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.HomeFileDirName, "codex-auth.json"))
 			if tc.group != "" {
@@ -2144,6 +2144,51 @@ func TestApplyHomeFileWriteAliasingGroupConfigRefusesBeforeWriting(t *testing.T)
 			}
 		})
 	}
+}
+
+// TestApplyHomeFileAliasRefusesBeforeSavingLoginSecret pins that a finding
+// carrying both a login secret write and a home-file mapping refused because
+// the per-slug config aliases a group config writes nothing, so the migration
+// cannot save the secret and then stop halfway.
+func TestApplyHomeFileAliasRefusesBeforeSavingLoginSecret(t *testing.T) {
+	groupDir, paths := withGroupLauncherConfig(t)
+	testutil.WriteFile(t, groupDir, "config.yaml", "memory: 4G\n")
+	perSlugDir := paths.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(perSlugDir, 0o750))
+	require.NoError(t, os.Symlink(
+		filepath.Join(groupDir, "config.yaml"),
+		filepath.Join(perSlugDir, "config.yaml"),
+	))
+
+	ui, _ := interactiveUI()
+	//exhaustruct:ignore // only the writes matter
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{
+				EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"},
+			},
+		},
+		{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.HomeFileWrite{
+				Target:  ".codex/auth.json",
+				Name:    "codex-auth.json",
+				Content: []byte("{}"),
+			},
+		},
+	}}
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-test", true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "group config")
+	require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.EnvSecretFileName+".yaml"))
+	require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.EnvSecretFileName))
+	require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.HomeFileDirName, "codex-auth.json"))
+	require.Equal(t, "memory: 4G\n", readFile(t, filepath.Join(groupDir, "config.yaml")))
 }
 
 // TestApplyRemovesAConfigKey pins the removal form: a per-slug finding whose

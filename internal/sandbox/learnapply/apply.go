@@ -1526,7 +1526,9 @@ func planHomeFile(home *analyser.HomeFileWrite, dir string, opts ApplyOptions) *
 			}
 		}
 	}
-	if err := viperconfig.ValidateSettingAt(dir, []string{"home", home.Target}, homeFileSetting(home)); err != nil {
+	if err := viperconfig.ValidateSettingAtForTarget(
+		opts.Paths, opts.Slug, dir, []string{"home", home.Target}, homeFileSetting(home),
+	); err != nil {
 		return &refusal{note: fmt.Sprintf("%s cannot be edited: %v", dir, err), err: err.Error()}
 	}
 	return nil
