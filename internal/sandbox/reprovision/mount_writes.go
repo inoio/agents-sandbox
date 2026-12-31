@@ -347,6 +347,7 @@ func resolveProvisioningPaths(
 	}
 	resolved, err := parsePathResolutions(paths, result.StdoutBytes())
 	if err != nil {
+		// gomutants:disable-next-line ERRORF_WRAP reason="the parse errors carry no sentinel a caller could match; errorlint requires the %w"
 		return nil, fmt.Errorf("%w: resolve provisioning paths: %w", ErrPathResolution, err)
 	}
 	return resolved, nil
