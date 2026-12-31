@@ -3,6 +3,7 @@ package reprovision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -322,19 +324,31 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 }
 
 // TestProvisionNoFilesSkipsChown verifies that Provision does not run a chown
-// when there are no files to provision.
+// when there are no files to provision. The empty pass still resolves (the
+// written-home-files record of this start may be missing) but writes nothing,
+// so no chown runs.
 func TestProvisionNoFilesSkipsChown(t *testing.T) {
+	fs := newProvisionTestFS(nil)
 	var shellCalls, execCalls []string
 	sb := &msbtest.MockSandbox{
-		FSValue_:   newProvisionTestFS(nil),
+		FSValue_:   fs,
 		ShellCalls: &shellCalls,
 		ExecCalls:  &execCalls,
 	}
 	if _, err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if len(shellCalls) != 0 || len(execCalls) != 0 {
-		t.Errorf("calls = shell %v, exec %v; want none", shellCalls, execCalls)
+	if len(shellCalls) != 0 {
+		t.Errorf("shell calls = %v, want none", shellCalls)
+	}
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, guest.HelperPath+" chown") {
+			t.Errorf("exec calls = %v, want no chown for the files that were not written", execCalls)
+			break
+		}
+	}
+	if string(fs.Writes[writtenHomeFilesPath]) != "{}" {
+		t.Errorf("home-file record = %q, want the empty record written", fs.Writes[writtenHomeFilesPath])
 	}
 }
 
@@ -437,9 +451,9 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 	})
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{
-		BindMountTargets: []string{bindMount},
-		Remove:           []string{sibling, nearby},
-		Retired:          []string{retired},
+		BindMounts: mounts.Mounts{bindMount: {}},
+		Remove:     []string{sibling, nearby},
+		Retired:    []string{retired},
 	}
 
 	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
@@ -872,4 +886,491 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	if diff := cmp.Diff([]string{second}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("removed = %v, want the path after the failed one removed (-want +got):\n%s", fs.Removed, diff)
 	}
+}
+
+// resolutionSandbox answers the provisioning path-resolution exec with the
+// given resolutions: each requested path receives its "<resolved>\x00<symlink>"
+// fields, NUL-delimited like the guest helper's answer. Helper execs succeed
+// like a healthy VM's, so the writes a clean resolution performs keep the
+// mock's behavior.
+func resolutionSandbox(fs msb.SandboxFS, resolutions map[string]pathResolution) *msbtest.MockSandboxExecutor {
+	return &msbtest.MockSandboxExecutor{
+		FSFn: func() msb.SandboxFS { return fs },
+		ExecFn: func(_ context.Context, command string, args []string, req msb.ExecRequest) (msb.ShellResult, error) {
+			if !resolutionExec(command, args) {
+				return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
+			}
+			pairs := make([][2]string, 0, len(msbtest.PathResolutionPaths(req.StdinBytes)))
+			for _, path := range msbtest.PathResolutionPaths(req.StdinBytes) {
+				resolution, ok := resolutions[path]
+				if !ok {
+					return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+				}
+				pairs = append(pairs, [2]string{resolution.resolved, resolution.symlink})
+			}
+			return msbtest.NewTestResult(true, guest.ExitOK, resolutionReply(pairs...), "", nil), nil
+		},
+	}
+}
+
+func workspaceSymlinked(path, symlink string) pathResolution {
+	return pathResolution{resolved: filepath.Join(mounts.WorkspaceMountPath, filepath.Base(path)), symlink: symlink}
+}
+
+// TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFile pins the conflict order:
+// a home file that resolves into /workspace through a home symlink stops
+// provisioning before stale paths are removed, so nothing on the VM changes.
+func TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFile(t *testing.T) {
+	stale := "/home/dev/.config/opencode/stale.json"
+	home := "/home/dev/.config/tool/cfg.toml"
+	fs := newProvisionTestFS(map[string][]byte{stale: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":                 {resolved: "/workspace"},
+		stale:                        {resolved: stale},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"}, // Dir(stale) for its entry check
+		home:                         workspaceSymlinked(home, "/home/dev/.config/tool"),
+		// The symlink sits on the parent directory, so that is where the
+		// entry check's parent resolution leads.
+		"/home/dev/.config/tool": {resolved: "/workspace", symlink: "/home/dev/.config/tool"},
+		writtenHomeFilesPath:     {resolved: writtenHomeFilesPath},
+		"/tmp":                   {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{
+			Remove:    []string{stale},
+			HomeFiles: map[string][]byte{home: []byte("new")},
+		},
+		testLogger(t),
+	)
+
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want it to wrap ErrMountConflict", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
+		t.Errorf(
+			"Provision mutated the VM: writes %v, mkdirs %v, removed %v",
+			fs.Writes, fs.Mkdirs, fs.Removed,
+		)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+}
+
+// TestProvisionAbortsBeforeAnyWorkOnASymlinkedStateTemporary pins that the
+// temporary state file is resolved too: a temporary-file symlink into
+// /workspace stops provisioning before the merge writes and renames through it.
+func TestProvisionAbortsBeforeAnyWorkOnASymlinkedStateTemporary(t *testing.T) {
+	temporary := claudeState + stateTempSuffix
+	fs := newProvisionTestFS(map[string][]byte{claudeState: []byte(`{"oauthAccount":{}}`)})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":         {resolved: "/workspace"},
+		claudeState:          {resolved: claudeState},
+		temporary:            {resolved: "/workspace/victim.json", symlink: temporary},
+		"/home/dev":          {resolved: "/home/dev"}, // Dir(claudeState) for its entry check
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}},
+		testLogger(t),
+	)
+
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want it to wrap ErrMountConflict", err)
+	}
+	if fs.Writes[temporary] != nil || fs.Writes[claudeState] != nil {
+		t.Errorf("Provision wrote %v, want the state default's temporary write untouched", fs.Writes)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+}
+
+// TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFilesRecord pins that the
+// written-home-files record is resolved before finishing: a record symlinked
+// into /workspace stops provisioning before the record write follows it.
+func TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFilesRecord(t *testing.T) {
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := newProvisionTestFS(nil)
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":             {resolved: "/workspace"},
+		homeFile:                 {resolved: homeFile},
+		"/home/dev/.config/tool": {resolved: "/home/dev/.config/tool"}, // Dir(homeFile) for its entry check
+		writtenHomeFilesPath:     {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/tmp":                   {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}},
+		testLogger(t),
+	)
+
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want it to wrap ErrMountConflict", err)
+	}
+	if fs.Writes[writtenHomeFilesPath] != nil || fs.Writes[homeFile] != nil {
+		t.Errorf("Provision wrote %v, want the record write untouched", fs.Writes)
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+}
+
+// TestProvisionEmptyPassStopsOnAWorkspaceSymlinkedRecord pins that the
+// written-home-files record is resolved even without provisioning input: the
+// empty pass writes the record while this start has none yet, so a record
+// symlinked into /workspace stops provisioning before it writes it.
+func TestProvisionEmptyPassStopsOnAWorkspaceSymlinkedRecord(t *testing.T) {
+	fs := newProvisionTestFS(nil)
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":         {resolved: "/workspace"},
+		writtenHomeFilesPath: {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"}, // Dir of the record path, for its entry check
+	})
+
+	outcome, err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t))
+
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want it to wrap ErrMountConflict", err)
+	}
+	if fs.Writes[writtenHomeFilesPath] != nil {
+		t.Errorf("write = %q, want the record write untouched", fs.Writes[writtenHomeFilesPath])
+	}
+	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
+		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+}
+
+// TestProvisionSkipsStaleCleanupResolvingIntoAWorkspace pins that stale cleanup
+// follows the lexical skip: a path reached through a symlink into /workspace is
+// left alone instead of deleted, without failing the run.
+func TestProvisionSkipsStaleCleanupResolvingIntoAWorkspace(t *testing.T) {
+	linked := "/home/dev/.link/old.json"
+	clean := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, "/home/dev/.link"),
+		// The symlink sits on the parent directory of linked.
+		"/home/dev/.link":            {resolved: "/workspace", symlink: "/home/dev/.link"},
+		clean:                        {resolved: clean},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"}, // Dir(clean) for its entry check
+		writtenHomeFilesPath:         {resolved: writtenHomeFilesPath},
+		"/tmp":                       {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean, linked}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if diff := cmp.Diff([]string{clean}, fs.Removed); diff != "" {
+		t.Errorf("removed (-want +got):\n%s", diff)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a skipped-write-only cleanup run")
+	}
+}
+
+// TestProvisionSkipsStaleCleanupInsideAMountWhoseFinalLinkEscapes pins the
+// entry check of the mount skip: a cleanup path inside a mounted directory
+// whose last component is a symlink out of the mount resolves outside it, so
+// only its directory entry keeps the launcher from unlinking the mounted host
+// file through the bind mount.
+func TestProvisionSkipsStaleCleanupInsideAMountWhoseFinalLinkEscapes(t *testing.T) {
+	const (
+		bindMount = "/home/dev/.config/opencode"
+		escaped   = bindMount + "/config.json"
+		nearby    = "/home/dev/.config/opencode-old/other.json"
+	)
+	fs := newProvisionTestFS(map[string][]byte{
+		escaped: []byte(`{"host":"sibling"}`),
+		nearby:  []byte(`{"host":"nearby"}`),
+	})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace": {resolved: "/workspace"},
+		bindMount:    {resolved: bindMount},
+		escaped:      {resolved: "/home/dev/elsewhere/config.json", symlink: escaped},
+		nearby:       {resolved: nearby},
+		"/home/dev/.config/opencode-old": {
+			resolved: "/home/dev/.config/opencode-old",
+		}, // Dir(nearby) for its entry check
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{
+			BindMounts: mounts.Mounts{bindMount: {}},
+			Remove:     []string{nearby, escaped},
+			Retired:    []string{escaped},
+		},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if diff := cmp.Diff([]string{nearby}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed (-want +got):\n%s", diff)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a cleanup run that skipped the mount entry")
+	}
+}
+
+// TestProvisionSkipsStaleCleanupWhoseParentResolvesIntoAMount pins the parent
+// resolution the entry check judges by: a cleanup path whose parent resolves
+// into the mount while its own final link leads back out is a mounted entry —
+// the remove acts on it through the parent alone — so the removal leaves the
+// staged file alone instead of unlinking it through the mount. Both the parent
+// and the file are symlinks.
+func TestProvisionSkipsStaleCleanupWhoseParentResolvesIntoAMount(t *testing.T) {
+	const linked = "/home/dev/.config/opencode"
+	const clean = linked + "/config.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":         {resolved: "/workspace"},
+		linked:               {resolved: "/workspace/host-data", symlink: linked},
+		clean:                {resolved: "/home/dev/saved.json", symlink: clean},
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if len(fs.Removed) != 0 {
+		t.Errorf("removed = %v, want the mounted entry skipped", fs.Removed)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a run that only skipped the removal")
+	}
+}
+
+// TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount pins the
+// fully-resolved-location half of the mount-skip check: a cleanup path that is
+// itself a symlink into /workspace while its parent resolves inside the home
+// sits nowhere mounted as a directory entry, so only the path's own resolved
+// location keeps the launcher from unlinking the mounted host file.
+func TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount(t *testing.T) {
+	linked := "/home/dev/.config/opencode/old.json"
+	clean := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, linked),
+		// Dir(linked) — shared with Dir(clean) — resolves inside the home:
+		// the entry check sees nothing mounted, the path's own resolution
+		// is the only thing that does.
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"},
+		clean:                        {resolved: clean},
+		writtenHomeFilesPath:         {resolved: writtenHomeFilesPath},
+		"/tmp":                       {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean, linked}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if diff := cmp.Diff([]string{clean}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed (-want +got):\n%s", diff)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a skipped-write-only cleanup run")
+	}
+}
+
+// TestProvisionLetsACleanupOnlyRunContinueWhenEverythingIsSymlinked pins the
+// abort limit: cleanup-only provisioning resolves into /workspace and skips
+// every path, which is not a fatal conflict because provisioning writes
+// nothing.
+func TestProvisionLetsACleanupOnlyRunContinueWhenEverythingIsSymlinked(t *testing.T) {
+	linked := "/home/dev/.link/old.json"
+	fs := newProvisionTestFS(nil)
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, "/home/dev/.link"),
+		// The symlink sits on the parent directory of linked, so the entry
+		// check's parent resolution leads to /workspace as well.
+		"/home/dev/.link":    {resolved: "/workspace", symlink: "/home/dev/.link"},
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{linked}, Retired: []string{linked}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision error = %v, want nil for a cleanup-only run", err)
+	}
+	if len(fs.Removed) != 0 {
+		t.Errorf("removed %v, want the symlinked path skipped", fs.Removed)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true when every write is skipped")
+	}
+}
+
+// TestProvisionSkipsReconciliationResolvedIntoAWorkspace pins that main-config
+// reconciliation also skips a path that only resolves into the mounted
+// location, leaving the file and the base untouched.
+func TestProvisionSkipsReconciliationResolvedIntoAWorkspace(t *testing.T) {
+	base := mainConfigBasePath(mounts.VMHomeDir, opencodeMergedPath)
+	fs := newProvisionTestFS(map[string][]byte{opencodeMergedPath: []byte(`{"model":"x"}`)})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":           {resolved: "/workspace"},
+		"/home/dev/.gitconfig": {resolved: "/home/dev/.gitconfig"},
+		"/home/dev":            {resolved: "/home/dev"}, // Dir(.gitconfig) for its entry check
+		opencodeMergedPath:     {resolved: "/workspace/mirrored/opencode.jsonc", symlink: "/home/dev/.config/opencode"},
+		// The symlink sits on the merged path's parent directory, which the
+		// entry check of the main config resolves through.
+		"/home/dev/.config/opencode": {resolved: "/workspace/mirrored", symlink: "/home/dev/.config/opencode"},
+		"/home/dev/.local/state/agents-sandbox/config-base/.config/opencode": {
+			resolved: "/home/dev/.local/state/agents-sandbox/config-base/.config/opencode",
+		}, // Dir(base) for its entry check
+		base:                 {resolved: base},
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{
+			HasSnippets: true,
+			Merged:      []byte(`{"model":"launcher"}`),
+			MergedPath:  opencodeMergedPath,
+			HomeFiles:   map[string][]byte{"/home/dev/.gitconfig": []byte("x")},
+		},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if fs.Writes[opencodeMergedPath] != nil || fs.Writes[base] != nil {
+		t.Errorf(
+			"reconciliation wrote %v, want the symlinked main config and its base untouched",
+			fs.Writes,
+		)
+	}
+	if outcome.HomeProvisioned {
+		t.Error("HomeProvisioned = true, want false while the main config is not reconciled")
+	}
+}
+
+// TestProvisionSkipsReconciliationResolvingIntoAMountAsAnEntry pins the
+// reconciliation skip for the mounted entry: a main config inside a mounted
+// directory that is itself a symlink out of the mount resolves outside it, so
+// only its directory entry keeps the remove of the launcher's dropped keys
+// from unlinking the mounted host file, and the base stays untouched.
+func TestProvisionSkipsReconciliationResolvingIntoAMountAsAnEntry(t *testing.T) {
+	const bindMount = "/home/dev/.codex"
+	fs := newProvisionTestFS(map[string][]byte{
+		codexMainConfig: []byte("model = \"gpt-5\"\n"),
+		codexBase:       []byte("model = \"gpt-5\"\n"),
+	})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":    {resolved: "/workspace"},
+		bindMount:       {resolved: bindMount},
+		codexMainConfig: {resolved: "/home/dev/elsewhere/config.toml", symlink: codexMainConfig},
+		codexBase:       {resolved: codexBase},
+		"/home/dev/.local/state/agents-sandbox/config-base/.codex": {
+			resolved: "/home/dev/.local/state/agents-sandbox/config-base/.codex",
+		}, // Dir(codexBase) for its entry check
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+	cf := codexConfigFiles("")
+	cf.BindMounts = mounts.Mounts{bindMount: {}}
+
+	outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if slices.Contains(fs.Removed, codexMainConfig) {
+		t.Errorf("removed = %v, want the escaped mount entry left in place", fs.Removed)
+	}
+	if fs.Writes[codexMainConfig] != nil || fs.Writes[codexBase] != nil {
+		t.Errorf("reconciliation wrote %v, want the mounted main config and its base untouched", fs.Writes)
+	}
+	if outcome.HomeProvisioned {
+		t.Error("HomeProvisioned = true, want false while the main config is not reconciled")
+	}
+}
+
+// TestProvisionFailsClosedWhenTheResolutionFails pins the fail-closed
+// contract: a resolution that returns no answer carries ErrPathResolution and
+// stops provisioning before any stale removal or write instead of provisioning
+// unvalidated.
+func TestProvisionFailsClosedWhenTheResolutionFails(t *testing.T) {
+	stale := "/home/dev/.config/opencode/stale.json"
+	cf := &ConfigFiles{Remove: []string{stale}}
+	cases := map[string]msb.SandboxExecutor{
+		"exec refused": &msbtest.MockSandbox{
+			FSValue_: newProvisionTestFS(nil),
+			ExecErr:  errors.New("exec refused"),
+		},
+		"answerless resolution": &answerlessSandbox{fs: newProvisionTestFS(nil)},
+	}
+	for name, sb := range cases {
+		t.Run(name, func(t *testing.T) {
+			outcome, err := Provision(context.Background(), sb, cf, testLogger(t))
+
+			if !errors.Is(err, ErrPathResolution) {
+				t.Fatalf("Provision error = %v, want it to wrap ErrPathResolution", err)
+			}
+			if !strings.Contains(err.Error(), "could not be checked against the mounts") {
+				t.Errorf("Provision error = %v, want the failed mount check named", err)
+			}
+			if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil {
+				t.Errorf("outcome = %+v, want the zero outcome after the failed resolution", outcome)
+			}
+		})
+	}
+}
+
+// answerlessSandbox answers every exec with a successful empty result, so the
+// resolution protocol cannot rebuild its per-path lines: the collected seam
+// succeeds, but provisioning must not read a silent no-op as all-clean.
+type answerlessSandbox struct{ fs msb.SandboxFS }
+
+func (s *answerlessSandbox) FS() msb.SandboxFS { return s.fs }
+
+func (s *answerlessSandbox) Shell(context.Context, string, msb.ExecRequest) (msb.ShellResult, error) {
+	return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
+}
+
+func (s *answerlessSandbox) Exec(
+	context.Context, string, []string, msb.ExecRequest,
+) (msb.ShellResult, error) {
+	return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
 }

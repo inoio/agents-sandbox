@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the host→VM drop-in copy''s file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob''s nested files) - used by the first-run host probe and seed, the copy-off gate a learning start passes, and what switching the copy off does with an existing home volume.'
-read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, or a config-named file inside a skill tree seeding over the agent''s real config.'
+read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrHelperOutdated`/`ErrPathResolution`), the guest helper''s `resolve` verb, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, a mount conflict during provisioning, or a config-named file inside a skill tree seeding over the agent''s real config.'
 ---
 
 # Drop-in provisioning file scope
@@ -38,6 +38,46 @@ source, and every conflicting entry or file (a `home:` entry with its key and de
 mirror file with its host source path). The fix is to mount a subdirectory or remove the conflict. A mount with nothing
 to write beneath it stays valid. `config provision --target` ignores mounts and is unaffected. Stale cleanup and
 main-config reconciliation keep skipping mounted paths without error (`main-config-ownership.md`).
+
+A symlink inside the home volume can lead the launcher's writes into a mount where no lexical conflict exists, and a
+mount target reached through a symlink can sit where its resolution says. When provisioning first works in the VM it
+therefore plans the home files of the pass from read-only checks — the written-home-files record of the VM start and,
+for a keep-login target, its current content — and then resolves every path in one guest-helper call before the first
+write or removal: every path it touches — a write (including each state default's temporary file and the
+written-home-files record), a cleanup path, the main config with its recorded base — and each touched path's parent
+directory, which an entry write, rename-over, or remove is judged through, plus all mount targets including
+`/workspace`. The resolution judges the pass's planned home writes only: a record that already holds them — the attach
+to a running VM — plans none, keeps what the VM since made of the files (a symlink into a mount included), and names
+the home files changed on the host instead. The resolution is the bundled guest
+helper's `resolve` verb: the paths feed in NUL-delimited over stdin, so neither an argument-size limit nor a custom
+base's coreutils matters, and the answer carries one location and one redirecting symlink per path, NUL-delimited, so
+newline and tab characters inside paths survive. A path exists as the VM sees it (a symlink counts as existing), and a
+missing path resolves to its deepest existing ancestor plus the missing remainder; a dangling or looping symlink —
+including a dangling one whose target passes through a regular file — resolves to where the link points instead of
+failing the answer, so in-home links whose targets are missing or cyclic do not block provisioning, and only a path
+that cannot be probed at all fails the verb and with it the whole
+resolution. A write whose resolution lands at or beneath a resolved mount target stops the launch (`ErrMountConflict`,
+a fatal setup error, not the `provision failed (continuing)` warning) with the same message parts as the lexical
+rejection, plus `via symlink` naming the redirecting symlink, and so does a write that only sits as a directory entry
+inside a mounted directory while its own final link points elsewhere — remove, rename-over and create act on the
+entry through the parent, without following anything on it. A mount whose target the resolution reached through a
+symlink names that symlink and where it leads on its mount line. A cleanup path whose resolution — own or
+parent-entry — lands in a mounted location is skipped like a lexical one, and reconciliation likewise skips a main
+config or base that resolves into one as a path or an entry.
+A usage exit from the helper names an image that predates the resolution verb: the launch stops with
+`ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
+provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — stops
+the launch like the mount conflict (`ErrPathResolution`, provisioning paths could not be checked against the mounts,
+instead of the `provision failed (continuing)` warning), and provisioning wrote nothing: nothing is provisioned, but
+the boot hooks would still run whatever scripts already sit in the home, so the launch may not continue with writes
+the check could not see. Failures of the writes after a successful resolution keep the `provision failed
+(continuing)` warning. The helper-capability preflight runs before the home-file plan, and
+the plan and resolution run before every provisioning write or removal: loaded configs always hand
+provisioning a merged main config to reconcile, and the written-home-files record is a write of the pass this start
+has none yet, so both passes with a record and passes without one resolve and judge the paths their writes use. The
+lexical pre-check does not list the
+state default's temporary write or the record, since a temporary file shares the state file's directory and no valid
+configured target under `/tmp` could lexical-match there; the in-VM resolution judges both.
 
 ## Switching the copy off
 
@@ -94,7 +134,8 @@ under `--dry-run-vm`):
 Narrowing a rule leaves an earlier copy in existing home volumes. An agent names such files through
 `agent.ProvisionRetirer` (opencode2's host-service `service.json`), and `LoadConfigFilesForHost` lists
 them in `ConfigFiles.Retired` on every run, with provisioning on or off. `Provision` deletes them from
-the VM except when a path is at or beneath a configured bind-mount target; `Materialize` (`config provision --target`)
+the VM except when a path is at or beneath a configured bind-mount target lexically, through a symlink, or as a
+directory entry whose parent resolves into one; `Materialize` (`config provision --target`)
 does not, because its target is a machine where the agent runs directly and may write that file itself. A retired path must be one the agent
 never writes inside the VM, since the removal cannot tell a copy from an in-VM file. A path a `home:`
 entry or the mirror writes is not removed: the explicit target owns it, and removing it first would

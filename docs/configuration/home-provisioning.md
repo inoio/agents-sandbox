@@ -42,8 +42,16 @@ file inside the VM stays. The next start writes the host content over it; the tw
 A `home:` entry whose VM target is at or beneath a configured [bind mount]({% link configuration/mounts.md %}) stops
 the run before any VM is stopped, recreated, or created and before any state is written, because provisioning would
 write into the host directory. The error names the config file declaring the mount, the entry's key and declaring
-config file, and the mount's guest target and host source. Mount a subdirectory instead, or remove the entry. A mount
-with no provisioning write beneath it stays valid.
+config file, and the mount's guest target and host source. A symlink in the home volume that redirects the entry's
+target into a bind mount or `/workspace` — with no lexical conflict — is caught when provisioning works in the VM,
+before its first write: the setup stops instead of warning about a provision failure, with the config file declaring
+the mount, the entry and the symlink named. The `/workspace` bind is not declared in any config file, so its error
+names the target, the entry, and the symlink, without a host source or declaring file. The run also stops instead of
+warning about a provision failure when provisioning cannot complete the in-VM check at all — the VM answers with an
+error, a failing exit, or an unparsable reply — since provisioning could then write into a mount without knowing.
+A stale path that only reaches
+a mounted location through a symlink is skipped like the lexical case. Mount a subdirectory instead, or remove the
+entry. A mount with no provisioning write beneath it stays valid.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
 including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
@@ -54,10 +62,9 @@ boot hook, Docker engine, or agent daemon starts, tells you that the boot hooks 
 owed; the next run retries them automatically on the still-running VM. A launch that retries boot setup writes the files
 again, since the hook scripts are among them.
 
-A VM started by an older launcher has no record of the files written at its start, so the first attach to it writes the
-home files once more, over what was changed in them inside the VM. It also has no boot-setup marker, so that first
-connect after upgrading reruns the boot setup once on the running VM — including boot hooks, Docker, and the agent
-daemon. Copy out edits you want to keep before you upgrade.
+A VM started by an older launcher has a guest helper that cannot check the provisioning paths, so the first run
+against it stops and asks you to recreate the VM. The recreated VM writes the home files at its start, over what was
+changed in them inside the VM. Copy out edits you want to keep before you upgrade.
 
 Removing a `home:` entry leaves the file in the VM, unless the launcher manages that path itself. These take effect at
 the next run, an attach included:
