@@ -84,7 +84,7 @@ func TestConfigCommandsWorkOutsideWorktree(t *testing.T) {
 		if !strings.Contains(out, perSlugDir) {
 			t.Errorf("config paths must list the shared repo-slug dir %q, got:\n%s", perSlugDir, out)
 		}
-		if !slices.Contains(ui.InfoCalls, configPathsHint()) {
+		if !slices.Contains(ui.InfoCalls, wantConfigPathsHint(false)) {
 			t.Errorf("config paths must print the stderr hint; InfoCalls=%q", ui.InfoCalls)
 		}
 	})
