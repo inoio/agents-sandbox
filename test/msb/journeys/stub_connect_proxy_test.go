@@ -152,7 +152,8 @@ func TestConnectProxyReportsAConnectionItCannotTakeOver(t *testing.T) {
 
 // A stopped test leaves no proxy behind.
 func TestConnectProxyStopsWithItsTest(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the test dials the ephemeral port the proxy just released,
+	// which another parallel test could acquire first.
 	tb := &recordingTB{}
 	proxy, err := startConnectProxy(tb, closedLoopbackAddress(t))
 	if err != nil {
