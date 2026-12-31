@@ -14,10 +14,10 @@ const HelperPath = "/opt/agents-sandbox/libexec/agents-sandbox-guest"
 
 // Exit codes of guest helper invocations.
 const (
-	ExitOK       = 0
-	ExitFailure  = 1
-	ExitUsage    = 2
-	ExitConnect  = 3
-	ExitTimeout  = 4
+	ExitOK         = 0
+	ExitFailure    = 1
+	ExitUsage      = 2
+	ExitConnect    = 3
+	ExitTimeout    = 4
 	ExitHTTPStatus = 5
 )

@@ -344,8 +344,8 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{
 		BindMounts: mounts.Mounts{bindMount: {}},
-		Remove:           []string{sibling, nearby},
-		Retired:          []string{retired},
+		Remove:     []string{sibling, nearby},
+		Retired:    []string{retired},
 	}
 
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
@@ -825,5 +825,97 @@ func TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount(t *testing.
 	}
 	if !slices.Equal(fs.Removed, []string{clean}) {
 		t.Errorf("removed = %v, want only the path outside the mount", fs.Removed)
+	}
+}
+
+// TestProvisionRefusesHomeFileResolvingIntoWorkspace pins that the in-VM path
+// check catches a home write redirected into /workspace by a symlink before
+// any write or removal happens.
+func TestProvisionRefusesHomeFileResolvingIntoWorkspace(t *testing.T) {
+	homeFile := "/home/dev/.config/tool/cfg.toml"
+	fs := newProvisionTestFS(nil)
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":             {resolved: "/workspace"},
+		"/home/dev":              {resolved: "/home/dev"},
+		"/home/dev/.config":      {resolved: "/home/dev/.config"},
+		"/home/dev/.config/tool": {resolved: "/workspace/tool", symlink: "/home/dev/.config/tool"},
+		homeFile:                 {resolved: "/workspace/tool/cfg.toml", symlink: "/home/dev/.config/tool"},
+	})
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{HomeFiles: map[string][]byte{homeFile: []byte("new")}},
+		testLogger(t),
+	)
+	if !errors.Is(err, ErrMountConflict) {
+		t.Fatalf("Provision error = %v, want ErrMountConflict", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("Provision wrote %v / removed %v, want nothing on a mount conflict", fs.Writes, fs.Removed)
+	}
+}
+
+// TestProvisionFailsClosedWhenResolutionFails pins that an answerless path
+// check stops provisioning with ErrPathResolution before any stale removal or
+// write.
+func TestProvisionFailsClosedWhenResolutionFails(t *testing.T) {
+	stale := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &msbtest.MockSandboxExecutor{
+		FSFn: func() msb.SandboxFS { return fs },
+		ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+			if resolutionExec(command, args) {
+				return nil, errors.New("exec refused")
+			}
+			return msbtest.NewTestResult(true, 0, "", "", nil), nil
+		},
+	}
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{stale}},
+		testLogger(t),
+	)
+	if !errors.Is(err, ErrPathResolution) {
+		t.Fatalf("Provision error = %v, want ErrPathResolution", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("Provision wrote %v / removed %v, want nothing after a failed resolution", fs.Writes, fs.Removed)
+	}
+}
+
+// TestProvisionKeepsALoginFileResolvingIntoWorkspaceUntouched pins that the
+// validation judges only the home files this run plans to write: a keep-login
+// target holding a renewing login is not overwritten and not treated as a
+// write into the mount.
+func TestProvisionKeepsALoginFileResolvingIntoWorkspaceUntouched(t *testing.T) {
+	loginFile := "/home/dev/.config/codex/auth.json"
+	fs := newProvisionTestFS(map[string][]byte{
+		loginFile: []byte(`{"tokens":{"refresh_token":"renewing"}}`),
+	})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":              {resolved: "/workspace"},
+		"/home/dev":               {resolved: "/home/dev"},
+		"/home/dev/.config":       {resolved: "/home/dev/.config"},
+		"/home/dev/.config/codex": {resolved: "/home/dev/.config/codex"},
+		loginFile:                 {resolved: "/workspace/auth.json", symlink: loginFile},
+	})
+
+	err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{
+			HomeFiles: map[string][]byte{loginFile: []byte("new")},
+			KeepLogin: map[string]bool{loginFile: true},
+		},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if _, written := fs.Writes[loginFile]; written {
+		t.Error("a keep-login target holding a renewing login was overwritten")
 	}
 }

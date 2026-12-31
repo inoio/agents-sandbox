@@ -49,9 +49,8 @@ the mount, the entry and the symlink named. The `/workspace` bind is not declare
 names the target, the entry, and the symlink, without a host source or declaring file. The run also stops instead of
 warning about a provision failure when provisioning cannot complete the in-VM check at all — the VM answers with an
 error, a failing exit, or an unparsable reply — since provisioning could then write into a mount without knowing.
-A stale path that only reaches
-a mounted location through a symlink is skipped like the lexical case. Mount a subdirectory instead, or remove the
-entry. A mount with no provisioning write beneath it stays valid.
+A stale path that only reaches a mounted location through a symlink is skipped like the lexical case. Mount a
+subdirectory instead, or remove the entry. A mount with no provisioning write beneath it stays valid.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
 including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed
@@ -59,9 +58,9 @@ file the launcher manages itself is not named: the attach deletes or replaces it
 next attach tries again. A launch that retries the boot hooks of an interrupted mount restart writes the files again,
 since the hook scripts are among them.
 
-A VM started by an older launcher has a guest helper that cannot check the provisioning paths, so the first run
-against it stops and asks you to recreate the VM. The recreated VM writes the home files at its start, over what was
-changed in them inside the VM. Copy out edits you want to keep before you upgrade.
+An image that cannot check the provisioning paths stops the first run against it and asks you to recreate the VM. The
+recreated VM writes the home files at its start, over what was changed in them inside the VM. Copy out edits you want
+to keep before you upgrade.
 
 Removing a `home:` entry leaves the file in the VM, unless the launcher manages that path itself. These take effect at
 the next run, an attach included:

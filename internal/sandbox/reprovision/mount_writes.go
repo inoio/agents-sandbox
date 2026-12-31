@@ -337,6 +337,9 @@ func resolveProvisioningPaths(
 	if err != nil {
 		return nil, fmt.Errorf("%w: resolve provisioning paths: %w", ErrPathResolution, err)
 	}
+	if result == nil {
+		return nil, fmt.Errorf("%w: resolve provisioning paths: no result", ErrPathResolution)
+	}
 	if exitCode := result.ExitCode(); exitCode == 2 {
 		return nil, ErrHelperOutdated
 	} else if exitCode != 0 {

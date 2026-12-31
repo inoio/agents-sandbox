@@ -37,16 +37,18 @@ without failing.
 
 A symlink inside the home volume can lead the launcher's writes into a mount even when no provisioned path is lexically
 beneath the mount's target, including the `/workspace` bind of the host repo. When provisioning first works in the VM
-it resolves every path it may write or remove — including each state default's temporary file — and each touched
-path's parent directory, plus the mount targets, in one in-VM call, before touching a file. A write whose resolved location is in a mount, or that sits as an
+it resolves every path it may write or remove — including each state default's temporary file — and each touched path's
+parent directory, whose resolution an entry operation (a remove, a rename-over, a create) is judged by, plus the mount
+targets, in one in-VM call, before touching a file. A write whose resolved location is in a mount, or that sits as an
 entry inside a mounted directory whose own last component points elsewhere (a remove, a rename-over, and a create act
 on that entry through its parent, without following anything on it), stops the run with the config file declaring the
-mount, the conflicting entry, and the symlink named; a cleanup path whose resolution lands in a mount either way is
-skipped instead of deleted, like the lexical case. A dangling or looping symlink — including one whose target passes
-through a regular file — resolves to where the link points instead of failing the answer, so legitimate home symlinks
-keep provisioning working. If resolving the paths fails — an image missing the resolution, a refused exec, a
-non-zero exit, or a garbled answer — provisioning stops (an image missing the resolution stops the run asking to
-recreate the VM) rather than writing an unvalidated path.
+mount, the conflicting entry, and the symlink named. The `/workspace` bind is not declared in any config file, so its
+error names the target instead of a host source. A cleanup path whose resolution lands in a mount either way is skipped
+instead of deleted, like the lexical case. A dangling or looping symlink — including one whose target passes through a
+regular file — resolves to where the link points instead of failing the answer, so legitimate home symlinks keep
+provisioning working. If the image's path resolution is missing or resolving the paths fails — a refused exec, a
+non-zero exit, or a garbled answer — provisioning stops (a missing resolution stops the run asking to recreate the VM)
+rather than writing an unvalidated path.
 
 The `/workspace` bind mount mirrors ordinary `rwx` permission bits set inside the VM onto the real host files (ownership
 and setuid/setgid are never propagated). This keeps host git working trees consistent with the VM, which otherwise

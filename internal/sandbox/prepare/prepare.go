@@ -237,6 +237,15 @@ func PrepareSandbox(
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
+	// Reject a provisioning write beneath a configured bind mount before the
+	// identity stage can adopt a legacy identity (which stops a legacy VM or
+	// moves state), and reuse the loaded config later when the effective config
+	// slug does not change.
+	var earlyConfigFiles *reprovision.ConfigFiles
+	if err := earlyMountCheckConfigFiles(opts, ui, &earlyConfigFiles); err != nil {
+		return nil, err
+	}
+	earlyConfigSlug := opts.ConfigSlug
 	var (
 		session          sessionIdentity
 		version          versionDecision
@@ -252,23 +261,10 @@ func PrepareSandbox(
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
 			var err error
-			session, err = resolveIdentityStage(ctx, client, paths, opts, skipVM, ui)
-			if err != nil {
-				return err
-			}
-			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
-			// Adoption renames a bare root's legacy per-slug config dir onto the
-			// repo slug, so the slug resolved at the CLI boundary (before
-			// adoption) can be stale. Recompute it here, after adoption, so the
-			// later readers (LoadConfigFiles, the env/secret fingerprints) read
-			// the dir now actually holding the user's inputs. A read-only run
-			// leaves the legacy dir in place, and the recomputation then keeps
-			// naming it.
-			opts.ConfigSlug = reprovision.EffectiveConfigSlug(
-				session.identity.RepoSlug,
-				session.identity.LegacyRepoSlugs,
+			session, err = resolveIdentityForRun(
+				ctx, client, paths, &opts, skipVM, earlyConfigFiles, earlyConfigSlug, ui,
 			)
-			return nil
+			return err
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			var err error
@@ -469,6 +465,86 @@ type sessionIdentity struct {
 	configFiles *reprovision.ConfigFiles
 }
 
+// earlyMountCheckConfigFiles loads the provisioning config and checks it against
+// the configured mounts before the identity stage runs. Without configured
+// mounts or a resolved profile there is nothing to check here.
+func earlyMountCheckConfigFiles(
+	opts options.RunOptions, ui termio.Logger, configFiles **reprovision.ConfigFiles,
+) error {
+	if len(opts.Mounts) == 0 || opts.ResolvedAgent.Profile == nil {
+		return nil
+	}
+	loaded, err := loadConfigFilesForMountCheck(opts.ResolvedAgent, opts, opts.Mounts, ui)
+	if err != nil {
+		return err
+	}
+	*configFiles = loaded
+	return nil
+}
+
+// resolveIdentityForRun runs the resolve-identity stage for PrepareSandbox,
+// updates the run's effective mounts and config slug, and stores the
+// mount-checked provisioning config on the identity.
+func resolveIdentityForRun(
+	ctx context.Context,
+	client msb.Client,
+	paths configpaths.ConfigPaths,
+	opts *options.RunOptions,
+	skipVM bool,
+	earlyConfigFiles *reprovision.ConfigFiles,
+	earlyConfigSlug string,
+	ui termio.Logger,
+) (sessionIdentity, error) {
+	session, err := resolveIdentityStage(ctx, client, paths, *opts, skipVM, ui)
+	if err != nil {
+		return sessionIdentity{}, err
+	}
+	configuredMounts := opts.Mounts
+	opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
+	// Adoption renames a bare root's legacy per-slug config dir onto the repo
+	// slug, so the slug resolved at the CLI boundary (before adoption) can be
+	// stale. Recompute it here, after adoption, so the later readers
+	// (LoadConfigFiles, the env/secret fingerprints) read the dir now actually
+	// holding the user's inputs. A read-only run leaves the legacy dir in place,
+	// and the recomputation then keeps naming it.
+	opts.ConfigSlug = reprovision.EffectiveConfigSlug(
+		session.identity.RepoSlug,
+		session.identity.LegacyRepoSlugs,
+	)
+	if err := assignMountCheckConfigFiles(
+		&session, *opts, configuredMounts, earlyConfigFiles, earlyConfigSlug, ui,
+	); err != nil {
+		return sessionIdentity{}, err
+	}
+	return session, nil
+}
+
+// assignMountCheckConfigFiles stores the mount-checked provisioning config on
+// the identity, reusing the early load when the effective config slug did not
+// change after adoption and reloading otherwise.
+func assignMountCheckConfigFiles(
+	session *sessionIdentity,
+	opts options.RunOptions,
+	configured mounts.Mounts,
+	early *reprovision.ConfigFiles,
+	earlySlug string,
+	ui termio.Logger,
+) error {
+	if len(configured) == 0 {
+		return nil
+	}
+	if early != nil && opts.ConfigSlug == earlySlug {
+		session.configFiles = early
+		return nil
+	}
+	configFiles, err := loadConfigFilesForMountCheck(session.agent, opts, configured, ui)
+	if err != nil {
+		return err
+	}
+	session.configFiles = configFiles
+	return nil
+}
+
 // loadConfigFilesForMountCheck loads the provisioning config and rejects writes
 // under a configured bind mount before any state or VM work.
 func loadConfigFilesForMountCheck(
@@ -506,26 +582,14 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
-	session := sessionIdentity{
+	return sessionIdentity{
 		cwd:         cwd,
 		guestCWD:    guestWorkspacePath(identity.BindRoot, cwd),
 		agent:       a,
 		identity:    identity,
 		key:         state.Key{Slug: adoption.Slug, Agent: a.Profile.Name()},
 		configFiles: nil,
-	}
-	if len(opts.Mounts) > 0 {
-		checkOpts := opts
-		checkOpts.ConfigSlug = reprovision.EffectiveConfigSlug(
-			identity.RepoSlug,
-			identity.LegacyRepoSlugs,
-		)
-		session.configFiles, err = loadConfigFilesForMountCheck(a, checkOpts, opts.Mounts, ui)
-		if err != nil {
-			return sessionIdentity{}, err
-		}
-	}
-	return session, nil
+	}, nil
 }
 
 // versionDecision is what resolve-version hands to the later stages: the

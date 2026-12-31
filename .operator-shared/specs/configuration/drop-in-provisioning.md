@@ -1,6 +1,4 @@
 ---
-
-
 description: Contract for the host→VM drop-in copy's file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob's nested files) - shared by the disabled drop-in's stale-removal set and the first-run host probe and seed.
 read_if: Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.provisionDestinations`/`ConfigFiles.Remove`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, the provisioning path-resolution and its conflict check (`resolveProvisioningPaths`/`validateResolvedMountWrites`/`ErrMountConflict`/`ErrPathResolution`), or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM instruction, skill, theme, or plugin file deleted when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent's real config.
 ---
@@ -45,34 +43,34 @@ main-config reconciliation keep skipping mounted paths without error (`main-conf
 
 A symlink inside the home volume can lead the launcher's writes into a mount where no lexical conflict exists, and a
 mount target reached through a symlink can sit where its resolution says. When provisioning first works in the VM it
-therefore resolves every path in one in-VM call before the first write or removal: every path it touches — a write
-(including each state default's temporary file), a cleanup path, the main config with its recorded base — and each
-touched path's parent directory, so an entry operation is judged through the parent the kernel resolves it through,
-plus all mount targets including `/workspace`. The answer carries one location and one redirecting symlink per path,
-NUL-delimited, so newline and tab characters inside paths survive. A path exists as the VM sees it (a symlink counts as
-existing), and a missing path resolves to its deepest existing ancestor plus the missing remainder; a dangling or
-looping symlink — including a dangling one whose target passes through a regular file — resolves to where the link
-points instead of failing the answer, so in-home links whose targets are missing or cyclic do not block provisioning,
-and only a path that cannot be probed at all fails the resolution and with it the whole run. A write whose resolution
-lands at or beneath a resolved mount target stops the launch (`ErrMountConflict`, a fatal setup error, not the
-`provision failed (continuing)` warning) with the same message parts as the lexical rejection, plus `via symlink`
-naming the redirecting symlink, and so does a write that only sits as a directory entry inside a mounted directory
-while its own final link points elsewhere — remove, rename-over and create act on the entry through the parent, without
-following anything on it. A mount whose target the resolution reached through a symlink names that symlink and where
-it leads on its mount line. A cleanup path whose resolution — own or parent-entry — lands in a mounted location is
-skipped like a lexical one, and reconciliation likewise skips a main config or base that resolves into one as a path or
-an entry. A usage exit from the resolution names an image missing the resolution: the launch stops with
-`ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
-
-provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — fails
-closed with `ErrPathResolution`: the launch stops before any write or removal, and provisioning wrote nothing, because
-the boot hooks would still run whatever scripts already sit in the home. Failures of the writes after a successful
-resolution keep the `provision failed (continuing)` warning. The resolution runs before every
-provisioning pass: loaded configs always hand provisioning a merged main config to reconcile, and the validation
-judges only the home files this run plans to write — a keep-login target holding a renewing login is not a write. The
-lexical pre-check does not list the state default's temporary write, since a temporary file shares the state file's
-directory and no valid configured target under `/tmp` could lexical-match there; the in-VM resolution judges it.
-
+plans the home files of the pass from read-only keep-login checks and resolves every path it may touch in one in-VM
+call before the first write or removal: every path it touches — a write (including each state default's temporary
+file), a cleanup path, the main config with its recorded base — and each touched path's parent directory, which an
+entry write, rename-over, or remove is judged through, plus all mount targets including `/workspace`. The validation
+judges only the pass's planned home writes: a keep-login target holding a renewing login is not a write. The answer
+carries one location and one redirecting symlink per path, NUL-delimited, so newline and tab characters inside paths
+survive. A path exists as the VM sees it (a symlink counts as existing), and a missing path resolves to its deepest
+existing ancestor plus the missing remainder; a dangling or looping symlink — including a dangling one whose target
+passes through a regular file — resolves to where the link points instead of failing the answer, so in-home links whose
+targets are missing or cyclic do not block provisioning, and only a path that cannot be probed at all fails the
+resolution and with it the whole run. A write whose resolution lands at or beneath a resolved mount target stops the
+launch (`ErrMountConflict`, a fatal setup error, not the `provision failed (continuing)` warning) with the same message
+parts as the lexical rejection, plus `via symlink` naming the redirecting symlink, and so does a write that only sits
+as a directory entry inside a mounted directory while its own final link points elsewhere — remove, rename-over and
+create act on the entry through the parent, without following anything on it. A mount whose target the resolution
+reached through a symlink names that symlink and where it leads on its mount line. A cleanup path whose resolution —
+own or parent-entry — lands in a mounted location is skipped like a lexical one, and reconciliation likewise skips a
+main config or base that resolves into one as a path or an entry. A usage exit from the resolution names an image
+missing the resolution: the launch stops with `ErrHelperOutdated` — recreate the VM to adopt the current runner image —
+instead of the provisioning warning, and provisioning wrote nothing. Any other answerless resolution — a refused exec,
+a non-zero exit, a garbled reply — stops the launch like the mount conflict (`ErrPathResolution`, provisioning paths
+could not be checked against the mounts, instead of the `provision failed (continuing)` warning), and provisioning wrote
+nothing: the boot hooks would still run whatever scripts already sit in the home, so the launch may not continue with
+writes the check could not see. Failures of the writes after a successful resolution keep the `provision failed
+(continuing)` warning. The plan and resolution run before every provisioning write or removal; loaded configs always
+hand provisioning a merged main config to reconcile. The lexical pre-check does not list the state default's temporary
+write, since a temporary file shares the state file's directory and no valid configured target under `/tmp` could
+lexical-match there; the in-VM resolution judges it.
 
 ## Stale removal when provisioning is off
 
@@ -99,7 +97,6 @@ Narrowing a rule leaves an earlier copy in existing home volumes, and the stale-
 reach it, because it is built from the current rules. An agent names such files through
 `agent.ProvisionRetirer` (opencode's host-service `service.json`), and `LoadConfigFilesForHost` lists
 them in `ConfigFiles.Retired` on every run, with provisioning on or off. `Provision` deletes them from
-
 the VM except when a path is at or beneath a configured bind-mount target lexically, through a symlink, or as a
 directory entry whose parent resolves into one; `Materialize`
 (`config provision --target`) does not, because its target is a machine where the

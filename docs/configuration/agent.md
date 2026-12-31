@@ -187,7 +187,6 @@ that no snippet could be merged.
 
 Run `agents-sandbox config agent` to print the merged config that would be provisioned into the VM.
 
-
 > **Note:** the merged config is written to the agent's VM config path (for opencode, `opencode.jsonc`, the last file
 > opencode loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
 > files of the config-file family (for opencode: `config.json`, `opencode.json`, …) are removed from the VM so a stale
@@ -202,8 +201,8 @@ snippets the drop-in copy of your host file). Settings the agent saves there ins
 agents-sandbox sets every key it writes to its own value again — so a setting from a snippet, such as a
 `permissions.deny` entry or codex's `sandbox_mode`, cannot be changed from inside the VM for good — and removes a key
 it wrote last time but no longer writes. Every other key is left alone. When the file already holds the launcher's
-values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is
-at or beneath a configured bind mount — lexically or only through a symlink — reconciliation leaves both untouched to
+values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is at or
+beneath a configured bind mount — lexically or only through a symlink — reconciliation leaves both untouched to
 protect the mounted host files. Outside configured
 bind mounts, a file that is not valid JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
 it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
