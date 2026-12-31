@@ -1461,3 +1461,31 @@ func TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict(t *testing
 	require.Equal(t, []string{"/host/first.yaml", "/host/second.yaml", "/host/third.yaml"}, failed)
 	require.NoDirExists(t, run.targetDir, "no managed copy is installed")
 }
+
+// TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails pins that a
+// failed managed-copy write still reports the secrets written before it.
+func TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetFile := filepath.Join(scopeDir, "hermes")
+	require.NoError(t, os.MkdirAll(filepath.Dir(targetFile), 0o700))
+	require.NoError(t, os.WriteFile(targetFile, []byte("not a directory"), 0o644))
+	run := testSeedRun(paths, scopeDir, targetFile)
+	credential := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${X_API_KEY}\n",
+		credentials:   []readback.Credential{credential},
+		newBindings:   []readback.Credential{credential},
+	}
+
+	outcome, err := run.installHostFile(file)
+
+	require.ErrorContains(t, err, "write managed config config.yaml")
+	require.Zero(t, outcome.migrated)
+	require.Equal(t, []string{"X_API_KEY"}, outcome.writtenSecrets)
+	secrets := readSeedSecrets(t, scopeDir)
+	require.Equal(t, "sk-x", secrets["X_API_KEY"].Value)
+}
