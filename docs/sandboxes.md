@@ -286,6 +286,7 @@ existing volume per file before the sandbox starts:
 
 - A file the image adds at a path your volume does not have arrives.
 - A file the image changes at a path you did not change in your volume is updated to the image's version.
+- A file the image removes at a path you did not change in your volume is removed from your volume.
 - A path changed in both the image and your volume keeps your version, and agents-sandbox prints one line naming the
   path.
 

@@ -48,7 +48,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 | Document field | Wire type in `state` | Owning package | Accessors |
 |---|---|---|---|
 | `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` (`string`) | `internal/sandbox/volume` | read-side only: recovered by `volume.Manager.ResolveHomeVolume` and used as a volume-op source; its former writer was removed with identity adoption |
-| `home.home_manifest` | `HomeState.HomeManifest` (`string`) | `internal/sandbox/volume` | `volume.Manager.syncHomeManifestOnKeep` reads it as the merge base (`txn`); `volume.Manager.recordHomeImageAndManifest` writes the digest and manifest, `volume.Manager.RecordHomeImage` writes the digest only (`txn`) |
+| `home.home_manifest` | `HomeState.HomeManifest` (`string`) | `internal/sandbox/volume` | `volume.Manager.syncHomeManifestOnKeep` reads it as the merge base (`txn`); `volume.Manager.recordHomeImageAndManifest` writes the digest and manifest under a volume/manifest compare-and-set guard, `volume.Manager.RecordHomeImage` writes the digest only (`txn`) |
 | `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` and `learn.ClearReviewedSession` (`txn`) |
