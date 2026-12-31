@@ -232,15 +232,35 @@ assumes the default base image, and it says nothing about what the command does,
 A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
-or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings
-name, or looks like it holds a secret or a webhook URL. If the per-repository agent config directory is usable, a symlink
-at any component of the managed script destination, including the final file, prevents the copy. agents-sandbox reports
-only that it did not copy the script because of the symlink. When the destination path has no symlink, an earlier
-managed copy with different content, or your project's `.agents-sandbox` config or a `home:` entry supplying a different
-file at the script's path in the sandbox, also keeps the host script out. For a script the command executes itself, a
-non-executable supplied file does too. A copied script is checked at import; a file you add at that path later runs
-instead of the copy.
+or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you.
+The dialog does not show what the script contains.
+
+A script stays out if it is missing, links out of the directory, is not a text file, is very large, or holds a
+credential your settings name. A line the screen is unsure of — a word that could be a token behind a secret-named
+`${VAR:+…` only after the first `;`, `|` or `&` in its operand with no secret-named assignment after it, or a command
+substitution `$(…)` directly after the `-`, `:-`, `=` or `:=` of a key-like variable, quoted or not, such as
+`${API_TOKEN:-$(cat secrets-v2/token)}` — does not keep the script out by
+itself: the hook question names the line it starts on (`from line N`), and asks whether to copy the script anyway, with
+`no` as the default and the line shown only on request. `no` leaves out the hook and its script, and the report names
+the line; a question that fails decides like a `no`. A declined script stays out for every referrer, such as a status
+line. A fallback of a key-like variable written with a backtick or with text before the `$(` keeps the script out
+with no question.
+
+A script whose check is certain — a known token shape, a literal under a secret-named name, a webhook URL, or a
+`${…:+…}` find whose operand holds a word that could be a token before the first `;`, `|` or `&`, including an
+assignment form such as `PASSWORD="${TOKEN:+on}abc123def"`, or holds one only after the cut when the rest assigns to
+a secret-named variable (plain, `export` or `local`) — still keeps hook and script out, with no question; the
+hooks question and the report name its line without showing its content when a single line holds the find, and name
+no line when only the whole script matches. `--yes` and runs without a terminal never copy
+a script the screen is unsure of. The status line's script copies without a question and keeps the plain screen, so a
+`curl --tlsv1.2 …` or `cat secrets-v2/token` inside such a fallback passes there, and as an ordinary command anywhere.
+
+If the per-repository agent config directory is usable, a symlink at any component of the managed script destination,
+including the final file, prevents the copy. agents-sandbox reports only that it did not copy the script because of the
+symlink. When the destination path has no symlink, an earlier managed copy with different content, or your project's
+`.agents-sandbox` config or a `home:` entry supplying a different file at the script's path in the sandbox, also keeps
+the host script out. For a script the command executes itself, a non-executable supplied file does too. A copied script
+is checked at import; a file you add at that path later runs instead of the copy.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
@@ -274,7 +294,8 @@ Without Node these hooks do not work, and a `PreToolUse` check among them does n
 Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
 `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
-runs those), and anything too long to show or holding what looks like a secret or a webhook URL. The dialog shows an
+runs those), and anything too long to show or holding what looks like a secret or a webhook URL. Also a hook whose
+script you left out at the unsure-line question stays out, with the line it starts on named in the report. The dialog shows an
 `if` condition, a configured timeout, and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
 out, or that you do not choose, protects nothing in the sandbox. Choosing no hook leaves `hooks` out. Hooks in a project's `.claude/settings.json` are part of the workspace and
 are not affected by any of this.

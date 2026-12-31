@@ -239,6 +239,29 @@ func TestCodexSeedAsksAboutNodeForTheHooksThatNeedIt(t *testing.T) {
 	}
 }
 
+// TestCodexSeedReportsTheRefusedNodeHookAlone pins that the left-out report
+// names the refused node hook exactly once when nothing else remains to
+// import.
+func TestCodexSeedReportsTheRefusedNodeHookAlone(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks/done.js": "x\n",
+		".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` +
+			`{"type":"command","command":"node ~/.codex/hooks/done.js"}]}]}}`,
+	})
+
+	result, err := host.seed(t, true, SeedOptions{
+		SelectHooks:     importAllHooks,
+		ImportNodeHooks: func([]transfer.Hook) bool { return false },
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, HookImport{Declined: true}, result.CodexHooks)
+	require.Len(t, result.LeftOutHooks, 1, "the refused node hook is reported exactly once")
+	require.Equal(t, needsNodeReason, result.LeftOutHooks[0].Reason)
+	require.NoFileExists(t, host.managed("hooks.json"))
+	require.NoFileExists(t, host.managed("hooks/done.js"))
+}
+
 // A refused config does not stop the hooks, and refused hooks not the config.
 func TestCodexSeedImportsConfigAndHooksIndependently(t *testing.T) {
 	const provider = "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\n"
@@ -763,4 +786,113 @@ func TestCodexSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
 	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
 	require.Len(t, result.CodexHooks.Problems, 1)
 	require.Contains(t, result.CodexHooks.Problems[0], "could not read the configured env and secret files")
+}
+
+// unsureCodexHooks are codex hooks whose scripts the import offers: one that
+// only echoes, and one that calls the script the screen is unsure of.
+func unsureCodexHooks() string {
+	return `{"hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"echo done"},` +
+		`{"type":"command","command":"~/.codex/hooks/check.sh"}]}]}}`
+}
+
+// codexUnsureHost seeds a codex host whose check.sh the screen is unsure of,
+// with the look-up of the unsure hook.
+func codexUnsureHost(t *testing.T) (codexHost, func([]transfer.Hook) (transfer.Hook, bool)) {
+	t.Helper()
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks.json":     unsureCodexHooks(),
+		".codex/hooks/check.sh": unsureHookScript,
+	})
+
+	find := func(hooks []transfer.Hook) (transfer.Hook, bool) {
+		for _, hook := range hooks {
+			if hook.Script == "check.sh" {
+				return hook, true
+			}
+		}
+		return transfer.Hook{}, false
+	}
+	return host, find
+}
+
+func TestCodexSeedNamesTheUnsureLineOfAHookScriptAndCopiesTheScriptOnYes(t *testing.T) {
+	host, find := codexUnsureHost(t)
+	var offers []HookOffer
+
+	result, err := host.seed(
+		t,
+		true,
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": true})},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	unsured, unsure := find(offers[0].Runnable)
+	require.True(t, unsure)
+	require.Equal(t, UnsureSecret{
+		Line:     2,
+		Text:     `echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md`,
+		Variable: "CORP_TOKEN",
+	}, offers[0].Unsure[unsured])
+	require.Equal(t, 2, result.CodexHooks.Imported, "the answer copies it, so both hooks import")
+	require.FileExists(t, host.managed("hooks/check.sh"))
+	require.Contains(t, host.read(t, "hooks.json"), "check.sh")
+	require.Empty(t, result.LeftOutHooks)
+}
+
+func TestCodexSeedLeavesAHookOutWhenTheAnswerLeavesItsUnsureScriptOut(t *testing.T) {
+	host, find := codexUnsureHost(t)
+	var offers []HookOffer
+
+	result, err := host.seed(
+		t,
+		true,
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": false})},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, 1, result.CodexHooks.Imported, "the answered hook imports")
+	require.Len(t, result.LeftOutHooks, 1)
+	leftOut, unsure := find(result.LeftOutHooks)
+	require.True(t, unsure)
+	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.NoFileExists(t, host.managed("hooks/check.sh"), "the answer declines the copy")
+	require.Contains(t, host.read(t, "hooks.json"), "echo done")
+	require.NotContains(t, host.read(t, "hooks.json"), "check.sh")
+}
+
+func TestCodexSeedReportsTheLineOfADeclinedUnsureScriptAlone(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` +
+			`{"type":"command","command":"~/.codex/hooks/check.sh"}]}]}}`,
+		".codex/hooks/check.sh": unsureHookScript,
+	})
+	var offers []HookOffer
+
+	result, err := host.seed(
+		t,
+		true,
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": false})},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	leftOut, unsure := hookWithScript(result.LeftOutHooks)
+	require.True(t, unsure, "the declined script's hook is reported even alone")
+	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.NoFileExists(t, host.managed("hooks/check.sh"))
+}
+
+func TestCodexSeedKeepsAnUnsureHookScriptOutWithoutAQuestion(t *testing.T) {
+	host, _ := codexUnsureHost(t)
+
+	result, err := host.seed(t, true, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, HookImport{Declined: true}, result.CodexHooks, "no question, no import")
+	require.Empty(t, result.LeftOutHooks, "without a question, no hook is named")
+	require.NoFileExists(t, host.managed("hooks.json"))
+	require.NoFileExists(t, host.managed("hooks/check.sh"))
 }

@@ -2669,3 +2669,334 @@ func TestRunFirstRunSeedLeavesTheDockerfileToTheUserForCodexNodeHooks(t *testing
 		t.Errorf("the hook must be imported with its script: %v", err)
 	}
 }
+
+// unsureCheckHook is a hook the offer shows with an unsure script.
+func unsureCheckHook() transfer.Hook {
+	return transfer.Hook{Event: "Stop", Shown: "bash ~/.claude/hooks/check.sh", Script: "check.sh"}
+}
+
+// answerSequenced answers the first call with keys in their order, and keeps
+// the prompts.
+func answerSequenced(prompts *[]string, keys ...string) func(string, []termio.Choice, string) (string, error) {
+	return func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		*prompts = append(*prompts, prompt)
+		if len(*prompts) > len(keys) {
+			return "n", nil
+		}
+		return keys[len(*prompts)-1], nil
+	}
+}
+
+func unsureHookOffer() firstrun.HookOffer {
+	hook := unsureCheckHook()
+	return firstrun.HookOffer{
+		Agent:    "claude-code",
+		HostPath: "settings.json",
+		Runnable: []transfer.Hook{hook},
+		Unsure: map[transfer.Hook]firstrun.UnsureSecret{hook: {
+			Line: 3, Text: "echo ${PLUS_KEY:+$PLUS_KEY}; sha256sum Readme", Variable: "PLUS_KEY",
+		}},
+		DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+}
+
+func TestSelectRunnableHooksAsksAboutTheScriptItIsUnsureOf(t *testing.T) {
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "a", "y")}
+
+	offer := unsureHookOffer()
+	chosen, accepted := selectRunnableHooks(ui, offer)
+
+	if diff := cmp.Diff(offer.Runnable, chosen); diff != "" || !accepted || len(prompts) != 2 {
+		t.Fatalf(
+			"chosen (-want +got):\n%s, accepted = %v, prompts = %q, want the hook copied by the answer",
+			diff,
+			accepted,
+			prompts,
+		)
+	}
+	for _, want := range []string{
+		"Stop: bash ~/.claude/hooks/check.sh\n    its script `check.sh` from line 3 may contain a secret; the question below decides about it",
+	} {
+		if !strings.Contains(prompts[0], want) {
+			t.Errorf("prompt = %q, want %q", prompts[0], want)
+		}
+	}
+	for _, want := range []string{
+		"`check.sh` from line 3 may contain a secret. Copy it anyway?",
+		"The value can go into .agents-sandbox/env.secret.yaml, and the script reads it by name, $PLUS_KEY:",
+	} {
+		if !strings.Contains(prompts[1], want) {
+			t.Errorf("prompt = %q, want %q", prompts[1], want)
+		}
+	}
+}
+
+func TestSelectRunnableHooksLeavesTheUnsureScriptOutOnNo(t *testing.T) {
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "a", "n")}
+	offer := unsureHookOffer()
+
+	chosen, accepted := selectRunnableHooks(ui, offer)
+
+	if accepted || len(chosen) != 0 || len(prompts) != 2 {
+		t.Fatalf(
+			"accepted = %v, chosen = %v, prompts = %q, want the no answer to keep it out",
+			accepted,
+			chosen,
+			prompts,
+		)
+	}
+	if !offer.DeclinedUnsure[offer.Runnable[0]] {
+		t.Errorf("DeclinedUnsure = %v, want the no answer recorded", offer.DeclinedUnsure)
+	}
+}
+
+func TestSelectRunnableHooksShowsTheUnsureLineOnlyOnRequest(t *testing.T) {
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "a", "s", "y")}
+
+	offer := unsureHookOffer()
+	chosen, accepted := selectRunnableHooks(ui, offer)
+
+	if diff := cmp.Diff(offer.Runnable, chosen); diff != "" || !accepted || len(prompts) != 3 {
+		t.Fatalf(
+			"chosen (-want +got):\n%s, accepted = %v, prompts = %q, want the line shown once",
+			diff,
+			accepted,
+			prompts,
+		)
+	}
+	const line = "echo ${PLUS_KEY:+$PLUS_KEY}; sha256sum Readme"
+	if strings.Contains(prompts[1], "\n"+line) || !strings.Contains(prompts[2], "\n"+line) {
+		t.Errorf("prompts = %q, want the line only after the request", prompts)
+	}
+}
+
+func TestSelectRunnableHooksLeavesTheUnsureScriptOutWhenTheQuestionFails(t *testing.T) {
+	var prompts []string
+	plain := transfer.Hook{Event: "SessionStart", Shown: "echo done"}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(prompt string, _ []termio.Choice, _ string) (string, error) {
+			prompts = append(prompts, prompt)
+			if len(prompts) == 1 {
+				return "a", nil
+			}
+			return "", errors.New("closed")
+		},
+	}
+
+	offer := unsureHookOffer()
+	offer.Runnable = append(offer.Runnable, plain)
+	chosen, accepted := selectRunnableHooks(ui, offer)
+
+	if diff := cmp.Diff([]transfer.Hook{plain}, chosen); diff != "" || !accepted || len(prompts) != 2 {
+		t.Fatalf(
+			"chosen (-want +got):\n%s, accepted = %v, prompts = %q, want the failed question to leave the script's hook out",
+			diff,
+			accepted,
+			prompts,
+		)
+	}
+}
+
+func TestSelectRunnableHooksNamesTheEnvFileForAScriptASecretFindKeepsOut(t *testing.T) {
+	hook := transfer.Hook{
+		Event:  "Stop",
+		Shown:  "bash ~/.claude/hooks/check.sh",
+		Reason: firstrun.ScriptSecretRefusal + " from line 3",
+	}
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent:    "claude-code",
+		HostPath: "settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}},
+		Blocked:  []transfer.Hook{hook},
+	})
+
+	for _, want := range []string{
+		"Stop: bash ~/.claude/hooks/check.sh (" + firstrun.ScriptSecretRefusal + " from line 3)",
+		"The value can go into .agents-sandbox/env.secret.yaml, and the script reads it by name, $NAME:",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
+func TestSelectRunnableHooksAsksOnceForTwoHooksOfOneUnsureScript(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Shown: "bash ~/.claude/hooks/check.sh", Script: "check.sh"}
+	same := transfer.Hook{Event: "PostToolUse", Shown: "bash ~/.claude/hooks/check.sh", Script: "check.sh"}
+	secret := firstrun.UnsureSecret{Line: 3, Text: "echo plus", Variable: "PLUS_KEY"}
+	var prompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		ConfirmResult:       true,
+		SelectFn:            answerSequenced(&prompts, "c", "y"),
+	}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Agent:    "claude-code",
+		Runnable: []transfer.Hook{hook, same},
+		Unsure:   map[transfer.Hook]firstrun.UnsureSecret{hook: secret, same: secret},
+	})
+
+	if !accepted || len(chosen) != 2 || len(prompts) != 2 {
+		t.Fatalf(
+			"accepted = %v, chosen = %v, prompts = %q, want both hooks and one question for the script",
+			accepted,
+			chosen,
+			prompts,
+		)
+	}
+	if count := strings.Count(prompts[1], "`check.sh` from line 3 may contain a secret"); count != 1 {
+		t.Errorf("the script question = %q, asks %d times, want once", prompts[1], count)
+	}
+}
+
+func TestSelectRunnableHooksAsksAboutEachUnsureScript(t *testing.T) {
+	var prompts []string
+	check := transfer.Hook{Event: "Stop", Shown: "bash ~/.claude/hooks/check.sh", Script: "check.sh"}
+	same := transfer.Hook{Event: "Stop", Shown: "bash ~/.claude/hooks/same.sh", Script: "same.sh"}
+	// The two scripts hold the same find: the questions still decide one per
+	// script, so an answer copies or leaves out that script only.
+	secret := firstrun.UnsureSecret{Line: 3, Text: "echo plus", Variable: "PLUS_KEY"}
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "a", "y", "n")}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Agent:    "claude-code",
+		HostPath: "settings.json",
+		Runnable: []transfer.Hook{check, same},
+		Unsure:   map[transfer.Hook]firstrun.UnsureSecret{check: secret, same: secret},
+	})
+
+	if len(prompts) != 3 {
+		t.Fatalf("prompts = %q, want the hook question and one question per script", prompts)
+	}
+	if !strings.Contains(prompts[1], "`check.sh` from line 3") ||
+		!strings.Contains(prompts[2], "`same.sh` from line 3") {
+		t.Errorf("prompts = %q, want one question per script", prompts)
+	}
+	if diff := cmp.Diff([]transfer.Hook{check}, chosen); diff != "" || !accepted {
+		t.Fatalf(
+			"chosen (-want +got):\n%s, accepted = %v, want the no answer to leave same.sh's hook out",
+			diff,
+			accepted,
+		)
+	}
+}
+
+func TestSelectRunnableHooksNamesTheEnvFileWhenASecretFindFollowsAnotherBlockedHook(t *testing.T) {
+	refusal := transfer.Hook{
+		Event:  "Stop",
+		Shown:  "bash ~/.claude/hooks/check.sh",
+		Reason: firstrun.ScriptSecretRefusal + " from line 3",
+	}
+	other := transfer.Hook{Event: "Stop", Shown: "say x", Reason: "drives the host desktop"}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent:    "claude-code",
+		HostPath: "settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}},
+		Blocked:  []transfer.Hook{refusal, other},
+	})
+
+	requireInPrompt(t, prompt, "The value can go into .agents-sandbox/env.secret.yaml")
+}
+
+func TestAnswersToUnsureScriptsAsksOnlyForChosenHooks(t *testing.T) {
+	skipped := transfer.Hook{Event: "Stop", Shown: "skipped", Script: "skipped.sh"}
+	chosen := transfer.Hook{Event: "Stop", Shown: "chosen", Script: "chosen.sh"}
+	secret := firstrun.UnsureSecret{Line: 3, Text: "echo plus", Variable: "PLUS_KEY"}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "y")}
+	offer := firstrun.HookOffer{
+		Runnable:       []transfer.Hook{skipped, chosen},
+		Unsure:         map[transfer.Hook]firstrun.UnsureSecret{skipped: secret, chosen: secret},
+		DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+
+	got := answersToUnsureScripts(ui, offer, []transfer.Hook{chosen})
+
+	if diff := cmp.Diff([]transfer.Hook{chosen}, got); diff != "" {
+		t.Fatalf("chosen (-want +got):\n%s", diff)
+	}
+	if len(prompts) != 1 {
+		t.Fatalf("prompts = %q, want only the chosen hook's script asked", prompts)
+	}
+	if !strings.Contains(prompts[0], "`chosen.sh` from line 3") {
+		t.Errorf("prompt = %q, want the chosen script asked", prompts[0])
+	}
+}
+
+func TestAnswersToUnsureScriptsSkipsAHookWithoutAnUnsureFind(t *testing.T) {
+	plain := transfer.Hook{Event: "Stop", Shown: "echo"}
+	chosen := transfer.Hook{Event: "Stop", Shown: "chosen", Script: "chosen.sh"}
+	secret := firstrun.UnsureSecret{Line: 3, Text: "echo plus", Variable: "PLUS_KEY"}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "y")}
+	offer := firstrun.HookOffer{
+		Runnable:       []transfer.Hook{plain, chosen},
+		Unsure:         map[transfer.Hook]firstrun.UnsureSecret{chosen: secret},
+		DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+
+	got := answersToUnsureScripts(ui, offer, []transfer.Hook{plain, chosen})
+
+	if diff := cmp.Diff([]transfer.Hook{plain, chosen}, got); diff != "" {
+		t.Fatalf("chosen (-want +got):\n%s", diff)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "`chosen.sh` from line 3") {
+		t.Fatalf("prompts = %q, want the chosen script asked after the plain hook", prompts)
+	}
+}
+
+func TestAnswersToUnsureScriptsLeavesOnlyTheDeclinedScriptOut(t *testing.T) {
+	keep := transfer.Hook{Event: "Stop", Shown: "keep", Script: "keep.sh"}
+	drop := transfer.Hook{Event: "Stop", Shown: "drop", Script: "drop.sh"}
+	secret := firstrun.UnsureSecret{Line: 3, Text: "echo plus", Variable: "PLUS_KEY"}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerSequenced(&prompts, "y", "n")}
+	offer := firstrun.HookOffer{
+		Runnable:       []transfer.Hook{keep, drop},
+		Unsure:         map[transfer.Hook]firstrun.UnsureSecret{keep: secret, drop: secret},
+		DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+
+	got := answersToUnsureScripts(ui, offer, []transfer.Hook{keep, drop})
+
+	if diff := cmp.Diff([]transfer.Hook{keep}, got); diff != "" {
+		t.Fatalf("chosen (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[transfer.Hook]bool{drop: true}, offer.DeclinedUnsure); diff != "" {
+		t.Fatalf("DeclinedUnsure (-want +got):\n%s", diff)
+	}
+}
+
+func TestAnswersToUnsureScriptsLeavesTheScriptOutWhenTheQuestionFailedDespiteAYes(t *testing.T) {
+	var prompts []string
+	promptsDone := false
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(prompt string, _ []termio.Choice, _ string) (string, error) {
+			prompts = append(prompts, prompt)
+			if !promptsDone {
+				promptsDone = true
+				return "a", nil
+			}
+			return "y", errors.New("closed")
+		},
+	}
+	offer := unsureHookOffer()
+
+	chosen, accepted := selectRunnableHooks(ui, offer)
+
+	if accepted || len(chosen) != 0 {
+		t.Fatalf(
+			"accepted = %v, chosen = %v, prompts = %q, want the failed question to leave the script's hook out",
+			accepted,
+			chosen,
+			prompts,
+		)
+	}
+}

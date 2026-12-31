@@ -74,6 +74,10 @@ func opencode2Resolved(t *testing.T) agent.Resolved {
 	return agent.Resolve(a)
 }
 
+// testConfigSlug is the per-slug config slug direct prepare tests run under
+// when they do not name one; the launch secret read locks on it.
+const testConfigSlug = "test-slug"
+
 // resolvedRunOptions returns opts with ResolvedAgent set as runoptions.Build
 // would: the profile named by opts.Agent (the default when empty), with its
 // capabilities resolved. Tests that construct RunOptions directly use it so the
@@ -85,6 +89,9 @@ func resolvedRunOptions(t *testing.T, opts options.RunOptions) options.RunOption
 		return opts
 	}
 	opts.ResolvedAgent = agent.Resolve(a)
+	if opts.ConfigSlug == "" {
+		opts.ConfigSlug = testConfigSlug
+	}
 	return opts
 }
 

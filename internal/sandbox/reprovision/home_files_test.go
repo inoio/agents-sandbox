@@ -559,3 +559,74 @@ func TestForgetWrittenHomeFilesReportsARecordItCannotRemove(t *testing.T) {
 		t.Errorf("ForgetWrittenHomeFiles = %v, want the failed removal", err)
 	}
 }
+
+func TestBootSetupDoneReportsMissingThenPresent(t *testing.T) {
+	fs := newProvisionTestFS(nil)
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	done, err := BootSetupDone(context.Background(), sb)
+	if err != nil || done {
+		t.Fatalf("BootSetupDone on a fresh VM = (%v, %v), want false/nil", done, err)
+	}
+	if err := MarkBootSetupDone(context.Background(), sb); err != nil {
+		t.Fatalf("MarkBootSetupDone: %v", err)
+	}
+	if fs.Writes[bootSetupDonePath] == nil {
+		t.Errorf("writes = %q, want the boot-setup marker", fs.Writes)
+	}
+	fs.Contents[bootSetupDonePath] = fs.Writes[bootSetupDonePath]
+	done, err = BootSetupDone(context.Background(), sb)
+	if err != nil || !done {
+		t.Errorf("BootSetupDone after mark = (%v, %v), want true/nil", done, err)
+	}
+}
+
+func TestBootSetupDoneReportsAReadError(t *testing.T) {
+	readErr := errors.New("read failed")
+	fs := newProvisionTestFS(map[string][]byte{bootSetupDonePath: []byte("done\n")})
+	fs.ReadErr = readErr
+
+	done, err := BootSetupDone(context.Background(), &msbtest.MockSandbox{FSValue_: fs})
+	if done {
+		t.Error("BootSetupDone = true on a read error, want false")
+	}
+	if !errors.Is(err, readErr) {
+		t.Errorf("BootSetupDone error = %v, want the read failure", err)
+	}
+}
+
+func TestMarkBootSetupDoneReportsAWriteError(t *testing.T) {
+	fs := writeFailingFS{TestFS: newProvisionTestFS(nil), failPath: bootSetupDonePath}
+
+	err := MarkBootSetupDone(context.Background(), &msbtest.MockSandbox{FSValue_: fs})
+	if !errors.Is(err, errWriteBoom) {
+		t.Errorf("MarkBootSetupDone error = %v, want the write failure", err)
+	}
+}
+
+type bootMarkerExistsFailingFS struct {
+	*msbtest.TestFS
+
+	cause error
+}
+
+func (f bootMarkerExistsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
+	if path == bootSetupDonePath {
+		return false, f.cause
+	}
+	return f.TestFS.Exists(ctx, path)
+}
+
+func TestBootSetupDoneReportsAnExistsError(t *testing.T) {
+	cause := errors.New("exists boom")
+	fs := bootMarkerExistsFailingFS{TestFS: newProvisionTestFS(nil), cause: cause}
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	done, err := BootSetupDone(context.Background(), sb)
+	if done {
+		t.Error("BootSetupDone = true on an Exists error, want false")
+	}
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "exists boom") {
+		t.Errorf("BootSetupDone error = %v, want the wrapped Exists failure", err)
+	}
+}

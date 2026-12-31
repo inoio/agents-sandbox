@@ -3,6 +3,7 @@ package firstrun
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -52,6 +53,19 @@ type hookScripts struct {
 	// unreadableConfigs are the config files the screen could not read, beside
 	// which nothing is copied unchanged.
 	unreadableConfigs []string
+	// approvedUnsure are the script paths copied although the screen is unsure
+	// of them, at the hooks question.
+	approvedUnsure map[string]bool
+	// declinedUnsure are the script paths the hooks question declined, kept out
+	// for every referrer.
+	declinedUnsure map[string]bool
+	// askable reports whether an unsure secret find can be asked about at the
+	// hooks question: the seed runs with a terminal and that question exists.
+	// Without it, or with --yes, an unsure script stays out.
+	askable bool
+	// answered reports that the hooks question recorded its answers, so one no
+	// answer never offers again.
+	answered bool
 }
 
 type hookScript struct {
@@ -59,8 +73,33 @@ type hookScript struct {
 	problem string
 }
 
-func newHookScripts(hostHome, targetDir string, scopes []configpaths.ConfigScope) *hookScripts {
-	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes)
+// ScriptSecretRefusal is the prefix of the reason a script keeps out that a
+// secret find holds; the line follows, its text never.
+const ScriptSecretRefusal = "the script looks like it holds a secret"
+
+// scriptSecretRefusal is the reason a secret find on line keeps a script out,
+// naming the line when known and never its text.
+func scriptSecretRefusal(line int) string {
+	if line == 0 {
+		return ScriptSecretRefusal
+	}
+	return fmt.Sprintf("%s from line %d", ScriptSecretRefusal, line)
+}
+
+// declinedSecretRefusal is the reason a script the hooks question declined
+// stays out for every referrer, naming the line and never its text.
+func declinedSecretRefusal(line int) string {
+	return fmt.Sprintf("line %d of the script may contain a secret; the copy was declined", line)
+}
+
+// newRunHookScripts builds the hooks a seed screens and copies, with the
+// question about an unsure secret find for the runs that can ask.
+func newRunHookScripts(
+	agent hookcheck.Agent, hostHome, targetDir string, scopes []configpaths.ConfigScope, opts SeedOptions,
+) *hookScripts {
+	scripts := newAgentHookScripts(agent, hostHome, targetDir, scopes)
+	scripts.askable = opts.SelectHooks != nil
+	return scripts
 }
 
 func newAgentHookScripts(
@@ -68,32 +107,98 @@ func newAgentHookScripts(
 ) *hookScripts {
 	return &hookScripts{
 		agent: agent, hostHome: hostHome, targetDir: targetDir, scopes: scopes,
-		read: map[string]hookScript{}, credentials: nil, screen: nil, unreadableConfigs: nil,
+		read:              map[string]hookScript{},
+		credentials:       nil,
+		screen:            nil,
+		unreadableConfigs: nil,
+		approvedUnsure:    map[string]bool{},
+		declinedUnsure:    map[string]bool{},
+		askable:           false,
+		answered:          false,
 	}
 }
 
 // check is the transfer.HookScripts of the host: why call's script cannot go
-// into the sandbox, or "".
+// into the sandbox, or "". The hooks question decides about an unsure secret
+// find: the offers treat one as offered, and the answers give each approved
+// script its copy. Nothing after the answers offers again.
 func (s *hookScripts) check(call hookcheck.ScriptCall) string {
+	return s.scriptScreen(call, s.askable)
+}
+
+// checkUnaskable is check for a script copied without a question, such as a
+// Claude Code status line's: the screen stays the plain one, whose approval an
+// answer about a hook cannot change.
+func (s *hookScripts) checkUnaskable(call hookcheck.ScriptCall) string {
+	return s.scriptScreen(call, false)
+}
+
+// scriptScreen runs the checks of what a seed copies of call's script. Where a
+// question can be asked, an unsure secret find is no refusal until the answers
+// hold; where none can, the plain screen decides as it did before.
+func (s *hookScripts) scriptScreen(call hookcheck.ScriptCall, mayAsk bool) string {
 	if s.hasSymlinkedTargetPath(call.Path) {
 		return "the managed destination path goes through a symlink"
 	}
 	script := s.load(call.Path)
-	switch {
-	case script.problem != "":
+	if script.problem != "" {
 		return script.problem
-	case s.holdsListed(script.content):
+	}
+	if s.holdsListed(script.content) {
 		return "the script holds a credential of your settings"
-	case len(s.screen.variablesIn(script.content)) > 0:
-		return "the script holds the value of " + strings.Join(s.screen.variablesIn(script.content), ", ")
-	case leaksSecret(call, script.content):
-		return "the script looks like it holds a secret"
-	case s.holdsOther(call.Path, script.content):
+	}
+	if names := s.screen.variablesIn(script.content); len(names) > 0 {
+		return "the script holds the value of " + strings.Join(names, ", ")
+	}
+	if reason := s.secretRefusal(call, script.content, mayAsk); reason != "" {
+		return reason
+	}
+	if s.holdsOther(call.Path, script.content) {
 		return "the managed config already holds a different script of that name"
-	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
+	}
+	if call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs) {
 		return "the script has no shebang the sandbox can execute"
 	}
 	return s.shadowProblem(call, script.content)
+}
+
+// secretRefusal is why the script's secret find keeps it out, or "". A script
+// the hooks question declined stays out for every referrer. In the plain screen
+// it is a refusal when the old checks find the secret; in the asking screen,
+// the question decides about an unsure find and this screen holds its answers.
+func (s *hookScripts) secretRefusal(call hookcheck.ScriptCall, content []byte, mayAsk bool) string {
+	shell := call.Shell(content)
+	if s.declinedUnsure[call.Path] {
+		return declinedSecretRefusal(transfer.ScriptSecretOf(content, shell).Line)
+	}
+	if !mayAsk {
+		if !leaksSecret(call, content) {
+			return ""
+		}
+		return scriptSecretRefusal(transfer.ScriptSecretOf(content, shell).Line)
+	}
+	secret := transfer.ScriptSecretOf(content, shell)
+	switch secret.Certainty {
+	case transfer.SecretCertain:
+		return scriptSecretRefusal(secret.Line)
+	case transfer.SecretUnsure:
+		if !s.approvedUnsure[call.Path] && s.answered {
+			return scriptSecretRefusal(secret.Line)
+		}
+	case transfer.SecretNothing:
+	}
+	return ""
+}
+
+// approveUnsure records that the script at path is copied although the screen
+// is unsure of it.
+func (s *hookScripts) approveUnsure(path string) {
+	s.approvedUnsure[path] = true
+}
+
+// declineUnsure records that the hooks question declined the script at path.
+func (s *hookScripts) declineUnsure(path string) {
+	s.declinedUnsure[path] = true
 }
 
 // shadowProblem is why a session would not run content as call expects, or "":

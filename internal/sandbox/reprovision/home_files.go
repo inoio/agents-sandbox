@@ -18,6 +18,37 @@ import (
 // once per start and what the agent writes to it survives every attach.
 const writtenHomeFilesPath = "/tmp/agents-sandbox-home-files.json"
 
+// bootSetupDonePath marks that the current VM start's boot setup finished. It
+// lives on the /tmp tmpfs next to writtenHomeFilesPath, so every VM start
+// empties it and the next run owes the boot setup again.
+const bootSetupDonePath = "/tmp/agents-sandbox-boot-setup-done"
+
+// BootSetupDone reports whether the current VM start's boot setup finished. A
+// missing marker reports false; a read error is returned so setup fails closed.
+func BootSetupDone(ctx context.Context, sb msb.SandboxExecutor) (bool, error) {
+	fs := sb.FS()
+	exists, err := fs.Exists(ctx, bootSetupDonePath)
+	if err != nil {
+		return false, fmt.Errorf("read boot setup marker: %w", err)
+	}
+	if !exists {
+		return false, nil
+	}
+	if _, err := fs.Read(ctx, bootSetupDonePath); err != nil {
+		return false, fmt.Errorf("read boot setup marker: %w", err)
+	}
+	return true, nil
+}
+
+// MarkBootSetupDone writes the boot-setup marker after a boot-scoped run
+// provisioned and its ready hooks ran.
+func MarkBootSetupDone(ctx context.Context, sb msb.SandboxExecutor) error {
+	if err := sb.FS().Write(ctx, bootSetupDonePath, []byte("done\n")); err != nil {
+		return fmt.Errorf("write boot setup marker: %w", err)
+	}
+	return nil
+}
+
 // ForgetWrittenHomeFiles removes the record of this VM start, so the next
 // Provision writes every home file.
 func ForgetWrittenHomeFiles(ctx context.Context, sb msb.SandboxExecutor) error {

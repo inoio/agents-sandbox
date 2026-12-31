@@ -97,7 +97,7 @@ func (codexPolicy) HarnessVersion() string { return codexReviewedVersion }
 
 // FileSupported admits the file the profile's unit says the transfer copies.
 func (codexPolicy) FileSupported(filePath string) bool {
-	return codexConfigUnit().Copies(path.Base(filePath))
+	return codexConfigUnit().Reads(path.Base(filePath))
 }
 
 // UnitMember admits the same file: codex merges no other into it.
