@@ -99,6 +99,7 @@ func loopbackUpstream(t *testing.T, serve func(net.Conn)) string {
 }
 
 func TestConnectProxyCarriesBothDirectionsUntilOneEnds(t *testing.T) {
+	t.Parallel()
 	upstream := loopbackUpstream(t, func(connection net.Conn) {
 		asked := make([]byte, len("ping"))
 		if _, err := io.ReadFull(connection, asked); err == nil {
@@ -138,6 +139,7 @@ func TestConnectProxyCarriesBothDirectionsUntilOneEnds(t *testing.T) {
 }
 
 func TestConnectProxyReportsAConnectionItCannotTakeOver(t *testing.T) {
+	t.Parallel()
 	upstream := loopbackUpstream(t, func(net.Conn) {})
 	recorder := httptest.NewRecorder()
 	connectProxy{upstream: upstream}.ServeHTTP(recorder,

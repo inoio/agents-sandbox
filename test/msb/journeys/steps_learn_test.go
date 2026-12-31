@@ -158,6 +158,7 @@ func TestStepSeedLearnSessionRequiresThePreRunVolume(t *testing.T) {
 // directory passes, a lingering artefact fails, and an emptied directory passes
 // again.
 func TestStepAssertLearnArtefactGone(t *testing.T) {
+	t.Parallel()
 	const agentName = "opencode2"
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, agentName), 0o750); err != nil {
@@ -195,6 +196,7 @@ func TestStepAssertLearnArtefactGone(t *testing.T) {
 }
 
 func TestExitChoiceLabelNamesThePromptsChoices(t *testing.T) {
+	t.Parallel()
 	for key, want := range map[string]string{
 		exitReviewKey: "Review and save", exitSaveAllKey: "Save all", exitLaterKey: "Later",
 		exitDiscardKey: "Discard", "z": `"z"`,
@@ -382,6 +384,7 @@ func TestAssertNoLearningSessionReview(t *testing.T) {
 }
 
 func TestStepAssertNoLearningSessionToReviewRequiresASession(t *testing.T) {
+	t.Parallel()
 	err := StepAssertNoLearningSessionToReview().Run(&Context{TB: t, Agent: opencode2AgentName})
 	if err == nil || !strings.Contains(err.Error(), "no session") {
 		t.Errorf("error = %v, want the missing-session error", err)
@@ -484,6 +487,7 @@ func TestAttributionProblemNeedsTheRealCredentialAtTheHost(t *testing.T) {
 }
 
 func TestStepSeedStubSecretConfiguresTheHarnesssKeyForTheStub(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}
 	if err := StepSeedStubSecret().Run(c); err == nil || !strings.Contains(err.Error(), "no stub provider") {
 		t.Errorf("no stub: err = %v", err)
@@ -518,6 +522,7 @@ func TestStepSeedStubSecretConfiguresTheHarnesssKeyForTheStub(t *testing.T) {
 // host declaration the session started with, leaving the run's loaded secret
 // alone, so the after-run learns a new binding.
 func TestStepRemoveStubSecretDropsTheDeclaration(t *testing.T) {
+	t.Parallel()
 	c := &Context{
 		TB:      t,
 		Agent:   opencode2AgentName,
@@ -549,6 +554,7 @@ func TestStepRemoveStubSecretDropsTheDeclaration(t *testing.T) {
 }
 
 func TestContextStubHost(t *testing.T) {
+	t.Parallel()
 	for name, stub := range map[string]StubProvider{"no stub": nil, "no host": hostlessStub{}, "unparsable": unparsableStub{}} {
 		c := &Context{Stub: stub, Harness: opencode2Harness}
 		if host, err := contextStubHost(c); err == nil {
@@ -563,6 +569,7 @@ func TestContextStubHost(t *testing.T) {
 }
 
 func TestPlaceholderNotKey(t *testing.T) {
+	t.Parallel()
 	store := exposedLoginKeys[codexAgentName]
 	if err := placeholderNotKey(`{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`, store); err != nil {
 		t.Errorf("the placeholdered store: %v", err)
@@ -670,6 +677,7 @@ const completeApplyPrompt = "Apply this change?\n  a) Apply - write the proposed
 	"  s) Skip (default) - leave it unchanged\n  default [s]\n"
 
 func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
+	shortQuitPoll(t)
 	script := "printf '%s' " + shellQuote(completeApplyPrompt) +
 		"; read first && [ \"$first\" = a ] || exit 4; " +
 		"printf '%s' " + shellQuote(completeApplyPrompt) +
@@ -682,6 +690,7 @@ func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
 }
 
 func TestStepChooseExitWithSaveSelectionSwitchesBeforeAccepting(t *testing.T) {
+	t.Parallel()
 	script := "printf 'exit prompt\\n'; read exit; [ \"$exit\" = s ] || exit 4; " +
 		"printf '%s\\n' \"Save the session's changes to config\" 'Leave out:' plugin; " +
 		"read change; [ \"$change\" = c ] || exit 5; " +
@@ -698,6 +707,7 @@ func TestStepChooseExitWithSaveSelectionSwitchesBeforeAccepting(t *testing.T) {
 }
 
 func TestStepAcceptAllProposalsWithSaveSelectionWaitsForExitAndRequiresTheSelection(t *testing.T) {
+	shortQuitPoll(t)
 	script := "printf 'Apply this change?\\n'; read proposal; " +
 		"printf \"Save the session's changes to config\\nmodel\\n\"; read selection; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
@@ -710,6 +720,7 @@ func TestStepAcceptAllProposalsWithSaveSelectionWaitsForExitAndRequiresTheSelect
 }
 
 func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
+	shortQuitPoll(t)
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf 'done\\n'; exit 0")
 
 	err := answerApplyPrompts(ses, 10*time.Second, stubHost)
@@ -720,9 +731,10 @@ func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
 }
 
 func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "while read line; do :; done")
 
-	err := answerApplyPrompts(ses, time.Second, stubHost)
+	err := answerApplyPrompts(ses, 100*time.Millisecond, stubHost)
 
 	if err == nil || !strings.Contains(err.Error(), "while answering the apply prompts") {
 		t.Fatalf("answerApplyPrompts = %v, want the answering budget to run out", err)
@@ -730,6 +742,7 @@ func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 }
 
 func TestAnswerApplyPromptsReportsANonZeroExit(t *testing.T) {
+	shortQuitPoll(t)
 	ses := driver.MustStartUnderPTY(
 		t, t.TempDir(), nil, "sh", "-c",
 		"printf '%s' "+shellQuote(completeApplyPrompt)+"; read answer; exit 3",
@@ -753,7 +766,7 @@ func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.
 
 	t.Run("no prompt times out", func(t *testing.T) {
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
-		err := waitForSaveSelection(ses, 1, nil, 100*time.Millisecond)
+		err := waitForSaveSelection(ses, 1, nil, 20*time.Millisecond)
 		if err == nil || !strings.Contains(err.Error(), "did not show") {
 			t.Fatalf("err = %v, want the missing-prompt timeout", err)
 		}
@@ -762,7 +775,7 @@ func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.
 	t.Run("waits for the second occurrence", func(t *testing.T) {
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 			"printf "+shellQuote(saveSelectionPromptMarker+" config\n")+"; sleep 5")
-		err := waitForSaveSelection(ses, 2, nil, 100*time.Millisecond)
+		err := waitForSaveSelection(ses, 2, nil, 20*time.Millisecond)
 		if err == nil || !strings.Contains(err.Error(), "did not show") {
 			t.Fatalf("err = %v, want the second-occurrence timeout", err)
 		}
@@ -771,7 +784,7 @@ func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.
 	t.Run("missing expected text", func(t *testing.T) {
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 			"printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" model; sleep 5")
-		err := waitForSaveSelection(ses, 1, []string{"model", "missing"}, 100*time.Millisecond)
+		err := waitForSaveSelection(ses, 1, []string{"model", "missing"}, 20*time.Millisecond)
 		if err == nil || !strings.Contains(err.Error(), "did not show") {
 			t.Fatalf("err = %v, want the missing-expected failure", err)
 		}
@@ -863,6 +876,7 @@ func TestStepChooseExitWithSaveSelectionFailsWithoutSessionOrSelection(t *testin
 }
 
 func TestStepAcceptAllProposalsWithSaveSelectionFailsWithoutSessionOrSelection(t *testing.T) {
+	shortQuitPoll(t)
 	t.Run("no session", func(t *testing.T) {
 		err := StepAcceptAllProposalsWithSaveSelection("model").Run(&Context{TB: t})
 		if err == nil || !strings.Contains(err.Error(), "no session") {
@@ -926,6 +940,7 @@ func secretHostQuestionLine(host string) string {
 }
 
 func TestRequireSecretHostQuestionNamesStubHost(t *testing.T) {
+	t.Parallel()
 	if err := requireSecretHostQuestionNamesStubHost("before "+secretHostQuestionLine(stubHost), stubHost); err != nil {
 		t.Errorf("a question naming the stub host: %v", err)
 	}
@@ -960,6 +975,7 @@ func TestRequireSecretHostQuestionNamesStubHost(t *testing.T) {
 }
 
 func TestStepAssertSecretHostQuestionShown(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 		"printf '"+secretHostQuestionLine(stubHost)+"'; exit 0")
 	if _, err := ses.WaitExit(5 * time.Second); err != nil {
@@ -1006,6 +1022,7 @@ func TestStepAssertSecretHostQuestionShown(t *testing.T) {
 // route) saves the learned secret without the #1550 host question, and a
 // partly read question is not yet an ask.
 func TestStepAssertNoSecretHostQuestionShown(t *testing.T) {
+	t.Parallel()
 	silent := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 		"printf 'agents-sandbox learned: 1 services reached, 1 keys used.'; exit 0")
 	if _, err := silent.WaitExit(5 * time.Second); err != nil {
@@ -1037,6 +1054,7 @@ func TestStepAssertNoSecretHostQuestionShown(t *testing.T) {
 }
 
 func TestStepChooseExitAnsweringSecretHostQuestion(t *testing.T) {
+	shortQuitPoll(t)
 	script := `read choice && [ "$choice" = s ] || exit 3; ` +
 		`printf '` + secretHostQuestionLine(stubHost) + `'; ` +
 		`read answer && [ "$answer" = y ] || exit 4; exit 0`
@@ -1096,6 +1114,9 @@ func TestStepChooseExitAnsweringSecretHostQuestion(t *testing.T) {
 }
 
 func TestChooseExitAnsweringSecretHostQuestionExitErrors(t *testing.T) {
+	savedExitWait := launcherExitWait
+	launcherExitWait = 100 * time.Millisecond
+	t.Cleanup(func() { launcherExitWait = savedExitWait })
 	closed := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 5")
 	closed.Close()
 	if err := chooseExitAnsweringSecretHostQuestion(closed, exitSaveAllKey, time.Second, stubHost); err == nil ||
@@ -1104,15 +1125,15 @@ func TestChooseExitAnsweringSecretHostQuestionExitErrors(t *testing.T) {
 	}
 
 	slow := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 30")
-	if err := chooseExitAnsweringSecretHostQuestion(slow, exitSaveAllKey, 300*time.Millisecond, stubHost); err == nil ||
-		!strings.Contains(err.Error(), "the launcher did not exit within 300ms after the exit prompt") {
+	if err := chooseExitAnsweringSecretHostQuestion(slow, exitSaveAllKey, 100*time.Millisecond, stubHost); err == nil ||
+		!strings.Contains(err.Error(), "the launcher did not exit within 100ms after the exit prompt") {
 		t.Errorf("a run that does not exit: err = %v, want the timeout", err)
 	}
 
 	alive := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "sleep 30")
 	start := time.Now()
 	err := waitLauncherExit(alive)
-	if err == nil || !strings.Contains(err.Error(), "did not exit") || time.Since(start) < 900*time.Millisecond {
+	if err == nil || !strings.Contains(err.Error(), "did not exit") || time.Since(start) < 90*time.Millisecond {
 		t.Errorf("waitLauncherExit on a running child: err = %v after %s, want its timeout", err, time.Since(start))
 	}
 	if err != nil && errors.Unwrap(err) == nil {
@@ -1121,6 +1142,7 @@ func TestChooseExitAnsweringSecretHostQuestionExitErrors(t *testing.T) {
 }
 
 func TestAnswerSecretHostQuestionTickReportsMisnamedQuestionAndExit(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
 		"printf '"+secretHostQuestionLine("other.example")+"'; sleep 5")
 	if err := ses.WaitForMarker(secretHostQuestionLine("other.example"), 5*time.Second); err != nil {
@@ -1149,6 +1171,7 @@ func TestAnswerSecretHostQuestionTickReportsMisnamedQuestionAndExit(t *testing.T
 }
 
 func TestCompleteLearnPromptRequiresTheAnswerSuffixOfBothPromptKinds(t *testing.T) {
+	t.Parallel()
 	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
 	partialApply := strings.TrimSuffix(completeApplyPrompt, "  default [s]\n")
 	if _, ok := completeLearnPrompt(partialHost, []learnPrompt{secretHostPrompt}); ok {
@@ -1181,6 +1204,7 @@ func TestCompleteLearnPromptRequiresTheAnswerSuffixOfBothPromptKinds(t *testing.
 }
 
 func TestAnswerPromptTickWritesNothingWhileThePromptIsIncomplete(t *testing.T) {
+	t.Parallel()
 	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
 	release := filepath.Join(t.TempDir(), "release")
 	script := `printf '%s' ` + shellQuote(partialHost) + `; ` +
@@ -1212,6 +1236,7 @@ func TestAnswerPromptTickWritesNothingWhileThePromptIsIncomplete(t *testing.T) {
 }
 
 func TestStepAnswerApplyPromptsNeedsSessionAndStub(t *testing.T) {
+	t.Parallel()
 	if err := StepAnswerApplyPrompts().Run(&Context{TB: t}); err == nil ||
 		!strings.Contains(err.Error(), "no session") {
 		t.Errorf("without a session: err = %v, want the missing-session error", err)
@@ -1224,6 +1249,7 @@ func TestStepAnswerApplyPromptsNeedsSessionAndStub(t *testing.T) {
 }
 
 func TestAnswerApplyPromptsAnswersHostQuestionThenApplyPrompt(t *testing.T) {
+	shortQuitPoll(t)
 	script := `printf '` + secretHostQuestionLine(stubHost) + `'; ` +
 		`read answer && [ "$answer" = y ] || exit 4; ` +
 		`printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
@@ -1236,6 +1262,7 @@ func TestAnswerApplyPromptsAnswersHostQuestionThenApplyPrompt(t *testing.T) {
 }
 
 func TestVerifyApplyPromptsOutputChecksTheHostQuestion(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, script string) error {
 		t.Helper()
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
@@ -1265,6 +1292,7 @@ func TestVerifyApplyPromptsOutputChecksTheHostQuestion(t *testing.T) {
 }
 
 func TestAnswerApplyPromptsAnswersSecretHostQuestionWithYes(t *testing.T) {
+	shortQuitPoll(t)
 	script := `printf '` + secretHostQuestionLine(stubHost) + `'; ` +
 		`read answer && [ "$answer" = y ] || exit 4; ` +
 		`printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
@@ -1287,11 +1315,12 @@ func TestAnswerApplyPromptsAnswersSecretHostQuestionWithYes(t *testing.T) {
 // prompt: the step waits for the host question's answer suffix and sends no
 // Apply answer into it.
 func TestAnswerApplyPromptsWaitsForAFullyReadPromptAfterAnAnswer(t *testing.T) {
+	shortQuitPoll(t)
 	partialHost := strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")
 	script := `printf '%s' ` + shellQuote(completeApplyPrompt) + `; ` +
 		`read first && [ "$first" = a ] || exit 4; ` +
 		`printf '%s' ` + shellQuote(partialHost) + `; ` +
-		`sleep 0.3; ` +
+		`sleep 0.05; ` +
 		`printf '[y/N]: '; ` +
 		`read second && [ "$second" = y ] || exit 5; exit 0`
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
@@ -1322,11 +1351,12 @@ func TestSecretHostQuestionIsJudgedOnlyWhenCompleteAndByTheExactHost(t *testing.
 // project created is kept, and it only returns after the launcher reports the
 // volume settled.
 func TestStepAnswerHomeVolumeOfferDeclinesAskedOffer(t *testing.T) {
+	t.Parallel()
 	script := "echo 'provision-host-config is off, but home volume \"vol-real\" may hold a copy of " +
 		"your host config from before, credentials included.'; " +
 		"echo 'Start with a new home volume? A stopped project VM, if present, will be removed with anything installed in it. [y/N]: '; " +
 		"read choice && [ \"$choice\" = n ] || exit 7; " +
-		"echo 'Keeping home volume \"vol-real\". starts a new one later.'; sleep 4; exit 0"
+		"echo 'Keeping home volume \"vol-real\". starts a new one later.'; sleep 0.2; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	step := StepAnswerHomeVolumeOffer()
 	if err := step.Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err != nil {
@@ -1335,7 +1365,7 @@ func TestStepAnswerHomeVolumeOfferDeclinesAskedOffer(t *testing.T) {
 	if step.Name != "the user declines a new home volume, if the launcher offers one" {
 		t.Errorf("step name = %q, want the declining step's name", step.Name)
 	}
-	code, err := ses.WaitExit(6 * time.Second)
+	code, err := ses.WaitExit(2 * time.Second)
 	if err != nil || code != 0 {
 		t.Fatalf("child exited %d (%v), want 0 (the n answer refused or the settle marker never showed)", code, err)
 	}
@@ -1347,6 +1377,7 @@ func TestStepAnswerHomeVolumeOfferDeclinesAskedOffer(t *testing.T) {
 // after a progress signal wins is never the step's to answer — the launcher's
 // later stage prints its own prompt and never took the step's input.
 func TestStepAnswerHomeVolumeOfferDoesNothingWhenNotAsked(t *testing.T) {
+	t.Parallel()
 	script := "echo '📁 /workspace something the editor drew'; read marker; exit 5"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err != nil {
@@ -1367,6 +1398,21 @@ func shortStepBudget(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.02")
 }
 
+// shortQuitPoll shortens the quit/apply-key poll cadence for a shell child that
+// answers immediately, keeping the real VM suite on driver.QuitPressInterval.
+func shortQuitPoll(t *testing.T) {
+	t.Helper()
+	saved := quitPollInterval
+	quitPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { quitPollInterval = saved })
+}
+
+func TestLauncherExitWaitDefaultsToOneSecond(t *testing.T) {
+	if launcherExitWait != time.Second {
+		t.Fatalf("launcherExitWait = %s, want 1s", launcherExitWait)
+	}
+}
+
 // TestStepAnswerHomeVolumeOfferRacesTheTUIWhenMarkerless pins the no-marker
 // shape (opencode2 and pi's specs name no readiness marker and take over the
 // screen): the step treats the launcher's drawn TUI as the launcher's progress
@@ -1380,7 +1426,7 @@ func TestStepAnswerHomeVolumeOfferRacesTheTUIWhenMarkerless(t *testing.T) {
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
 		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
 	}
-	if code, err := ses.WaitExit(500 * time.Millisecond); err == nil || code != 0 {
+	if code, err := ses.WaitExit(100 * time.Millisecond); err == nil || code != 0 {
 		t.Fatalf("child exited %d (%v). the step must have let the read it never answered block", code, err)
 	}
 }
@@ -1406,13 +1452,14 @@ func TestStepAnswerHomeVolumeOfferWaitsForTheDrawnTUIWhenMarkerless(t *testing.T
 // the child withholds both for a moment, and the step only answers once the
 // question arrives.
 func TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion(t *testing.T) {
-	script := "sleep 0.3; echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; " +
-		"echo 'Keeping home volume \"vol-real\".'; sleep 3; exit 0"
+	t.Parallel()
+	script := "sleep 0.15; echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; " +
+		"echo 'Keeping home volume \"vol-real\".'; sleep 0.05; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
 		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
 	}
-	code, err := ses.WaitExit(6 * time.Second)
+	code, err := ses.WaitExit(2 * time.Second)
 	if err != nil || code != 0 {
 		t.Fatalf("child exited %d (%v). the step must answer after the deferred question", code, err)
 	}
@@ -1423,6 +1470,7 @@ func TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion(t *testing.T) {
 // failed answer with its cause rather than falling through to a wait the
 // launcher cannot answer.
 func TestStepAnswerHomeVolumeOfferSurfacesAWriteFailure(t *testing.T) {
+	t.Parallel()
 	script := "echo 'Start with a new home volume? [y/N]: '; sleep 10"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	deadline := time.Now().Add(3 * time.Second)
@@ -1446,6 +1494,7 @@ func TestStepAnswerHomeVolumeOfferSurfacesAWriteFailure(t *testing.T) {
 // failure: the launcher took the answer and left before the settle notice, so
 // the step reports the ask rather than promising a kept volume it cannot see.
 func TestStepAnswerHomeVolumeOfferReportsANoSettleLauncher(t *testing.T) {
+	t.Parallel()
 	script := "echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err == nil ||
@@ -1504,6 +1553,7 @@ func TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog(t *testing.T) {
 // setup screen, so a winner at the screen's marker proves the volume was
 // settled rather than asked.
 func TestStepAnswerHomeVolumeOfferRacesTheSetupScreenMarker(t *testing.T) {
+	t.Parallel()
 	script := "echo 'Ctrl+C exit setup'; sleep 0.3; echo 'Start with a new home volume? [y/N]: '; read marker; exit 5"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	c := &Context{
@@ -1539,6 +1589,7 @@ func TestStepAnswerHomeVolumeOfferReportsAnEarlyExitAfterTheTUI(t *testing.T) {
 // launcher leaves before any race marker appears: the step's wait reports the
 // exit rather than answering a question that no longer exists.
 func TestStepAnswerHomeVolumeOfferReportsAnExitedLauncher(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err == nil ||
 		!strings.Contains(err.Error(), "exited before") {
@@ -1547,6 +1598,7 @@ func TestStepAnswerHomeVolumeOfferReportsAnExitedLauncher(t *testing.T) {
 }
 
 func TestStepAnswerHomeVolumeOfferNeedsASession(t *testing.T) {
+	t.Parallel()
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t}); err == nil ||
 		!strings.Contains(err.Error(), "no session") {
 		t.Fatalf("StepAnswerHomeVolumeOffer without a session = %v, want the missing-session error", err)

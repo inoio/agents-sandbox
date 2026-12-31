@@ -10,5 +10,6 @@ import (
 // `compile-all`'s -run=^$, m.Run() returns immediately, so the package stays
 // inert without a VM.
 func TestMain(m *testing.M) {
+	applyHostTimeoutFactor()
 	mocks.InitFailFastMocks(m)
 }

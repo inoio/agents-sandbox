@@ -44,6 +44,7 @@ func TestStepAssertNoStrictManagedConfig(t *testing.T) {
 }
 
 func TestStepAssertNoStrictManagedConfigNeedsAProject(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Home: t.TempDir()}
 	_, cause := journeyScopeDir(c)
 	if err := StepAssertNoStrictManagedConfig().Run(c); cause == nil || err == nil || err.Error() != cause.Error() {
@@ -52,6 +53,7 @@ func TestStepAssertNoStrictManagedConfigNeedsAProject(t *testing.T) {
 }
 
 func TestStepAssertNoStrictManagedConfigReportsAnUnreadableConfigDir(t *testing.T) {
+	t.Parallel()
 	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 	dir, err := journeyScopeDir(c)
 	if err != nil {

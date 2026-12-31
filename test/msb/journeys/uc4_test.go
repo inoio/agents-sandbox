@@ -6,6 +6,7 @@ import (
 )
 
 func TestExceptOn(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("ran")
 	step := ExceptOn(codexAgentName, Step{Name: "a step", Run: func(*Context) error { return failure }})
 	if step.Name != "a step, except on codex" {
@@ -20,6 +21,7 @@ func TestExceptOn(t *testing.T) {
 }
 
 func TestOnlyOn(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("ran")
 	step := OnlyOn(codexAgentName, Step{Name: "a step", Run: func(*Context) error { return failure }})
 	if step.Name != "a step, only on codex" {

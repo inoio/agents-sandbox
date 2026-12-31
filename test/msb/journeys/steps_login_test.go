@@ -13,6 +13,7 @@ import (
 )
 
 func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Query().Get("client_id") != "journeys-client" ||
 			request.URL.Query().Get("state") != "state" || request.URL.Query().Get("code") != loginCallbackCode {
@@ -108,6 +109,7 @@ func TestStepLaunchLoginUsesShellWithoutTUIArguments(t *testing.T) {
 }
 
 func TestStoredLoginStepSkipsAdaptersThatCannotStoreALogin(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: piAgentName, Harness: piFamilyHarness(piModelsPath)}
 	ran := false
 	step := whenStoredLogin(Step{Name: "test", Run: func(*Context) error { ran = true; return nil }})
@@ -182,6 +184,7 @@ func TestLoginStepsRequireLoginFacts(t *testing.T) {
 }
 
 func TestStoredLoginStepsPreserveCheckFailuresAndContinueToQuit(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	journey := Journey{Name: "persistence", Steps: []Step{
 		whenStoredLogin(Then(AsCheck(recordStep("stored status", &ran, errors.New("missing login"))))),

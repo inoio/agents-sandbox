@@ -25,6 +25,7 @@ import (
 const dockerTestRunID = "0123456789abcdef0123456789abcdef"
 
 func TestDockerBuildRunIDIsAFreshImageNameComponent(t *testing.T) {
+	t.Parallel()
 	first, second := dockerBuildRunID(), dockerBuildRunID()
 	if !dockerRunIDPattern.MatchString(first) {
 		t.Errorf("dockerBuildRunID() = %q, want lowercase base32 text", first)
@@ -204,6 +205,7 @@ func TestDockerResultProblemRejectsStaleAndMalformedResults(t *testing.T) {
 
 //testenv:allow the journey prepares only its temporary project and HOME
 func TestStepPrepareDockerBuildCreatesFreshScriptAndRunID(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	resultPath := filepath.Join(project, dockerBuildResultFile)
 	if err := os.WriteFile(resultPath, []byte("stale"), 0o600); err != nil {
@@ -230,6 +232,7 @@ func TestStepPrepareDockerBuildCreatesFreshScriptAndRunID(t *testing.T) {
 }
 
 func TestStepPrepareDockerBuildDoesNotFollowAStaleScriptSymlink(t *testing.T) {
+	t.Parallel()
 	outer := t.TempDir()
 	project := filepath.Join(outer, "project")
 	if err := os.Mkdir(project, 0o750); err != nil {
@@ -297,6 +300,7 @@ func TestStepPrepareDockerBuildReportsProjectFixtureFailures(t *testing.T) {
 }
 
 func TestStepPrepareDockerBuildPreservesProjectIdentityFailures(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	gitPointer := "gitdir: " + filepath.Join(project, "missing.git") + "\n"
 	if err := os.WriteFile(filepath.Join(project, ".git"), []byte(gitPointer), 0o600); err != nil {
@@ -375,6 +379,7 @@ func TestDockerGuestProjectPathUsesTheBindRoot(t *testing.T) {
 }
 
 func TestStepArmDockerBuildToolCallUsesOpencode2BashSchema(t *testing.T) {
+	t.Parallel()
 	stub := &armingStub{}
 	ctx := &Context{
 		TB: t, Agent: opencode2AgentName, Stub: stub, Project: t.TempDir(), dockerBuildRunID: dockerTestRunID,
@@ -429,6 +434,7 @@ func TestStepArmDockerBuildToolCallRejectsInvalidContext(t *testing.T) {
 }
 
 func TestDockerGuestProjectPathReturnsIdentityFailures(t *testing.T) {
+	t.Parallel()
 	project := filepath.Join(t.TempDir(), "missing")
 	if _, err := dockerGuestProjectPath(
 		&Context{Project: project},
@@ -439,6 +445,7 @@ func TestDockerGuestProjectPathReturnsIdentityFailures(t *testing.T) {
 }
 
 func TestDockerInSandboxJourneyIsRegisteredForOpencode2(t *testing.T) {
+	t.Parallel()
 	if !slices.ContainsFunc(
 		Journeys,
 		func(journey Journey) bool { return journey.Name == dockerInSandboxJourney.Name },
@@ -470,6 +477,7 @@ func TestDockerInSandboxJourneyIsRegisteredForOpencode2(t *testing.T) {
 }
 
 func TestStepAssertDockerCLINotProbed(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	ctx := &Context{TB: t, Root: project, Project: project}
 	if err := StepAssertDockerCLINotProbed().Run(ctx); err != nil {
@@ -530,6 +538,7 @@ func TestStepAssertDockerCLINotProbedRejectsNonRegularLogs(t *testing.T) {
 }
 
 func TestStepAssertDockerCLINotProbedRejectsOversizedLog(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	ctx := &Context{TB: t, Root: project, Project: project}
 	logPath := filepath.Join(project, dockerCLIProbeLogFile)
@@ -547,6 +556,7 @@ func TestStepAssertDockerCLINotProbedRejectsOversizedLog(t *testing.T) {
 }
 
 func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing.T) {
+	t.Parallel()
 	dockerfile := string(dockerProbeShadowProjectDockerfile)
 	for _, want := range []string{
 		"FROM agents-sandbox/runner-base-docker:latest",
@@ -642,6 +652,7 @@ func TestDockerProbeShadowScriptRecordsEquivalentProbeShapes(t *testing.T) {
 }
 
 func TestStepAssertDockerBuildResultChecksTheHostMarker(t *testing.T) {
+	t.Parallel()
 	missingProject := t.TempDir()
 	missing := &Context{TB: t, Root: missingProject, Project: missingProject, dockerBuildRunID: dockerTestRunID}
 	if err := stepAssertDockerBuildResult(
@@ -680,6 +691,7 @@ func TestStepAssertDockerBuildResultChecksTheHostMarker(t *testing.T) {
 }
 
 func TestStepAssertDockerBuildResultReadsResultsUpToItsLimit(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	ctx := &Context{TB: t, Root: project, Project: project, dockerBuildRunID: dockerTestRunID}
 	resultPath := filepath.Join(project, dockerBuildResultFile)
@@ -702,6 +714,7 @@ func TestStepAssertDockerBuildResultReadsResultsUpToItsLimit(t *testing.T) {
 }
 
 func TestStepAssertDockerBuildResultRequiresARunID(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{TB: t, Project: t.TempDir()}
 	err := stepAssertDockerBuildResult(time.Millisecond).Run(ctx)
 	if err == nil || err.Error() != "no Docker run ID; prepare the guest script first" {

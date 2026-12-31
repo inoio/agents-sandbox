@@ -11,6 +11,7 @@ import (
 )
 
 func TestStepChooseExitAndSaveNewProviderNeedsASession(t *testing.T) {
+	t.Parallel()
 	err := StepChooseExitAndSaveNewProvider().Run(&Context{TB: t})
 
 	if err == nil || !strings.Contains(err.Error(), "no session") {
@@ -44,6 +45,7 @@ func TestStepChooseExitAndSaveNewProviderReportsAMissingSelection(t *testing.T) 
 
 func TestStepChooseExitAndSaveNewProviderSwitchesAndAcceptsTheSelection(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.05")
+	shortQuitPoll(t)
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 4; " +
 		"printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config\\nmodel") + "; " +
 		"read change && [ \"$change\" = " + saveSelectionChangeKey + " ] || exit 5; " +
@@ -78,6 +80,7 @@ func TestStepChooseExitAndSaveNewProviderReportsASelectionWithoutNumbers(t *test
 
 func TestStepChooseExitAndSaveNewProviderReportsANonZeroExit(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.05")
+	shortQuitPoll(t)
 	script := "read key && [ \"$key\" = " + exitReviewKey + " ] || exit 4; " +
 		"printf '%s\\n' " + shellQuote(saveSelectionPromptMarker+" config\\nmodel") + "; " +
 		"read change && [ \"$change\" = " + saveSelectionChangeKey + " ] || exit 5; " +

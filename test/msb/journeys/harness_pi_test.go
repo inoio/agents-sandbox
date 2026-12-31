@@ -13,18 +13,21 @@ import (
 )
 
 func TestPiMCPRequiresATrustedHTTPSAuthorizationServer(t *testing.T) {
+	t.Parallel()
 	if !Harnesses[piAgentName].MCP.TLS {
 		t.Fatal("Pi's OAuth token endpoint must use HTTPS on the host gateway")
 	}
 }
 
 func TestOhMyPiCallbackMarkerMatchesTheProviderPage(t *testing.T) {
+	t.Parallel()
 	if got := Harnesses[ohMyPiAgentName].Login.CallbackMarker; got != "Authentication successful" {
 		t.Fatalf("callback marker = %q, want the provider template's exact spelling", got)
 	}
 }
 
 func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
+	t.Parallel()
 	var document struct {
 		Providers map[string]struct {
 			BaseURL string              `json:"baseUrl"`
@@ -54,6 +57,7 @@ func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
 // the intro owns the keyboard until it ends, so the prompt never reaches the
 // stub and quit keys never leave the TUI.
 func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
+	t.Parallel()
 	snippets := Harnesses[piAgentName].Stub.Snippets("http://stub.test:1")
 	var settings struct {
 		RadiusIntroShown bool `json:"radiusIntroShown"`
@@ -73,6 +77,7 @@ func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
 // provider stays in models.json, which the seed never copies, so the managed
 // config cannot hold the credential.
 func TestPiLearnFactsSeedSettingsAndALoginStoreWithoutValues(t *testing.T) {
+	t.Parallel()
 	learn := Harnesses[piAgentName].Learn
 	if learn == nil {
 		t.Fatal("pi declares no learn facts")
@@ -106,6 +111,7 @@ func TestPiLearnFactsSeedSettingsAndALoginStoreWithoutValues(t *testing.T) {
 // pi and oh-my-pi share the adapter but read different models files;
 // oh-my-pi also loads a setup overlay so a fresh home reaches the stub.
 func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
+	t.Parallel()
 	for name, path := range map[string]string{piAgentName: piModelsPath, ohMyPiAgentName: ohMyPiModelsPath} {
 		config := Harnesses[name].Stub.HomeFiles("http://stub.test:1")
 		if _, ok := config[path]; !ok {
@@ -128,6 +134,7 @@ func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
 }
 
 func TestOhMyPiMCPLoginPinsAFreeCallbackPort(t *testing.T) {
+	t.Parallel()
 	mcp := Harnesses[ohMyPiAgentName].MCP
 	if mcp == nil || !mcp.PinsCallbackPort {
 		t.Fatal("oh-my-pi's MCP facts do not declare a pinned callback port")
@@ -170,6 +177,7 @@ func TestOhMyPiMCPLoginPinsAFreeCallbackPort(t *testing.T) {
 }
 
 func TestOhMyPiSettingsSnippetMatchesItsPatternAndTurnsOffSideTurns(t *testing.T) {
+	t.Parallel()
 	profile, ok := agent.Lookup(ohMyPiAgentName)
 	if !ok {
 		t.Fatal("oh-my-pi is not registered")

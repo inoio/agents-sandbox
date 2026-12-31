@@ -40,6 +40,7 @@ func showNotification(t *testing.T, notifier *HostNotifier, notification Desktop
 }
 
 func TestStepFakeDesktopNotifierPutsTheNextLaunchsNotifierFirstOnPath(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	for _, label := range []string{"first", "second"} {
 		if err := StepFakeDesktopNotifier(label).Run(c); err != nil {
@@ -63,6 +64,7 @@ func TestStepFakeDesktopNotifierPutsTheNextLaunchsNotifierFirstOnPath(t *testing
 }
 
 func TestLauncherInvocationLeavesPathAloneWithoutAFakeNotifier(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	_, environment, _ := launcherInvocation(c, []string{runCommand}, nil)
 	for _, entry := range environment {
@@ -73,6 +75,7 @@ func TestLauncherInvocationLeavesPathAloneWithoutAFakeNotifier(t *testing.T) {
 }
 
 func TestStepAssertNotifiedWaitsForTheWantedNotification(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	if err := StepFakeDesktopNotifier("client").Run(c); err != nil {
 		t.Fatal(err)
@@ -96,6 +99,7 @@ func TestStepAssertNotifiedWaitsForTheWantedNotification(t *testing.T) {
 }
 
 func TestStepAssertNotifiedNamesWhatTheNotifierShowedInstead(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	if err := StepFakeDesktopNotifier("client").Run(c); err != nil {
 		t.Fatal(err)
@@ -112,6 +116,7 @@ func TestStepAssertNotifiedNamesWhatTheNotifierShowedInstead(t *testing.T) {
 }
 
 func TestStepAssertNoNotificationFailsOnAnyNotification(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	if err := StepFakeDesktopNotifier("quiet").Run(c); err != nil {
 		t.Fatal(err)
@@ -128,7 +133,7 @@ func TestStepAssertNoNotificationFailsOnAnyNotification(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		showNotification(t, c.Notifiers["quiet"], DesktopNotification{Title: notifyInputTitle, Body: "late"})
 	}()
-	if err := stepAssertNoNotification("quiet", 500*time.Millisecond).Run(c); err == nil ||
+	if err := stepAssertNoNotification("quiet", 200*time.Millisecond).Run(c); err == nil ||
 		!strings.Contains(err.Error(), notifyInputTitle) {
 		t.Errorf("a notification shown during the settle: error = %v, want one naming it", err)
 	}
@@ -139,6 +144,7 @@ func TestStepAssertNoNotificationFailsOnAnyNotification(t *testing.T) {
 }
 
 func TestStepScriptQuestionArmsTheAdaptersQuestionCall(t *testing.T) {
+	t.Parallel()
 	stub := &armingStub{}
 	c := notifyContext(t)
 	c.Stub = stub
@@ -187,6 +193,7 @@ func (f failingStub) EndTurnFailures() { *f.failures-- }
 func (f failingStub) ScriptTurnFailure() { *f.failures++ }
 
 func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
+	t.Parallel()
 	failures := 0
 	c := notifyContext(t)
 	c.Stub = failingStub{failures: &failures}
@@ -202,6 +209,7 @@ func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
 }
 
 func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
+	shortStepBudget(t)
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nsleep 0.2\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
@@ -227,6 +235,7 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 }
 
 func TestNotifyChecksReportAnUnreadableNotifier(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	if err := StepFakeDesktopNotifier("client").Run(c); err != nil {
 		t.Fatal(err)
@@ -246,6 +255,7 @@ func TestNotifyChecksReportAnUnreadableNotifier(t *testing.T) {
 }
 
 func TestStepFakeDesktopNotifierReportsWhereItCannotWrite(t *testing.T) {
+	t.Parallel()
 	c := notifyContext(t)
 	c.Home = filepath.Join(t.TempDir(), "home-file")
 	if err := os.WriteFile(c.Home, nil, 0o600); err != nil {
@@ -270,6 +280,7 @@ func TestStepFakeDesktopNotifierReportsWhereItCannotWrite(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
+	t.Parallel()
 	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(notifyContext(t)); err == nil {
 		t.Error("no session: got no error")
 	}
@@ -287,6 +298,7 @@ func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
 }
 
 func TestStepEndTurnFailuresNeedsTheStub(t *testing.T) {
+	t.Parallel()
 	if err := StepEndTurnFailures().Run(notifyContext(t)); err == nil {
 		t.Error("no stub on the context: got no error")
 	}
@@ -304,12 +316,22 @@ func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
-		t.Error("a dialog that never settles: got no error")
+	if err := stepAnswerQuestion("Journeys question?", 2*scaled(dialogSettle)).Run(c); err == nil ||
+		!strings.Contains(err.Error(), "did not settle") {
+		t.Errorf("a dialog that never settles: error = %v, want did not settle", err)
 	}
 }
 
-func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
+func TestAnimatedDialogSettleDefaultsToTwoSeconds(t *testing.T) {
+	if animatedDialogSettle != 2*time.Second {
+		t.Fatalf("animatedDialogSettle = %s, want 2s", animatedDialogSettle)
+	}
+}
+
+func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
+	settle := animatedDialogSettle
+	t.Cleanup(func() { animatedDialogSettle = settle })
+	animatedDialogSettle = 50 * time.Millisecond
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done &\n" +
@@ -323,8 +345,11 @@ func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
+	if err := c.Session.WaitForMarker("Journeys question?", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
-	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+	if err := pressEnterOnDialog(c, c.Session, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(started); waited < animatedDialogSettle {
@@ -336,6 +361,7 @@ func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
 }
 
 func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
+	shortStepBudget(t)
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nprintf 'Review answers\\n'\n" +
@@ -358,6 +384,7 @@ func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
+	shortStepBudget(t)
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nIFS= read -r confirmation\n"
@@ -370,12 +397,15 @@ func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
-		t.Error("a review screen never shown: got no error")
+	budget := scaled(dialogSettle) + 100*time.Millisecond
+	err := stepAnswerQuestion("Journeys question?", budget).Run(c)
+	if err == nil || !strings.Contains(err.Error(), "Review answers") {
+		t.Errorf("a review screen never shown: error = %v, want the missing Review answers marker", err)
 	}
 }
 
 func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
+	t.Parallel()
 	call := claudeCodeHarness.Drive.QuestionCall("Proceed?")
 
 	if call.Name != "AskUserQuestion" || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
@@ -384,6 +414,7 @@ func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 }
 
 func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
+	t.Parallel()
 	for name, tool := range map[string]string{
 		codexAgentName:       "request_user_input",
 		grokAgentName:        "ask_user_question",

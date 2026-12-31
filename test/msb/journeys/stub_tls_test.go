@@ -11,6 +11,7 @@ import (
 // A journey with a TLS stub provisions its CA through the home: manifest and
 // points the harness at it through the env file; without one it does neither.
 func TestStubCAReachesTheHomeAndTheEnvOnlyWithATLSStub(t *testing.T) {
+	t.Parallel()
 	for _, useTLS := range []bool{true, false} {
 		home := t.TempDir()
 		c := &Context{TB: t, Agent: claudeCodeAgentName, Harness: claudeCodeHarness, Home: home}
@@ -43,6 +44,7 @@ func TestStubCAReachesTheHomeAndTheEnvOnlyWithATLSStub(t *testing.T) {
 
 // A plain-HTTP stub has no CA and no roots to trust.
 func TestPlainStubHasNoCA(t *testing.T) {
+	t.Parallel()
 	stub, err := StartStubOAuthServer(t, false)
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +57,7 @@ func TestPlainStubHasNoCA(t *testing.T) {
 // stubCA prefers an HTTPS model stub's CA, then the OAuth stub's, and reports
 // nil when neither has one.
 func TestStubCAPrefersTheModelStubThenTheOAuthStub(t *testing.T) {
+	t.Parallel()
 	plainStub := startTestStub(t)
 	tlsStub, err := StartTLSStubProvider(t)
 	if err != nil {

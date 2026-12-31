@@ -16,6 +16,7 @@ import (
 // the analyser narrows a broad profile to none, and that narrowing must pass
 // whatever the baseline, because none is exclusive and can only shrink egress.
 func TestWidenedBeyondAcceptsNarrowingToNone(t *testing.T) {
+	t.Parallel()
 	after := network.Policy{Profiles: []network.Profile{network.ProfilePublic}}
 	if widenedBeyond(networkPosture{profiles: []network.Profile{network.ProfileNone}}, after, nil) {
 		t.Error("widenedBeyond(none, public) = true, want false: narrowing to none must pass")
@@ -319,6 +320,7 @@ func TestStringsFromSetting(t *testing.T) {
 // to the session agent's own section, so the posture is that section over the
 // shared block, and another agent's section does not count.
 func TestScopeNetworkPostureReadsTheAgentsOwnSection(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	content := "network:\n  profile: public\n  egress-allow: [shared.example]\n" +
 		"agents:\n  opencode2:\n    network:\n      profile: none\n      egress-allow: [stub.example]\n" +
@@ -342,6 +344,7 @@ func TestScopeNetworkPostureReadsTheAgentsOwnSection(t *testing.T) {
 // each block on its own, so a wider shared block stays visible under an
 // agent's none.
 func TestScopeNetworkBlocksKeepsTheSharedBlockApart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	content := "network:\n  profile: public\n" +
 		"agents:\n  opencode2:\n    network:\n      profile: none\n      egress-allow: [stub.example]\n"

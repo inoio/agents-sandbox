@@ -26,6 +26,6 @@ func pollUntil(budget, interval time.Duration, check func() (bool, error), timed
 			return timedOut()
 		}
 		//testenv:allow the poll cadence of a step waiting on a live VM or host stub
-		time.Sleep(interval)
+		time.Sleep(min(interval, time.Until(deadline)))
 	}
 }

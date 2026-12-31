@@ -36,10 +36,9 @@ const notificationTimeout = 60 * time.Second
 const noNotificationSettle = 5 * time.Second
 
 // animatedDialogSettle is how long a dialog that keeps repainting gets to
-// finish opening.
-//
-// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM dialog, not a contract"
-const animatedDialogSettle = 2 * time.Second
+// finish opening. It is a var so the host-side step test can shorten it; the
+// default is pinned by TestAnimatedDialogSettleDefaultsToTwoSeconds.
+var animatedDialogSettle = 2 * time.Second
 
 // StepFakeDesktopNotifier makes the host's desktop notifier a recorder for the
 // journey's next launches, under label, so a check can read the notifications

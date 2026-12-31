@@ -20,6 +20,7 @@ import (
 // under whatever name, so a copied login store fails the step rather than
 // passing the key/placeholder checks.
 func TestStepAssertScopeExcludesHostLoginStore(t *testing.T) {
+	t.Parallel()
 	const agentName = "opencode2"
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, agentName), 0o750); err != nil {
@@ -73,6 +74,7 @@ func TestStepAssertScopeExcludesHostLoginStore(t *testing.T) {
 }
 
 func TestStepAssertNoLearnedCredential(t *testing.T) {
+	t.Parallel()
 	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 	step := StepAssertNoLearnedCredential(stubProviderAPIKey)
 	if err := step.Run(c); err != nil {
@@ -161,12 +163,14 @@ func TestStepAssertNoLearnedCredentialRejectsDeclinedValueFromEveryConfigScope(t
 }
 
 func TestAssertCredentialValueAbsentRejectsAnEmptyValue(t *testing.T) {
+	t.Parallel()
 	if err := assertCredentialValueAbsent(nil, ""); err == nil {
 		t.Fatal("an empty credential value was accepted")
 	}
 }
 
 func TestAssertCredentialValueAbsentReportsScopeInspectionErrors(t *testing.T) {
+	t.Parallel()
 	dirWithTooLongComponent := filepath.Join(t.TempDir(), strings.Repeat("x", 300))
 	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
 		Kind: configpaths.ScopeGenericUser, Dir: dirWithTooLongComponent,
@@ -204,6 +208,7 @@ func TestAssertCredentialValueAbsentReportsWalkErrors(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentReportsFileInspectionErrors(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "broken-link")); err != nil {
 		t.Fatal(err)
@@ -217,6 +222,7 @@ func TestAssertCredentialValueAbsentReportsFileInspectionErrors(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentSkipsDirectories(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o700); err != nil {
 		t.Fatal(err)
@@ -246,6 +252,7 @@ func TestAssertCredentialValueAbsentReportsFileReadErrors(t *testing.T) {
 }
 
 func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
+	t.Parallel()
 	learn := LearnFacts{
 		CredentialEnvVar:             "STUB_API_KEY",
 		ManagedConfigKeys:            []string{"baseURL"},
@@ -290,6 +297,7 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 }
 
 func TestLearnStepsNeedTheHarnesssLearnFacts(t *testing.T) {
+	t.Parallel()
 	if _, err := learnFacts(&Context{Agent: "codex"}); err == nil || !strings.Contains(err.Error(), "codex") {
 		t.Errorf("learnFacts without facts = %v, want an error naming the harness", err)
 	}
@@ -341,6 +349,7 @@ func TestAssertSecretScopeComparesTheValueHostsAndHeaders(t *testing.T) {
 }
 
 func TestStepAssertScopeWrittenNeedsAStub(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
 		t.Fatal(err)
@@ -356,6 +365,7 @@ func TestStepAssertScopeWrittenNeedsAStub(t *testing.T) {
 
 // Without a reference form of its own, a harness is checked for ${ENVVAR}.
 func TestAssertManagedConfigExpectsTheEnvVarPlaceholderByDefault(t *testing.T) {
+	t.Parallel()
 	expectation := scopeExpectation{envVar: "STUB_API_KEY", placeholder: true}
 	for content, wantError := range map[string]bool{"key = '${STUB_API_KEY}'": false, "key = 'literal'": true} {
 		dir := t.TempDir()
@@ -370,6 +380,7 @@ func TestAssertManagedConfigExpectsTheEnvVarPlaceholderByDefault(t *testing.T) {
 // A harness whose config names the credential's env var its own way is checked
 // for that form instead of ${ENVVAR}.
 func TestAssertManagedConfigAcceptsTheHarnesssOwnCredentialReference(t *testing.T) {
+	t.Parallel()
 	learn := *codexHarness.Learn
 	expectation := ScopeWant{
 		ManagedConfig: false,

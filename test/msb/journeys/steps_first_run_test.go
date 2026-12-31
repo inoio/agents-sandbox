@@ -128,6 +128,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 // A harness without a reviewed policy asks nothing; a reviewed one has its
 // summary accepted and then the stub's endpoint taken over.
 func TestStepAnswerStrictImport(t *testing.T) {
+	t.Parallel()
 	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
 		t.Errorf("a harness without a policy: %v", err)
 	}

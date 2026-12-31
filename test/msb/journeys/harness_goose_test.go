@@ -11,6 +11,7 @@ import (
 )
 
 func TestGooseDiagnosticsReadsTheNewestLogFile(t *testing.T) {
+	t.Parallel()
 	// goose writes logs under a date subdirectory (logs/<component>/<date>/
 	// <timestamp>.log), so a bare glob would name the directory and tail would
 	// fail; the command must find a file recursively.
@@ -23,6 +24,7 @@ func TestGooseDiagnosticsReadsTheNewestLogFile(t *testing.T) {
 }
 
 func TestGooseCoreSessionReachesTheStubAndResumesTheNewestSession(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses[gooseAgentName]
 	if !ok || !slices.Contains(coreSessionJourney.Harnesses, gooseAgentName) {
 		t.Fatal("goose has no adapter or core-session coverage")
@@ -57,6 +59,7 @@ func TestGooseCoreSessionReachesTheStubAndResumesTheNewestSession(t *testing.T) 
 }
 
 func TestGooseWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses[gooseAgentName]
 	if !ok {
 		t.Fatal("goose has no adapter")

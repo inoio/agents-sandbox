@@ -31,6 +31,7 @@ func TestStepLaunchMCPLoginBypassesOpenCodeAttachCommands(t *testing.T) {
 }
 
 func TestHermesMCPLoginEnablesTheSandboxBrowserShim(t *testing.T) {
+	t.Parallel()
 	c := shellLoginContext(t, hermesAgentName, "DISPLAY=:journeys hermes mcp login 'journeys'")
 	if err := StepLaunchMCPLogin().Run(c); err != nil {
 		t.Fatal(err)
@@ -39,6 +40,7 @@ func TestHermesMCPLoginEnablesTheSandboxBrowserShim(t *testing.T) {
 }
 
 func TestMCPConnectionCheckDrivesTheLazyHarnessInTheActiveTUI(t *testing.T) {
+	t.Parallel()
 	script := "printf 'ready\\n'; IFS= read -r command; [ \"$command\" = '/mcp test journeys' ]"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, "/bin/sh", "-c", script)
 	if err := ses.WaitForMarker("ready", time.Second); err != nil {
@@ -57,6 +59,7 @@ func TestMCPConnectionCheckDrivesTheLazyHarnessInTheActiveTUI(t *testing.T) {
 }
 
 func TestMCPPersistenceDiscardsCallsMadeBeforeTheVMStopped(t *testing.T) {
+	t.Parallel()
 	c := &Context{OAuth: &StubOAuthServer{authorized: []string{"before-stop"}}, SignInTokens: []string{"before-stop"}}
 	if err := StepResetMCPCalls().Run(c); err != nil {
 		t.Fatal(err)
@@ -92,6 +95,7 @@ func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
 // claude-code's MCP server is declared in the project: the step writes the
 // project file and the approving settings snippet.
 func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
+	t.Parallel()
 	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: Harness{}}); err == nil ||
 		!strings.Contains(err.Error(), "declares no MCP facts") {
 		t.Errorf("no facts: err = %v, want the missing-facts error", err)
@@ -107,6 +111,7 @@ func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
 }
 
 func TestMCPConnectionCheckReportsACommandItCouldNotSend(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, "/bin/sh", "-c", "exit 0")
 	if code, err := ses.WaitExit(3 * time.Second); err != nil || code != 0 {
 		t.Fatalf("setup session exited %d (%v)", code, err)
@@ -122,6 +127,7 @@ func TestMCPConnectionCheckReportsACommandItCouldNotSend(t *testing.T) {
 }
 
 func TestDeclareMCPServerWritesProjectFilesAndSnippets(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: claudeCodeAgentName, Home: t.TempDir(), Project: t.TempDir()}
 	const url = "https://host.microsandbox.internal:1/mcp"
 	if err := declareMCPServer(c, *claudeCodeHarness.MCP, url); err != nil {
@@ -179,6 +185,7 @@ func TestStubSeedsIncludesMCPHomeFilesOnlyForOAuthJourneys(t *testing.T) {
 // A TLS stub must start before the home is seeded, or its CA never reaches
 // the VM; the step refuses the wrong order.
 func TestStepStartStubOAuthServerRefusesToRunAfterSeeding(t *testing.T) {
+	t.Parallel()
 	// A temp home and project keep a mutant that skips the refusal from
 	// writing its declaration into the package dir.
 	c := &Context{
@@ -193,6 +200,7 @@ func TestStepStartStubOAuthServerRefusesToRunAfterSeeding(t *testing.T) {
 // The ordering refusal applies only to a TLS stub after seeding: a TLS stub
 // before seeding, and a plain stub after it, both start.
 func TestStepStartStubOAuthServerRefusesOnlyALateTLSStub(t *testing.T) {
+	t.Parallel()
 	early := &Context{
 		TB:      t,
 		Agent:   claudeCodeAgentName,
@@ -222,6 +230,8 @@ func TestStepStartStubOAuthServerRefusesOnlyALateTLSStub(t *testing.T) {
 }
 
 func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
+	// Not parallel: the test binds the probe-selected callback port to check it
+	// is free, so another callback-port test could compete for it.
 	c := &Context{
 		TB:      t,
 		Agent:   ohMyPiAgentName,
@@ -267,6 +277,8 @@ func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
 }
 
 func TestFreeLoopbackCallbackPortIsFreeOnHostLoopback(t *testing.T) {
+	// Not parallel: the test binds the probe-selected port to check it is free,
+	// so another callback-port test could compete for it.
 	port, err := freeLoopbackCallbackPort()
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +297,7 @@ func TestFreeLoopbackCallbackPortIsFreeOnHostLoopback(t *testing.T) {
 // declareMCPServer reports where a declaration fails: an unknown agent for
 // snippets, an unwritable home, an unwritable project.
 func TestDeclareMCPServerReportsFailures(t *testing.T) {
+	t.Parallel()
 	const url = "https://host.microsandbox.internal:1/mcp"
 	snippetsOnly := MCPFacts{Snippets: codexHarness.MCP.Snippets}
 	if err := declareMCPServer(&Context{Agent: "no-such-agent", Home: t.TempDir()}, snippetsOnly, url); err == nil ||
@@ -472,6 +485,7 @@ func TestProbeHostLoopbackCallbackPortErrorsAndIPv6Handling(t *testing.T) {
 }
 
 func TestSeedAgentSnippetsSkipsAnEmptyMap(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: "nonexistent-agent", Home: t.TempDir()}
 	if err := seedAgentSnippets(c, nil); err != nil {
 		t.Fatalf("seedAgentSnippets(nil) = %v, want nil for an empty snippet set", err)

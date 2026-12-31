@@ -27,6 +27,7 @@ func startTestOAuthServer(t *testing.T) (*StubOAuthServer, *http.Client) {
 }
 
 func TestStubOAuthServerRunsTheAuthorizationCodeFlowWithPKCE(t *testing.T) {
+	t.Parallel()
 	stub, client := startTestOAuthServer(t)
 	mcp := stub.MCPURL()
 
@@ -95,6 +96,7 @@ func TestStubOAuthServerRunsTheAuthorizationCodeFlowWithPKCE(t *testing.T) {
 }
 
 func TestStubOAuthServerRefusesTokensItDidNotIssue(t *testing.T) {
+	t.Parallel()
 	stub, client := startTestOAuthServer(t)
 	unknown := mustPost(t, client, stub.MCPURL(), "application/json", strings.NewReader(`{}`), "Bearer forged")
 	if unknown.StatusCode != http.StatusUnauthorized || len(stub.AuthorizedMCPCalls()) != 0 {
@@ -146,6 +148,7 @@ func TestStubOAuthServerRejectsUnsafeAuthorizationRedirects(t *testing.T) {
 }
 
 func TestStubOAuthServerRequiresPKCEChallenge(t *testing.T) {
+	t.Parallel()
 	stub, client := startTestOAuthServer(t)
 	target := stub.Origin() + "/authorize?" + url.Values{
 		"redirect_uri": {"http://127.0.0.1:4242/callback"},
@@ -190,6 +193,7 @@ func mustPost(t *testing.T, client *http.Client, target, contentType string, bod
 // An HTTPS stub serves on the VM's name for the host with a certificate its
 // own test CA issued, which a client trusting that CA accepts.
 func TestStubOAuthServerServesHTTPSUnderItsTestCA(t *testing.T) {
+	t.Parallel()
 	stub, err := StartStubOAuthServer(t, true)
 	if err != nil {
 		t.Fatal(err)

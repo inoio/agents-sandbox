@@ -448,7 +448,7 @@ func chooseExitAnsweringSecretHostQuestion(
 	if err := ses.Write([]byte(key + "\n")); err != nil {
 		return err
 	}
-	if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
+	if err := pollUntil(budget, quitPollInterval, func() (bool, error) {
 		return answerSecretHostQuestionTick(ses, &offset, expectedHost)
 	}, func() error {
 		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
@@ -536,8 +536,18 @@ func completeLearnPrompt(segment string, prompts []learnPrompt) (learnPrompt, bo
 	return chosen, true
 }
 
+// quitPollInterval is the cadence between polls that may write a quit or apply
+// key. Production taps on the quit cadence; host-side tests shorten it through
+// shortQuitPoll because the shell child answers immediately.
+var quitPollInterval = driver.QuitPressInterval
+
+// launcherExitWait bounds the wait for a launcher to reap after its exit
+// prompt. It is a var so the timeout-path test can shorten it while production
+// keeps the one-second bound.
+var launcherExitWait = time.Second
+
 func waitLauncherExit(ses *driver.Session) error {
-	code, err := ses.WaitExit(time.Second)
+	code, err := ses.WaitExit(launcherExitWait)
 	if err != nil {
 		return fmt.Errorf("the launcher did not exit after the exit prompt: %w", err)
 	}
@@ -776,7 +786,7 @@ func StepAnswerApplyPrompts() Step {
 // that applies silently is not accepted as success.
 func answerApplyPrompts(ses *driver.Session, budget time.Duration, expectedHost string) error {
 	offset := 0
-	if err := pollUntil(budget, driver.QuitPressInterval, func() (bool, error) {
+	if err := pollUntil(budget, quitPollInterval, func() (bool, error) {
 		return answerApplyPromptTick(ses, &offset, expectedHost)
 	}, func() error {
 		// The last answer can end the replay right at the deadline.
@@ -815,7 +825,7 @@ func answerPromptsUntilExit(ses *driver.Session, budget time.Duration, requiredM
 		// The next poll sees the exit.
 		return false, nil
 	}
-	if err := pollUntil(budget, driver.QuitPressInterval, answerUntilExit, func() error {
+	if err := pollUntil(budget, quitPollInterval, answerUntilExit, func() error {
 		// The last answer can end the replay right at the deadline.
 		// gomutants:disable-next-line BRANCH_IF reason="an exit landing between the last poll and the deadline is a race a test cannot stage"
 		if ses.HasExited() {
