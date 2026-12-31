@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	msbruntime "github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -186,6 +187,11 @@ func runRootPreflight(
 	if err != nil {
 		return fmt.Errorf("resolve project identity: %w", err)
 	}
+	if launchCommand(cmd) {
+		if refuseErr := prepare.RefuseOutsideWorktree(identity); refuseErr != nil {
+			return refuseErr
+		}
+	}
 	if gateErr := gateProjectConfig(cmd, ui, identity, projectPaths); gateErr != nil {
 		return gateErr
 	}
@@ -240,6 +246,20 @@ var refreshImageCache = image.EnsureCacheFresh
 func runImageCacheRefresh(ctx context.Context, ui image.CacheRefreshUI) {
 	if _, err := refreshImageCache(ctx, ui); err != nil {
 		ui.Warnf("could not refresh the runner image cache for the microsandbox update: %v", err)
+	}
+}
+
+// launchCommand reports whether cmd starts a run or shell session (the bare
+// root command implies run), the commands an outside worktree refuses.
+func launchCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	switch cmd.Name() {
+	case naming.Prefix, cmdRun, cmdShell:
+		return true
+	default:
+		return false
 	}
 }
 

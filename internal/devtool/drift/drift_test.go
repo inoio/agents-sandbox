@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 type fakeGitCall struct {
@@ -97,7 +97,7 @@ func runDrift(
 
 func TestRunProbeFailure(t *testing.T) {
 	runner := scriptedRunner(t, map[string]scriptedResponse{
-		key("rev-parse", "--git-dir"): {err: &git.CommandError{Stderr: "fatal: not a git repository\n", ExitCode: 128}},
+		key("rev-parse", "--git-dir"): {err: &proc.Error{Stderr: "fatal: not a git repository\n", ExitCode: 128}},
 	})
 	status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
 	if status != 2 {
@@ -161,7 +161,7 @@ func TestRunFetchFailure(t *testing.T) {
 		runner := scriptedRunner(t, map[string]scriptedResponse{
 			key("rev-parse", "--git-dir"): {output: ".git"},
 			key("fetch", "--quiet", "origin"): {
-				err: &git.CommandError{Stderr: "fatal: no remote\n", ExitCode: 128},
+				err: &proc.Error{Stderr: "fatal: no remote\n", ExitCode: 128},
 			},
 			key("rev-parse", "--verify", "--quiet", "main^{commit}"): {output: "unexpected"},
 		})
@@ -203,7 +203,7 @@ func TestRunMissingBase(t *testing.T) {
 		key("rev-parse", "--git-dir"):     {output: ".git"},
 		key("fetch", "--quiet", "origin"): {},
 		key("rev-parse", "--verify", "--quiet", "main^{commit}"): {
-			err: &git.CommandError{Stderr: "fatal: Needed a single revision\n", ExitCode: 128},
+			err: &proc.Error{Stderr: "fatal: Needed a single revision\n", ExitCode: 128},
 		},
 	})
 	status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -234,7 +234,7 @@ func TestRunMergeBaseFailures(t *testing.T) {
 	t.Run("no merge-base exit one empty stderr", func(t *testing.T) {
 		responses := baseResponses()
 		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
-			err: &git.CommandError{ExitCode: 1},
+			err: &proc.Error{ExitCode: 1},
 		}
 		runner := scriptedRunner(t, responses)
 		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -267,7 +267,7 @@ func TestRunMergeBaseFailures(t *testing.T) {
 	t.Run("exit one with stderr propagates", func(t *testing.T) {
 		responses := baseResponses()
 		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
-			err: &git.CommandError{Stderr: "fatal: ambiguous argument\n", ExitCode: 1},
+			err: &proc.Error{Stderr: "fatal: ambiguous argument\n", ExitCode: 1},
 		}
 		runner := scriptedRunner(t, responses)
 		status, _, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -282,7 +282,7 @@ func TestRunMergeBaseFailures(t *testing.T) {
 	t.Run("other status propagates stderr and status", func(t *testing.T) {
 		responses := baseResponses()
 		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
-			err: &git.CommandError{Stderr: "fatal: bad object\n", ExitCode: 128},
+			err: &proc.Error{Stderr: "fatal: bad object\n", ExitCode: 128},
 		}
 		runner := scriptedRunner(t, responses)
 		status, _, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -321,7 +321,7 @@ func TestRunMergeBaseNotClassifiedWhenNotExitOneOrOutputNotEmpty(t *testing.T) {
 	t.Run("exit status other than one with empty stderr propagates", func(t *testing.T) {
 		responses := baseResponses()
 		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
-			err: &git.CommandError{ExitCode: 128},
+			err: &proc.Error{ExitCode: 128},
 		}
 		runner := scriptedRunner(t, responses)
 		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -337,7 +337,22 @@ func TestRunMergeBaseNotClassifiedWhenNotExitOneOrOutputNotEmpty(t *testing.T) {
 		responses := baseResponses()
 		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
 			output: "partial",
-			err:    &git.CommandError{ExitCode: 1},
+			err:    &proc.Error{ExitCode: 1},
+		}
+		runner := scriptedRunner(t, responses)
+		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stdout != "" || stderr != "" {
+			t.Fatalf("stdout = %q stderr = %q, want empty", stdout, stderr)
+		}
+	})
+
+	t.Run("signaled exit one with empty stderr propagates", func(t *testing.T) {
+		responses := baseResponses()
+		responses[key("merge-base", "main", "HEAD")] = scriptedResponse{
+			err: &proc.Error{ExitCode: 1, Signaled: true},
 		}
 		runner := scriptedRunner(t, responses)
 		status, stdout, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -576,7 +591,7 @@ func TestRunOverlapCommitLogFailurePropagates(t *testing.T) {
 	responses := fullResponses()
 	delete(responses, key("log", "--oneline", testMergeBase+"..main", "--", "alpha.go"))
 	responses[key("log", "--oneline", testMergeBase+"..main", "--", "alpha.go")] = scriptedResponse{
-		err: &git.CommandError{Stderr: "fatal: overlap log failed\n", ExitCode: 42},
+		err: &proc.Error{Stderr: "fatal: overlap log failed\n", ExitCode: 42},
 	}
 	runner := scriptedRunner(t, responses)
 	status, _, stderr := runDrift(t, runner, Options{Base: testBase, Repo: "repo"})
@@ -589,7 +604,7 @@ func TestRunOverlapCommitLogFailurePropagates(t *testing.T) {
 }
 
 func TestRunLaterGitFailuresPropagate(t *testing.T) {
-	failure := &git.CommandError{Stderr: "fatal: simulated failure\n", ExitCode: 42}
+	failure := &proc.Error{Stderr: "fatal: simulated failure\n", ExitCode: 42}
 	for _, command := range []string{
 		key("log", "--oneline", testMergeBase+"..main"),
 		key("log", "--oneline", testMergeBase+"..HEAD"),

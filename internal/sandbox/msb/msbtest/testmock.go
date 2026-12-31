@@ -2,6 +2,7 @@
 package msbtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -774,11 +775,29 @@ func (m *MockSandbox) Shell(_ context.Context, command string, _ msb.ExecRequest
 	return &TestResult{success: true}, nil
 }
 
+// PathResolutionVerb is the guest-helper verb reprovision asks its
+// provisioning path resolution of. The mock and wrapping test doubles
+// recognize the exec by it; it is duplicated here because the test-double
+// package cannot import the production package.
+const PathResolutionVerb = "resolve"
+
+// PathResolutionPaths reads the resolution exec's NUL-delimited stdin, the
+// paths its doubles answer one by one.
+func PathResolutionPaths(stdin []byte) []string {
+	var paths []string
+	for field := range strings.SplitSeq(string(bytes.TrimSuffix(stdin, []byte{0})), "\x00") {
+		if field != "" {
+			paths = append(paths, field)
+		}
+	}
+	return paths
+}
+
 func (m *MockSandbox) Exec(
 	_ context.Context,
 	command string,
 	args []string,
-	_ msb.ExecRequest,
+	req msb.ExecRequest,
 ) (msb.ShellResult, error) {
 	if m.ExecErr != nil {
 		return nil, m.ExecErr
@@ -789,6 +808,17 @@ func (m *MockSandbox) Exec(
 	}
 	if out, ok := m.ExecOut[key]; ok {
 		return out, nil
+	}
+	// A mocked VM answers the provisioning path-resolution exec with identity
+	// resolutions: each requested path resolves to itself, which is what a
+	// healthy VM reports for paths that hold no symlink. Tests that need a
+	// symlinked answer wrap the mock or set ExecOut for the resolution argv.
+	if command == guest.HelperPath && len(args) == 1 && args[0] == PathResolutionVerb {
+		var reply bytes.Buffer
+		for _, path := range PathResolutionPaths(req.StdinBytes) {
+			reply.WriteString(path + "\x00\x00")
+		}
+		return NewTestResult(true, 0, reply.String(), "", nil), nil
 	}
 	// Return successful result when no override is configured.
 	return &TestResult{success: true}, nil

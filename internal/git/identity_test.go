@@ -111,6 +111,24 @@ func TestResolveIdentityResolvesSymlinks(t *testing.T) {
 // --separate-git-dir checkout or a submodule, not a linked worktree, so it
 // keeps its own worktree as the bind root and hashes the common dir like any
 // checkout.
+// TestResolveIdentityOutsideWorktreeKeepsDeprecatedOwnIdentity pins the
+// deprecated compatibility path (eligible for removal in 0.10.0): an outside
+// worktree keeps its own checkout slug hashed from the worktree root and its
+// own bind root for non-launch commands, distinct from its checkout's.
+func TestResolveIdentityOutsideWorktreeKeepsDeprecatedOwnIdentity(t *testing.T) {
+	checkout := mustResolvePath(t, t.TempDir())
+	worktree := filepath.Join(mustResolvePath(t, t.TempDir()), "wt")
+	writeOutsideWorktree(t, checkout, worktree)
+
+	got := mustResolveIdentity(t, worktree)
+	checkoutIdentity := mustResolveIdentity(t, checkout)
+
+	require.True(t, got.OutsideWorktree)
+	require.Equal(t, worktree, got.BindRoot)
+	require.Equal(t, projectSlug(sanitizeFolderName("wt"), worktree), got.CheckoutSlug)
+	require.NotEqual(t, checkoutIdentity.CheckoutSlug, got.CheckoutSlug)
+}
+
 func TestResolveIdentitySeparateGitDirIsNotOutside(t *testing.T) {
 	t.Run("separate git dir", func(t *testing.T) {
 		root := mustResolvePath(t, t.TempDir())

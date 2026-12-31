@@ -14,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
@@ -60,6 +61,37 @@ const (
 	ModeNativeStack
 )
 
+// Deps bundles the external seams the enqueue command uses.
+type Deps struct {
+	GH       gh.Runner
+	Gate     prreview.GateEvaluator
+	GateDeps prreview.Deps
+	Sleeper  poll.Sleeper
+}
+
+// DefaultDeps returns production seams.
+func DefaultDeps() Deps {
+	return Deps{
+		GH:       gh.Default(),
+		Gate:     prreview.Gate,
+		GateDeps: prreview.DefaultDeps(),
+		Sleeper:  poll.Real{},
+	}
+}
+
+func (deps Deps) withDefaults() Deps {
+	if deps.GH == nil {
+		deps.GH = gh.Default()
+	}
+	if deps.Gate == nil {
+		deps.Gate = prreview.Gate
+	}
+	if deps.Sleeper == nil {
+		deps.Sleeper = poll.Real{}
+	}
+	return deps
+}
+
 // Options are the resolved inputs for enqueue-pr.
 type Options struct {
 	Mode           Mode
@@ -71,7 +103,6 @@ type Options struct {
 	SettleDelay    time.Duration
 	AdmitPolls     int
 	APIVersion     string
-	GateDeps       prreview.Deps
 }
 
 // DefaultOptions returns the production environment defaults.
@@ -86,7 +117,6 @@ func DefaultOptions() Options {
 		SettleDelay:    DefaultSettleDelay,
 		AdmitPolls:     DefaultAdmitPolls,
 		APIVersion:     DefaultAPIVersion,
-		GateDeps:       prreview.DefaultDeps(),
 	}
 }
 
@@ -107,24 +137,13 @@ type runner struct {
 func Run(
 	ctx context.Context,
 	options Options,
-	ghRunner gh.Runner,
-	gate prreview.GateEvaluator,
-	_ poll.Clock,
-	sleeper poll.Sleeper,
+	deps Deps,
 	stdout, stderr io.Writer,
 ) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ghRunner == nil {
-		ghRunner = gh.Default()
-	}
-	if gate == nil {
-		gate = prreview.Gate
-	}
-	if sleeper == nil {
-		sleeper = poll.Real{}
-	}
+	deps = deps.withDefaults()
 	if err := validateOptions(options); err != nil {
 		fmt.Fprintf(stderr, "enqueue-pr: %s\n", err.Error())
 		return 2
@@ -132,10 +151,10 @@ func Run(
 	current := &runner{
 		ctx:      ctx,
 		options:  options,
-		ghRunner: ghRunner,
-		gate:     gate,
-		gateDeps: options.GateDeps,
-		sleeper:  sleeper,
+		ghRunner: deps.GH,
+		gate:     deps.Gate,
+		gateDeps: deps.GateDeps,
+		sleeper:  deps.Sleeper,
 		stdout:   stdout,
 		stderr:   stderr,
 	}
@@ -210,7 +229,7 @@ func (r *runner) sleep(delay time.Duration) bool {
 }
 
 func writeCommandStderr(stderr io.Writer, err error) {
-	if text := gh.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(stderr, text)
 	}
 }
@@ -520,7 +539,7 @@ func (r *runner) runChecksCommand(pr int, watch bool) (int, error) {
 		args = append(args, "--watch", "--fail-fast")
 	}
 	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
-		return gh.ExitStatus(err), err
+		return proc.ExitStatus(err), err
 	}
 	return 0, nil
 }
@@ -1121,7 +1140,7 @@ func (r *runner) runStack(prs []int) int {
 		"defaultBranchRef",
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
-		return gh.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	defaultBranch := repoView.DefaultBranchRef.Name
 	previousHead := ""

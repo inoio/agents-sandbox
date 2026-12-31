@@ -9,17 +9,13 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
 const waitForChecksTestHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 type waitForChecksCapture struct {
 	options checks.Options
-	runner  gh.Runner
-	clock   poll.Clock
-	sleeper poll.Sleeper
+	deps    checks.Deps
 	called  bool
 	status  int
 }
@@ -29,16 +25,12 @@ func stubWaitForChecks(t *testing.T, capture *waitForChecksCapture) {
 	stub(t, &waitForChecks, func(
 		_ context.Context,
 		options checks.Options,
-		runner gh.Runner,
-		clock poll.Clock,
-		sleeper poll.Sleeper,
+		deps checks.Deps,
 		stdout, stderr io.Writer,
 	) int {
 		capture.called = true
 		capture.options = options
-		capture.runner = runner
-		capture.clock = clock
-		capture.sleeper = sleeper
+		capture.deps = deps
 		_, _ = io.WriteString(stdout, "checks-out\n")
 		_, _ = io.WriteString(stderr, "checks-err\n")
 		return capture.status
@@ -110,12 +102,12 @@ func TestRunWaitForChecksOptions(t *testing.T) {
 		if capture.options != want {
 			t.Errorf("options = %+v, want %+v", capture.options, want)
 		}
-		if capture.runner == nil || capture.clock == nil || capture.sleeper == nil {
+		if capture.deps.GH == nil || capture.deps.Clock == nil || capture.deps.Sleeper == nil {
 			t.Errorf(
-				"deps = runner %v clock %v sleeper %v, want defaults",
-				capture.runner,
-				capture.clock,
-				capture.sleeper,
+				"deps = GH %v clock %v sleeper %v, want defaults",
+				capture.deps.GH,
+				capture.deps.Clock,
+				capture.deps.Sleeper,
 			)
 		}
 		if stdout.String() != "checks-out\n" || stderr.String() != "checks-err\n" {

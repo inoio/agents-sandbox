@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	saveSelectionAccept  = "a"
-	saveSelectionChange  = "c"
-	saveSelectionNothing = "n"
+	saveSelectionAccept     = "a"
+	saveSelectionChange     = "c"
+	saveSelectionShowValues = "v"
+	saveSelectionNothing    = "n"
 )
 
 // managedConfigChoiceCheck validates an accepted selection before it is saved.
@@ -114,6 +115,11 @@ func askManagedConfigSelection(
 	switch answer {
 	case saveSelectionAccept:
 		return acceptManagedConfigSelection(settings, selection, check, notes)
+	case saveSelectionShowValues:
+		return managedConfigSelectionAnswer{
+			selection: nil, accepted: false, done: false,
+			notes: []string{renderManagedConfigValues(settings, selection)},
+		}, nil
 	case saveSelectionChange:
 		ui.DiscardTypeAhead()
 		numbers, err := ui.Input("Numbers to switch, such as `1 5-7`", "")
@@ -239,6 +245,11 @@ func managedConfigSelectionChoices() []termio.Choice {
 	return []termio.Choice{
 		{Key: saveSelectionAccept, Label: "Accept", Description: "save the selected settings"},
 		{Key: saveSelectionChange, Label: "Change", Description: "enter the numbers to switch"},
+		{
+			Key:         saveSelectionShowValues,
+			Label:       "Show values",
+			Description: "unreviewed ones may contain a password or token",
+		},
 		{Key: saveSelectionNothing, Label: "Save nothing", Description: "leave the managed config unchanged"},
 	}
 }
@@ -256,29 +267,7 @@ func renderManagedConfigSelection(
 	lines = append(lines, notes...)
 	var save, leave []string
 	for position, index := range selection.Numbered() {
-		setting := settings[index]
-		shown := setting.Value
-		if setting.Large {
-			shown = setting.Shown
-			if shown == "" {
-				shown = "large value"
-			}
-		}
-		line := fmt.Sprintf("  %3d  %s: %s", position+1,
-			termio.EscapeControl(setting.Name), termio.EscapeControl(shown))
-		if hosts := saveSecretHosts(setting.Secrets); len(hosts) > 0 {
-			line += "  stored as a secret for " + strings.Join(hosts, ", ")
-		}
-		if setting.Asked {
-			consent := termio.EscapeControl(setting.ConsentDescription)
-			if consent == "" {
-				consent = "needs your choice"
-			}
-			line += "  " + consent
-		}
-		if setting.Warning != "" {
-			line += "  " + termio.EscapeControl(setting.Warning)
-		}
+		line := renderManagedConfigSettingLine(settings[index], position+1)
 		if selection.State(index) == transfer.SelectionTake {
 			save = append(save, line)
 		} else {
@@ -295,6 +284,48 @@ func renderManagedConfigSelection(
 	appendGroup("Save:", save)
 	appendGroup("Leave out:", leave)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// renderManagedConfigValues lists the whole redacted values on request, as the
+// import summary does; a large line shows its value when switched on instead.
+func renderManagedConfigValues(settings []transfer.ImportSetting, selection *transfer.SelectionList) string {
+	lines := []string{"Values:"}
+	for position, index := range selection.Numbered() {
+		setting := settings[index]
+		if setting.Large {
+			continue
+		}
+		value := termio.EscapeControl(strings.ReplaceAll(setting.Value, "\n", "; "))
+		lines = append(lines, fmt.Sprintf("  %3d  %s = %s", position+1,
+			termio.EscapeControl(setting.Name), value))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderManagedConfigSettingLine(setting transfer.ImportSetting, number int) string {
+	shown := setting.Value
+	if setting.Large || setting.Unreviewed {
+		shown = setting.Shown
+		if shown == "" {
+			shown = "large value"
+		}
+	}
+	line := fmt.Sprintf("  %3d  %s: %s", number,
+		termio.EscapeControl(setting.Name), termio.EscapeControl(shown))
+	if hosts := saveSecretHosts(setting.Secrets); len(hosts) > 0 {
+		line += "  stored as a secret for " + strings.Join(hosts, ", ")
+	}
+	if setting.Asked {
+		consent := termio.EscapeControl(setting.ConsentDescription)
+		if consent == "" {
+			consent = "needs your choice"
+		}
+		line += "  " + consent
+	}
+	if setting.Warning != "" {
+		line += "  " + termio.EscapeControl(setting.Warning)
+	}
+	return line
 }
 
 func saveSecretHosts(secrets []transfer.HeaderSecret) []string {

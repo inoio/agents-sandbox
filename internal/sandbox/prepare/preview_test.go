@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -718,6 +719,25 @@ func TestPreviewSandboxErrorsWhenIdentityUnresolvable(t *testing.T) {
 	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err == nil {
 		t.Fatal("PreviewSandbox succeeded with an unresolvable identity, want an error")
+	}
+}
+
+// TestPreviewSandboxRefusesOutsideWorktree pins that the preview reports the
+// same outside-worktree refusal as a real run, before inspecting Docker or msb.
+func TestPreviewSandboxRefusesOutsideWorktree(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	checkout, worktree := outsideWorktreeDir(t)
+	t.Chdir(worktree)
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
+	if err == nil {
+		t.Fatal("PreviewSandbox succeeded in an outside worktree, want a refusal")
+	}
+	for _, want := range []string{"outside its checkout", worktree, checkout, docslink.PageURL("recipes/bare-worktrees")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PreviewSandbox error = %v, want it to name %q", err, want)
+		}
 	}
 }
 

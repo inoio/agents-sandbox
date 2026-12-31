@@ -275,18 +275,28 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 		return unreviewed()
 	}
 	decision := deciding.decide(t.receiver, keyPath, node, ctx)
-	if ctx != nil && ctx.Direction == TransferWriteBack {
-		// Only an admitted setting can be left out; a credential or unsupported
-		// value the policy refuses must still refuse the whole unit.
-		if deciding.rule == saveLeftOut && decision.Disposition == Allow {
-			return unreviewed()
+	if ctx == nil || ctx.Direction != TransferWriteBack {
+		return decision
+	}
+	// Only an admitted setting can be left out; a credential or unsupported
+	// value the policy refuses must still refuse the whole unit.
+	if deciding.rule == saveLeftOut {
+		switch decision.Disposition {
+		case Allow:
+			decision = unreviewed()
+			decision.LeftOutSetting = true
+			return decision
+		case Unreviewed:
+			decision.LeftOutSetting = true
+			return decision
+		case Refuse, StaticCredential, AuthorizedReference:
 		}
-		// An unreviewed endpoint is still security-sensitive when its row
-		// requires an exact write-back comparison.
-		if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
-			t.compareMode(keyPath) == CompareEndpoint {
-			return allow()
-		}
+	}
+	// An unreviewed endpoint is still security-sensitive when its row
+	// requires an exact write-back comparison.
+	if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
+		t.compareMode(keyPath) == CompareEndpoint {
+		return allow()
 	}
 	return decision
 }

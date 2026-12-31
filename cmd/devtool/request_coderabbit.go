@@ -32,7 +32,12 @@ cannot read, 2 on a usage error, 3 when both hourly slots are spent, 4 when the
 pull request has more than 100 changed files.
 `
 
-func runRequestCoderabbit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runRequestCoderabbit(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	options, outcome, message := parseRequestCoderabbitArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -44,7 +49,9 @@ func runRequestCoderabbit(ctx context.Context, args []string, stdout, stderr io.
 		return 2
 	case prReviewParseOK:
 	}
-	return coderabbitRequest(ctx, options, coderabbit.DefaultDeps(), stdout, stderr)
+	deps := coderabbit.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
+	return coderabbitRequest(ctx, options, deps, stdout, stderr)
 }
 
 func parseRequestCoderabbitArgs(args []string) (coderabbit.RequestOptions, prReviewParseOutcome, string) {

@@ -28,3 +28,22 @@ func processToken(pid int) (string, bool) {
 	start := info.Proc.P_starttime
 	return fmt.Sprintf("%d.%d", start.Sec, start.Usec), true
 }
+
+func processChildren() map[int][]processIdentity {
+	children := make(map[int][]processIdentity)
+	processes, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return children
+	}
+	for _, process := range processes {
+		pid := int(process.Proc.P_pid)
+		if pid <= 0 {
+			continue
+		}
+		parent := int(process.Eproc.Ppid)
+		start := process.Proc.P_starttime
+		token := fmt.Sprintf("%d.%d", start.Sec, start.Usec)
+		children[parent] = append(children[parent], processIdentity{pid: pid, token: token})
+	}
+	return children
+}

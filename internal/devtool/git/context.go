@@ -15,44 +15,58 @@ type Runner interface {
 	RunInput(ctx context.Context, repo, input string, args ...string) (string, error)
 }
 
+// InteractiveRunner is implemented by a Runner that can let a child read
+// credentials from the caller's terminal.
+type InteractiveRunner interface {
+	RunInteractive(ctx context.Context, repo string, args ...string) (string, error)
+}
+
+// RunInteractive runs git with terminal access when the runner supports it,
+// falling back to Run for runners that do not.
+func RunInteractive(ctx context.Context, runner Runner, repo string, args ...string) (string, error) {
+	if interactive, ok := runner.(InteractiveRunner); ok {
+		return interactive.RunInteractive(ctx, repo, args...)
+	}
+	return runner.Run(ctx, repo, args...)
+}
+
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
-
-type signaledCommandError struct {
-	*CommandError
-}
-
-func (e *signaledCommandError) Unwrap() error { return e.CommandError }
-
-// IsSignaledCommandError reports whether err is a git failure caused by the
-// command being terminated by a signal.
-func IsSignaledCommandError(err error) bool {
-	_, ok := errors.AsType[*signaledCommandError](err)
-	return ok
-}
 
 var procRun = proc.Run
 
 type productionRunner struct{}
 
 func (productionRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {
-	return runWithProc(ctx, repo, nil, args)
+	return runWithProc(ctx, repo, nil, args, false)
 }
 
 func (productionRunner) RunInput(ctx context.Context, repo, input string, args ...string) (string, error) {
-	return runWithProc(ctx, repo, []byte(input), args)
+	return runWithProc(ctx, repo, []byte(input), args, false)
 }
 
-func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) (string, error) {
+func (productionRunner) RunInteractive(ctx context.Context, repo string, args ...string) (string, error) {
+	return runWithProc(ctx, repo, nil, args, true)
+}
+
+func runWithProc(
+	ctx context.Context,
+	repo string,
+	stdin []byte,
+	args []string,
+	interactive bool,
+) (string, error) {
 	fullArgs := append([]string{"git", "-C", repo}, args...)
-	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
+	output, err := procRun(ctx, fullArgs, proc.Options{
+		Dir:         "",
+		Env:         nil,
+		Stdin:       stdin,
+		Grace:       0,
+		Interactive: interactive,
+	})
 	if err != nil {
-		if commandErr, ok := errors.AsType[*proc.Error](err); ok {
-			converted := &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
-			if commandErr.Signaled {
-				return "", &signaledCommandError{CommandError: converted}
-			}
-			return "", converted
+		if procErr, ok := errors.AsType[*proc.Error](err); ok {
+			procErr.Name = "git"
 		}
 		return "", err
 	}
@@ -62,6 +76,12 @@ func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) 
 // IsRepositoryContext reports whether repo is inside a git work tree.
 func IsRepositoryContext(ctx context.Context, runner Runner, repo string) bool {
 	_, err := runner.Run(ctx, repo, "rev-parse", "--git-dir")
+	return err == nil
+}
+
+// HeadExistsContext reports whether the repository at repo has a resolvable HEAD.
+func HeadExistsContext(ctx context.Context, runner Runner, repo string) bool {
+	_, err := runner.Run(ctx, repo, "rev-parse", "--verify", "--quiet", "HEAD")
 	return err == nil
 }
 
@@ -173,7 +193,7 @@ func MergeTree(ctx context.Context, runner Runner, repo, base, commit string) (M
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return MergeTreeResult{}, ctxErr
 		}
-		if commandErr, ok := errors.AsType[*CommandError](err); ok && commandErr.ExitCode == 1 {
+		if procErr, ok := errors.AsType[*proc.Error](err); ok && procErr.ExitCode == 1 {
 			return MergeTreeResult{Tree: "", Conflict: true}, nil
 		}
 		return MergeTreeResult{}, err
@@ -199,10 +219,10 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", false, ctxErr
 		}
-		if commandErr, ok := errors.AsType[*CommandError](err); ok &&
-			!IsSignaledCommandError(err) &&
-			commandErr.ExitCode == 1 &&
-			strings.TrimSpace(commandErr.Stderr) == "" {
+		if procErr, ok := errors.AsType[*proc.Error](err); ok &&
+			!proc.Signaled(err) &&
+			procErr.ExitCode == 1 &&
+			strings.TrimSpace(procErr.Stderr) == "" {
 			return "", false, nil
 		}
 		return "", false, err

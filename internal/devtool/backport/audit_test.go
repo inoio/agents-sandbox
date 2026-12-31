@@ -14,7 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 func stubGH(t *testing.T, handler func(args []string) (string, error)) {
@@ -210,7 +210,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 				return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
 			}
 			if strings.HasPrefix(call, "issue list ") {
-				return "", &gh.CommandError{Stderr: "issue list failed\n", ExitCode: 4}
+				return "", &proc.Error{Stderr: "issue list failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
@@ -254,7 +254,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 			case strings.HasPrefix(call, "issue list "):
 				return `[{"number":5,"closedByPullRequestsReferences":[7]}]`, nil
 			case strings.HasPrefix(call, "pr view 7 "):
-				return "", &gh.CommandError{Stderr: "pr view failed\n", ExitCode: 4}
+				return "", &proc.Error{Stderr: "pr view failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
@@ -344,7 +344,7 @@ func TestRunAuditSkipsPullWithoutMergeCommit(t *testing.T) {
 func TestRunAuditNoReleaseBranch(t *testing.T) {
 	t.Run("not a repository", func(t *testing.T) {
 		stubGit(t, func(string, ...string) (string, error) {
-			return "", &git.CommandError{Stderr: "fatal: not a git repository", ExitCode: 128}
+			return "", &proc.Error{Stderr: "fatal: not a git repository", ExitCode: 128}
 		})
 		stubGH(t, func(args []string) (string, error) {
 			t.Fatalf("gh called for non-repository: %v", args)
@@ -598,7 +598,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 	})
 
 	t.Run("gh failure propagates status and stderr", func(t *testing.T) {
-		wantErr := &gh.CommandError{Stderr: "gh: rate limited\n", ExitCode: 4}
+		wantErr := &proc.Error{Stderr: "gh: rate limited\n", ExitCode: 4}
 		stubGH(t, func([]string) (string, error) { return "", wantErr })
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
@@ -614,7 +614,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 			if slices.Equal(args, []string{"rev-parse", "--git-dir"}) {
 				return ".git", nil
 			}
-			return "", &git.CommandError{Stderr: "fatal: refs failed\n", ExitCode: 128}
+			return "", &proc.Error{Stderr: "fatal: refs failed\n", ExitCode: 128}
 		})
 		var stdout, stderr bytes.Buffer
 		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
@@ -638,7 +638,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", func(args []string) (string, error, bool) {
 			if strings.Join(args, " ") == "log -p --no-merges refs/heads/release/0.1" {
-				return "", &git.CommandError{Stderr: "fatal: bad object\n", ExitCode: 128}, true
+				return "", &proc.Error{Stderr: "fatal: bad object\n", ExitCode: 128}, true
 			}
 			return "", nil, false
 		}))
@@ -695,7 +695,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 		options := auditDefaults()
 		stubAuditSinglePR(t, func(args []string) (string, error, bool) {
 			if strings.Join(args, " ") == "cat-file -e m7^{commit}" {
-				return "", &git.CommandError{Stderr: "fatal: missing", ExitCode: 128}, true
+				return "", &proc.Error{Stderr: "fatal: missing", ExitCode: 128}, true
 			}
 			return "", nil, false
 		})
@@ -720,7 +720,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 			case "cat-file -e m7^{commit}":
 				return "", nil, true
 			case "log --no-merges --reverse --format=%H m7^1..m7":
-				return "", &git.CommandError{Stderr: "fatal: log failed", ExitCode: 128}, true
+				return "", &proc.Error{Stderr: "fatal: log failed", ExitCode: 128}, true
 			}
 			return "", nil, false
 		})
@@ -745,7 +745,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 			case "log --no-merges --reverse --format=%H m7^1..m7":
 				return "c1\n", nil, true
 			case "show c1":
-				return "", &git.CommandError{Stderr: "fatal: show failed", ExitCode: 128}, true
+				return "", &proc.Error{Stderr: "fatal: show failed", ExitCode: 128}, true
 			}
 			return "", nil, false
 		})
@@ -921,7 +921,7 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 
 func TestPullListReturnsGHFailureStatus(t *testing.T) {
 	stubGH(t, func([]string) (string, error) {
-		return "", &gh.CommandError{Stderr: "gh failed\n", ExitCode: 4}
+		return "", &proc.Error{Stderr: "gh failed\n", ExitCode: 4}
 	})
 	var stderr bytes.Buffer
 	pulls, status := pullList(context.Background(), &stderr, "source", 10, "pr", "list")
@@ -970,7 +970,7 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 	t.Run("missing merge commit", func(t *testing.T) {
 		stubGit(t, func(repo string, args ...string) (string, error) {
 			if strings.Join(args, " ") == "cat-file -e m7^{commit}" {
-				return "", &git.CommandError{Stderr: "fatal: missing", ExitCode: 128}
+				return "", &proc.Error{Stderr: "fatal: missing", ExitCode: 128}
 			}
 			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
 			return "", nil
@@ -991,7 +991,7 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			case "cat-file -e m7^{commit}":
 				return "", nil
 			case "log --no-merges --reverse --format=%H m7^1..m7":
-				return "", &git.CommandError{Stderr: "fatal: log failed", ExitCode: 128}
+				return "", &proc.Error{Stderr: "fatal: log failed", ExitCode: 128}
 			}
 			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
 			return "", nil
@@ -1014,7 +1014,7 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			case "log --no-merges --reverse --format=%H m7^1..m7":
 				return "c1\n", nil
 			case "show c1":
-				return "", &git.CommandError{Stderr: "fatal: show failed", ExitCode: 128}
+				return "", &proc.Error{Stderr: "fatal: show failed", ExitCode: 128}
 			}
 			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
 			return "", nil

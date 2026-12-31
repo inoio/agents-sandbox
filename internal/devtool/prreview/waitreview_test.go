@@ -15,6 +15,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -96,7 +97,7 @@ func waitBody(body string) waitReply {
 func waitError(message string) waitReply {
 	return waitReply{
 		body:  "",
-		err:   &gh.CommandError{Stderr: message, ExitCode: 1},
+		err:   &proc.Error{Stderr: message, ExitCode: 1},
 		block: false,
 	}
 }
@@ -1746,7 +1747,7 @@ func TestWaitReviewReadHeadTime(t *testing.T) {
 		h.gh.setCommitReplies(
 			waitReply{
 				body: waitCommitBody("2026-06-02T00:00:00Z").body,
-				err:  &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1},
+				err:  &proc.Error{Stderr: "HTTP 500\n", ExitCode: 1},
 			},
 			waitCommitBody(waitHeadCommitTime),
 		)

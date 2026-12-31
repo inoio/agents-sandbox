@@ -327,7 +327,9 @@ func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferVa
 	// A session's native setting is never saved: the write-back's consent,
 	// secret and baseline checks cover the provider.<id> spelling only.
 	if ctx.Direction == TransferWriteBack && keyPath[0] == keyProviders {
-		return unreviewed()
+		decision := unreviewed()
+		decision.LeftOutSetting = true
+		return decision
 	}
 	return p.table().decide(keyPath, node, ctx)
 }

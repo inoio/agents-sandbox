@@ -36,7 +36,7 @@ exit status); 2 on a usage error.
 const newChangelogFragmentUsage = "usage: devtool new-changelog-fragment <type> <description> [<number>]\n" +
 	"  type: added, changed, deprecated, docs, fixed\n"
 
-func runNewChangelogFragment(args []string, stdout, stderr io.Writer) int {
+func runNewChangelogFragment(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, argument := range args {
 		if argument == helpShort || argument == helpLong {
 			fmt.Fprint(stdout, newChangelogFragmentHelp)
@@ -62,7 +62,7 @@ func runNewChangelogFragment(args []string, stdout, stderr io.Writer) int {
 		options.Number = args[2]
 	}
 	return runChangelogFragment(
-		context.Background(),
+		ctx,
 		git.DefaultRunner(),
 		gh.Default(),
 		options,

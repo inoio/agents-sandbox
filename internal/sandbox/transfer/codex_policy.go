@@ -32,6 +32,8 @@ const (
 	keyCodexSandboxMode    = "sandbox_mode"
 	keyCodexApprovalPolicy = "approval_policy"
 	keyCodexWebSearch      = "web_search"
+	keyCodexQueryParams    = "query_params"
+	keyCodexAPIVersion     = "api-version"
 	codexReadOnly          = "read-only"
 	codexFullAccess        = "danger-full-access"
 	codexShellTool         = "shell_tool"
@@ -46,6 +48,10 @@ var (
 	// codexVariableName is a variable name a refusal may show: a pasted key is
 	// no upper-case words joined by underscores.
 	codexVariableName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$`)
+
+	// codexAPIVersion is the shape of the api-version query parameter: a
+	// calendar date, its -preview variant, or the word preview, as Azure pins.
+	codexAPIVersion = regexp.MustCompile(`^(preview|[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?)$`)
 
 	// codexBuiltInProviders are the provider ids codex defines itself; it
 	// refuses a config that redefines one.
@@ -72,7 +78,12 @@ var (
 	}
 
 	// codexState is what codex records in its config about its own use.
-	codexState = [][]string{{"projects"}, {"notice"}, {keyCodexTUI, "model_availability_nux"}}
+	codexState = [][]string{
+		{"projects"},
+		{"notice"},
+		{keyCodexTUI, "model_availability_nux"},
+		{keyCodexTUI, "screen_reader_detection_done"},
+	}
 	// codexOmittableTopLevel are the top-level entries that run a command, load
 	// code or send telemetry; the user tier may authorize them, and the seed may
 	// leave them out.
@@ -348,8 +359,21 @@ var codexRows = func() []policyRow {
 			consenting(codexNewProviderConsent).having(harmless),
 		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).
 			consenting(codexNewProviderConsent).having(harmless),
+		// codex sends a provider's query_params verbatim, so the parameter rows
+		// judge it: api-version pins Azure's API version, and every other
+		// parameter or shape refuses where it sits.
+		row(valueRow(codexQueryParamsDecision), providers, id, named(keyCodexQueryParams)).having(harmless),
+		row(valueRow(codexAPIVersionDecision), providers, id, named(keyCodexQueryParams), named(keyCodexAPIVersion)).
+			having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), providers, id, named(
-			"http_headers", keyCodexEnvHTTPHeaders, "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
+			"http_headers",
+			keyCodexEnvHTTPHeaders,
+			keyCodexQueryParams,
+			"auth",
+			"aws",
+			"gateway_oauth",
+			"credential_file",
+		)),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("openai_base_url", "chatgpt_base_url")),
@@ -658,4 +682,27 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		decision.Binding = &binding
 	}
 	return decision
+}
+
+// codexQueryParamsDecision admits a provider's query_params table when it holds
+// members; it decides none of them, so the parameter rows judge each member and
+// the query-table shape rule does not judge the table as a whole.
+func codexQueryParamsDecision(node *configdecode.TransferValue) Decision {
+	// Only a table has members.
+	if len(node.Members) == 0 {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	decision := allow()
+	decision.ChildrenDecided = true
+	return decision
+}
+
+// codexAPIVersionDecision admits the api-version query parameter with a
+// version-shaped value. The row is spelled api-version, so the unsupported
+// settings row still judges every other member of the table below it.
+func codexAPIVersionDecision(node *configdecode.TransferValue) Decision {
+	if !codexAPIVersion.MatchString(node.Scalar) {
+		return refuseNonString(node)
+	}
+	return allow()
 }

@@ -603,17 +603,29 @@ func owesBootHooks(setup SandboxSetup) bool {
 	return setup.bootSetupOwed || setup.Pending.Kind == LiveModifyMounts
 }
 
+// refusesProvisioning reports whether provisioning stopped before writing
+// because no write could be trusted: the guest helper predates the path
+// resolution, the resolution failed, or a write resolves into a bind mount. The
+// error carries its own guidance.
+func refusesProvisioning(err error) bool {
+	return errors.Is(err, reprovision.ErrHelperOutdated) ||
+		errors.Is(err, reprovision.ErrMountConflict) ||
+		errors.Is(err, reprovision.ErrPathResolution)
+}
+
 // provisionSandbox writes the provisioned files, optionally inside guard, and
-// reports whether provisioning succeeded. A boot-scoped run (one that owes the
-// boot hooks) fails here instead of warning: its hooks would run against home
-// files provisioning never wrote, and the record Provision skips on failure
-// lets a following client's provisioning rewrite every home file, the hook
-// scripts included, so those hooks would execute that client's scripts. The
-// failure leaves the VM running and the boot-setup marker missing, so the next
-// run reruns boot setup. A non-boot-scoped run keeps the non-disruptive
-// warning. A missing guest helper is fatal with recreation guidance in both
-// cases: the VM cannot adopt the run image until it is recreated, and
-// continuing would leave its configuration incomplete.
+// reports whether provisioning succeeded. Some failures would leave the VM
+// acting on unjudged or incomplete configuration and are fatal with their
+// verbatim text: a missing guest helper (recreation guidance), a helper that
+// predates the provisioning path resolution (ErrHelperOutdated), a failed
+// resolution (ErrPathResolution) and a write that resolves into a bind mount
+// (ErrMountConflict). A boot-scoped run (one that owes the boot hooks) fails on
+// any other error too: its hooks would run against home files provisioning
+// never wrote, and the record Provision skips on failure lets a following
+// client's provisioning rewrite every home file, the hook scripts included, so
+// those hooks would execute that client's scripts. The failure leaves the VM
+// running and the boot-setup marker missing, so the next run reruns boot setup.
+// A non-boot-scoped run keeps the non-disruptive warning.
 func provisionSandbox(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -635,6 +647,11 @@ func provisionSandbox(
 					provErr,
 				)
 				// gomutants:disable-next-line RETURN_ZERO reason="the helper preflight fails before provisioning writes anything, so the outcome is the zero value"
+				return provOutcome
+			}
+			if refusesProvisioning(provErr) {
+				fatalErr = provErr
+				// gomutants:disable-next-line RETURN_ZERO reason="these failures abort before provisioning writes anything, so the outcome is the zero value"
 				return provOutcome
 			}
 			if bootScoped {

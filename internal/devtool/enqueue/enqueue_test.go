@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -31,7 +32,7 @@ func okResult(stdout string) fakeResult {
 }
 
 func failResult(code int, stderr string) fakeResult {
-	return fakeResult{stdout: "", err: &gh.CommandError{Stderr: stderr, ExitCode: code}}
+	return fakeResult{stdout: "", err: &proc.Error{Stderr: stderr, ExitCode: code}}
 }
 
 type ghRoute struct {
@@ -70,7 +71,7 @@ func newFakeGH(routes ...*ghRoute) *fakeGH {
 func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
 	f.calls = append(f.calls, slices.Clone(args))
 	if err := ctx.Err(); err != nil {
-		return "", &gh.CommandError{Stderr: err.Error(), ExitCode: 1}
+		return "", &proc.Error{Stderr: err.Error(), ExitCode: 1}
 	}
 	joined := strings.Join(args, " ")
 	if f.onCall != nil {
@@ -91,7 +92,7 @@ func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
 		result := route.results[index]
 		return result.stdout, result.err
 	}
-	return "", &gh.CommandError{Stderr: "unexpected gh call: " + joined + "\n", ExitCode: 1}
+	return "", &proc.Error{Stderr: "unexpected gh call: " + joined + "\n", ExitCode: 1}
 }
 
 func (f *fakeGH) joinedCalls() []string {
@@ -166,10 +167,6 @@ func (s *fakeSleeper) Sleep(ctx context.Context, delay time.Duration) error {
 	return ctx.Err()
 }
 
-type fixedClock struct{}
-
-func (fixedClock) Now() time.Time { return time.Unix(0, 0) }
-
 type failingGit struct{}
 
 func (failingGit) Run(context.Context, string, ...string) (string, error) {
@@ -227,7 +224,6 @@ func testOptions(pullRequests ...int) Options {
 		SettleDelay:  4 * time.Second,
 		AdmitPolls:   3,
 		APIVersion:   DefaultAPIVersion,
-		GateDeps:     prreview.Deps{},
 	}
 }
 
@@ -260,7 +256,13 @@ func runEnqueue(
 		sleeper = &fakeSleeper{delays: nil, err: nil}
 	}
 	var stdout, stderr bytes.Buffer
-	status := Run(ctx, options, fake, gate.evaluate, fixedClock{}, sleeper, &stdout, &stderr)
+	status := Run(
+		ctx,
+		options,
+		Deps{GH: fake, Gate: gate.evaluate, GateDeps: prreview.Deps{}, Sleeper: sleeper},
+		&stdout,
+		&stderr,
+	)
 	return enqueueResult{status: status, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -1451,27 +1453,27 @@ func TestRunValidation(t *testing.T) {
 	cases := map[string]Options{
 		"single without PR": {
 			Mode: ModeSingle, PullRequests: nil, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"single with two PRs": {
 			Mode: ModeSingle, PullRequests: []int{1, 2}, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"stack without PRs": {
 			Mode: ModeStack, PullRequests: nil, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"native with two PRs": {
 			Mode: ModeNativeStack, PullRequests: []int{1, 2}, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"zero PR number": {
 			Mode: ModeSingle, PullRequests: []int{0}, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"unknown mode": {
 			Mode: Mode(99), PullRequests: []int{42}, Force: false, RetryDelay: 0, PollDelay: 0,
-			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
+			SettleDelay: 0, AdmitPolls: 0, APIVersion: "",
 		},
 		"non-positive admit polls": func() Options {
 			options := testOptions(42)
@@ -1578,7 +1580,18 @@ func TestRunCancellationTearsDownBlockingGHChild(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- Run(ctx, options, gh.Default(), gate.evaluate, fixedClock{}, &fakeSleeper{}, &stdout, &stderr)
+		done <- Run(
+			ctx,
+			options,
+			Deps{
+				GH:       gh.Default(),
+				Gate:     gate.evaluate,
+				GateDeps: prreview.Deps{},
+				Sleeper:  &fakeSleeper{},
+			},
+			&stdout,
+			&stderr,
+		)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -2878,9 +2891,20 @@ func TestDefaultOptions(t *testing.T) {
 		options.APIVersion != "2026-03-10" {
 		t.Errorf("options = %+v, want production defaults", options)
 	}
-	if options.GateDeps.GH == nil || options.GateDeps.Git == nil ||
-		options.GateDeps.Clock == nil || options.GateDeps.Sleeper == nil {
-		t.Errorf("GateDeps = %+v, want production defaults", options.GateDeps)
+}
+
+func TestDefaultDeps(t *testing.T) {
+	deps := DefaultDeps()
+	if deps.GH == nil || deps.Gate == nil || deps.Sleeper == nil {
+		t.Fatalf("DefaultDeps() = %+v, want non-nil production seams", deps)
+	}
+	if deps.GateDeps.GH == nil || deps.GateDeps.Git == nil ||
+		deps.GateDeps.Clock == nil || deps.GateDeps.Sleeper == nil {
+		t.Errorf("DefaultDeps().GateDeps = %+v, want production defaults", deps.GateDeps)
+	}
+	filled := (Deps{}).withDefaults()
+	if filled.GH == nil || filled.Gate == nil || filled.Sleeper == nil {
+		t.Fatalf("withDefaults(Deps{}) = %+v, want non-nil production seams", filled)
 	}
 }
 
@@ -2890,10 +2914,7 @@ func TestRunNilSeams(t *testing.T) {
 	status := Run(
 		nil, //nolint:staticcheck // exercises the nil-context default
 		Options{Mode: ModeSingle, PullRequests: nil},
-		nil,
-		nil,
-		nil,
-		nil,
+		Deps{},
 		&stdout,
 		&stderr,
 	)
@@ -3024,7 +3045,13 @@ func TestRunUnreviewedGateCancellation(t *testing.T) {
 		return 1
 	}
 
-	status := Run(ctx, testOptions(42), fake, gate, fixedClock{}, &fakeSleeper{}, &stdout, &stderr)
+	status := Run(
+		ctx,
+		testOptions(42),
+		Deps{GH: fake, Gate: gate, GateDeps: prreview.Deps{}, Sleeper: &fakeSleeper{}},
+		&stdout,
+		&stderr,
+	)
 
 	if status != 1 {
 		t.Fatalf("status = %d, want 1", status)
@@ -3375,10 +3402,7 @@ func TestRunNilContextUsesBackground(t *testing.T) {
 	status := Run(
 		nil, //nolint:staticcheck // exercises the nil-context default
 		testOptions(42),
-		fake,
-		gate.evaluate,
-		fixedClock{},
-		&fakeSleeper{},
+		Deps{GH: fake, Gate: gate.evaluate, GateDeps: prreview.Deps{}, Sleeper: &fakeSleeper{}},
 		&stdout,
 		&stderr,
 	)
@@ -3405,10 +3429,7 @@ func TestRunNilGHRunnerUsesDefault(t *testing.T) {
 	status := Run(
 		context.Background(),
 		testOptions(42),
-		nil,
-		gate.evaluate,
-		fixedClock{},
-		&fakeSleeper{},
+		Deps{GH: nil, Gate: gate.evaluate, GateDeps: prreview.Deps{}, Sleeper: &fakeSleeper{}},
 		&stdout,
 		&stderr,
 	)
@@ -3426,17 +3447,18 @@ func TestRunNilGHRunnerUsesDefault(t *testing.T) {
 
 func TestRunNilGateUsesDefaultGate(t *testing.T) {
 	options := testOptions(42)
-	options.GateDeps = prreview.Deps{Git: failingGit{}}
 	fake := newSingle()
 	var stdout, stderr bytes.Buffer
 
 	status := Run(
 		context.Background(),
 		options,
-		fake,
-		nil,
-		fixedClock{},
-		&fakeSleeper{},
+		Deps{
+			GH:       fake,
+			Gate:     nil,
+			GateDeps: prreview.Deps{Git: failingGit{}},
+			Sleeper:  &fakeSleeper{},
+		},
 		&stdout,
 		&stderr,
 	)
@@ -3464,10 +3486,7 @@ func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
 	status := Run(
 		context.Background(),
 		options,
-		fake,
-		gate.evaluate,
-		fixedClock{},
-		nil,
+		Deps{GH: fake, Gate: gate.evaluate, GateDeps: prreview.Deps{}, Sleeper: nil},
 		&stdout,
 		&stderr,
 	)
@@ -3705,7 +3724,13 @@ func TestRunUnreviewedGatePassCancellationRefuses(t *testing.T) {
 		return 0
 	}
 
-	status := Run(ctx, testOptions(42), fake, gate, fixedClock{}, &fakeSleeper{}, &stdout, &stderr)
+	status := Run(
+		ctx,
+		testOptions(42),
+		Deps{GH: fake, Gate: gate, GateDeps: prreview.Deps{}, Sleeper: &fakeSleeper{}},
+		&stdout,
+		&stderr,
+	)
 
 	if status != 1 {
 		t.Fatalf("status = %d, want 1", status)

@@ -274,7 +274,6 @@ var documentedConfigs = []documentedConfig{
 		refused: []string{
 			"model_providers.azure.base_url: value-outside-domain",
 			"model_providers.azure.env_key: credential-unclassified",
-			"model_providers.azure.query_params: value-outside-domain",
 		},
 		asked: []string{
 			"leave out model_providers.azure",

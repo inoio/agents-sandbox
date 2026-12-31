@@ -43,7 +43,7 @@ func runClassifyChanges(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, classifyChangesUsage)
 		return 2
 	}
-	content, err := os.ReadFile(args[0]) //nolint:gosec // G703: the changed-files list is an operator-supplied CLI path
+	content, err := os.ReadFile(args[0]) // G703: the changed-files list is an operator-supplied CLI path
 	if err != nil {
 		fmt.Fprintf(stderr, "classify-changes: cannot read changed-files list: %s\n", args[0])
 		return 1

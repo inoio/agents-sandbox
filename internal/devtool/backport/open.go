@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -54,7 +55,7 @@ func RunOpenContext(
 	)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return git.ExitStatus(err)
+		return proc.ExitStatus(err)
 	}
 	if len(commits) == 0 {
 		fmt.Fprintf(stderr, "open-backport-pr: PR #%d has no commits to port\n", pullRequest)
@@ -123,7 +124,7 @@ func resolveOpenRelease(ctx context.Context, options OpenOptions, stderr io.Writ
 	)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return "", git.ExitStatus(err)
+		return "", proc.ExitStatus(err)
 	}
 	branch, found := release.LatestBranchFromOutput(output)
 	if !found {
@@ -162,14 +163,14 @@ func selectPortableCommits(
 	branchIDs, err := git.PatchIDsContext(ctx, gitRunner, repo, "origin/"+releaseName)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return nil, git.ExitStatus(err)
+		return nil, proc.ExitStatus(err)
 	}
 	var portable []string
 	for _, sha := range commits {
 		patchID, err := git.PatchIDContext(ctx, gitRunner, repo, sha)
 		if err != nil {
 			writeGitFailure(stderr, err)
-			return nil, git.ExitStatus(err)
+			return nil, proc.ExitStatus(err)
 		}
 		if patchID == "" {
 			fmt.Fprintf(stdout, "open-backport-pr: skipping %s (empty commit; nothing to port)\n", sha)
@@ -206,7 +207,7 @@ func cherryPickCommits(
 				fmt.Fprintf(stderr, "open-backport-pr: %v\n", ctxErr)
 				return nil, 1
 			}
-			combined := output + git.Stderr(err)
+			combined := output + proc.Stderr(err)
 			if strings.Contains(strings.ToLower(combined), "is now empty") {
 				fmt.Fprintf(
 					stdout,
@@ -245,7 +246,7 @@ func runGit(ctx context.Context, repo string, stderr io.Writer, args ...string) 
 	output, err := gitRunner.Run(ctx, repo, args...)
 	if err != nil {
 		writeGitFailure(stderr, err)
-		return "", git.ExitStatus(err)
+		return "", proc.ExitStatus(err)
 	}
 	return output, 0
 }

@@ -67,7 +67,9 @@ its shape is covered: `grok-build` declares `~/.grok/auth.json` only, withholdin
 `[model.<id>] api_key` is not classified yet. `codex` declares its `config.toml`: its provider entries'
 `experimental_bearer_token` is classified, and a value in its `http_headers` or `query_params` tables is secret unless
 the name is known configuration (`api-version`), so the host seed and the write-back (`RefuseUndeclaredSecretKeys`)
-refuse such a file rather than copy it. The guard also refuses two harmless codex keys whose names carry a secret
+refuse such a file rather than copy it. The strict [codex policy](config-transfer.md#codex-configtoml), on top of that
+classification, admits `query_params` when `api-version` is its sole parameter with a version-shaped value, so the
+version parameter travels while every other member keeps the file refused. The guard also refuses two harmless codex keys whose names carry a secret
 marker (`env_key_instructions`, `credential_file`): a refusal, never a leak. Its `auth.json` stays a login store; only an
 API-key login's plain-text key in it is moved out (see [exposed login keys](#exposed-login-keys)); #873 tracks
 `env_key` references. `qwen-code` declares `~/.qwen/settings.json`: its top-level `env` table is classified, while a

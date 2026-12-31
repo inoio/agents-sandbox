@@ -42,6 +42,13 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 			}
 			before := len(found)
 			found.collect(anyCredential, table, path[len(path)-1], node)
+			var nested removedValues
+			nested.collectSecretContext(path[len(path)-1], node, false)
+			for _, value := range nested {
+				if !slices.Contains(found[before:], value) {
+					found = append(found, value)
+				}
+			}
 			if slices.Contains(claudeOmittableTopLevel, strings.Join(path, ".")) {
 				found = append(found[:before], slices.DeleteFunc(found[before:], isProgramPath)...)
 			}
@@ -141,6 +148,22 @@ func (v *removedValues) addNested(under string, node *configdecode.TransferValue
 	}
 	// Outside such a member only a value's shape counts, which collect reads too.
 	if secretshape.EntryLeaksValue(under, node.Scalar) {
+		v.add(node.Scalar)
+	}
+}
+
+// collectSecretContext adds each literal under a secret-shaped key at or below
+// node, carrying the setting's own key as context into its descendants.
+func (v *removedValues) collectSecretContext(key string, node *configdecode.TransferValue, secret bool) {
+	secret = secret || (secretshape.NamesAStoredSecret(key) &&
+		secretshape.EntryLeaksValue(key, transferToAny(node)))
+	for _, member := range node.Members {
+		v.collectSecretContext(member.Key, member.Value, secret)
+	}
+	for _, element := range node.Elements {
+		v.collectSecretContext(key, element, secret)
+	}
+	if secret && !secretshape.IsReferenceValue(node.Scalar) {
 		v.add(node.Scalar)
 	}
 }

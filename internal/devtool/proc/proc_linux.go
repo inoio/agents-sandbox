@@ -39,3 +39,32 @@ func processToken(pid int) (string, bool) {
 	}
 	return parseProcStatStartTime(data)
 }
+
+var (
+	readProcessDirectory = os.ReadDir
+	readProcessStatFile  = os.ReadFile
+)
+
+func processChildren() map[int][]processIdentity {
+	children := make(map[int][]processIdentity)
+	entries, err := readProcessDirectory("/proc")
+	if err != nil {
+		return children
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		data, err := readProcessStatFile("/proc/" + entry.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		parent, start, ok := parseProcStat(data)
+		if !ok {
+			continue
+		}
+		children[parent] = append(children[parent], processIdentity{pid: pid, token: start})
+	}
+	return children
+}

@@ -194,7 +194,7 @@ Run `agents-sandbox config agent` to print the merged config that would be provi
 > files of the config-file family (for opencode2: `config.json`, `opencode.json`, …) are removed from the VM so a stale
 > copy of any of them cannot shadow it. config.json is the v1 name opencode2 does not read any more; it stays a family
 > name only so the launcher keeps cleaning it up and never mirrors or imports a host copy. Cleanup skips a main config or sibling covered by a configured bind mount,
-> since the mounted path may refer to a host file.
+> since the mounted path may refer to a host file; a path that only lands there through a symlink is skipped too.
 
 ### Settings the agent writes itself
 
@@ -204,8 +204,9 @@ snippets the drop-in copy of your host file). Settings the agent saves there ins
 agents-sandbox sets every key it writes to its own value again — so a setting from a snippet, such as a
 `permissions.deny` entry or codex's `sandbox_mode`, cannot be changed from inside the VM for good — and removes a key
 it wrote last time but no longer writes. Every other key is left alone. When the file already holds the launcher's
-values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is at or
-beneath a configured bind mount, reconciliation leaves both untouched to protect the mounted host files. Outside configured
+values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is
+at or beneath a configured bind mount — lexically or only through a symlink — reconciliation leaves both untouched to
+protect the mounted host files. Outside configured
 bind mounts, a file that is not valid JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
 it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 

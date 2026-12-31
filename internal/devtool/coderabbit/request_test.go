@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -213,7 +214,7 @@ func TestRequestErrors(t *testing.T) {
 
 	t.Run("fails when the pull request cannot be read", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewErr = &gh.CommandError{Stderr: "HTTP 404: Not Found", ExitCode: 1}
+		fake.prViewErr = &proc.Error{Stderr: "HTTP 404: Not Found", ExitCode: 1}
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -265,7 +266,7 @@ func TestRequestErrors(t *testing.T) {
 
 	t.Run("fails when posting the label fails", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.postErr = &gh.CommandError{Stderr: "HTTP 422: Validation Failed", ExitCode: 1}
+		fake.postErr = &proc.Error{Stderr: "HTTP 422: Validation Failed", ExitCode: 1}
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -282,7 +283,7 @@ func TestRequestErrors(t *testing.T) {
 	t.Run("fails when posting the comment fails", func(t *testing.T) {
 		fake := newAllowanceFake()
 		fake.prViewResponse = `{"changedFiles":12,"labels":[{"name":"review-ready"}],"author":{"login":"me"}}`
-		fake.postErr = &gh.CommandError{Stderr: "HTTP 500: Internal Server Error", ExitCode: 1}
+		fake.postErr = &proc.Error{Stderr: "HTTP 500: Internal Server Error", ExitCode: 1}
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -332,8 +333,11 @@ func TestRequestMalformedPullRequestAndPlainErrors(t *testing.T) {
 }
 
 func TestRequestFailureDetailHelpers(t *testing.T) {
-	if got := failureDetail("", &gh.CommandError{Stderr: "srv failure", ExitCode: 1}); got != "srv failure" {
+	if got := failureDetail("", &proc.Error{Stderr: "srv failure", ExitCode: 1}); got != "srv failure" {
 		t.Fatalf("failureDetail command error = %q", got)
+	}
+	if got := failureDetail("", &proc.Error{Name: "gh", ExitCode: 1}); got != "gh exited with status 1" {
+		t.Fatalf("failureDetail empty stderr = %q, want gh fallback", got)
 	}
 	if got := failureDetail("  combined detail\n", errors.New("plain failure")); got != "combined detail" {
 		t.Fatalf("failureDetail combined = %q", got)
