@@ -285,6 +285,8 @@ On `keep` (the default), when the image's home directory changed, agents-sandbox
 existing volume per file before the sandbox starts:
 
 - A file the image adds at a path your volume does not have arrives.
+- A file the image adds beneath a directory you deleted is not copied back: your deletion wins, and it is not reported
+  as a conflict.
 - A file the image changes at a path you did not change in your volume is updated to the image's version.
 - A file the image removes at a path you did not change in your volume is removed from your volume.
 - A path changed in both the image and your volume keeps your version, and agents-sandbox prints one line naming the
@@ -293,6 +295,10 @@ existing volume per file before the sandbox starts:
 The merge is silent when nothing changed. A tool that must follow the image belongs outside the home directory, in
 `/usr/local/bin` or `/opt`, where the volume does not cover it.
 
+The first merge of an older home volume that has no recorded manifest keeps every path already in the volume without
+checking whether you changed it, so unchanged files are not updated; agents-sandbox reports the number of kept paths
+rather than naming each one. Every later merge compares against the recorded manifest and follows the per-file keep rules.
+
 `reset` and `migrate` differ between a file your volume does not have and one it already has:
 
 - A file the image adds at a path your volume does not have arrives under both `reset` and `migrate`.
@@ -300,15 +306,16 @@ The merge is silent when nothing changed. A tool that must follow the image belo
   over the fresh one, so the volume's version wins.
 
 To force the image's version over a conflict, reset the volume with `agents-sandbox volume reset`, which discards the
-current home, or copy it from `/src` to `/dst` by hand with `agents-sandbox volume edit`.
+current home, or build a fresh volume from the image and copy only your other files onto it by hand with
+`agents-sandbox volume edit`.
 
 `volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`. The new volume is built
-from the image first, so the changed file is already at its path in `/dst`; your current home is not copied
-automatically. In the shell, copy only the other files you need (for example credentials) from `/src` to `/dst`, and
-leave the changed file alone: copying your old version over it brings back the file you are trying to replace. Check
-`/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a confirmed transfer
-records the new volume. Your current home stays on disk until you remove it, so `volume list` still shows it after
-the switch.
+from the image first, so the image's version of every changed or conflicting file is already at its path in `/dst`;
+your current home is not copied automatically. In the shell, copy only the other files you need (for example
+credentials) from `/src` to `/dst`, and leave the image's conflicting file in `/dst` unchanged: copying your old
+version over it brings back the file you are trying to replace. Check `/dst` before you leave: after a clean exit, the
+edit asks you to confirm the transfer, and only a confirmed transfer records the new volume. Your current home stays
+on disk until you remove it, so `volume list` still shows it after the switch.
 
 ### Managing volumes
 

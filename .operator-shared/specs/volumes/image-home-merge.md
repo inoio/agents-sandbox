@@ -22,7 +22,7 @@ Root itself is excluded. Paths must be clean, relative, NUL-free, and never esca
 kinds, invalid modes/digests, or an unsupported version are rejected.
 
 The launcher reads the manifest through the Docker daemon without a started container or VM: create a stopped
-container from the image reference, copy the file out with the container archive API, and remove the container. A
+container from the image reference with a placeholder command (so images with neither CMD nor ENTRYPOINT can be inspected), copy the file out with the container archive API, and remove the container together with any anonymous volumes it created. A
 missing manifest file means the image predates manifests (`ErrNoHomeManifest`). An absent image or failed container
 create is a distinct read failure, never a missing manifest. Malformed manifest bytes fail closed
 (`ErrMalformedHomeManifest`). The Docker cleanup removes the temporary container under a bounded context detached from
@@ -55,12 +55,21 @@ the new image manifest. Per path:
 | User-created or user-changed, image does not touch | Leave untouched |
 
 Equality against base is stat-first: a regular file whose mode, size, and mtime match base counts as unchanged without
-opening or hashing it; otherwise its content is hashed. Symlinks compare mode and target, directories compare mode.
-A merge is idempotent after interruption: a volume entry already equal to theirs is a no-op, not a conflict.
+opening or hashing it; a different mode makes it differ without hashing, and otherwise its content is hashed and
+compared only when the mode matches. Symlinks compare mode and target, directories compare mode. In the changed path
+case base equality is resolved before equality against theirs, so an image change whose stat tuple coincides with the
+base still updates the volume. A merge is idempotent after interruption: a volume entry already equal to theirs is a
+no-op, not a conflict. A user-created FIFO, socket, or other entry the manifest format cannot describe is kept as an
+opaque conflict without being opened or hashed; unsupported kinds in image manifests are still rejected.
 Directories are created as needed for copied entries, using the image manifest's directory mode when present, and are
 removed only when the merge emptied a base directory; a non-empty directory is never removed. A user-deleted base
 path is not revived to hold a new image child. A symlink or other non-directory in the volume blocks writes beneath it
 instead of being followed. Pre-manifest mode does not report blocked children as conflicts; they count as kept.
+
+Type replacements (directory↔file or directory↔symlink) rename the old entry aside to a deterministic sibling backup
+before installing the new entry. All backups are removed only after every write succeeds. A write failure rolls the
+replacements back immediately; a crash that leaves a backup behind is rolled back at the start of the next merge, so
+the retry sees the base entry again and retries the replacement instead of treating the absent path as a user deletion.
 
 ## Pre-manifest state
 
@@ -74,13 +83,18 @@ manifest in state never errors.
 When the manifests differ, the merge runs in one throwaway VM mounting the existing home volume at `/mnt/home`, with
 the guest helper's `home-merge /mnt/home` verb receiving `MergeRequest` JSON on stdin and printing `MergeResult` JSON.
 The old project VM is stopped under the project-VM lock before a `keep` merge runs against its mounted volume, and
-any stop failure aborts the merge. Merged and partially merged entries are handed back to the `dev` user through a
-recursive chown after the merge command; the success path uses the run context, while a failed merge chowns under a
-bounded non-cancelled context so partial writes are not left root-owned. A chown failure surfaces.
+any stop failure aborts the merge. The VM's status is re-read under the lock, rejecting a replaced sandbox with the
+same name and stopping any VM still active at that point even when planning saw it inactive. Merged and partially
+merged entries are handed back to the `dev` user through a recursive chown after the merge command; the success path
+uses the run context, while a failed merge or chown failure (including cancellation after the merge succeeded) chowns
+under a bounded non-cancelled context so partial writes are not left root-owned. A chown failure surfaces, joined with
+a cleanup failure when the cleanup chown also fails.
 
-The new digest and manifest are recorded only after the merge succeeds, through a compare-and-set transaction that
-requires the state's volume and base manifest to still match the values the merge read; a concurrent change rejects
-the write and leaves the state untouched. A merge failure leaves the state and recorded manifest as before and the
+Before reading the image manifest or touching the volume, the merge rejects a state whose `home_volume` differs from
+the volume it was planned to merge (a concurrent reset changed it). The new digest and manifest are recorded only after
+the merge succeeds, through a compare-and-set transaction that requires the state's verified planned volume and base
+manifest to still match the values the merge read; a concurrent change rejects the write and leaves the state
+untouched. A merge failure leaves the state and recorded manifest as before and the
 next run retries. Reading the image manifest on `keep` treats a transient Docker/read failure (including a missing
 image) as a warning that leaves the state untouched so the next run retries; malformed image or state manifest content
 fails closed and touches neither the volume nor the state. An image with no manifest file records the digest alone
