@@ -43,9 +43,11 @@ host-side gate on the project layer.
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
-  recorded in `RootState.group_trust` keyed by canonical group config dir. Approved group reads verify only the three
-  consumed group files (not their shared directory) through `projectguard`. They are never part of the project
-  layer's projection; see `specs/configuration/config-scopes.md`.
+  recorded in `RootState.group_trust` keyed by canonical group config dir. The group projection and guard cover the
+  group launcher config file (every `config.{yaml,yml,json,jsonc,json5}` candidate as an exact file) plus the three
+  consumed group env/secret files; approved group reads verify only those consumed files (not their shared
+  directory) through `projectguard`, so an unrelated file sharing a group directory stays readable. They are never
+  part of the project layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated
 

@@ -34,7 +34,8 @@ the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spe
 | `~/.config/agents-sandbox/<slug>/<agent>/*`             | Per-project agent config dir, shared by every clone (see [Agent configuration]({% link configuration/agent.md %})) |
 
 `env` uses `KEY=value` format. `env.secret` uses `KEY=value@host` (see [Secrets]({% link configuration/secrets.md %})).
-Project-group `.agents-sandbox` directories are currently read for `env` and secret files only.
+Project-group `.agents-sandbox` directories contribute the launcher config file, `env`, and secret files; see
+[Shared project groups](#shared-project-groups).
 
 Supported configuration formats/filenames: YAML (`config.yaml`, `config.yml`), JSON(`config.json`, `config.jsonc`, `config.json5`). The
 first one found is used. All three JSON extensions are parsed as JSON5, so they also accept comments and trailing commas.
@@ -133,6 +134,28 @@ with recreation guidance. The build checks its runtime prerequisites, so a missi
 launcher's Docker readiness and running-container probes also use the guest helper, querying the Docker API over its
 Unix socket, so they do not depend on the guest `docker` CLI.
 
+## Shared project groups
+
+A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
+under that directory inherit its launcher config file
+(`<group>/.agents-sandbox/config.{yaml,yml,json,jsonc,json5}`) as well as its `env`, `env.secret`, and
+`env.secret.yaml` files. The group's first existing launcher config file is read like any other launcher config layer.
+Group agent config directories and group `home:` content are not read yet; discovery, boundary checks, and the full
+group rules live in [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups).
+
+Nested groups apply outer to inner, between the generic user config and the per-slug user config, so later scopes
+still override earlier ones: a per-slug or project value overrides a group value.
+
+Group scopes are approved by content per group directory, separately from project-config approval. The first run or
+shell under a group lists its shared inputs and asks you to approve them; a change to a value in the group's
+launcher config file, its `env` values, or its secret names, hosts, header fields, or dangerous flags asks again,
+while a secret `value` change does not. Approved inputs are read only as approved: adding, changing, or removing the group config file after
+approval is refused. A group with no projected entries is approved automatically on first run. Without a terminal an
+applying command refuses, `--dry-run` reports the change and leaves the group out, and other commands warn and ignore
+it. An unapproved project config layer is left out while an approved group scope stays. agents-sandbox never writes a
+group config file automatically: an automatic setting raise for a group-owned key writes the per-slug user override
+instead.
+
 ## Precedence
 
 Configuration is resolved in this order (later entries override earlier ones):
@@ -141,10 +164,12 @@ Configuration is resolved in this order (later entries override earlier ones):
 
 1. **Built-in / flag defaults** — compiled-in values and CLI flag defaults
 2. **User-level** — `~/.config/agents-sandbox/`
-3. **User per-slug** — `~/.config/agents-sandbox/<slug>/`
-4. **Project-level** — `.agents-sandbox/`
-5. **Environment variables** — `AGENTS_SANDBOX_<KEY>`
-6. **CLI flags** — always win when explicitly passed
+3. **Project-group** — `<group>/.agents-sandbox/` outer to inner, for the launcher config, `env`, and secret files
+   (see [Shared project groups](#shared-project-groups))
+4. **User per-slug** — `~/.config/agents-sandbox/<slug>/`
+5. **Project-level** — `.agents-sandbox/`
+6. **Environment variables** — `AGENTS_SANDBOX_<KEY>`
+7. **CLI flags** — always win when explicitly passed
 
 ## Configuration file
 
@@ -414,10 +439,10 @@ config in precedence; see [Precedence](#precedence) for the full order.
 The directory carries the same file-based inputs as the generic user directory, at the same paths relative to it: the
 config file (including its `home:` key), the `env`, `env.secret`, and `env.secret.yaml` environment and secret files, and
 the per-agent config dirs (`<agent>/`). Launcher config, `home:` entries, and agent config dirs merge as generic user,
-then per-slug user, then project; `env` and secret files also include project-group scopes between generic user and
-per-slug user (see [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)). Within each
-input's order, later scopes override earlier ones per key, target, or file. Project groups are not read for launcher
-config or agent config yet.
+then per-slug user, then project; the launcher config file, `env`, and secret files also include project-group scopes
+between generic user and per-slug user (see [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)).
+Within each input's order, later scopes override earlier ones per key, target, or file. Group agent config dirs and
+group `home:` content are not read yet.
 
 The config file supports the same formats/filenames as the generic user config (`config.yaml`, `config.yml`,
 `config.json`, `config.jsonc`, `config.json5`).

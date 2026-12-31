@@ -90,7 +90,8 @@ not read, so it cannot stop a run.
 ## Shared project groups
 
 A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
-under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml`:
+under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml` (and its launcher config file; see
+[launcher.md]({% link configuration/launcher.md %}#shared-project-groups)):
 
 ```text
 ~/projects/
@@ -115,16 +116,17 @@ Group rules:
   per-slug user and project values override group values, while a group `env.secret.yaml` entry still outranks a
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
 - Group scopes are approved by content per group directory, separately from project-config approval. The first run or
-  shell under a group lists its shared inputs and asks you to approve them; a change to an approved group's `env`
-  values, its secret names, hosts, header fields, or dangerous flag asks again, while a secret `value` change does not,
-  as with project secrets (see [launcher.md]({% link configuration/launcher.md %})). Edits that leave these recorded
-  entries unchanged do not ask again, and the approved inputs are read only as approved. A group with no projected
-  entries is approved automatically on first run, so its first run does not prompt, and removing a group's last
-  approved entry also does not prompt because the empty projection is approved again. Without a terminal an applying
-  command refuses, `--dry-run` reports the change and leaves the group out, and other commands warn and ignore it. An
-  unapproved project config layer is left out while an approved group scope stays.
-- Project groups are currently read for `env`, `env.secret`, and `env.secret.yaml` only; other config files in a group
-  directory are not read yet.
+  shell under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
+  group's launcher config file, its `env` values, or its secret names, hosts, header fields, or dangerous flag asks
+  again, while a secret `value` change does not, as with project secrets (see [launcher.md]({% link configuration/launcher.md %})).
+  Edits that leave these recorded entries unchanged do not ask again, and the approved inputs are read only as
+  approved. A group with no projected entries is approved automatically on first run, so its first run does not
+  prompt, and removing a group's last approved entry also does not prompt because the empty projection is approved
+  again. Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and
+  other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope
+  stays.
+- Project groups are currently read for the launcher config file, `env`, `env.secret`, and `env.secret.yaml`; group
+  agent config and group `home:` content are not read yet.
 
 ## Precedence
 

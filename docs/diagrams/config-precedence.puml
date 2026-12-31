@@ -22,9 +22,10 @@ title agents-sandbox — Configuration precedence
 start
 :1. Built-in / flag defaults;
 :2. User-level\n\~/.config/agents-sandbox/;
-:3. User per-slug\n\~/.config/agents-sandbox/<slug>/;
-:4. Project-level\n.agents-sandbox/;
-:5. Environment variables\nAGENTS_SANDBOX_*;
-:6. CLI flags;
+:3. Project-group (outer to inner)\n<group>/.agents-sandbox/;
+:4. User per-slug\n\~/.config/agents-sandbox/<slug>/;
+:5. Project-level\n.agents-sandbox/;
+:6. Environment variables\nAGENTS_SANDBOX_*;
+:7. CLI flags;
 stop
 @enduml

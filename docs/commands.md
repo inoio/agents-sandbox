@@ -600,23 +600,30 @@ Print the launcher-config layers in precedence order (lowest to highest), the re
 agents-sandbox config paths
 ```
 
-Each file layer is shown with its path, flagged `(missing)` when the file does not exist; the two environment layers show
-their variable-name globs, and `flags` is the CLI-flag layer:
+Each file layer is shown with its path, flagged `(missing)` when the layer has no launcher config file; the two
+environment layers show their variable-name globs, and `flags` is the CLI-flag layer. Project-group layers appear as
+`group config` rows, outer to inner, between `generic user config` and `per-project user config`; a group with a
+`.agents-sandbox/` directory but no launcher config file is flagged `(missing)`. Unapproved groups stay out of the list
+(the command warns and omits them):
 
 ```text
 config layers (lowest to highest precedence):
   generic user config  /home/me/.config/agents-sandbox
+  group config  /home/me/projects/.agents-sandbox
+  group config  /home/me/projects/work/.agents-sandbox  (missing)
   per-project user config  /home/me/.config/agents-sandbox/myproject-<hash>  (missing)
-  project config  /work/repo/.agents-sandbox  (missing)
+  project config  /home/me/projects/work/myproject/.agents-sandbox  (missing)
   env  AGENTS_SANDBOX_*
   flags
 repo slug:  myproject-<hash>
 ```
 
 The layer lines are stdout; a guidance line naming the committed project config (`.agents-sandbox/config.yaml`) and the
-generic user config is stderr and survives `--quiet`. The command takes no flags (the global `--quiet` suppresses the
-layer block). The per-slug user config dir is keyed by the **repo** slug, so every clone of one remote shares it; that is
-the slug reported here (see [Per-slug configuration]({% link configuration/launcher.md %}#per-slug-configuration)).
+generic user config is stderr and survives `--quiet`. When at least one group layer is present, that guidance line also
+adds that directory-group settings belong in that group's `.agents-sandbox/config.yaml`; with no group layers the rows
+and hint are unchanged. The command takes no flags (the global `--quiet` suppresses the layer block). The per-slug user
+config dir is keyed by the **repo** slug, so every clone of one remote shares it; that is the slug reported here (see
+[Per-slug configuration]({% link configuration/launcher.md %}#per-slug-configuration)).
 
 #### config home
 
