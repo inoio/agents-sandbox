@@ -925,10 +925,15 @@ func TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFile(t *testing.T) {
 	home := "/home/dev/.config/tool/cfg.toml"
 	fs := newProvisionTestFS(map[string][]byte{stale: []byte("old")})
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		stale:                {resolved: stale},
-		home:                 workspaceSymlinked(home, "/home/dev/.config/tool"),
-		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/workspace":                 {resolved: "/workspace"},
+		stale:                        {resolved: stale},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"}, // Dir(stale) for its entry check
+		home:                         workspaceSymlinked(home, "/home/dev/.config/tool"),
+		// The symlink sits on the parent directory, so that is where the
+		// entry check's parent resolution leads.
+		"/home/dev/.config/tool": {resolved: "/workspace", symlink: "/home/dev/.config/tool"},
+		writtenHomeFilesPath:     {resolved: writtenHomeFilesPath},
+		"/tmp":                   {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -965,7 +970,9 @@ func TestProvisionAbortsBeforeAnyWorkOnASymlinkedStateTemporary(t *testing.T) {
 		"/workspace":         {resolved: "/workspace"},
 		claudeState:          {resolved: claudeState},
 		temporary:            {resolved: "/workspace/victim.json", symlink: temporary},
+		"/home/dev":          {resolved: "/home/dev"}, // Dir(claudeState) for its entry check
 		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -993,9 +1000,11 @@ func TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFilesRecord(t *testing.T) {
 	homeFile := "/home/dev/.config/tool/cfg.toml"
 	fs := newProvisionTestFS(nil)
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		homeFile:             {resolved: homeFile},
-		writtenHomeFilesPath: {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/workspace":             {resolved: "/workspace"},
+		homeFile:                 {resolved: homeFile},
+		"/home/dev/.config/tool": {resolved: "/home/dev/.config/tool"}, // Dir(homeFile) for its entry check
+		writtenHomeFilesPath:     {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/tmp":                   {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -1025,6 +1034,7 @@ func TestProvisionEmptyPassStopsOnAWorkspaceSymlinkedRecord(t *testing.T) {
 	sb := resolutionSandbox(fs, map[string]pathResolution{
 		"/workspace":         {resolved: "/workspace"},
 		writtenHomeFilesPath: {resolved: "/workspace/victim", symlink: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"}, // Dir of the record path, for its entry check
 	})
 
 	outcome, err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t))
@@ -1048,10 +1058,14 @@ func TestProvisionSkipsStaleCleanupResolvingIntoAWorkspace(t *testing.T) {
 	clean := "/home/dev/.config/opencode/stale.json"
 	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		linked:               workspaceSymlinked(linked, "/home/dev/.link"),
-		clean:                {resolved: clean},
-		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, "/home/dev/.link"),
+		// The symlink sits on the parent directory of linked.
+		"/home/dev/.link":            {resolved: "/workspace", symlink: "/home/dev/.link"},
+		clean:                        {resolved: clean},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"}, // Dir(clean) for its entry check
+		writtenHomeFilesPath:         {resolved: writtenHomeFilesPath},
+		"/tmp":                       {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -1087,11 +1101,15 @@ func TestProvisionSkipsStaleCleanupInsideAMountWhoseFinalLinkEscapes(t *testing.
 		nearby:  []byte(`{"host":"nearby"}`),
 	})
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		bindMount:            {resolved: bindMount},
-		escaped:              {resolved: "/home/dev/elsewhere/config.json", symlink: escaped},
-		nearby:               {resolved: nearby},
+		"/workspace": {resolved: "/workspace"},
+		bindMount:    {resolved: bindMount},
+		escaped:      {resolved: "/home/dev/elsewhere/config.json", symlink: escaped},
+		nearby:       {resolved: nearby},
+		"/home/dev/.config/opencode-old": {
+			resolved: "/home/dev/.config/opencode-old",
+		}, // Dir(nearby) for its entry check
 		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -1115,6 +1133,41 @@ func TestProvisionSkipsStaleCleanupInsideAMountWhoseFinalLinkEscapes(t *testing.
 	}
 }
 
+// TestProvisionSkipsStaleCleanupWhoseParentResolvesIntoAMount pins the parent
+// resolution the entry check judges by: a cleanup path whose parent resolves
+// into the mount while its own final link leads back out is a mounted entry —
+// the remove acts on it through the parent alone — so the removal leaves the
+// staged file alone instead of unlinking it through the mount. Both the parent
+// and the file are symlinks.
+func TestProvisionSkipsStaleCleanupWhoseParentResolvesIntoAMount(t *testing.T) {
+	const linked = "/home/dev/.config/opencode"
+	const clean = linked + "/config.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":         {resolved: "/workspace"},
+		linked:               {resolved: "/workspace/host-data", symlink: linked},
+		clean:                {resolved: "/home/dev/saved.json", symlink: clean},
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if len(fs.Removed) != 0 {
+		t.Errorf("removed = %v, want the mounted entry skipped", fs.Removed)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a run that only skipped the removal")
+	}
+}
+
 // TestProvisionLetsACleanupOnlyRunContinueWhenEverythingIsSymlinked pins the
 // abort limit: cleanup-only provisioning resolves into /workspace and skips
 // every path, which is not a fatal conflict because provisioning writes
@@ -1123,9 +1176,13 @@ func TestProvisionLetsACleanupOnlyRunContinueWhenEverythingIsSymlinked(t *testin
 	linked := "/home/dev/.link/old.json"
 	fs := newProvisionTestFS(nil)
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		linked:               workspaceSymlinked(linked, "/home/dev/.link"),
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, "/home/dev/.link"),
+		// The symlink sits on the parent directory of linked, so the entry
+		// check's parent resolution leads to /workspace as well.
+		"/home/dev/.link":    {resolved: "/workspace", symlink: "/home/dev/.link"},
 		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -1154,9 +1211,17 @@ func TestProvisionSkipsReconciliationResolvedIntoAWorkspace(t *testing.T) {
 	sb := resolutionSandbox(fs, map[string]pathResolution{
 		"/workspace":           {resolved: "/workspace"},
 		"/home/dev/.gitconfig": {resolved: "/home/dev/.gitconfig"},
+		"/home/dev":            {resolved: "/home/dev"}, // Dir(.gitconfig) for its entry check
 		opencodeMergedPath:     {resolved: "/workspace/mirrored/opencode.jsonc", symlink: "/home/dev/.config/opencode"},
-		base:                   {resolved: base},
-		writtenHomeFilesPath:   {resolved: writtenHomeFilesPath},
+		// The symlink sits on the merged path's parent directory, which the
+		// entry check of the main config resolves through.
+		"/home/dev/.config/opencode": {resolved: "/workspace/mirrored", symlink: "/home/dev/.config/opencode"},
+		"/home/dev/.local/state/agents-sandbox/config-base/.config/opencode": {
+			resolved: "/home/dev/.local/state/agents-sandbox/config-base/.config/opencode",
+		}, // Dir(base) for its entry check
+		base:                 {resolved: base},
+		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
 	})
 
 	outcome, err := Provision(
@@ -1196,11 +1261,15 @@ func TestProvisionSkipsReconciliationResolvingIntoAMountAsAnEntry(t *testing.T) 
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
 	sb := resolutionSandbox(fs, map[string]pathResolution{
-		"/workspace":         {resolved: "/workspace"},
-		bindMount:            {resolved: bindMount},
-		codexMainConfig:      {resolved: "/home/dev/elsewhere/config.toml", symlink: codexMainConfig},
-		codexBase:            {resolved: codexBase},
+		"/workspace":    {resolved: "/workspace"},
+		bindMount:       {resolved: bindMount},
+		codexMainConfig: {resolved: "/home/dev/elsewhere/config.toml", symlink: codexMainConfig},
+		codexBase:       {resolved: codexBase},
+		"/home/dev/.local/state/agents-sandbox/config-base/.codex": {
+			resolved: "/home/dev/.local/state/agents-sandbox/config-base/.codex",
+		}, // Dir(codexBase) for its entry check
 		writtenHomeFilesPath: {resolved: writtenHomeFilesPath},
+		"/tmp":               {resolved: "/tmp"},
 	})
 	cf := codexConfigFiles("")
 	cf.BindMounts = mounts.Mounts{bindMount: {}}

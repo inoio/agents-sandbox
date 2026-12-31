@@ -42,11 +42,14 @@ without failing.
 A symlink inside the home volume can lead the launcher's writes into a mount even when no provisioned path is lexically
 beneath the mount's target, including the `/workspace` bind of the host repo. When provisioning first works in the VM
 it resolves every path it may write or remove — including each state default's temporary file and the written-home-files
-record — plus the mount targets, in one guest-helper call, before touching a file. A write whose resolved location is in
-a mount, or that sits as an entry inside a mounted directory whose own last component points elsewhere (a remove, a
-rename-over, and a create act on that entry through its parent, without following anything on it), stops the run with
-the config file declaring the mount, the conflicting entry, and the symlink named; a cleanup path whose resolution
-lands in a mount either way is skipped instead of deleted, like the lexical case. A dangling or looping symlink —
+record, and each touched path's parent directory, whose resolution an entry operation (a remove, a rename-over, a
+create) is judged by — plus the mount targets, in one guest-helper call, before touching a file. A write whose resolved
+location is in a mount, or that sits as an entry inside a mounted directory whose own last component points elsewhere
+(a remove, a rename-over, and a create act on that entry through its parent, without following anything on it), stops
+the run with the config file declaring the mount, the conflicting entry, and the symlink named. The `/workspace` bind
+is not declared in any config file, so its error names the target instead of a host source. A cleanup path whose
+resolution lands in a mount either way is skipped instead of deleted, like the lexical case. A dangling or looping
+symlink —
 including one whose target passes through a regular file — resolves to where the link points instead of failing the
 answer, so legitimate home symlinks keep provisioning working. If the running VM's helper predates the resolution — or
 resolving the paths fails otherwise — provisioning stops (an old helper stops the run asking to recreate the VM)

@@ -45,9 +45,10 @@ write into the host directory. The error names the config file declaring the mou
 config file, and the mount's guest target and host source. A symlink in the home volume that redirects the entry's
 target into a bind mount or `/workspace` — with no lexical conflict — is caught when provisioning works in the VM,
 before its first write: the setup stops instead of warning about a provision failure, with the config file declaring
-the mount, the entry and the symlink named. A stale path that only reaches a mounted location through a symlink is
-skipped like the lexical case. Mount a subdirectory instead, or remove the entry. A mount
-with no provisioning write beneath it stays valid.
+the mount, the entry and the symlink named. The `/workspace` bind is not declared in any config file, so its error
+names the target, the entry, and the symlink, without a host source or declaring file. A stale path that only reaches
+a mounted location through a symlink is skipped like the lexical case. Mount a subdirectory instead, or remove the
+entry. A mount with no provisioning write beneath it stays valid.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach,
 including files whose `home:` entries you removed; run `agents-sandbox stop` and start again to apply them. A removed

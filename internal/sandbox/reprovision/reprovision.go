@@ -44,14 +44,19 @@ type ProvisionOutcome struct {
 
 // Provision reconciles the agent's main config with the launcher's content
 // (reconcileMainConfig), and writes the drop-in copy and the mirror into the
-// sandbox. Before its first write or removal it resolves every path it may
-// touch in one guest exec: a write that resolves into a configured bind mount
-// or /workspace fails the launch (ErrMountConflict, which the setup treats as
-// fatal), wherever the surrounding symlink points; a cleanup path that
-// resolves into one is skipped, and a failed resolution stops the writes.
+// sandbox. Before its first write or removal it plans the home files of this
+// run from read-only checks — the written-home-files record of the VM start
+// and, for a keep-login target, its current content — and then resolves every
+// path it may touch in one guest exec, judging the planned writes: a write
+// that resolves into a configured bind mount or /workspace fails the launch
+// (ErrMountConflict, which the setup treats as fatal), wherever the
+// surrounding symlink points; a cleanup path that resolves into one is
+// skipped, and a failed resolution stops the writes.
 // Provision writes each home file once per VM start, except a keep-login target holding a
-// renewing login. Later attaches name the home files changed on the host instead
-// (ForgetWrittenHomeFiles). It creates parent directories as needed, removes the marked stale paths, then chowns every written path and
+// renewing login. Later attaches plan none of them and name the home files
+// changed on the host instead (ForgetWrittenHomeFiles), so what the VM since
+// made of a provisioned file — a symlink into a mount included — stays until
+// the next start. It creates parent directories as needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and home hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is
@@ -95,6 +100,13 @@ func runProvision(
 	if err := guesthelper.Require(ctx, sb); err != nil {
 		return err
 	}
+	// Plan the home files before the resolution and validation, from read-only
+	// record and keep-login checks: the mount validation judges exactly the
+	// writes this run makes, so a record of the VM start that already holds the
+	// home files plans none and an attach keeps what the VM since made of them.
+	// The record goes to finishProvision, which stores it after a successful run.
+	planned := planHomeFiles(store.read, cf)
+	homeFileRecord = planned.record
 	// Resolve every provisioning path once, before the first write or removal,
 	// so symlinks in the home volume are judged against the mounts before the
 	// launcher touches a file.
@@ -102,7 +114,7 @@ func runProvision(
 	if resolutionErr != nil {
 		return resolutionErr
 	}
-	if err := validateResolvedMountWrites(cf, resolved); err != nil {
+	if err := validateResolvedMountWrites(cf, resolved, planned); err != nil {
 		return err
 	}
 	// Remove stale config first so it cannot shadow the files written below.
@@ -115,14 +127,12 @@ func runProvision(
 	if reconcileErr != nil {
 		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
 	}
-	homeFiles, record, unapplied := homeFilesForThisRun(store.read, cf, removed, ui)
-	unappliedHomeFiles = unapplied
-	homeFileRecord = record
+	unappliedHomeFiles = planned.unapplied(cf, removed, ui)
 	groups := []struct {
 		files map[string][]byte
 		kind  string
 	}{
-		{homeFiles, "home file"},
+		{planned.toWrite, "home file"},
 		{cf.filesBesideMainConfig(cf.Provisioned), "provisioned file"},
 		{cf.Mirror, "mirror file"},
 	}

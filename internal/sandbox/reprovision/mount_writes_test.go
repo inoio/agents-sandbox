@@ -373,6 +373,27 @@ mount "/home/dev/.m2" (/host/.m2) contains files the launcher would write:
 Mount a subdirectory instead, or remove these entries or files.`,
 		},
 		{
+			name: "a home write whose parent resolves into the mount while the file escapes it",
+			cf: &ConfigFiles{
+				HomeFiles:  map[string][]byte{"/home/dev/.data/config.json": []byte(`{}`)},
+				BindMounts: mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}},
+			},
+			resolved: map[string]pathResolution{
+				// .data links at the mounted directory, and the config.json
+				// inside it links straight back out: the create acts on the
+				// .data/config.json entry through the parent alone, whose
+				// resolution places it in the mount, while the path's own
+				// resolution leads elsewhere and names both of its links.
+				"/home/dev/.m2":               {resolved: "/home/dev/.m2"},
+				"/home/dev/.data":             {resolved: "/home/dev/.m2", symlink: "/home/dev/.data"},
+				"/home/dev/.data/config.json": {resolved: "/home/dev/elsewhere/config.json", symlink: "/home/dev/.data/config.json"},
+			},
+			wantError: `provisioning would write into a bind mount:
+mount "/home/dev/.m2" (/host/.m2) contains files the launcher would write:
+  home entry ".data/config.json" via symlink /home/dev/.data/config.json
+Mount a subdirectory instead, or remove these entries or files.`,
+		},
+		{
 			name: "an entry whose mount target resolves through a symlink elsewhere",
 			cf: &ConfigFiles{
 				HomeFiles:  map[string][]byte{"/home/dev/.m2/escaped.json": []byte(`{}`)},
@@ -403,7 +424,7 @@ Mount a subdirectory instead, or remove these entries or files.`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateResolvedMountWrites(tc.cf, tc.resolved)
+			err := validateResolvedMountWrites(tc.cf, tc.resolved, plannedValidationWrites(tc.cf))
 			if err == nil {
 				t.Fatalf("validateResolvedMountWrites() = nil, want an error:\n%s", tc.wantError)
 			}
@@ -445,11 +466,18 @@ func TestValidateResolvedMountWritesAllowsCleanResolutions(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := validateResolvedMountWrites(tc.cf, tc.resolved); err != nil {
+			if err := validateResolvedMountWrites(tc.cf, tc.resolved, plannedValidationWrites(tc.cf)); err != nil {
 				t.Errorf("validateResolvedMountWrites() = %v, want nil", err)
 			}
 		})
 	}
+}
+
+// plannedValidationWrites builds the plan a start's validation judges: every
+// declared home file plus the record write, which the tests' staged
+// resolutions judge where one exists.
+func plannedValidationWrites(cf *ConfigFiles) plannedHomeFiles {
+	return plannedHomeFiles{toWrite: cf.HomeFiles, record: []byte("{}"), written: nil}
 }
 
 func TestValidateResolvedMountWritesIndexesTheWorkspaceWithoutConfiguredMounts(t *testing.T) {
@@ -463,7 +491,7 @@ func TestValidateResolvedMountWritesIndexesTheWorkspaceWithoutConfiguredMounts(t
 		"/home/dev/.link/info.json": {resolved: "/workspace/.link/info.json", symlink: "/home/dev/.link"},
 	}
 
-	err := validateResolvedMountWrites(cf, resolved)
+	err := validateResolvedMountWrites(cf, resolved, plannedValidationWrites(cf))
 
 	if err == nil || !strings.Contains(err.Error(), `mount "/workspace" contains files`) {
 		t.Fatalf("validateResolvedMountWrites() error = %v, want the workspace section", err)
@@ -498,6 +526,10 @@ func TestResolveProvisioningPathsResolvesInOneExec(t *testing.T) {
 		},
 	}
 	wantPaths := []string{
+		// Each touched path and its parent directory, the entry a write,
+		// rename-over, or remove acts on: there are the paths whose resolutions
+		// the entry check judges beyond the path's own.
+		"/home/dev",
 		claudeState,
 		claudeState + stateTempSuffix,
 		"/home/dev/.config/opencode",
@@ -507,7 +539,9 @@ func TestResolveProvisioningPathsResolvesInOneExec(t *testing.T) {
 		"/home/dev/.m2",
 		"/home/dev/.m2/repository",
 		"/home/dev/.m2/settings.xml",
+		"/home/dev/.service",
 		"/home/dev/.service/old.json",
+		"/tmp",
 		writtenHomeFilesPath,
 		"/workspace",
 	}
@@ -779,7 +813,7 @@ func TestValidateResolvedMountWritesContinuesAfterACleanMount(t *testing.T) {
 		"/home/dev/.m2/settings.xml": {resolved: "/home/dev/.m2/settings.xml"},
 	}
 
-	err := validateResolvedMountWrites(cf, resolved)
+	err := validateResolvedMountWrites(cf, resolved, plannedValidationWrites(cf))
 	if err == nil {
 		t.Fatal("validateResolvedMountWrites() = nil, want the later mount's conflict")
 	}

@@ -223,10 +223,14 @@ func TestSetUpSandboxStopsOnASymlinkedBindMountWrite(t *testing.T) {
 	sb := &symlinkedResolutionSandbox{
 		MockSandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
 		resolutions: map[string]string{
-			"/workspace":               "/workspace\x00",
-			stale:                      stale + "\x00",
-			homeFile:                   "/workspace/host-data/cfg.toml\x00/home/dev/.config/tool",
+			"/workspace":                 "/workspace\x00",
+			stale:                        stale + "\x00",
+			"/home/dev/.config/opencode": "/home/dev/.config/opencode\x00", // Dir(stale) for its entry check
+			homeFile:                     "/workspace/host-data/cfg.toml\x00/home/dev/.config/tool",
+			// The symlink sits on the parent directory of homeFile.
+			"/home/dev/.config/tool":   "/workspace\x00/home/dev/.config/tool",
 			writtenHomeFilesRecordPath: writtenHomeFilesRecordPath + "\x00",
+			"/tmp":                     "/tmp\x00", // Dir of the record path, for its entry check
 		},
 	}
 	ui := termiotest.NewTestMock(t)

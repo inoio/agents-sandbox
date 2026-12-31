@@ -41,9 +41,14 @@ main-config reconciliation keep skipping mounted paths without error (`main-conf
 
 A symlink inside the home volume can lead the launcher's writes into a mount where no lexical conflict exists, and a
 mount target reached through a symlink can sit where its resolution says. When provisioning first works in the VM it
-therefore resolves every path in one guest-helper call before the first write or removal: every path it touches — a
-write (including each state default's temporary file and the written-home-files record), a cleanup path, the main
-config with its recorded base — plus all mount targets including `/workspace`. The resolution is the bundled guest
+therefore plans the home files of the pass from read-only checks — the written-home-files record of the VM start and,
+for a keep-login target, its current content — and then resolves every path in one guest-helper call before the first
+write or removal: every path it touches — a write (including each state default's temporary file and the
+written-home-files record), a cleanup path, the main config with its recorded base — and each touched path's parent
+directory, which an entry write, rename-over, or remove is judged through, plus all mount targets including
+`/workspace`. The resolution judges the pass's planned home writes only: a record that already holds them — the attach
+to a running VM — plans none, keeps what the VM since made of the files (a symlink into a mount included), and names
+the home files changed on the host instead. The resolution is the bundled guest
 helper's `resolve` verb: the paths feed in NUL-delimited over stdin, so neither an argument-size limit nor a custom
 base's coreutils matters, and the answer carries one location and one redirecting symlink per path, NUL-delimited, so
 newline and tab characters inside paths survive. A path exists as the VM sees it (a symlink counts as existing), and a
@@ -62,9 +67,11 @@ config or base that resolves into one as a path or an entry.
 A usage exit from the helper names an image that predates the resolution verb: the launch stops with
 `ErrHelperOutdated` — recreate the VM to adopt the current runner image — instead of the provisioning warning, and
 provisioning wrote nothing. Any other answerless resolution — a refused exec, a non-zero exit, a garbled reply — fails
-closed: provisioning stops before any write or removal. The helper-capability preflight and the resolution run
-before every provisioning pass: loaded configs always hand provisioning a merged main config to reconcile, and the
-written-home-files record is a write of the pass this start has none yet. The lexical pre-check does not list the
+closed: provisioning stops before any write or removal. The helper-capability preflight runs before the home-file
+plan, and the plan and resolution run before every provisioning write or removal: loaded configs always hand
+provisioning a merged main config to reconcile, and the written-home-files record is a write of the pass this start
+has none yet, so both passes with a record and passes without one resolve and judge the paths their writes use. The
+lexical pre-check does not list the
 state default's temporary write or the record, since a temporary file shares the state file's directory and no valid
 configured target under `/tmp` could lexical-match there; the in-VM resolution judges both.
 

@@ -411,14 +411,17 @@ type failingResolveWriter struct{}
 func (failingResolveWriter) Write([]byte) (int, error) { return 0, errProbeBoom }
 
 // TestResolveFailsClosedOnIOErrors pins the fail-closed transport contract: a
-// failed stdin read or stdout write answers nothing and fails the verb.
+// failed stdin read or stdout write answers nothing and fails the verb. The
+// request resolves through the real lstat seam, so it names a temporary path
+// the test sandbox owns and a host cannot vary.
 func TestResolveFailsClosedOnIOErrors(t *testing.T) {
+	home := resolveHome(t)
 	for name, tc := range map[string]struct {
 		reader io.Reader
 		writer io.Writer
 	}{
 		"read":  {reader: failingResolveReader{}, writer: io.Discard},
-		"write": {reader: strings.NewReader(resolveRequest("/home/dev/a.json")), writer: failingResolveWriter{}},
+		"write": {reader: strings.NewReader(resolveRequest(filepath.Join(home, "home", "a.json"))), writer: failingResolveWriter{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stderr bytes.Buffer
