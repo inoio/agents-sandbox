@@ -123,11 +123,11 @@ func TestRunReviewedReleasesForwardsSeam(t *testing.T) {
 
 func TestRunContextDispatchesReviewedReleases(t *testing.T) {
 	stubReviewedReleases(t, func(context.Context, reviewed.Options, io.Writer, io.Writer) int {
-		return 0
+		return 7
 	})
 	var stdout, stderr bytes.Buffer
 	status := runContext(context.Background(), []string{"reviewed-releases"}, &stdout, &stderr, envMap())
-	if status != 0 || stderr.Len() != 0 {
-		t.Fatalf("status = %d stderr = %q, want 0 and empty", status, stderr.String())
+	if status != 7 || stderr.Len() != 0 {
+		t.Fatalf("status = %d stderr = %q, want 7 and empty", status, stderr.String())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
 // reviewedPairs derives the agents whose transfer policy carries a reviewed
@@ -111,6 +113,13 @@ func TestRunWritesTrackerBodyWhenAnAgentIsAhead(t *testing.T) {
 	if diff := cmp.Diff(want, readText(t, tracker)); diff != "" {
 		t.Errorf("tracker body (-want +got):\n%s", diff)
 	}
+	info, err := os.Stat(tracker)
+	if err != nil {
+		t.Fatalf("stat tracker: %v", err)
+	}
+	if diff := cmp.Diff(os.FileMode(0o600), info.Mode().Perm()); diff != "" {
+		t.Errorf("tracker mode (-want +got):\n%s", diff)
+	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
@@ -188,10 +197,12 @@ func TestRunReportFailureLeavesTrackerBodyUnwritten(t *testing.T) {
 
 func TestRunWarnsAboutAheadAgentsInActions(t *testing.T) {
 	pairs := reviewedPairs(t)
-	first := pairs[0][0]
+	// The ahead agent is last, so a warning loop that stops at the first
+	// non-ahead row instead of skipping it loses the warning.
+	last := pairs[len(pairs)-1]
 	summary := filepath.Join(t.TempDir(), "summary.md")
 	report := func(_ context.Context, agentName, _ string) (string, bool, error) {
-		return testLatest, agentName == first, nil
+		return testLatest, agentName == last[0], nil
 	}
 	var stdout, stderr bytes.Buffer
 	status := Run(
@@ -204,16 +215,16 @@ func TestRunWarnsAboutAheadAgentsInActions(t *testing.T) {
 	}
 	wantWarning := fmt.Sprintf(
 		"::warning::%s latest %s is ahead of the reviewed %s; re-review the strict transfer policy\n",
-		first, testLatest, pairs[0][1],
+		last[0], testLatest, last[1],
 	)
-	want := wantWarning + expectedTable(pairs, map[string]bool{first: true})
+	want := wantWarning + expectedTable(pairs, map[string]bool{last[0]: true})
 	if diff := cmp.Diff(want, stdout.String()); diff != "" {
 		t.Errorf("stdout (-want +got):\n%s", diff)
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	wantSummary := "## Reviewed vs latest releases\n\n" + expectedTable(pairs, map[string]bool{first: true})
+	wantSummary := "## Reviewed vs latest releases\n\n" + expectedTable(pairs, map[string]bool{last[0]: true})
 	summaryContent := readText(t, summary)
 	if diff := cmp.Diff(wantSummary, summaryContent); diff != "" {
 		t.Errorf("step summary (-want +got):\n%s", diff)
@@ -340,6 +351,31 @@ func TestAppendSummaryReportsAFailedWrite(t *testing.T) {
 		t.Fatal("appendSummary on a full device reported no error")
 	}
 }
+
+func TestAppendSummaryCreatesAnOwnerOnlyFile(t *testing.T) {
+	summary := filepath.Join(t.TempDir(), "summary.md")
+	if err := appendSummary(summary, "table"); err != nil {
+		t.Fatalf("appendSummary: %v", err)
+	}
+	info, err := os.Stat(summary)
+	if err != nil {
+		t.Fatalf("stat summary: %v", err)
+	}
+	if diff := cmp.Diff(os.FileMode(0o600), info.Mode().Perm()); diff != "" {
+		t.Errorf("summary mode (-want +got):\n%s", diff)
+	}
+}
+
+func TestAppendSummaryReportsAFailedOpen(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing", "summary.md")
+	err := appendSummary(missing, "table")
+	if err == nil {
+		t.Fatal("appendSummary reported no error for a missing directory")
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want the open failure to report the missing path", err)
+	}
+}
 func (*stubProfile) Name() string               { return stubProfileName }
 func (*stubProfile) ConfigDirName() string      { return stubProfileName }
 func (*stubProfile) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
@@ -385,6 +421,19 @@ func TestReportReviewedAgentDefault(t *testing.T) {
 			t.Errorf("NewerThan arguments (-want +got):\n%s", diff)
 		}
 	})
+	t.Run("a not-ahead comparison is reported as such", func(t *testing.T) {
+		registerStubProfile(t,
+			func(context.Context) (string, error) { return "1.2.3", nil },
+			func(string, string) (bool, error) { return false, nil },
+		)
+		latest, ahead, err := reportReviewedAgent(context.Background(), stubProfileName, "1.0.0")
+		if err != nil {
+			t.Fatalf("reportReviewedAgent: %v", err)
+		}
+		if latest != "1.2.3" || ahead {
+			t.Errorf("reportReviewedAgent = (%q, %t), want (\"1.2.3\", false)", latest, ahead)
+		}
+	})
 	t.Run("resolver failure propagates", func(t *testing.T) {
 		registerStubProfile(t,
 			func(context.Context) (string, error) { return "", errors.New("endpoint down") },
@@ -420,6 +469,23 @@ func TestReportReviewedAgentDefault(t *testing.T) {
 			t.Errorf("reportReviewedAgent = (%q, %t), want (\"\", false)", latest, ahead)
 		}
 	})
+}
+
+// TestReviewedAgentsSkipsAnEmptyReviewedVersion pins that an agent whose
+// registry entry carries an empty reviewed version is left out of the report:
+// a miss and an empty entry are the same "no reviewed version".
+func TestReviewedAgentsSkipsAnEmptyReviewedVersion(t *testing.T) {
+	registerStubProfile(t,
+		func(context.Context) (string, error) { return "", nil },
+		func(string, string) (bool, error) { return false, nil },
+	)
+	versions.Reviewed[stubProfileName] = ""
+	t.Cleanup(func() { delete(versions.Reviewed, stubProfileName) })
+	for _, entry := range reviewedAgents() {
+		if entry.name == stubProfileName {
+			t.Fatalf("reviewedAgents reported %q with an empty reviewed version", stubProfileName)
+		}
+	}
 }
 
 // TestRunDefaultSeamsFailOnUnresolvableReleases drives Run with the zero

@@ -85,6 +85,7 @@ func trackerBody(rows []Row) string {
 	for _, row := range rows {
 		if row.Ahead {
 			ahead = true
+			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="the result depends only on whether any row is Ahead, so continuing the scan after the first hit assigns the same value"
 			break
 		}
 	}
@@ -110,8 +111,8 @@ type reviewedAgent struct {
 func reviewedAgents() []reviewedAgent {
 	var agents []reviewedAgent
 	for _, name := range agent.Names() {
-		version, ok := versions.Reviewed[name]
-		if !ok || version == "" {
+		version := versions.Reviewed[name]
+		if version == "" {
 			continue
 		}
 		agents = append(agents, reviewedAgent{name: name, version: version})
