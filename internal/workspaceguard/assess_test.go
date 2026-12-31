@@ -477,7 +477,7 @@ func TestWithinComparesExistingComponentsByFilesystemIdentity(t *testing.T) {
 	if err := os.MkdirAll(realDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	alias := filepath.Join(base, "upper")
+	alias := filepath.Join(base, "alias")
 	if err := os.Symlink(realDir, alias); err != nil {
 		t.Fatal(err)
 	}
