@@ -223,6 +223,28 @@ func TestOpenParentDirHandlesRootAndAnchorError(t *testing.T) {
 	})
 }
 
+func TestChownRecursiveTraversesSearchOnlyAncestors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory read-permission checks")
+	}
+	ancestor := filepath.Join(t.TempDir(), "ancestor")
+	target := filepath.Join(ancestor, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ancestor, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ancestor, 0o755) })
+	stubLinuxChownSeams(t,
+		func(int, int, int) error { return nil },
+		func(int, string, int, int, int) error { return nil },
+	)
+	if err := chownTree(123, 456, true, target); err != nil {
+		t.Fatalf("chownTree through search-only ancestor error = %v, want nil", err)
+	}
+}
+
 func TestOpenParentDirPinsFlagsAndCleansComponents(t *testing.T) {
 	t.Run("nested absolute path", func(t *testing.T) {
 		nextFD := 10
@@ -238,11 +260,11 @@ func TestOpenParentDirPinsFlagsAndCleansComponents(t *testing.T) {
 		if len(*calls) != 3 {
 			t.Fatalf("open calls = %+v, want anchor and two parents", *calls)
 		}
-		anchorFlags := syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC
+		anchorFlags := oPath | syscall.O_DIRECTORY | syscall.O_CLOEXEC
 		if got := (*calls)[0]; got.dirFD != -100 || got.name != "/" || got.flags != anchorFlags || got.mode != 0 {
 			t.Errorf("anchor open = %+v, want dirfd -100, name /, flags %#x, mode 0", got, anchorFlags)
 		}
-		loopFlags := syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+		loopFlags := oPath | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
 		for index, wantName := range []string{"a", "b"} {
 			got := (*calls)[index+1]
 			if got.dirFD != 10+index || got.name != wantName || got.flags != loopFlags || got.mode != 0 {
