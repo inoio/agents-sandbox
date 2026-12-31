@@ -227,22 +227,26 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
 - **Parallel cells, ordered dependencies.** The runner flattens the journey table into cells in table order and runs
-  every cell as soon as its predecessors finish; independent cells run concurrently, bounded only by the slot pool
+  every cell as soon as its predecessors finish; independent cells run concurrently, bounded by the slot pool
   (`driver.SlotPool`, whose limit is `driver.HarnessConcurrency`, sized by `AGENTS_SANDBOX_MSB_PARALLEL` or the host's
   memory and free CPUs, and whose memory check admits a VM only while the host's memory fits it; a cell holds its
-  slot for its whole life, its cleanup included). Cells are ordinary subtests and do not call `t.Parallel`, so they
-  claim no `-parallel` token and `-parallel` does not bound them. A cell's
-  predecessors are every earlier cell on the same project (the shared VM home volume, so a harness's shared-project
-  journeys keep their table order) and every earlier host-callback cell: a `SerialHarnesses` journey such as
-  `harness-login` (port 1455) and any journey whose steps declare a login/OAuth callback (`mcp-oauth-login`) never
-  overlap each other, because their separate VMs isolate the callback listener but their host callback forwarders
-  cannot share it. The waiting happens in the runner before the cell enters `t.Run` (and so before a VM slot), so a
-  waiting cell cannot starve its predecessor, and a `-run` selection that omits a
-  predecessor leaves its cell's subtest returning without a body, which still releases its successors. A cell with
-  its own project (`StepOwnProject`, or `StepOwnProjectForProviderConfig` on a harness that writes its provider
-  config in the VM) breaks the shared-project chain and runs independently. Cell names stay
-  `TestHarnessJourneys/<journey>/<harness>`. The one in-process global, the state-path swap of
-  `StepSeedLearnSession`, is serialized by a lock.
+  slot for its whole life, its cleanup included). The runner starts at most `driver.HarnessConcurrency` cells at once,
+  preferring the earliest ready cell in table order, so a ready cell queued behind them waits in the runner rather
+  than inside `SlotPool.Acquire` and does not start that fixed wait budget early. Cells are ordinary subtests and do
+  not call `t.Parallel`, so they claim no `-parallel` token and `-parallel` does not bound them. A cell's predecessors
+  are every earlier cell on the same project (the shared VM home volume, so a harness's shared-project journeys keep
+  their table order) and every earlier host-callback cell: a `SerialHarnesses` journey such as `harness-login` (port
+  1455) and any journey whose steps declare a login/OAuth callback (`mcp-oauth-login`) never overlap each other,
+  because their separate VMs isolate the callback listener but their host callback forwarders cannot share it. The
+  waiting happens in the runner before the cell takes a start place or enters `t.Run` (and so before a VM slot), so a
+  waiting cell cannot starve its predecessor, and a `-run` selection that omits a predecessor leaves its cell's
+  subtest returning without a body, which still releases its successors; an omitted cell also frees its start place.
+  A cell with its own project (`StepOwnProject`, or `StepOwnProjectForProviderConfig` on a harness that writes its
+  provider config in the VM) breaks the shared-project chain and runs independently. Cell names stay
+  `TestHarnessJourneys/<journey>/<harness>`. Every process-global path-resolver swap in the driver and journeys — the
+  learn-session state-path swap of `StepSeedLearnSession`, project-config approval writes, and the suite runtime
+  home — shares one lock (`driver.UseConfigPaths`), and in-process readers resolve inside that swap, so overlapping
+  cells cannot replace or restore each other's resolver or observe another cell's paths.
 - **Why cells run in parallel now (measured).** Parallel journeys were rejected in #881, before the submit check and
   the readiness rules below fixed the lost prompt and timing failures. On a reused warm root with the CI profile
   (`AGENTS_SANDBOX_MSB_PARALLEL=2`, `..._VM_CPUS=2`, `..._TIMEOUT_FACTOR=3`, 2026-12-31) the origin/main suite's

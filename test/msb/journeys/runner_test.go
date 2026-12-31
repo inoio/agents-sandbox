@@ -269,7 +269,7 @@ func TestRunScheduledCellsWaitsForPredecessorsWithoutHoldingASlot(t *testing.T) 
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		runScheduledCells(cells, func(cell journeyCell) {
+		runScheduledCells(cells, 2, func(cell journeyCell) {
 			release, err := slots.Acquire()
 			if err != nil {
 				t.Errorf("acquire: %v", err)
@@ -313,6 +313,56 @@ func TestRunScheduledCellsWaitsForPredecessorsWithoutHoldingASlot(t *testing.T) 
 	}
 	if held := slots.Held(); held != 0 {
 		t.Errorf("held slots after the schedule = %d, want 0", held)
+	}
+}
+
+// TestRunScheduledCellsQueuesReadyCellsOutsideTheSlotWait pins that the runner
+// starts at most as many cells at once as the harness concurrency allows (at
+// least one) and keeps the remaining ready cells queued in table order, so a
+// healthy queued cell does not start its fixed Acquire timeout before a place
+// frees.
+func TestRunScheduledCellsQueuesReadyCellsOutsideTheSlotWait(t *testing.T) {
+	for _, concurrency := range []int{0, 1} {
+		t.Run(fmt.Sprintf("concurrency %d", concurrency), func(t *testing.T) {
+			cells := scheduleJourneyCells([]Journey{
+				{Name: "first", Harnesses: []string{"opencode2"}},
+				{Name: "second", Harnesses: []string{"opencode2"}},
+				{Name: "independent", Harnesses: []string{"codex"}},
+			})
+			started := make(chan string, len(cells))
+			proceed := make(chan struct{})
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				runScheduledCells(cells, concurrency, func(cell journeyCell) {
+					started <- cell.journey.Name
+					<-proceed
+				})
+			}()
+
+			for _, want := range []string{"first", "second", "independent"} {
+				select {
+				case got := <-started:
+					if got != want {
+						t.Fatalf("started cell = %q, want %q", got, want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("cell %q did not start", want)
+				}
+				select {
+				case got := <-started:
+					close(proceed)
+					t.Fatalf("cell %q started while %q held the only concurrency place", got, want)
+				case <-time.After(20 * time.Millisecond):
+				}
+				proceed <- struct{}{}
+			}
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the scheduled cells did not finish")
+			}
+		})
 	}
 }
 
@@ -384,7 +434,7 @@ func TestScheduledCellsRunFilterHelper(t *testing.T) {
 		{Name: "third", Harnesses: []string{"shared"}},
 	})
 	var ran []string
-	runScheduledCells(cells, func(cell journeyCell) {
+	runScheduledCells(cells, 1, func(cell journeyCell) {
 		t.Run(cell.journey.Name+"/"+cell.harness, func(t *testing.T) {
 			ran = append(ran, cell.journey.Name)
 		})

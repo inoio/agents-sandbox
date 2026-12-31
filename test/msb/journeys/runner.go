@@ -6,7 +6,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -128,28 +127,46 @@ func journeyUsesHostCallback(journey Journey) bool {
 	})
 }
 
-// runScheduledCells starts every cell concurrently as soon as all its
-// predecessors finish. The waiting happens before start, so a waiting cell
-// holds no VM slot; cells do not call t.Parallel, so -parallel does not bound
-// them and only the slot pool does. An omitted cell (a -run filter makes its
-// subtest return without running) still finishes its predecessors' waiters
-// because start returns.
-func runScheduledCells(cells []journeyCell, start func(journeyCell)) {
-	done := make([]chan struct{}, len(cells))
-	for index := range done {
-		done[index] = make(chan struct{})
-	}
-	var wg sync.WaitGroup
-	for index := range cells {
-		wg.Go(func() {
-			defer close(done[index])
-			for _, predecessor := range cells[index].predecessors {
-				<-done[predecessor]
+// runScheduledCells starts ready cells in table order, at most concurrency at
+// once, so a ready cell waits in the runner's queue rather than in its slot
+// pool's Acquire timeout. A cell waiting for a predecessor takes no place in
+// the queue, and an omitted cell (a -run filter makes its subtest return
+// without running) frees its place through start returning, so its successors
+// still run. Cells do not call t.Parallel, so -parallel does not bound them.
+func runScheduledCells(cells []journeyCell, concurrency int, start func(journeyCell)) {
+	concurrency = max(concurrency, 1)
+	done := make([]bool, len(cells))
+	started := make([]bool, len(cells))
+	finished := make(chan int, len(cells))
+	running, completed := 0, 0
+	predecessorsFinished := func(cell journeyCell) bool {
+		for _, predecessor := range cell.predecessors {
+			if !done[predecessor] {
+				return false
 			}
-			start(cells[index])
-		})
+		}
+		return true
 	}
-	wg.Wait()
+	for completed < len(cells) {
+		for index := range cells {
+			if running >= concurrency {
+				break
+			}
+			if started[index] || !predecessorsFinished(cells[index]) {
+				continue
+			}
+			started[index] = true
+			running++
+			go func(index int) {
+				start(cells[index])
+				finished <- index
+			}(index)
+		}
+		index := <-finished
+		running--
+		done[index] = true
+		completed++
+	}
 }
 
 // skipJourneyError is the error a step returns to skip the rest of its journey,

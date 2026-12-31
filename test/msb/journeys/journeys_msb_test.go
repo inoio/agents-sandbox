@@ -82,9 +82,10 @@ func TestHarnessJourneys(t *testing.T) {
 	driver.SweepSandboxes(t, root, binary, "journeys after prebuild")
 	verifyNoSandboxes(t, root, binary, "after project image prebuild")
 
-	slots := driver.NewSlotPool(driver.HarnessConcurrency(), t.Logf)
-	t.Logf("running up to %d harness cells at once", driver.HarnessConcurrency())
-	runScheduledCells(scheduleJourneyCells(Journeys), func(cell journeyCell) {
+	concurrency := driver.HarnessConcurrency()
+	slots := driver.NewSlotPool(concurrency, t.Logf)
+	t.Logf("running up to %d harness cells at once", concurrency)
+	runScheduledCells(scheduleJourneyCells(Journeys), concurrency, func(cell journeyCell) {
 		t.Run(cell.journey.Name+"/"+cell.harness, func(t *testing.T) {
 			runHarnessCell(slots, t, time.Now, func() {
 				runJourney(
