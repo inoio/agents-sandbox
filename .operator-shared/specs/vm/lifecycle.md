@@ -281,7 +281,9 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files and records boot provenance on a fresh boot
 (`recordImageProvenance`). Every run provisions the agent config (the main config's launcher keys, drop-in copy, mirror,
-state defaults); `home:` files are written only once per VM start. `reprovision.Provision` records their digests in
+state defaults); `home:` files are written once per VM start and again when a later run retries an unfinished boot
+setup (a boot-scoped run forgets the record first, so the hook scripts are written again). `reprovision.Provision`
+records their digests in
 `/tmp/agents-sandbox-home-files.json` after a provisioning that succeeded, and `/tmp` is emptied by every start, a mount
 restart included. While the record exists, a run writes no home file, names those whose host content, mode or `keep-login` flag differs
 from it or that the host removed and this run's provisioning did not already remove or replace in the VM, and leaves them out of
@@ -302,7 +304,9 @@ releases before provenance recording, hooks, and daemon work, so a client attach
 cannot write the record in between the removal and the read and make the boot skip its home files and run its hooks
 against the attaching client's host snapshot (#1500). A run that did not boot the VM re-checks its pending record's
 ownership under that lock before the removal and the write: a superseded run writes nothing and writes no marker, so
-its older home files cannot overwrite a replacing run's setup and the marker stays missing for the next run. The
+its older home files cannot overwrite a replacing run's setup and the marker stays missing for the next run. A
+connected run that lost its pending record at the entry check carries that loss into the locked check and likewise
+writes no home file, runs no hook, and writes no marker. The
 boot-scoped run takes the per-key `boot-setup.lock` (`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that
 handover and holds it through its ready hooks. After acquiring it, a run that read a missing marker re-checks the
 marker: when another run finished the boot setup while it waited (marker present and no pending mount record), it
@@ -310,20 +314,21 @@ releases the lock and runs the ordinary connect path without provisioning boot-s
 marker. A second run that still owes waits interruptibly on the lock, printing one note; two runs that both read the
 missing marker run the boot setup once. A run that booted the VM (created or started) keeps its boot pipeline when a
 replacement launch takes over its pending record. A connected launch whose provisioning was skipped because it was
-superseded runs connected-only setup, skips the hook phases, and leaves the marker missing so the next run reruns the
-boot setup. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of `ensure-vm.lock`
+superseded runs connected-only setup, skips the hook phases, and writes no marker, so a missing marker stays missing
+and the next run reruns the boot setup. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of `ensure-vm.lock`
 (creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock. Every return from
 `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a hard process exit drops the
 flock. No home target is in `ConfigFiles.Remove`, since nothing would write a removed one again.
 
 A boot-scoped provisioning failure aborts setup before provenance recording, hooks, dockerd, and the daemon, naming
 the failed provisioning and that the boot hooks did not run; a missing guest helper stays fatal with recreation
-guidance. The failure leaves the VM running, the pending record set, and the marker missing for the next run, while a
-non-boot-scoped run keeps the non-disruptive warning. On a boot-scoped VM it runs the boot pipeline: startup hooks,
+guidance. The failure leaves the VM running, preserves the pending obligation, and writes no new marker; the marker
+stays missing if it was already missing, while a non-boot-scoped run keeps the non-disruptive warning. On a boot-scoped
+VM it runs the boot pipeline: startup hooks,
 starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker
 is off), the agent daemon, and ready hooks, then writes the marker and resolves the attach target, including
 `--worktree` (`ResolveTarget`). Only a run that provisioned writes the marker; a marker write failure warns and
-continues, leaving the marker missing for the next run. Hooks run only on a boot-scoped VM, never on an ordinary
+continues, leaving the marker missing if it was already missing and otherwise keeping the existing marker. Hooks run only on a boot-scoped VM, never on an ordinary
 connect or the config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt
 sandbox gets guest `/dev/kvm` permissions from the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has
 no guest KVM device step. A worktree resolve gives a transient daemon answer up to 15 s of its own before reporting
@@ -341,9 +346,10 @@ VM, uses the boot pipeline. It checks the persisted record still matches this la
 `StillOwner` at setup entry, under the project lock before provisioning for a run that did not boot the VM, and again
 before the Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check
 error, or a missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced
-restart, and completion. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker,
-and ready phases) when a replacement launch takes over its pending record; a connected launch whose provisioning was
-skipped because it was superseded yields those phases and never discharges the marker or the pending record. Startup-phase hooks run
+restart, and completion. A connected launch whose provisioning was skipped — because it was superseded at entry or
+under the project lock, or its locked ownership check failed — yields those boot phases and never discharges the marker
+or the pending record. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker,
+and ready phases) when a replacement launch takes over its pending record. Startup-phase hooks run
 after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
 retroactively stop the hook already running. While ownership holds, the completion
 callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`

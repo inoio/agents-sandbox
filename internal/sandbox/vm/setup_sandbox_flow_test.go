@@ -3947,131 +3947,240 @@ func TestSetUpSandboxFailsBeforeTheBootHooksWhenProvisioningFails(t *testing.T) 
 
 // TestSetUpSandboxSupersededEnvRunWritesNoMarker pins the #1634 race for the
 // boot-setup marker: a connected run holding a pending env record whose
-// ownership is lost under the project VM lock writes nothing, runs no hooks,
-// and writes no marker; the marker stays missing so the next connect reruns
-// the boot setup.
+// ownership is lost under the project VM lock or at entry writes nothing, runs
+// no hooks, and writes no marker; the marker stays missing so the next connect
+// reruns the boot setup.
 func TestSetUpSandboxSupersededEnvRunWritesNoMarker(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stillOwner func(checks int) bool
+		minChecks  int
+	}{
+		"superseded under the project lock": {
+			stillOwner: func(checks int) bool { return checks == 1 },
+			minChecks:  2,
+		},
+		"superseded at entry": {
+			stillOwner: func(checks int) bool { return checks != 1 },
+			minChecks:  1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			const hookPath = "/home/dev/.hook.sh"
+			k := testVMKey()
+			sharedFS := newSetupTestFS(nil)
+			storage := new(sync.Mutex)
+			var firstWrites, firstRemoved []string
+			var hookRuns atomic.Int32
+			firstFS := &recordHandoverFS{
+				TestFS: sharedFS,
+				mu:     storage,
+				onWrite: func(path string) {
+					firstWrites = append(firstWrites, path)
+				},
+				onRecordRemove: func() {
+					firstRemoved = append(firstRemoved, writtenHomeFilesRecordPath)
+				},
+			}
+			sandbox := func(fs *recordHandoverFS) *msbtest.MockSandbox {
+				return &msbtest.MockSandbox{
+					Name_:    "vm",
+					FSValue_: fs,
+					ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+						hookRuns.Add(1)
+						return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+					},
+				}
+			}
+			seams := healthyOpencodeDaemon(t)
+			seams.HookInteractive = func() bool { return false }
+			seams.ProjectVMLock = noProjectVMLock
+			seams.BootSetupLock = noBootSetupLock
+			cfs := &reprovision.ConfigFiles{
+				HomeFiles: map[string][]byte{hookPath: []byte("#!/bin/sh\n")},
+				Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "x", HasShebang: true}},
+				Modes:     map[string]os.FileMode{hookPath: 0o700},
+			}
+			checks := 0
+			pending := LiveModifyPending{
+				Kind:  LiveModifyEnv,
+				Token: "env-token",
+				StillOwner: func() (bool, error) {
+					checks++
+					return tc.stillOwner(checks), nil
+				},
+				Complete: func() error {
+					t.Error("superseded run completed its pending env record")
+					return nil
+				},
+			}
+			ui := termiotest.NewTestMock(t)
+			_, outcome, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:                k,
+				Sandbox:            sandbox(firstFS),
+				Agent:              opencodeResolved(t),
+				ConfigFiles:        cfs,
+				UI:                 &ui,
+				Boot:               VMBootConnected,
+				Pending:            pending,
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			})
+			if err != nil {
+				t.Fatalf("superseded SetUpSandbox: %v", err)
+			}
+			if checks < tc.minChecks {
+				t.Errorf("pending ownership checks = %d, want at least %d", checks, tc.minChecks)
+			}
+			if len(firstWrites) != 0 || len(firstRemoved) != 0 {
+				t.Errorf("superseded run wrote %v and removed %v, want neither", firstWrites, firstRemoved)
+			}
+			if hookRuns.Load() != 0 {
+				t.Errorf("superseded run ran %d hooks, want none", hookRuns.Load())
+			}
+			if diff := cmp.Diff(reprovision.ProvisionOutcome{}, outcome); diff != "" {
+				t.Errorf("superseded run outcome (-want +got):\n%s", diff)
+			}
+			storage.Lock()
+			_, markerPresent := sharedFS.Contents[bootSetupDoneRecordPath]
+			storage.Unlock()
+			if markerPresent {
+				t.Error("superseded run wrote the boot-setup marker")
+			}
+
+			var secondMarkers []string
+			secondFS := &recordHandoverFS{
+				TestFS: sharedFS,
+				mu:     storage,
+				onWrite: func(path string) {
+					if path == bootSetupDoneRecordPath {
+						secondMarkers = append(secondMarkers, path)
+					}
+				},
+			}
+			secondUI := termiotest.NewTestMock(t)
+			if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:                k,
+				Sandbox:            sandbox(secondFS),
+				Agent:              opencodeResolved(t),
+				ConfigFiles:        cfs,
+				UI:                 &secondUI,
+				Boot:               VMBootConnected,
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			}); err != nil {
+				t.Fatalf("next SetUpSandbox: %v", err)
+			}
+			if got := hookRuns.Load(); got != 1 {
+				t.Errorf("next connect hook runs = %d, want 1", got)
+			}
+			if diff := cmp.Diff([]string{bootSetupDoneRecordPath}, secondMarkers); diff != "" {
+				t.Errorf("next connect marker writes (-want +got):\n%s", diff)
+			}
+			storage.Lock()
+			gotMarker := string(sharedFS.Contents[bootSetupDoneRecordPath])
+			storage.Unlock()
+			if gotMarker != "done\n" {
+				t.Errorf("boot-setup marker = %q, want done after the next connect", gotMarker)
+			}
+		})
+	}
+}
+
+// TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails pins that a
+// boot-scoped connected run whose locked ownership read fails skips
+// provisioning, runs no boot hook, and forces no daemon restart, even when a
+// later ownership read succeeds.
+func TestSetUpSandboxSkipsBootSetupWhenLockedOwnershipCheckFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const hookPath = "/home/dev/.hook.sh"
-	k := testVMKey()
-	sharedFS := newSetupTestFS(nil)
-	storage := new(sync.Mutex)
-	var firstWrites, firstRemoved []string
-	var hookRuns atomic.Int32
-	firstFS := &recordHandoverFS{
-		TestFS: sharedFS,
-		mu:     storage,
-		onWrite: func(path string) {
-			firstWrites = append(firstWrites, path)
-		},
-		onRecordRemove: func() {
-			firstRemoved = append(firstRemoved, writtenHomeFilesRecordPath)
-		},
-	}
-	sandbox := func(fs *recordHandoverFS) *msbtest.MockSandbox {
-		return &msbtest.MockSandbox{
-			Name_:    "vm",
-			FSValue_: fs,
-			ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
-				hookRuns.Add(1)
-				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
-			},
-		}
-	}
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return false }
 	seams.ProjectVMLock = noProjectVMLock
 	seams.BootSetupLock = noBootSetupLock
+	daemonCalls := &[]msbtest.MockDetachedCall{}
+	var events []string
+	fs := newSetupTestFS(nil)
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          fs,
+		ExecDetachedCalls: daemonCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			events = append(events, command)
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
 	cfs := &reprovision.ConfigFiles{
 		HomeFiles: map[string][]byte{hookPath: []byte("#!/bin/sh\n")},
-		Hooks:     []homeconfig.HookSpec{{Target: hookPath, Source: "x", HasShebang: true}},
-		Modes:     map[string]os.FileMode{hookPath: 0o700},
+		Hooks: []homeconfig.HookSpec{
+			{Target: hookPath, Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+			{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		},
+		Modes: map[string]os.FileMode{hookPath: 0o700},
 	}
 	checks := 0
+	completions := 0
 	pending := LiveModifyPending{
-		Kind:  LiveModifyEnv,
-		Token: "env-token",
+		Kind:  LiveModifyMounts,
+		Token: "mount-token",
 		StillOwner: func() (bool, error) {
 			checks++
-			return checks == 1, nil
+			if checks == 2 {
+				return true, errors.New("state unreadable")
+			}
+			return true, nil
 		},
 		Complete: func() error {
-			t.Error("superseded run completed its pending env record")
+			completions++
 			return nil
 		},
 	}
 	ui := termiotest.NewTestMock(t)
-	_, outcome, err := SetUpSandbox(context.Background(), SandboxSetup{
-		Key:                k,
-		Sandbox:            sandbox(firstFS),
+	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:                testVMKey(),
+		Sandbox:            sb,
 		Agent:              opencodeResolved(t),
 		ConfigFiles:        cfs,
 		UI:                 &ui,
+		Restart:            true,
 		Boot:               VMBootConnected,
 		Pending:            pending,
 		GuestCWD:           mounts.WorkspaceMountPath,
 		DockerReadyTimeout: testReadinessTimeout,
 		DaemonReadyTimeout: testReadinessTimeout,
 		Seams:              seams,
-	})
-	if err != nil {
-		t.Fatalf("superseded SetUpSandbox: %v", err)
-	}
-	if checks < 2 {
-		t.Errorf("pending ownership checks = %d, want entry and locked re-check", checks)
-	}
-	if len(firstWrites) != 0 || len(firstRemoved) != 0 {
-		t.Errorf("superseded run wrote %v and removed %v, want neither", firstWrites, firstRemoved)
-	}
-	if hookRuns.Load() != 0 {
-		t.Errorf("superseded run ran %d hooks, want none", hookRuns.Load())
-	}
-	if diff := cmp.Diff(reprovision.ProvisionOutcome{}, outcome); diff != "" {
-		t.Errorf("superseded run outcome (-want +got):\n%s", diff)
-	}
-	storage.Lock()
-	_, markerPresent := sharedFS.Contents[bootSetupDoneRecordPath]
-	storage.Unlock()
-	if markerPresent {
-		t.Error("superseded run wrote the boot-setup marker")
-	}
-
-	var secondMarkers []string
-	secondFS := &recordHandoverFS{
-		TestFS: sharedFS,
-		mu:     storage,
-		onWrite: func(path string) {
-			if path == bootSetupDoneRecordPath {
-				secondMarkers = append(secondMarkers, path)
-			}
-		},
-	}
-	secondUI := termiotest.NewTestMock(t)
-	if _, _, err := SetUpSandbox(context.Background(), SandboxSetup{
-		Key:                k,
-		Sandbox:            sandbox(secondFS),
-		Agent:              opencodeResolved(t),
-		ConfigFiles:        cfs,
-		UI:                 &secondUI,
-		Boot:               VMBootConnected,
-		GuestCWD:           mounts.WorkspaceMountPath,
-		DockerReadyTimeout: testReadinessTimeout,
-		DaemonReadyTimeout: testReadinessTimeout,
-		Seams:              seams,
 	}); err != nil {
-		t.Fatalf("next SetUpSandbox: %v", err)
+		t.Fatalf("SetUpSandbox: %v", err)
 	}
-	if got := hookRuns.Load(); got != 1 {
-		t.Errorf("next connect hook runs = %d, want 1", got)
+	if len(events) != 0 {
+		t.Errorf("boot hooks ran %v, want none after skipped provisioning", events)
 	}
-	if diff := cmp.Diff([]string{bootSetupDoneRecordPath}, secondMarkers); diff != "" {
-		t.Errorf("next connect marker writes (-want +got):\n%s", diff)
+	if len(*daemonCalls) != 0 {
+		t.Errorf("daemon launches = %d, want no forced restart after skipped provisioning", len(*daemonCalls))
 	}
-	storage.Lock()
-	gotMarker := string(sharedFS.Contents[bootSetupDoneRecordPath])
-	storage.Unlock()
-	if gotMarker != "done\n" {
-		t.Errorf("boot-setup marker = %q, want done after the next connect", gotMarker)
+	if slices.ContainsFunc(
+		ui.InfoCalls,
+		func(call string) bool { return strings.Contains(call, "serve restarting") },
+	) {
+		t.Errorf("skipped boot setup still forced a daemon restart: %v", ui.InfoCalls)
+	}
+	if completions != 0 {
+		t.Errorf("pending completion calls = %d, want none after skipped provisioning", completions)
+	}
+	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("skipped boot setup wrote %v and removed %v, want neither", fs.Writes, fs.Removed)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, "ownership check failed") || !strings.Contains(warnings, "state unreadable") {
+		t.Errorf("warnings = %v, want the ownership check failure warning", ui.WarnCalls)
 	}
 }
 

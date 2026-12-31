@@ -414,15 +414,29 @@ func TestMarkBootSetupDoneReportsAWriteError(t *testing.T) {
 	}
 }
 
+type bootMarkerExistsFailingFS struct {
+	*msbtest.TestFS
+
+	cause error
+}
+
+func (f bootMarkerExistsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
+	if path == bootSetupDonePath {
+		return false, f.cause
+	}
+	return f.TestFS.Exists(ctx, path)
+}
+
 func TestBootSetupDoneReportsAnExistsError(t *testing.T) {
-	fs := existsFailingFS{newProvisionTestFS(nil)}
+	cause := errors.New("exists boom")
+	fs := bootMarkerExistsFailingFS{TestFS: newProvisionTestFS(nil), cause: cause}
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
 	done, err := BootSetupDone(context.Background(), sb)
 	if done {
 		t.Error("BootSetupDone = true on an Exists error, want false")
 	}
-	if err == nil || !strings.Contains(err.Error(), "exists boom") {
-		t.Errorf("BootSetupDone error = %v, want the Exists failure", err)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "exists boom") {
+		t.Errorf("BootSetupDone error = %v, want the wrapped Exists failure", err)
 	}
 }

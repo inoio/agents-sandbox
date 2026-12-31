@@ -88,7 +88,7 @@ func TestProvisionWrittenHomeFilesReportsAFailedForgetWithoutProvisioning(t *tes
 		bootSetupOwed: true,
 		Seams:         SetupSeams{ProjectVMLock: noProjectVMLock},
 	}
-	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{}, false)
 	if !errors.Is(err, errRemoveBoom) {
 		t.Errorf("provisionWrittenHomeFiles error = %v, want the failed record removal", err)
 	}
@@ -118,7 +118,7 @@ func TestProvisionWrittenHomeFilesFailsClosedOnARefusedLock(t *testing.T) {
 			return nil, lockErr
 		}},
 	}
-	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{})
+	provisioned, outcome, err := provisionWrittenHomeFiles(context.Background(), &setup, &termiotest.Mock{}, false)
 	if !errors.Is(err, lockErr) {
 		t.Errorf("provisionWrittenHomeFiles error = %v, want the lock acquire failure", err)
 	}
@@ -1281,6 +1281,87 @@ func TestRunHooksInPhaseDetachedFailureWarnsAndContinues(t *testing.T) {
 // seam uses the production per-key lock beside ensure-vm.lock, and an injected
 // lock is called with the caller's context, the setup's own key, and the wait
 // callback, returning its release and error.
+type bootMarkerExistsFailingFS struct {
+	*msbtest.TestFS
+
+	cause error
+}
+
+func (f bootMarkerExistsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
+	if path == bootSetupDoneRecordPath {
+		return false, f.cause
+	}
+	return f.TestFS.Exists(ctx, path)
+}
+
+// TestHoldBootSetupLockReleasesWhenAnotherRunFinished pins that a run that
+// waited on the boot-setup lock and then sees the marker present releases the
+// lock before returning and leaves the caller a callable no-op release.
+func TestHoldBootSetupLockReleasesWhenAnotherRunFinished(t *testing.T) {
+	releases := 0
+	ui := termiotest.NewTestMock(t)
+	setup := SandboxSetup{
+		Key:           testVMKey(),
+		Sandbox:       &msbtest.MockSandbox{Name_: "vm", FSValue_: newConnectedSetupFS(nil)},
+		bootSetupOwed: true,
+		Seams: SetupSeams{BootSetupLock: func(
+			context.Context, options.ProjectVMKey, func(),
+		) (func(), error) {
+			return func() { releases++ }, nil
+		}},
+	}
+	release, err := holdBootSetupLock(context.Background(), &setup, &ui)
+	if err != nil {
+		t.Fatalf("holdBootSetupLock: %v", err)
+	}
+	if releases != 1 {
+		t.Errorf("boot-setup lock releases before returning = %d, want 1", releases)
+	}
+	if release == nil {
+		t.Fatal("holdBootSetupLock returned a nil release")
+	}
+	release()
+	if releases != 1 {
+		t.Errorf("boot-setup lock releases after the no-op release = %d, want 1", releases)
+	}
+}
+
+// TestHoldBootSetupLockReturnsCallableReleaseOnMarkerRecheckError pins that a
+// marker recheck error after acquiring the boot-setup lock releases it and
+// still returns a callable no-op release for a defer.
+func TestHoldBootSetupLockReturnsCallableReleaseOnMarkerRecheckError(t *testing.T) {
+	cause := errors.New("marker unreadable")
+	releases := 0
+	ui := termiotest.NewTestMock(t)
+	setup := SandboxSetup{
+		Key: testVMKey(),
+		Sandbox: &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: bootMarkerExistsFailingFS{TestFS: newSetupTestFS(nil), cause: cause},
+		},
+		bootSetupOwed: true,
+		Seams: SetupSeams{BootSetupLock: func(
+			context.Context, options.ProjectVMKey, func(),
+		) (func(), error) {
+			return func() { releases++ }, nil
+		}},
+	}
+	release, err := holdBootSetupLock(context.Background(), &setup, &ui)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "read boot setup marker") {
+		t.Fatalf("holdBootSetupLock error = %v, want the wrapped marker recheck failure", err)
+	}
+	if releases != 1 {
+		t.Errorf("boot-setup lock releases before returning = %d, want 1", releases)
+	}
+	if release == nil {
+		t.Fatal("holdBootSetupLock returned a nil release after a recheck error")
+	}
+	release()
+	if releases != 1 {
+		t.Errorf("boot-setup lock releases after the no-op release = %d, want 1", releases)
+	}
+}
+
 func TestSetupBootSetupLockSeamResolution(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	release, err := setupBootSetupLock(context.Background(), SetupSeams{}, testVMKey(), nil)

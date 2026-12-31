@@ -454,10 +454,11 @@ func holdBootSetupLock(
 // owes the boot hooks forgets the record first (so every home file is written)
 // and fails closed when its provisioning fails (provisionSandbox). A run that
 // did not boot the VM re-checks its pending record under the lock before the
-// handover: a superseded run writes nothing, so its older snapshot cannot
-// overwrite a replacing run's setup.
+// handover, carrying an entry-time loss into that check: a superseded run
+// writes nothing, so its older snapshot cannot overwrite a replacing run's
+// setup.
 func provisionWrittenHomeFiles(
-	ctx context.Context, setup *SandboxSetup, ui termio.Logger,
+	ctx context.Context, setup *SandboxSetup, ui termio.Logger, pendingLostAtEntry bool,
 ) (bool, reprovision.ProvisionOutcome, error) {
 	var outcome reprovision.ProvisionOutcome
 	release, lockErr := setupProjectVMLock(setup.Seams)(setup.Key)
@@ -466,7 +467,8 @@ func provisionWrittenHomeFiles(
 		return false, outcome, fmt.Errorf("acquire project flock: %w", lockErr)
 	}
 	defer release()
-	if !setup.Boot.Booted() && !pendingLiveModifyOwned(ui, setup.Pending) {
+	if !setup.Boot.Booted() && (pendingLostAtEntry || !pendingLiveModifyOwned(ui, setup.Pending)) {
+		// gomutants:disable-next-line RETURN_ZERO reason="provisioning never ran, so the outcome is the zero value"
 		return false, outcome, nil
 	}
 	bootScoped := owesBootHooks(*setup)
@@ -507,8 +509,10 @@ func SetUpSandbox(
 	setup.bootSetupOwed = !bootSetupDone
 
 	// A run that owes the boot hooks writes their scripts again, whatever an
-	// interrupted setup or the agent left on the VM's /tmp.
-	dropSupersededPending(ui, &setup)
+	// interrupted setup or the agent left on the VM's /tmp. A connected run
+	// that lost its pending record at this entry check carries that loss into
+	// the locked provisioning check.
+	pendingLostAtEntry := dropSupersededPending(ui, &setup)
 
 	releaseBootSetup, lockErr := holdBootSetupLock(ctx, &setup, ui)
 	if lockErr != nil {
@@ -522,7 +526,7 @@ func SetUpSandbox(
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned, outcome, err := provisionWrittenHomeFiles(ctx, &setup, ui)
+	provisioned, outcome, err := provisionWrittenHomeFiles(ctx, &setup, ui, pendingLostAtEntry)
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="every provisionWrittenHomeFiles error leaves the outcome zero"
 		return "", outcome, err
@@ -543,13 +547,15 @@ func SetUpSandbox(
 	}
 
 	// A later launch may have taken the pending record while this one provisioned.
-	dropped := dropSupersededPending(ui, &setup)
-	if dropped != LiveModifyNone && !setup.Boot.Booted() && !provisioned {
-		// Provisioning was skipped because a later run superseded this one, so
-		// it runs connected-only setup and never discharges the boot-setup
-		// obligation: the marker stays missing for the next run to rerun the
-		// boot setup.
+	dropSupersededPending(ui, &setup)
+	if !provisioned && owesBootHooks(setup) {
+		// Provisioning was skipped because a later run superseded this one or
+		// its ownership could not be confirmed, so it runs connected-only setup
+		// and never discharges the boot-setup obligation: the marker stays
+		// missing for the next run to rerun the boot setup.
 		setup.bootSetupOwed = false
+		setup.Restart = false
+		setup.Pending = LiveModifyPending{}
 	}
 
 	// A restart applies to a daemon that is already running on stale provisioned
@@ -569,19 +575,19 @@ func SetUpSandbox(
 }
 
 // dropSupersededPending clears a pending live record this launch no longer
-// owns and returns its kind. The record belongs to it only while the persisted
-// one still carries its kind and token: a later launch may have replaced or
-// completed it, so a stale launch must not force-restart the daemon or run the
-// pending-record follow-up for configuration it no longer owns. A launch that
-// booted the VM still keeps its boot pipeline and the boot setup it owes.
-func dropSupersededPending(ui termio.Logger, setup *SandboxSetup) LiveModifyKind {
+// owns and reports whether it dropped one. The record belongs to it only while
+// the persisted one still carries its kind and token: a later launch may have
+// replaced or completed it, so a stale launch must not force-restart the daemon
+// or run the pending-record follow-up for configuration it no longer owns. A
+// launch that booted the VM still keeps its boot pipeline and the boot setup it
+// owes.
+func dropSupersededPending(ui termio.Logger, setup *SandboxSetup) bool {
 	if setup.Pending.Kind == LiveModifyNone || pendingLiveModifyStillOwned(ui, setup.Pending) {
-		return LiveModifyNone
+		return false
 	}
-	droppedKind := setup.Pending.Kind
 	setup.Restart = false
 	setup.Pending = LiveModifyPending{}
-	return droppedKind
+	return true
 }
 
 // owesBootHooks reports whether this run executes the boot-scoped setup. A
@@ -630,6 +636,7 @@ func provisionSandbox(
 					"provision failed: %w; the boot hooks did not run; the next run retries the boot setup (or run `agents-sandbox stop` and start again to run them)",
 					provErr,
 				)
+				// gomutants:disable-next-line RETURN_ZERO reason="a boot-scoped run has forgotten its written-home-files record, so a failed provisioning leaves only the zero outcome fields"
 				return provOutcome
 			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)

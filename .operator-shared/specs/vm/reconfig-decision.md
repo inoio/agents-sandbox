@@ -107,7 +107,8 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   a connected VM has no daemon follow-up and commits once verification succeeds. A failed `Modify`, verification
   failure, follow-up failure, or failed provisioning leaves the record and the previous verified fingerprints in place
   for the next launch when the change is deferred or fallback recreation does not succeed (a failed boot-scoped
-  provisioning aborts before the pipeline and leaves the guest marker missing too); a successful fallback recreation
+  provisioning aborts before the pipeline, preserves the pending obligation, and writes no new marker — the marker
+  stays missing if it was already missing); a successful fallback recreation
   writes all desired fingerprints and clears the pending record under the exclusive project lock (`OnVMCreated`).
 - **Planning honors the record independent of fingerprint equality.** `resolveReconfigDecision` treats
   `PendingLiveModify.Kind == env` (or `mount`) as an env (or mount) change even when the persisted fingerprint already

@@ -238,8 +238,8 @@ Pressing Ctrl-C while an interactive blocking hook runs cancels that hook, resto
 hooks and later phases, and stops the run with exit code 130. For a `startup` or `docker` hook, the daemon and agent
 session do not start. For a `ready` hook, the daemon is already healthy: the run exits 130, skips the remaining `ready`
 hooks and attach, and leaves the daemon running. In every case the sandbox keeps running and its boot setup stays
-unfinished (the pending mount record and the missing boot-setup marker are kept), so the next run retries the boot
-hooks and setup even on the running VM — including after an interrupted `ready` hook. Run `agents-sandbox stop` and
-start it again to rerun them explicitly.
+unfinished (the pending obligation is kept and no new boot-setup marker is written — the marker stays missing if it
+was already missing), so the next run retries the boot hooks and setup even on the running VM — including after an
+interrupted `ready` hook. Run `agents-sandbox stop` and start it again to rerun them explicitly.
 
 Run `agents-sandbox config home` to list the resolved VM target → host source mappings.
