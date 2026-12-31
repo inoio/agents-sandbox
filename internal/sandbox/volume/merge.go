@@ -39,6 +39,14 @@ func (vm *Manager) syncHomeManifestOnKeep(
 		}
 		return fmt.Errorf("read home state: %w", err)
 	}
+	if st.HomeVolume != oldVolume {
+		return fmt.Errorf(
+			"home volume changed concurrently before merge (planned %q, recorded %q): %w",
+			oldVolume,
+			st.HomeVolume,
+			errHomeStateChangedConcurrently,
+		)
+	}
 	imageRef := imageRefFor(info)
 	theirs, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
 	if err != nil {
@@ -60,7 +68,7 @@ func (vm *Manager) syncHomeManifestOnKeep(
 	encodedTheirs, _ := theirs.Encode()
 	manifest := string(encodedTheirs)
 	if st.HomeManifest == manifest {
-		return vm.recordHomeImageAndManifest(k, info.Digest, manifest, st.HomeVolume, st.HomeManifest)
+		return vm.recordHomeImageAndManifest(k, info.Digest, manifest, oldVolume, st.HomeManifest)
 	}
 	var base *homemanifest.Manifest
 	if st.HomeManifest != "" {
@@ -80,7 +88,7 @@ func (vm *Manager) syncHomeManifestOnKeep(
 	if base == nil && result.Kept > 0 {
 		ui.Infof("merged the image's home into the volume; kept %d existing paths", result.Kept)
 	}
-	return vm.recordHomeImageAndManifest(k, info.Digest, manifest, st.HomeVolume, st.HomeManifest)
+	return vm.recordHomeImageAndManifest(k, info.Digest, manifest, oldVolume, st.HomeManifest)
 }
 
 func (vm *Manager) mergeHomeVolume(
@@ -119,7 +127,11 @@ func (vm *Manager) mergeHomeVolume(
 			)
 		}
 		if chownErr := chownVolumeTarget(ctx, sb, homeMount); chownErr != nil {
-			return fmt.Errorf("hand merged home files to %s: %w", guest.DefaultUser, chownErr)
+			chownFailure := fmt.Errorf("hand merged home files to %s: %w", guest.DefaultUser, chownErr)
+			if cleanupErr := handPartialMergedHomeToUser(ctx, sb); cleanupErr != nil {
+				return errors.Join(chownFailure, cleanupErr)
+			}
+			return chownFailure
 		}
 		if unmarshalErr := json.Unmarshal([]byte(out.Stdout()), &result); unmarshalErr != nil {
 			return fmt.Errorf("parse home merge result: %w", unmarshalErr)
