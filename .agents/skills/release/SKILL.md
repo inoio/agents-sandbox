@@ -163,7 +163,8 @@ Run `./scripts/devtool.sh reviewed-releases` and surface its table: for every ag
 transfer policy carries a reviewed version, it reports whether the agent's latest release is ahead of
 it. An agent ahead is #1453 re-review work, not a release blocker; exit 1 means an agent's latest
 release or its comparison could not be resolved, which you note for the maintainer (exit 2 is a
-usage error).
+usage error). The nightly `reviewed-releases` job keeps the `[Tracker] Strict transfer re-review`
+issue current from the same report.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
 line), the last `main` fuzz run green, the reviewed-releases table surfaced with any agent ahead noted

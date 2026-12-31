@@ -39,6 +39,12 @@ type Options struct {
 	// summary append).
 	//exhaustruct:optional
 	StepSummary string
+	// TrackerBody is the file to write the tracking issue body to: the table
+	// and re-review notes when at least one agent is ahead, empty otherwise.
+	// Empty disables the write. A write failure is reported on stderr and
+	// makes Run return 1.
+	//exhaustruct:optional
+	TrackerBody string
 }
 
 // Run prints the reviewed-versus-latest table for every agent whose transfer
@@ -46,7 +52,9 @@ type Options struct {
 // when the report ran, an agent ahead or not, and 1 when an agent's latest
 // release or its comparison could not be resolved. In GitHub Actions (a
 // non-empty options.StepSummary) it also emits a ::warning:: per agent ahead
-// and appends the table to the step summary.
+// and appends the table to the step summary. With a non-empty
+// options.TrackerBody it writes the tracking issue body when the report
+// succeeded, leaving the file unwritten on an unresolved release.
 func Run(ctx context.Context, options Options, stdout, stderr io.Writer) int {
 	report := options.Report
 	if report == nil {
@@ -60,7 +68,32 @@ func Run(ctx context.Context, options Options, stdout, stderr io.Writer) int {
 	if failed {
 		return 1
 	}
+	if options.TrackerBody != "" {
+		if err := os.WriteFile(options.TrackerBody, []byte(trackerBody(rows)), 0o600); err != nil {
+			fmt.Fprintf(stderr, "reviewed-releases: cannot write the tracker body: %v\n", err)
+			return 1
+		}
+	}
 	return 0
+}
+
+// trackerBody renders the tracking issue body: empty when no agent is ahead,
+// otherwise the report table plus the manual re-review steps and a note that
+// the workflow rewrites the issue body on every run.
+func trackerBody(rows []Row) string {
+	ahead := false
+	for _, row := range rows {
+		if row.Ahead {
+			ahead = true
+			break
+		}
+	}
+	if !ahead {
+		return ""
+	}
+	return formatTable(rows) +
+		"\nThe strict transfer re-review is manual: follow the `release` skill and the policy maintenance steps in `.operator-shared/specs/onboarding/learn-mode/config-transfer.md`.\n\n" +
+		"_This issue is rewritten on every run by the `reviewed-releases` job in `.github/workflows/ci.yml`._\n"
 }
 
 // reviewedAgent is an agent and the release its transfer policy was reviewed

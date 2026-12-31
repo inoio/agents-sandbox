@@ -31,7 +31,8 @@ func TestRunReviewedReleasesHelp(t *testing.T) {
 				t.Fatalf("status = %d, want 0", status)
 			}
 			if !strings.Contains(stdout.String(), "devtool reviewed-releases") ||
-				!strings.Contains(stdout.String(), "Usage:") {
+				!strings.Contains(stdout.String(), "Usage:") ||
+				!strings.Contains(stdout.String(), "--tracker-body") {
 				t.Fatalf("stdout = %q, want help", stdout.String())
 			}
 			if stderr.Len() != 0 {
@@ -60,6 +61,25 @@ func TestRunReviewedReleasesUsageErrors(t *testing.T) {
 	}
 }
 
+func TestRunReviewedReleasesTrackerBodyNeedsAFile(t *testing.T) {
+	stubReviewedReleases(t, func(context.Context, reviewed.Options, io.Writer, io.Writer) int {
+		t.Fatal("reviewedReleases must not be called when --tracker-body lacks a file")
+		return 1
+	})
+	var stdout, stderr bytes.Buffer
+	status := runReviewedReleases(context.Background(), []string{"--tracker-body"}, &stdout, &stderr, envMap())
+	if status != 2 {
+		t.Fatalf("status = %d, want 2", status)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	want := "reviewed-releases: --tracker-body needs a file\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
 func TestRunReviewedReleasesForwardsSeam(t *testing.T) {
 	var gotOptions reviewed.Options
 	stubReviewedReleases(t, func(
@@ -77,7 +97,7 @@ func TestRunReviewedReleasesForwardsSeam(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	status := runReviewedReleases(
 		context.Background(),
-		nil,
+		[]string{"--tracker-body", "/tmp/tracker.md"},
 		&stdout, &stderr,
 		envValues(map[string]string{"GITHUB_STEP_SUMMARY": "/gh/summary.md"}),
 	)
@@ -86,6 +106,9 @@ func TestRunReviewedReleasesForwardsSeam(t *testing.T) {
 	}
 	if gotOptions.StepSummary != "/gh/summary.md" {
 		t.Errorf("StepSummary = %q, want /gh/summary.md", gotOptions.StepSummary)
+	}
+	if gotOptions.TrackerBody != "/tmp/tracker.md" {
+		t.Errorf("TrackerBody = %q, want /tmp/tracker.md", gotOptions.TrackerBody)
 	}
 	if gotOptions.Report != nil {
 		t.Errorf("seams = %#v, want the defaults", gotOptions)

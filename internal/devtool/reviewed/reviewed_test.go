@@ -85,6 +85,107 @@ func TestRunReportsEveryPolicyAgent(t *testing.T) {
 	}
 }
 
+func expectedTrackerBody(table string) string {
+	return table +
+		"\nThe strict transfer re-review is manual: follow the `release` skill and the policy maintenance steps in `.operator-shared/specs/onboarding/learn-mode/config-transfer.md`.\n\n" +
+		"_This issue is rewritten on every run by the `reviewed-releases` job in `.github/workflows/ci.yml`._\n"
+}
+
+func TestRunWritesTrackerBodyWhenAnAgentIsAhead(t *testing.T) {
+	pairs := reviewedPairs(t)
+	first := pairs[0][0]
+	tracker := filepath.Join(t.TempDir(), "tracker.md")
+	report := func(_ context.Context, agentName, _ string) (string, bool, error) {
+		return testLatest, agentName == first, nil
+	}
+	var stdout, stderr bytes.Buffer
+	status := Run(
+		context.Background(),
+		Options{Report: report, TrackerBody: tracker},
+		&stdout, &stderr,
+	)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0", status)
+	}
+	want := expectedTrackerBody(expectedTable(pairs, map[string]bool{first: true}))
+	if diff := cmp.Diff(want, readText(t, tracker)); diff != "" {
+		t.Errorf("tracker body (-want +got):\n%s", diff)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestRunWritesAnEmptyTrackerBodyWhenNoAgentIsAhead(t *testing.T) {
+	tracker := filepath.Join(t.TempDir(), "tracker.md")
+	if err := os.WriteFile(tracker, []byte("stale body\n"), 0o644); err != nil {
+		t.Fatalf("seed tracker: %v", err)
+	}
+	report := func(context.Context, string, string) (string, bool, error) {
+		return testLatest, false, nil
+	}
+	var stdout, stderr bytes.Buffer
+	status := Run(
+		context.Background(),
+		Options{Report: report, TrackerBody: tracker},
+		&stdout, &stderr,
+	)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0", status)
+	}
+	if diff := cmp.Diff("", readText(t, tracker)); diff != "" {
+		t.Errorf("tracker body (-want +got):\n%s", diff)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestRunTrackerBodyWriteFailure(t *testing.T) {
+	report := func(context.Context, string, string) (string, bool, error) {
+		return testLatest, true, nil
+	}
+	var stdout, stderr bytes.Buffer
+	status := Run(
+		context.Background(),
+		Options{
+			Report:      report,
+			TrackerBody: filepath.Join(t.TempDir(), "missing", "tracker.md"),
+		},
+		&stdout, &stderr,
+	)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if !strings.Contains(stderr.String(), "cannot write the tracker body") {
+		t.Errorf("stderr = %q, want a tracker-body write failure", stderr.String())
+	}
+}
+
+func TestRunReportFailureLeavesTrackerBodyUnwritten(t *testing.T) {
+	pairs := reviewedPairs(t)
+	failing := pairs[0][0]
+	tracker := filepath.Join(t.TempDir(), "tracker.md")
+	report := func(_ context.Context, agentName, _ string) (string, bool, error) {
+		if agentName == failing {
+			return "", false, errors.New("endpoint down")
+		}
+		return testLatest, false, nil
+	}
+	var stdout, stderr bytes.Buffer
+	status := Run(
+		context.Background(),
+		Options{Report: report, TrackerBody: tracker},
+		&stdout, &stderr,
+	)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if _, err := os.Stat(tracker); !os.IsNotExist(err) {
+		t.Fatalf("tracker body was written on a failed report (stat err = %v)", err)
+	}
+}
+
 func TestRunWarnsAboutAheadAgentsInActions(t *testing.T) {
 	pairs := reviewedPairs(t)
 	first := pairs[0][0]
