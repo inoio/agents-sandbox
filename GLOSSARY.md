@@ -56,7 +56,7 @@ The `<folder>-<hash>` identifier derived from a checkout's git common directory,
 _Avoid_: project slug; state slug
 
 **Checkout**:
-A clone together with the worktrees that share its git common directory, so they share one checkout slug, state, VM, and home volume. A worktree outside its checkout is its own checkout for non-launch commands; launching from it is refused.
+A clone together with the worktrees that share its git common directory, so they share one checkout slug, state, VM, and home volume. A worktree outside its checkout keeps its own checkout identity for non-launch commands as a deprecated compatibility path (eligible removal in 0.10.0); launching from it is refused.
 _Avoid_: workspace
 
 **Home volume**:

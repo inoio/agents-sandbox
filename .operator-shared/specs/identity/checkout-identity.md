@@ -147,8 +147,14 @@ such a worktree, binding that worktree root at `/workspace` with its own state, 
 tag, and reports the fact through `OutsideWorktree`. Non-launch commands (config, stop, kill, prune still
 read the identity) keep addressing any prior state under that slug without touching the enclosing checkout's.
 
+**Deprecated compatibility mechanism, eligible for removal in 0.10.0.** Outside-worktree launches are
+already refused, so this own-checkout identity survives only for non-launch commands addressing prior state.
+Removal drops the worktree-root hash/bind-root specialization and non-launch support; the launch refusal
+still needs and keeps the outside-worktree detection. The deprecation is recorded in
+`../conventions/deprecation-policy.md` and `docs/deprecations.md`.
+
 Launch refuses an `OutsideWorktree` before any state, volume, or VM work
-(`prepare.refuseOutsideWorktree`, called by `resolveIdentityStage` and `PreviewSandbox`): only the worktree
+(`prepare.RefuseOutsideWorktree`, called by `resolveIdentityStage` and `PreviewSandbox`): only the worktree
 is bound at `/workspace`, and its `.git` file points at a shared git dir outside that bind. Mounting that
 git dir read-write inside the VM would expose the checkout's hooks, config, and refs, and using the recorded
 host path as a guest mount target could shadow guest paths or nest inside a configured mount. The error names
@@ -199,7 +205,7 @@ home resolution recovers it. Images already have their own removal guard.
 
 ## Non-goals
 
-- Changing the #145 mount rule or guest-CWD derivation beyond giving an outside worktree its own identity.
+- Changing the #145 mount rule or guest-CWD derivation beyond giving an outside worktree its deprecated compatibility identity.
 - An `asb worktree` command or any change to `--worktree` / daemon worktrees.
 - A git-dir identity marker: identity is path-derived (see limitations).
 

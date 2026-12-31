@@ -15,8 +15,9 @@ import (
 // checkout and its inside-worktrees, so they share it while two clones do not;
 // it keys state, the VM name, the home volume, locks and the runner image tag. A
 // linked worktree outside its checkout cannot share that VM — its /workspace
-// bind can only be one of the two — so it is scoped as its own checkout by
-// hashing its worktree root instead.
+// bind can only be one of the two — so it keeps its own checkout identity by
+// hashing its worktree root, a deprecated compatibility path for non-launch
+// commands (eligible for removal in 0.10.0).
 type Identity struct {
 	BindRoot     string // host dir to bind at /workspace
 	CheckoutRoot string // enclosing checkout root; "" when cwd is not in a repo
@@ -30,7 +31,11 @@ type Identity struct {
 	// kept the origin-derived slug. Keeping both keeps a bare-root user's saved
 	// config reachable; pre-split state is not migrated.
 	LegacyRepoSlugs []string
-	OutsideWorktree bool // cwd is a linked worktree outside CheckoutRoot; launch refuses it
+	// OutsideWorktree reports cwd is a linked worktree outside CheckoutRoot;
+	// launch refuses it. Non-launch commands keep its own-checkout identity as
+	// a deprecated compatibility path, eligible for removal in 0.10.0; the
+	// launch-refusal detection remains after that removal.
+	OutsideWorktree bool
 	Bare            bool // the shared git dir is a bare repository
 }
 
@@ -41,6 +46,8 @@ type Identity struct {
 // OutsideWorktree and scoped as its own checkout (its checkout slug hashes the
 // worktree root), so non-launch commands still address any prior state; the
 // launch paths refuse it because its shared git dir lies outside /workspace.
+// That own-checkout identity is a deprecated compatibility path, eligible for
+// removal in 0.10.0.
 //
 // It returns an error when cwd or the checkout's git dir cannot be resolved,
 // instead of hashing a fallback path: a transient symlink or permission failure
@@ -76,6 +83,8 @@ func ResolveIdentity(cwd string) (Identity, error) {
 	// An outside worktree hashes its own root: hashing the shared common dir
 	// would give it its checkout's slug and therefore its checkout's VM, whose
 	// /workspace bind can only be one of the two.
+	// Deprecated compatibility path, eligible for removal in 0.10.0 with
+	// OutsideWorktree's own-checkout identity for non-launch commands.
 	checkoutHashInput := commonGitDir
 	if outsideWorktree {
 		checkoutHashInput = worktreeRoot
@@ -178,9 +187,10 @@ func nonRepoIdentity(resolved string) Identity {
 // submodule bind their own worktree; a linked worktree inside its checkout binds
 // the checkout root so sibling worktrees stay visible; and a linked worktree
 // outside its checkout reports its own root as BindRoot for its distinct
-// non-launch identity (launch refuses it). A subdirectory of any of these binds
-// the same root, so the agent starts in the subdirectory with the repository
-// visible above it.
+// non-launch identity (launch refuses it; that identity is a deprecated
+// compatibility path eligible for removal in 0.10.0). A subdirectory of any of
+// these binds the same root, so the agent starts in the subdirectory with the
+// repository visible above it.
 func bindLayout(worktreeRoot, commonGitDir string) (string, string, bool) {
 	if !isLinkedWorktree(worktreeRoot) {
 		return worktreeRoot, worktreeRoot, false

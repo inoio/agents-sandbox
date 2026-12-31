@@ -186,11 +186,12 @@ func TestRepoSlugOutsideWorktree(t *testing.T) {
 	require.Equal(t, projectSlug(sanitizeFolderName("widget"), origin), MustRepoSlug())
 }
 
-// TestCheckoutSlugOutsideWorktreeOwnsItsIdentity pins the outside-worktree rule:
-// such a worktree cannot share its checkout's VM (its /workspace bind can only be
-// one of the two), so it is scoped as its own checkout by hashing its worktree
-// root. It keeps the origin-derived repo slug, so it still shares the per-slug
-// user config dir with its checkout.
+// TestCheckoutSlugOutsideWorktreeOwnsItsIdentity pins the deprecated
+// compatibility rule (eligible for removal in 0.10.0): such a worktree cannot
+// share its checkout's VM (its /workspace bind can only be one of the two), so
+// it is scoped as its own checkout by hashing its worktree root for non-launch
+// commands. It keeps the origin-derived repo slug, so it still shares the
+// per-slug user config dir with its checkout.
 func TestCheckoutSlugOutsideWorktreeOwnsItsIdentity(t *testing.T) {
 	const origin = "https://example.com/acme/widget.git"
 	repo := mustResolvePath(t, testutil.InitRepo(t))
@@ -220,10 +221,10 @@ func TestCheckoutSlugOutsideWorktreeOwnsItsIdentity(t *testing.T) {
 	require.NotEqual(t, mustResolveIdentity(t, sibling).CheckoutSlug, MustCheckoutSlug())
 }
 
-// TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot pins that the bind
-// root does not follow the cwd: a run from inside the worktree is scoped to the
-// worktree root (keeping the repository visible above the agent) and the slug
-// hashes the worktree root, not the subdirectory.
+// TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot pins the
+// deprecated compatibility rule (eligible for removal in 0.10.0) that the bind
+// root does not follow the cwd: the identity is scoped to the worktree root and
+// the slug hashes the worktree root, not the subdirectory.
 func TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot(t *testing.T) {
 	const origin = "https://example.com/acme/widget.git"
 	repo := mustResolvePath(t, testutil.InitRepo(t))
