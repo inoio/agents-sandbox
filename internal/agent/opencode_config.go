@@ -39,10 +39,9 @@ const opencodeManagedConfig = "opencode.jsonc"
 // opencode.jsonc; its v1 name config.json stays a config-file family name (see
 // ConfigFileNames) but is not a unit file the transfer checks.
 var opencodeConfigUnit = ConfigUnit{
-	Dir:      ".config/opencode",
-	Files:    []string{"opencode.json", opencodeManagedConfig},
-	Uncopied: nil,
-	Managed:  opencodeManagedConfig,
+	Dir:     ".config/opencode",
+	Files:   []string{"opencode.json", opencodeManagedConfig},
+	Managed: opencodeManagedConfig,
 
 	ProviderKey:      "provider",
 	CredentialStores: []string{".local/share/opencode/auth.json"},

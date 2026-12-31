@@ -16,8 +16,6 @@ type ConfigUnit struct {
 	Dir string
 	// Files are the base names of every file the harness reads, in load order.
 	Files []string
-	// Uncopied are the Files the transfer checks but never copies.
-	Uncopied []string
 	// Managed is the copied file the launcher merges its config into.
 	Managed string
 	// ProviderKey is the top-level key whose entries declare the harness's
@@ -43,7 +41,7 @@ func ConfigUnitOf(a Agent) (ConfigUnit, bool) {
 	if !ok {
 		// gomutants:disable-next-line RETURN_ZERO reason="the explicit empty unit is the zero value; exhaustruct requires spelling it out"
 		return ConfigUnit{
-			Dir: "", Files: nil, Uncopied: nil, Managed: "", ProviderKey: "", CredentialStores: nil, Retired: nil,
+			Dir: "", Files: nil, Managed: "", ProviderKey: "", CredentialStores: nil, Retired: nil,
 		}, false
 	}
 	return provider.ConfigUnit(), true
@@ -66,11 +64,6 @@ func (unit ConfigUnit) ManagedPath() string {
 // Reads reports whether the harness reads the file with this base name.
 func (unit ConfigUnit) Reads(name string) bool {
 	return slices.Contains(unit.Files, name)
-}
-
-// Copies reports whether the transfer copies the file with this base name.
-func (unit ConfigUnit) Copies(name string) bool {
-	return unit.Reads(name) && !slices.Contains(unit.Uncopied, name)
 }
 
 // ReadBackPaths are the home-relative paths read back: every file in Dir and
