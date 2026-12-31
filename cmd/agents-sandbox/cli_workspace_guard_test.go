@@ -14,6 +14,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -79,13 +82,86 @@ func isolateWorkspaceGuardEnv(t *testing.T) {
 }
 
 func TestWorkspaceGuardFixtureClearsHostAssessmentEnv(t *testing.T) {
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "host.sock"))
+	hostEnvNames := []string{
+		"TMPDIR",
+		"XDG_RUNTIME_DIR",
+		"GNUPGHOME",
+		"DOCKER_CONFIG",
+		"AZURE_CONFIG_DIR",
+		"SSH_AUTH_SOCK",
+		"DOCKER_HOST",
+		"KUBECONFIG",
+		"AWS_SHARED_CREDENTIALS_FILE",
+		"AWS_CONFIG_FILE",
+		"AWS_WEB_IDENTITY_TOKEN_FILE",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GIT_CONFIG_GLOBAL",
+	}
+	if !slices.Equal(workspaceGuardAssessedEnv, hostEnvNames) {
+		t.Fatalf("workspaceGuardAssessedEnv = %q, want %q", workspaceGuardAssessedEnv, hostEnvNames)
+	}
+	for _, name := range hostEnvNames {
+		t.Setenv(name, filepath.Join(t.TempDir(), name))
+	}
 	workspaceGuardFixture(t, &termiotest.Mock{}, cmdRun)
-	for _, name := range workspaceGuardAssessedEnv {
+	for _, name := range hostEnvNames {
 		//testenv:allow asserts the fixture cleared the host variable
 		if _, ok := os.LookupEnv(name); ok {
 			t.Errorf("%s is still set after workspaceGuardFixture", name)
 		}
+	}
+}
+
+func TestWorkspaceGuardPreflightAssessmentReachesRunAndShellOptions(t *testing.T) {
+	for _, command := range []string{cmdRun, cmdShell} {
+		t.Run(command, func(t *testing.T) {
+			initTestProjectDir(t)
+			isolateLauncherEnv(t)
+			stubFirstRunMenu(t)
+			assessed := workspaceguard.Assessment{
+				BindRoot:     "/assessed/workspace",
+				SharedGitDir: "/assessed/shared-git",
+			}
+			origAssess := assessWorkspaceBind
+			assessWorkspaceBind = func(git.Identity, configpaths.ConfigPaths, func(string) string) workspaceguard.Assessment {
+				return assessed
+			}
+			t.Cleanup(func() { assessWorkspaceBind = origAssess })
+			origPrepare := prepareMSBRuntime
+			prepareMSBRuntime = func(context.Context, termio.Logger, string) error { return nil }
+			t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+			var captured options.RunOptions
+			originalRun, originalShell := sessionRun, sessionShell
+			capture := func(_ context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
+				captured = opts
+				return nil
+			}
+			if command == cmdRun {
+				sessionRun = capture
+			} else {
+				sessionShell = capture
+			}
+			t.Cleanup(func() {
+				sessionRun = originalRun
+				sessionShell = originalShell
+			})
+
+			root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, command)
+			if err := root.Execute(); err != nil {
+				t.Fatalf("execute %s: %v", command, err)
+			}
+			if captured.WorkspaceBind == nil {
+				t.Fatal("RunOptions.WorkspaceBind = nil, want preflight assessment")
+			}
+			if captured.WorkspaceBind.BindRoot != assessed.BindRoot ||
+				captured.WorkspaceBind.SharedGitDir != assessed.SharedGitDir {
+				t.Errorf(
+					"RunOptions.WorkspaceBind = %+v, want BindRoot %q SharedGitDir %q",
+					*captured.WorkspaceBind, assessed.BindRoot, assessed.SharedGitDir,
+				)
+			}
+		})
 	}
 }
 

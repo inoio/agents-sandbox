@@ -20,6 +20,36 @@ func TestWithinSeparatorBoundary(t *testing.T) {
 	}
 }
 
+// TestWithinComparesExistingComponentsByFilesystemIdentity pins that a
+// differently-spelled alias of an existing directory still counts as the same
+// path, while unresolved components stay lexical.
+func TestWithinComparesExistingComponentsByFilesystemIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(base, "Upper")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "upper")
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !within(realDir, filepath.Join(alias, "missing", "child")) {
+		t.Error("within(realdir, alias/missing/child) = false, want true by filesystem identity")
+	}
+	if !within(alias, realDir) {
+		t.Error("within(alias, realdir) = false, want true by filesystem identity")
+	}
+	if within(filepath.Join(base, "Missing"), filepath.Join(base, "missing", "child")) {
+		t.Error("within(Missing, missing/child) = true, want lexically distinct unresolved paths rejected")
+	}
+	if !within(filepath.Join(base, "Missing"), filepath.Join(base, "Missing", "child")) {
+		t.Error("within(Missing, Missing/child) = false, want lexical descendant match")
+	}
+}
+
 // TestIsNamedBareGitDirRequiresBareConfig pins the final isBare check: a
 // directory under a name other than ".git" that holds a HEAD file is still not a
 // bare git dir unless its config says core.bare = true. A stray "config" with

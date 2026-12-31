@@ -27,16 +27,50 @@ func findWorktreeRoot(cwd string) string {
 	}
 }
 
-// within reports whether child is parent or under it.
+// within reports whether child is parent or under it. Existing components
+// compare by filesystem identity so a case-insensitive volume matches a
+// differently-spelled alias of the same directory; unresolved components compare
+// lexically.
 func within(parent, child string) bool {
 	if child == parent {
 		return true
 	}
-	prefix := parent
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
+	if !filepath.IsAbs(parent) || !filepath.IsAbs(child) {
+		prefix := parent
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		return strings.HasPrefix(child, prefix)
 	}
-	return strings.HasPrefix(child, prefix)
+	parentParts := pathComponents(parent)
+	childParts := pathComponents(child)
+	for i, parentPart := range parentParts {
+		if i >= len(childParts) {
+			return false
+		}
+		if parentPart == childParts[i] {
+			continue
+		}
+		parentInfo, parentErr := os.Stat(componentPrefix(parentParts[:i+1]))
+		childInfo, childErr := os.Stat(componentPrefix(childParts[:i+1]))
+		if parentErr != nil || childErr != nil || !os.SameFile(parentInfo, childInfo) {
+			return false
+		}
+	}
+	return true
+}
+
+func pathComponents(path string) []string {
+	return strings.FieldsFunc(filepath.Clean(path), func(r rune) bool {
+		return r == rune(filepath.Separator)
+	})
+}
+
+func componentPrefix(parts []string) string {
+	all := make([]string, 0, len(parts)+1)
+	all = append(all, string(filepath.Separator))
+	all = append(all, parts...)
+	return filepath.Join(all...)
 }
 
 // isNamedBareGitDir reports whether dir is a bare repository's git dir under a

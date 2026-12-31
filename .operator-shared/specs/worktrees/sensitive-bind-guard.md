@@ -52,8 +52,11 @@ offered by the prompt. Configured answers follow the same contract: an applied a
 
 ## Protected-path predicate
 
-All paths are absolute, cleaned, and symlink-resolved; a missing candidate resolves through its longest existing parent.
-`BindRoot` is resolved by `git.ResolveIdentity`. Three relations:
+All paths are absolute, cleaned, and resolved component by component: existing symlinks are followed, a dangling symlink
+resolves to its missing target while retaining the target tail, and a missing candidate keeps its unresolved tail on the
+longest existing parent's physical path. Existing components compare by filesystem identity (so a case-insensitive
+volume matches `.SSH` to `.ssh`), while unresolved components compare lexically. `BindRoot` is resolved by
+`git.ResolveIdentity`. Three relations:
 
 - **Broad root** — matches when the bind root equals or contains the path: `$HOME`, `/`, `os.TempDir()`/`TMPDIR`,
   `/tmp`, `/var/tmp`. Projects beneath them are normal.
@@ -74,7 +77,8 @@ scan, or mount-point detection.
 
 When `BindRoot` is a non-repo directory (`CheckoutRoot` empty) and `git.HasCheckoutChild` finds an immediate child with
 a `.git` entry or a bare git-dir marker, a "contains other checkouts" finding is added: sibling checkouts, their
-`.env`/CI secrets, and writable corruption are exposed. One level only.
+`.env`/CI secrets, and writable corruption are exposed. `HasCheckoutChild` resolves symlinked children and excludes
+targets outside the bind root, matching in-root targets by filesystem identity as well. One level only.
 
 For an outside worktree (`OutsideWorktree`, `SharedGitDir` non-empty), the resolved shared git dir is checked against
 the same table with the bind root replaced by that mount source. A git dir merely under `$HOME` is normal; overlap
