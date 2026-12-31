@@ -857,6 +857,20 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix is missing fail-fast: false")
 	})
 
+	t.Run("msb nightly matrix dropping the both-suites default", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", `'["smoke","journeys"]'`, `'["smoke"]'`)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix does not pin the fromJSON fan-out")
+	})
+
+	t.Run("msb nightly dropping the matrix suite forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "suite: ${{ matrix.suite }}", "suite: both")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix suite")
+	})
+
 	t.Run("msb nightly dropping the shared suite call", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -973,6 +987,20 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "      fail-fast: false\n", "      fail-fast: true\n")
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
+	})
+
+	t.Run("msb PR workflow matrix dropping a suite", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "suite: [smoke, journeys]", "suite: [smoke]")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out")
+	})
+
+	t.Run("msb PR workflow dropping the matrix suite forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "suite: ${{ matrix.suite }}", "suite: both")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix suite")
 	})
 
 	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
