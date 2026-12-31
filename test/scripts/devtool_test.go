@@ -141,6 +141,23 @@ func TestDevtoolLauncherPropagatesExternalExecutable(t *testing.T) {
 func TestDevtoolLauncherBuildsHostBinaryAndCleansTemp(t *testing.T) {
 	t.Parallel()
 	trackDevtoolInputs(t, repositoryRoot(t))
+	realBinary := devtoolBinary(t)
+	binDir := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+set -eu
+if [ -n "${GOOS:-}" ] || [ -n "${GOARCH:-}" ]; then
+  echo "fake go saw GOOS=${GOOS:-} GOARCH=${GOARCH:-}" >&2
+  exit 1
+fi
+out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "$FAKE_GO_BINARY_SOURCE" "$out"
+`))
 	root := t.TempDir()
 	repoDir := filepath.Join(root, "repo with space")
 	if err := os.MkdirAll(repoDir, 0o750); err != nil {
@@ -156,11 +173,13 @@ func TestDevtoolLauncherBuildsHostBinaryAndCleansTemp(t *testing.T) {
 	}
 
 	result := RunScript(t, repo.Dir(), map[string]string{
-		"DEVTOOL":           "",
-		"DEVTOOL_REPO_ROOT": "",
-		"GOOS":              "windows",
-		"GOARCH":            "amd64",
-		"TMPDIR":            tempDir,
+		"DEVTOOL":               "",
+		"DEVTOOL_REPO_ROOT":     "",
+		"GOOS":                  "windows",
+		"GOARCH":                "amd64",
+		"TMPDIR":                tempDir,
+		"PATH":                  binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_GO_BINARY_SOURCE": realBinary,
 	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"), "changed-files", "local")
 
 	assertStatus(t, result, 0)

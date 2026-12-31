@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -222,6 +224,7 @@ linters:
 // ignore. It drives staleExhaustructPatterns — the helper the gate uses — over a
 // fixture repo, so a regression to any-match in the gate fails here too.
 func TestExhaustructWorkaroundChecksEachGroupedAlternative(t *testing.T) {
+	t.Parallel()
 	const groupedPattern = `^example\.com/mod/pkg\.(Alpha|Beta)$`
 
 	tests := []struct {
@@ -408,6 +411,7 @@ func TestExhaustructWorkaroundIgnoresReachOneType(t *testing.T) {
 // and any other shape reports enumerable == false so it falls back rather than
 // minting a bogus target.
 func TestExhaustructPatternTargets(t *testing.T) {
+	t.Parallel()
 	const module = "example.com/mod"
 	tests := []struct {
 		source     string
@@ -442,6 +446,7 @@ func TestExhaustructPatternTargets(t *testing.T) {
 // pattern is stale per alternative once one loses its directive, and a pattern
 // whose coverage cannot be enumerated is stale when it matches no directive.
 func TestStaleExhaustructPatterns(t *testing.T) {
+	t.Parallel()
 	const module = "example.com/mod"
 	directives := []exhaustructDirective{
 		{fqn: module + "/pkg.Alpha"},
@@ -646,7 +651,7 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 	if err != nil {
 		return nil, err
 	}
-	var directives []exhaustructDirective
+	var paths []string
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -657,25 +662,52 @@ func collectExhaustructDeclarationDirectives(root string) ([]exhaustructDirectiv
 			}
 			return nil
 		}
-		if filepath.Ext(path) != ".go" {
-			return nil
+		if filepath.Ext(path) == ".go" {
+			paths = append(paths, path)
 		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Contains(content, []byte(exhaustructDirectiveStem)) {
-			return nil
-		}
-		found, err := exhaustructDirectivesInFile(module, root, path, content)
-		if err != nil {
-			return err
-		}
-		directives = append(directives, found...)
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	workers := max(runtime.GOMAXPROCS(0), 4)
+	results := make([][]exhaustructDirective, len(paths))
+	errs := make([]error, len(paths))
+	slots := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for index, path := range paths {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			content, err := os.ReadFile(path)
+			if err != nil {
+				errs[index] = err
+				return
+			}
+			if !bytes.Contains(content, []byte(exhaustructDirectiveStem)) {
+				return
+			}
+			found, err := exhaustructDirectivesInFile(module, root, path, content)
+			if err != nil {
+				errs[index] = err
+				return
+			}
+			results[index] = found
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var directives []exhaustructDirective
+	for _, found := range results {
+		directives = append(directives, found...)
 	}
 	sort.Slice(directives, func(i, j int) bool {
 		if directives[i].fqn == directives[j].fqn {

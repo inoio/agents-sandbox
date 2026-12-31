@@ -3,12 +3,14 @@ package scripts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -109,18 +111,43 @@ func scriptCommandContext(
 	return cmd
 }
 
+// devtoolInputTracker records the devtool build inputs once per test process.
+// Go's testlog records file opens process-wide, so one read per path keys the
+// whole package's test cache; re-reading on every RunDevtool call only adds IO.
+type devtoolInputTracker struct {
+	once sync.Once
+	err  error
+}
+
+// track reads every devtool input under root at most once. All callers pass
+// repositoryRoot, so the process-wide tracker is keyed to that repository.
+func (tracker *devtoolInputTracker) track(root string) error {
+	tracker.once.Do(func() {
+		tracker.err = readDevtoolInputs(root)
+	})
+	return tracker.err
+}
+
+var repositoryDevtoolInputs devtoolInputTracker
+
 // trackDevtoolInputs reads the devtool Go sources and the build inputs Make
 // uses so a changed implementation invalidates the cached result of the
 // targeted test that ran the tool.
 func trackDevtoolInputs(tb testing.TB, root string) {
 	tb.Helper()
+	if err := repositoryDevtoolInputs.track(root); err != nil {
+		tb.Fatalf("track devtool inputs: %v", err)
+	}
+}
+
+func readDevtoolInputs(root string) error {
 	for _, path := range []string{
 		filepath.Join(root, "Makefile"),
 		filepath.Join(root, "go.mod"),
 		filepath.Join(root, "go.sum"),
 	} {
 		if _, err := os.ReadFile(path); err != nil {
-			tb.Fatalf("track devtool input %s: %v", path, err)
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 	}
 	for _, directory := range []string{
@@ -134,13 +161,16 @@ func trackDevtoolInputs(tb testing.TB, root string) {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
 				return nil
 			}
-			_, err := os.ReadFile(path)
-			return err
+			if _, err := os.ReadFile(path); err != nil {
+				return fmt.Errorf("read %s: %w", path, err)
+			}
+			return nil
 		})
 		if err != nil {
-			tb.Fatalf("track devtool inputs: %v", err)
+			return err
 		}
 	}
+	return nil
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's

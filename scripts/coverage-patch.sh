@@ -41,6 +41,11 @@
 #   --resolve-base   Normalize and fetch the base as above, print its full
 #                    commit SHA, and exit 0 or 2.
 #   -h, --help       Show this help.
+#
+# Environment:
+#   COVERAGE_PATCH_HELPER  path to a prebuilt coveragepatch helper to run
+#                          instead of building it with go; test/scripts builds
+#                          once per invocation and passes it for every case.
 
 set -euo pipefail
 
@@ -187,10 +192,18 @@ if ! git -C "$repo" diff-tree -r -p -M --no-commit-id --unified=0 --text "$merge
 fi
 
 script_root="$(cd "$script_dir/.." && pwd)"
-binary="$work_dir/coverage-patch"
-if ! (cd "$script_root" && go build -o "$binary" ./internal/coveragepatch/cmd/coveragepatch); then
-  printf 'coverage-patch: could not build the coveragepatch helper\n' >&2
-  exit 2
+if [[ -n "${COVERAGE_PATCH_HELPER:-}" ]]; then
+  binary="$COVERAGE_PATCH_HELPER"
+  if [[ ! -x "$binary" ]]; then
+    printf 'coverage-patch: COVERAGE_PATCH_HELPER is not an executable file: %s\n' "$binary" >&2
+    exit 2
+  fi
+else
+  binary="$work_dir/coverage-patch"
+  if ! (cd "$script_root" && go build -o "$binary" ./internal/coveragepatch/cmd/coveragepatch); then
+    printf 'coverage-patch: could not build the coveragepatch helper\n' >&2
+    exit 2
+  fi
 fi
 
 status=0

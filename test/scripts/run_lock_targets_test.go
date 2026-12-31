@@ -9,6 +9,7 @@ import (
 // per-checkout run lock: a mutation sweep and an integration run must not
 // overlap an msb suite run or each other on one host.
 func TestRunLockTargets(t *testing.T) {
+	t.Parallel()
 	const lock = "scripts/with-run-lock.sh"
 	for _, target := range []string{"mutation", "test-integration"} {
 		t.Run(target, func(t *testing.T) {

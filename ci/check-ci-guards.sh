@@ -118,10 +118,8 @@ lines_containing() {
 # `# pipe-guard: ok: <reason>` are skipped, and quoting is not modelled: a
 # segment assembled from a variable, or one whose reader name never appears in
 # the text, can slip past.
-early_exit_reader_pipe='(^|[^|])\|[^|]*(\bhead\b|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])'
-
 refuse_early_exit_reader_pipes() {
-  local root list file text line
+  local root list file hits line
   if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
     report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
     return
@@ -140,14 +138,20 @@ refuse_early_exit_reader_pipes() {
       report "cannot read $file: unreadable"
       continue
     fi
-    line=0
-    while IFS= read -r text || [[ -n "$text" ]]; do
-      line=$((line + 1))
-      [[ "$text" =~ ^[[:space:]]*# ]] && continue
-      [[ "$text" == *"pipe-guard: ok"* ]] && continue
-      [[ "$text" =~ $early_exit_reader_pipe ]] || continue
+    # Scan in awk: a per-line bash regex over every tracked script is ~50x
+    # slower, and this check runs on every fixture and every CI guard run.
+    hits="$(awk '
+      /^[[:space:]]*#/ { next }
+      /pipe-guard: ok/ { next }
+      /(^|[^|])\|[^|]*((^|[^A-Za-z0-9_])head([^A-Za-z0-9_]|$)|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])/ { print NR } # pipe-guard: ok: matches the pattern it forbids
+    ' "$root/$file")" || {
+      report "cannot read $file: unreadable"
+      continue
+    }
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
       report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
-    done <"$root/$file"
+    done <<<"$hits"
   done <"$list"
 }
 
@@ -417,12 +421,20 @@ declared_events="$(
 )"
 
 used_events="$(
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    while [[ "$line" =~ github\.event_name[[:space:]]*[!=]=[[:space:]]*\'([a-z_]+)\' ]]; do
-      printf '%s\n' "${BASH_REMATCH[1]}"
-      line="${line#*"${BASH_REMATCH[0]}"}"
-    done
-  done <"$CI_YML" | LC_ALL=C sort -u
+  awk '
+    {
+      line = $0
+      quote = sprintf("%c", 39)
+      pattern = "github\\.event_name[[:space:]]*[!=]=[[:space:]]*" quote "[a-z_]+" quote
+      while (match(line, pattern)) {
+        token = substr(line, RSTART, RLENGTH)
+        if (match(token, quote "[a-z_]+" quote)) {
+          print substr(token, RSTART + 1, RLENGTH - 2)
+        }
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$CI_YML" | LC_ALL=C sort -u
 )"
 
 while IFS= read -r event; do
@@ -499,31 +511,30 @@ non_space_pattern='^[^[:space:]#]'
 # job_block calls below read a file instead of spawning an awk per lookup.
 cache_ci_jobs() {
   [[ -f "$work_dir/jobs.ready" ]] && return 0
-  local line job="" content="" in_jobs=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      if [[ -n "$job" ]]; then
-        printf '%s' "$content" >"$work_dir/job_$job"
-      fi
-      job="${line#  }"
-      job="${job%%:*}"
-      content=""
-      continue
-    fi
-    if (( in_jobs )) && [[ -n "$job" ]]; then
-      content+="$line"$'\n'
-    fi
-  done <"$CI_YML"
-  if [[ -n "$job" ]]; then
-    printf '%s' "$content" >"$work_dir/job_$job"
-  fi
+  awk -v dir="$work_dir" '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      if (job != "") {
+        path = dir "/job_" job
+        printf "%s", content > path
+        close(path)
+      }
+      job = $0
+      sub(/^  /, "", job)
+      sub(/:.*/, "", job)
+      content = ""
+      next
+    }
+    in_jobs && job != "" { content = content $0 "\n" }
+    END {
+      if (job != "") {
+        path = dir "/job_" job
+        printf "%s", content > path
+        close(path)
+      }
+    }
+  ' "$CI_YML"
   : >"$work_dir/jobs.ready"
 }
 
@@ -568,20 +579,16 @@ job_block() {
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
 job_names() {
-  local line in_jobs=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      line="${line#  }"
-      printf '%s\n' "${line%%:*}"
-    fi
-  done <"$CI_YML"
+  awk '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      line = $0
+      sub(/^  /, "", line)
+      sub(/:.*/, "", line)
+      print line
+    }
+  ' "$CI_YML"
 }
 
 changes_block="$(job_block changes)"
@@ -785,39 +792,29 @@ done
 # A job that calls a reusable workflow is exempt: GitHub does not support
 # `timeout-minutes` on it, and the called workflow's own jobs carry theirs.
 assert_workflow_job_timeouts() {
-  local file="$1" line job="" in_jobs=0 has_uses=0 has_timeout=0
-  local uses_pattern='^    uses:'
-  local timeout_pattern='^    timeout-minutes:[[:space:]]*[0-9]+'
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
-        report "${file##*/}: '$job' is missing a job-level timeout-minutes"
-      fi
-      job="${line#  }"
-      job="${job%%:*}"
-      has_uses=0
-      has_timeout=0
-      continue
-    fi
-    if (( in_jobs )) && [[ -n "$job" ]]; then
-      if [[ "$line" =~ $uses_pattern ]]; then
-        has_uses=1
-      fi
-      if [[ "$line" =~ $timeout_pattern ]]; then
-        has_timeout=1
-      fi
-    fi
-  done <"$file"
-  if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
+  local file="$1" missing job
+  missing="$(awk '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      if (job != "" && !has_uses && !has_timeout) print job
+      job = $0
+      sub(/^  /, "", job)
+      sub(/:.*/, "", job)
+      has_uses = 0
+      has_timeout = 0
+      next
+    }
+    in_jobs && job != "" {
+      if ($0 ~ /^    uses:/) has_uses = 1
+      if ($0 ~ /^    timeout-minutes:[[:space:]]*[0-9]+/) has_timeout = 1
+    }
+    END { if (job != "" && !has_uses && !has_timeout) print job }
+  ' "$file")"
+  while IFS= read -r job; do
+    [[ -n "$job" ]] || continue
     report "${file##*/}: '$job' is missing a job-level timeout-minutes"
-  fi
+  done <<<"$missing"
 }
 
 for file in "$ROOT"/.github/workflows/*.yml; do

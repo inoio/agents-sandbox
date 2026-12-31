@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
@@ -79,6 +80,21 @@ func devtoolBinary(tb testing.TB) string {
 // concurrently with a top-level non-parallel test, so resetting the shared
 // build state is safe, and the original state is restored afterwards.
 func TestWaitHarnessesBuildDevtoolOnConstruction(t *testing.T) {
+	fakeBin := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(fakeBin, "go"), []byte(`#!/usr/bin/env bash
+set -euo pipefail
+out=
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[[ -n "$out" ]] || exit 2
+printf '#!/bin/sh\nexit 0\n' >"$out"
+chmod +x "$out"
+`))
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	savedBinary, savedDir, savedErr := testDevtoolBinary, testDevtoolDir, errDevtoolBuild
 	removeNewDir := func() {
 		if testDevtoolDir != "" && testDevtoolDir != savedDir {
@@ -120,6 +136,48 @@ func TestWaitHarnessesBuildDevtoolOnConstruction(t *testing.T) {
 	}
 }
 
+func TestDevtoolInputTrackerReadsOnce(t *testing.T) {
+	t.Run("missing tracked input fails", func(t *testing.T) {
+		tracker := devtoolInputTracker{}
+		if err := tracker.track(t.TempDir()); err == nil {
+			t.Fatal("track succeeded without the tracked inputs")
+		}
+	})
+
+	t.Run("second track does not reread", func(t *testing.T) {
+		root := t.TempDir()
+		for _, relative := range []string{
+			"Makefile",
+			"go.mod",
+			"go.sum",
+			"cmd/devtool/main.go",
+			"internal/devtool/example/example.go",
+		} {
+			path := filepath.Join(root, relative)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatalf("create %s: %v", filepath.Dir(path), err)
+			}
+			if err := os.WriteFile(path, []byte("package example\n"), 0o600); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
+		}
+		tracker := devtoolInputTracker{}
+		if err := tracker.track(root); err != nil {
+			t.Fatalf("first track: %v", err)
+		}
+		tracked := filepath.Join(root, "internal/devtool/example/example.go")
+		if err := os.Remove(tracked); err != nil {
+			t.Fatalf("remove tracked file: %v", err)
+		}
+		if err := os.Mkdir(tracked, 0o750); err != nil {
+			t.Fatalf("replace tracked file with directory: %v", err)
+		}
+		if err := tracker.track(root); err != nil {
+			t.Fatalf("second track re-read inputs: %v", err)
+		}
+	})
+}
+
 // TestTrackScriptInputs makes every tracked shell script and the Makefile part
 // of this package's test-cache key. The harnesses run their scripts as
 // subprocesses, whose file opens the test process cannot observe (RunScript
@@ -152,7 +210,9 @@ func TestTrackScriptInputs(t *testing.T) {
 		}
 		if strings.HasSuffix(entry.Name(), ".sh") ||
 			(strings.HasSuffix(entry.Name(), ".go") &&
-				(strings.HasPrefix(relative, "cmd/devtool/") || strings.HasPrefix(relative, "internal/devtool/"))) {
+				(strings.HasPrefix(relative, "cmd/devtool/") ||
+					strings.HasPrefix(relative, "internal/devtool/") ||
+					strings.HasPrefix(relative, "internal/coveragepatch/"))) {
 			inputs = append(inputs, path)
 		}
 		return nil
