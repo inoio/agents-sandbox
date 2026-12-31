@@ -466,25 +466,15 @@ type HookSpec struct {
 }
 
 // hasShebang reports whether the file at path begins with a `#!` marker, so the
-// VM kernel resolves the script's interpreter. A missing file or a bare marker
+// VM kernel resolves the script's interpreter. The file is read through
+// projectguard so hook inspection obeys the approval; a missing or refused file
 // yields false.
 func hasShebang(path string) bool {
-	f, err := os.Open(path)
-	// gomutants:disable-next-line BRANCH_IF reason="a nil *os.File reads as ErrInvalid, so the missing-file fall-through reaches the read guard below and returns false exactly like this branch"
-	if err != nil {
+	data, err := projectguard.ReadFile(path, os.ReadFile)
+	if err != nil || len(data) < 2 {
 		return false
 	}
-	defer f.Close()
-	var line []byte
-	buf := make([]byte, 1)
-	for range 2 {
-		// gomutants:disable-next-line BRANCH_IF reason="a skipped read appends the zero byte, so both the early return and the fall-through yield an all-zero line that is not #!"
-		if _, err := f.Read(buf); err != nil {
-			return false
-		}
-		line = append(line, buf[0])
-	}
-	return string(line) == "#!"
+	return data[0] == '#' && data[1] == '!'
 }
 
 // BuildHooks returns the merged manifest's hook entries whose host source

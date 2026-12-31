@@ -1836,6 +1836,176 @@ func TestHomeDiscoveryRefusesApprovedFilesThatAreGone(t *testing.T) {
 	}
 }
 
+// TestGroupHomeLayersResolveSourcesAndMergeByTarget pins that group home
+// layers sit in the scope chain like any other layer: each relative source
+// resolves against its declaring dir, later scopes win per VM target, and
+// entries only a group declares stay.
+func TestGroupHomeLayersResolveSourcesAndMergeByTarget(t *testing.T) {
+	generic := t.TempDir()
+	outer := t.TempDir()
+	inner := t.TempDir()
+	perSlug := t.TempDir()
+	project := t.TempDir()
+	dirs := []string{generic, outer, inner, perSlug, project}
+	contents := map[string]string{
+		generic: "generic\n",
+		outer:   "outer\n",
+		inner:   "inner\n",
+		perSlug: "slug\n",
+		project: "project\n",
+	}
+	for _, dir := range dirs {
+		testutil.WriteFile(t, dir, "source.txt", contents[dir])
+	}
+	writeHomeConfig(t, generic, ".generic-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, outer, ".outer-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, inner, ".inner-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, perSlug, ".slug-only: source.txt\n.overridden: source.txt\n")
+	writeHomeConfig(t, project, ".project-only: source.txt\n.overridden: source.txt\n")
+
+	files, missing, has, err := BuildHomeFilesWithModes(dirs, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHomeFilesWithModes: %v", err)
+	}
+	if !has {
+		t.Fatal("expected has=true")
+	}
+	if len(missing) != 0 {
+		t.Errorf("missing = %v, want none", missing)
+	}
+	want := map[string][]byte{
+		"/home/dev/.generic-only": []byte("generic\n"),
+		"/home/dev/.outer-only":   []byte("outer\n"),
+		"/home/dev/.inner-only":   []byte("inner\n"),
+		"/home/dev/.slug-only":    []byte("slug\n"),
+		"/home/dev/.project-only": []byte("project\n"),
+		"/home/dev/.overridden":   []byte("project\n"),
+	}
+	if diff := cmp.Diff(want, homeContents(files)); diff != "" {
+		t.Errorf("home file contents (-want +got):\n%s", diff)
+	}
+}
+
+// TestGroupHomeLayersMergeHooksByPhaseOrder pins that hooks declared across
+// group and per-slug layers keep their fields, merge per target, and sort by
+// phase, explicit order, then VM target.
+func TestGroupHomeLayersMergeHooksByPhaseOrder(t *testing.T) {
+	generic := t.TempDir()
+	outer := t.TempDir()
+	inner := t.TempDir()
+	perSlug := t.TempDir()
+	project := t.TempDir()
+	dirs := []string{generic, outer, inner, perSlug, project}
+
+	outerSource := filepath.Join(outer, "outer.sh")
+	outerShared := filepath.Join(outer, "outer-shared.sh")
+	innerSource := filepath.Join(inner, "inner.sh")
+	innerShared := filepath.Join(inner, "inner-shared.sh")
+	slugShared := filepath.Join(perSlug, "slug-shared.sh")
+	for _, path := range []string{outerSource, outerShared, innerSource, innerShared, slugShared} {
+		testutil.WritePath(t, path, "#!/bin/sh\n")
+	}
+	writeHomeConfig(t, outer, ""+
+		".vpn/outer.sh:\n  source: outer.sh\n  hook: docker\n  order: 10\n"+
+		".vpn/shared.sh:\n  source: outer-shared.sh\n  hook: docker\n  order: 20\n")
+	writeHomeConfig(t, inner, ""+
+		".vpn/inner.sh:\n  source: inner.sh\n  hook: startup\n  order: 5\n  root: true\n"+
+		".vpn/shared.sh:\n  source: inner-shared.sh\n  hook: docker\n  order: 15\n")
+	writeHomeConfig(t, perSlug, ""+
+		".vpn/shared.sh:\n  source: slug-shared.sh\n  hook: startup\n  order: 1\n  detached: true\n")
+
+	hooks, err := BuildHooks(dirs, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	want := []HookSpec{
+		{
+			Target:     "/home/dev/.vpn/shared.sh",
+			Source:     slugShared,
+			HasShebang: true,
+			Phase:      HookPhaseStartup,
+			Detached:   true,
+			Order:      1,
+		},
+		{
+			Target:     "/home/dev/.vpn/inner.sh",
+			Source:     innerSource,
+			HasShebang: true,
+			Root:       true,
+			Phase:      HookPhaseStartup,
+			Order:      5,
+		},
+		{
+			Target:     "/home/dev/.vpn/outer.sh",
+			Source:     outerSource,
+			HasShebang: true,
+			Phase:      HookPhaseDocker,
+			Order:      10,
+		},
+	}
+	if diff := cmp.Diff(want, hooks); diff != "" {
+		t.Errorf("hooks (-want +got):\n%s", diff)
+	}
+}
+
+// TestGroupHomeLayersSkipMissingSourceAndRejectInvalidManifest pins the
+// failure modes of group home layers: a missing relative group source is
+// reported and skipped, while a malformed home: section is an error.
+func TestGroupHomeLayersSkipMissingSourceAndRejectInvalidManifest(t *testing.T) {
+	t.Run("missing group source", func(t *testing.T) {
+		generic := t.TempDir()
+		group := t.TempDir()
+		writeHomeConfig(t, group, ".group-only: missing.txt\n")
+
+		files, missing, has, err := BuildHomeFilesWithModes([]string{generic, group}, vmHome, nil)
+		if err != nil {
+			t.Fatalf("BuildHomeFilesWithModes: %v", err)
+		}
+		if !has {
+			t.Error("expected has=true")
+		}
+		if len(files) != 0 {
+			t.Errorf("files = %v, want none", files)
+		}
+		wantMissing := []string{filepath.Join(group, "missing.txt")}
+		if !reflect.DeepEqual(missing, wantMissing) {
+			t.Errorf("missing = %v, want %v", missing, wantMissing)
+		}
+	})
+
+	t.Run("invalid group manifest", func(t *testing.T) {
+		group := t.TempDir()
+		testutil.WriteFile(t, group, "config.yaml", "home: [not, a, map]\n")
+
+		files, missing, has, err := BuildHomeFilesWithModes([]string{group}, vmHome, nil)
+		if err == nil {
+			t.Fatal("expected an error for a malformed group home manifest")
+		}
+		if has || files != nil || missing != nil {
+			t.Errorf("result = %v, %v, %v; want nil, nil, false", files, missing, has)
+		}
+	})
+}
+
+// TestHasShebangRefusesAChangedGuardedSource pins that hook shebang detection
+// reads through projectguard: changed approved bytes are refused and recorded
+// instead of inspected.
+func TestHasShebangRefusesAChangedGuardedSource(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "hook.sh")
+	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
+		source: projectguard.ApprovalOf([]byte("#!/bin/sh\n")),
+	}))
+	testutil.WritePath(t, source, "#!/bin/sh\necho changed\n")
+
+	if hasShebang(source) {
+		t.Error("hasShebang(changed guarded source) = true, want false")
+	}
+	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
+		t.Errorf("Violation() = %v, want ErrNotApproved", projectguard.Violation())
+	}
+}
+
 // TestBuildHomeFilesCarriesDeclarationProvenance pins that each home file
 // records the manifest key and config file that declared the winning entry.
 func TestBuildHomeFilesCarriesDeclarationProvenance(t *testing.T) {

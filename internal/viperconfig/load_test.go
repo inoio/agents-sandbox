@@ -285,52 +285,85 @@ func TestNewResolverRanksNestedGroupsOuterToInner(t *testing.T) {
 	assertResolved(t, 6, "3G")
 }
 
-// TestNewResolverKeepsGroupHomeLayersGroupFree pins that the group launcher
-// config contributes merged settings while its home: manifest is not loaded:
-// no home layer points at the group dir, and ordinary user home layers still
-// load.
-func TestNewResolverKeepsGroupHomeLayersGroupFree(t *testing.T) {
-	groupDir, _ := withGroupLauncherConfig(t)
+// TestNewResolverLoadsGroupHomeLayersInOrder pins that the resolver's home
+// layers come from the same ordered scopes as the launcher file layers:
+// generic, outer group, inner group, per-slug, project. Each layer's relative
+// source resolves against the config dir that declared it.
+func TestNewResolverLoadsGroupHomeLayersInOrder(t *testing.T) {
+	outerDir, innerDir, projectRoot := withNestedGroupLauncherConfigs(t)
 	cp := configpaths.Get()
-	if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+	genericDir := cp.UserConfigDir()
+	slugDir := cp.UserSlugConfigDir("widget-bbb")
+	projectDir := cp.ProjectConfigDir()
+	if err := os.MkdirAll(filepath.Join(projectRoot, projectDir), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{
-		"cpus": 2,
-		"home": map[string]any{".generic-only": ""},
+	for _, dir := range []string{genericDir, slugDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteYAML(t, genericDir, "config.yaml", map[string]any{
+		"home": map[string]any{".generic": "generic.cfg"},
 	})
-	testutil.WriteYAML(t, groupDir, "config.yaml", map[string]any{
-		"cpus": 4,
-		"home": map[string]any{".group-only": "source"},
+	testutil.WriteYAML(t, outerDir, "config.yaml", map[string]any{
+		"home": map[string]any{".outer": "outer.cfg"},
+	})
+	testutil.WriteYAML(t, innerDir, "config.yaml", map[string]any{
+		"home": map[string]any{".inner": "inner.cfg"},
+	})
+	testutil.WriteYAML(t, slugDir, "config.yaml", map[string]any{
+		"home": map[string]any{".slug": "slug.cfg"},
+	})
+	testutil.WriteYAML(t, projectDir, "config.yaml", map[string]any{
+		"home": map[string]any{".project": "project.cfg"},
 	})
 
-	r, err := NewResolver(nil, cp, "")
+	r, err := NewResolver(nil, cp, "widget-bbb")
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	cfg := r.Config()
-	if cfg.CPUs != 4 {
-		t.Errorf("resolved cpus = %d, want 4 from the group config", cfg.CPUs)
+	layers, hasHome := r.Home()
+	if !hasHome {
+		t.Fatal("Home() hasHome = false, want true")
 	}
-	genericHomeSeen := false
-	for _, layer := range cfg.Home {
-		if layer.Dir == cp.UserConfigDir() {
-			if _, ok := layer.Manifest[".generic-only"]; ok {
-				genericHomeSeen = true
-			}
-		}
-		if layer.Dir == groupDir {
-			t.Errorf(
-				"cfg.Home contains the group layer %q, want group home content excluded in this slice",
-				groupDir,
-			)
-		}
-		if _, ok := layer.Manifest[".group-only"]; ok {
-			t.Errorf("cfg.Home layer %q carries the group home entry .group-only", layer.Dir)
+	wantDirs := []string{genericDir, outerDir, innerDir, slugDir, projectDir}
+	if len(layers) != len(wantDirs) {
+		t.Fatalf("Home() returned %d layers, want %d: %+v", len(layers), len(wantDirs), layers)
+	}
+	for i, want := range wantDirs {
+		if layers[i].Dir != want {
+			t.Errorf("layer %d dir = %q, want %q", i, layers[i].Dir, want)
 		}
 	}
-	if !genericHomeSeen {
-		t.Errorf("cfg.Home = %+v, want the generic user home layer .generic-only still loaded", cfg.Home)
+
+	pairs, err := homeconfig.DescribeLayers(layers, "/home/dev", nil)
+	if err != nil {
+		t.Fatalf("DescribeLayers: %v", err)
+	}
+	wantSources := map[string]string{
+		"/home/dev/.generic": filepath.Join(genericDir, "generic.cfg"),
+		"/home/dev/.outer":   filepath.Join(outerDir, "outer.cfg"),
+		"/home/dev/.inner":   filepath.Join(innerDir, "inner.cfg"),
+		"/home/dev/.slug":    filepath.Join(slugDir, "slug.cfg"),
+		"/home/dev/.project": filepath.Join(projectDir, "project.cfg"),
+	}
+	if len(pairs) != len(wantSources) {
+		t.Fatalf("DescribeLayers returned %d pairs, want %d: %v", len(pairs), len(wantSources), pairs)
+	}
+	for _, pair := range pairs {
+		want, ok := wantSources[pair[0]]
+		if !ok {
+			t.Errorf("unexpected home target %q", pair[0])
+			continue
+		}
+		if pair[1] != want {
+			t.Errorf("home target %q source = %q, want %q", pair[0], pair[1], want)
+		}
+		delete(wantSources, pair[0])
+	}
+	for target := range wantSources {
+		t.Errorf("missing home target %q", target)
 	}
 }
 

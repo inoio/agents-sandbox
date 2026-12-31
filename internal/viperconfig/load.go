@@ -176,10 +176,10 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 		return nil, err
 	}
 
-	// Home layers stay on the group-free scopes: group home layers are not
-	// loaded while the launcher file layers read groups.
+	// Home layers share the launcher file layers' group-aware precedence:
+	// generic user, groups outer to inner, per-slug, project.
 	homeLayers, hasHome, err := homeconfig.LoadLayers(
-		configpaths.ScopeDirs(configpaths.ConfigScopes(paths, slug)),
+		configpaths.ScopeDirs(configpaths.ConfigScopesWithGroups(paths, slug)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("decode launcher config: %w", err)
