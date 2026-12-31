@@ -188,8 +188,12 @@ func TestEncodeIsCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse(encoded): %v", err)
 	}
-	if !parsed.Equal(manifest) {
-		t.Fatalf("Parse(encoded) = %#v, want equal to %#v", parsed, manifest)
+	reencoded, err := parsed.Encode()
+	if err != nil {
+		t.Fatalf("Encode(parsed): %v", err)
+	}
+	if string(reencoded) != string(encoded) {
+		t.Fatalf("Encode(Parse(encoded)) = %s, want %s", reencoded, encoded)
 	}
 }
 
@@ -407,70 +411,6 @@ func TestParseAcceptsEmptyManifest(t *testing.T) {
 	}
 	if manifest.Version != 1 || len(manifest.Entries) != 0 {
 		t.Fatalf("Parse empty manifest = %#v, want version 1 and no entries", manifest)
-	}
-}
-
-func TestEqualIgnoresOrdering(t *testing.T) {
-	first := Entry{
-		Path:          "b",
-		Kind:          KindFile,
-		Mode:          0o644,
-		Size:          3,
-		MtimeUnixNano: 7,
-		Digest:        strings.Repeat("1", 64),
-	}
-	second := Entry{Path: "a", Kind: KindDir, Mode: 0o755}
-
-	left := Manifest{Version: 1, Entries: []Entry{first, second}}
-	right := Manifest{Version: 1, Entries: []Entry{second, first}}
-	if !left.Equal(right) {
-		t.Fatal("Equal() = false for the same entries in different order")
-	}
-	identical := left
-	if !identical.Equal(left) {
-		t.Fatal("Equal() = false for identical manifests")
-	}
-
-	different := []struct {
-		name     string
-		manifest Manifest
-	}{
-		{
-			name:     "different version",
-			manifest: Manifest{Version: 2, Entries: []Entry{second, first}},
-		},
-		{
-			name:     "missing entry",
-			manifest: Manifest{Version: 1, Entries: []Entry{second}},
-		},
-		{
-			name: "different digest",
-			manifest: Manifest{Version: 1, Entries: []Entry{
-				{Path: "b", Kind: KindFile, Mode: 0o644, Size: 3, MtimeUnixNano: 7, Digest: strings.Repeat("2", 64)},
-				second,
-			}},
-		},
-		{
-			name: "different mode",
-			manifest: Manifest{Version: 1, Entries: []Entry{
-				{Path: "b", Kind: KindFile, Mode: 0o600, Size: 3, MtimeUnixNano: 7, Digest: strings.Repeat("1", 64)},
-				second,
-			}},
-		},
-		{
-			name: "different kind",
-			manifest: Manifest{Version: 1, Entries: []Entry{
-				{Path: "b", Kind: KindSymlink, Mode: 0o644, Target: "x"},
-				second,
-			}},
-		},
-	}
-	for _, tc := range different {
-		t.Run(tc.name, func(t *testing.T) {
-			if left.Equal(tc.manifest) {
-				t.Fatalf("Equal(%#v) = true, want false", tc.manifest)
-			}
-		})
 	}
 }
 

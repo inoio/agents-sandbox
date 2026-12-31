@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -45,6 +47,7 @@ var (
 	renamePath     = os.Rename
 	symlinkPath    = os.Symlink
 	makeDirectory  = os.Mkdir
+	removeTree     = os.RemoveAll
 )
 
 // Merge applies the three-way merge of Theirs against Base onto the home tree
@@ -59,11 +62,18 @@ type mergePlan struct {
 	removals            []string
 	dirRemovals         []string
 	requiredDirRemovals map[string]struct{}
+	replacementRemovals map[string]struct{}
+	replacementBackups  map[string]string
 	directoryModes      map[string]fs.FileMode
 	deletedPaths        map[string]struct{}
 	conflicts           []string
 	kept                int
 }
+
+// kindOpaque marks a volume entry whose filesystem type the manifest format
+// cannot describe (a FIFO, socket, or device). It never matches a manifest
+// kind, so the path remains a conflict without opening or hashing the entry.
+const kindOpaque Kind = "opaque"
 
 type volumeEntry struct {
 	fullPath      string
@@ -80,6 +90,8 @@ func newMergePlan() mergePlan {
 	//exhaustruct:ignore // slices and scalars are zero-value defaults; only the maps are allocated
 	return mergePlan{
 		requiredDirRemovals: map[string]struct{}{},
+		replacementRemovals: map[string]struct{}{},
+		replacementBackups:  map[string]string{},
 		directoryModes:      map[string]fs.FileMode{},
 		deletedPaths:        map[string]struct{}{},
 	}
@@ -99,6 +111,11 @@ func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
 	}
 
 	baseEntries, theirsEntries, paths := buildMergeIndex(req)
+	if req.Base != nil {
+		if err := recoverInterruptedReplacements(root, paths); err != nil {
+			return MergeResult{}, err
+		}
+	}
 	plan := newMergePlan()
 	plan.manifestsPresent = req.Base != nil
 	for relative, entry := range theirsEntries {
@@ -268,6 +285,14 @@ func planImageChangedPath(
 	if semanticEntryEqual(baseEntry, theirEntry) || !exists {
 		return nil
 	}
+	matchesBase, err := volumeMatchesBase(volume, baseEntry)
+	if err != nil {
+		return err
+	}
+	if matchesBase {
+		planWrite(plan, relative, baseEntry, theirEntry)
+		return nil
+	}
 	matchesTheirs, err := volumeMatchesTheirs(volume, theirEntry)
 	if err != nil {
 		return err
@@ -275,15 +300,7 @@ func planImageChangedPath(
 	if matchesTheirs {
 		return nil
 	}
-	matchesBase, err := volumeMatchesBase(volume, baseEntry)
-	if err != nil {
-		return err
-	}
-	if !matchesBase {
-		plan.conflicts = append(plan.conflicts, relative)
-		return nil
-	}
-	planWrite(plan, relative, baseEntry, theirEntry)
+	plan.conflicts = append(plan.conflicts, relative)
 	return nil
 }
 
@@ -293,6 +310,7 @@ func planWrite(plan *mergePlan, relative string, baseEntry, theirEntry Entry) {
 		plan.dirRemovals = append(plan.dirRemovals, relative)
 	} else if baseEntry.Kind != KindDir && theirEntry.Kind == KindDir {
 		plan.removals = append(plan.removals, relative)
+		plan.replacementRemovals[relative] = struct{}{}
 	}
 	plan.writes = append(plan.writes, theirEntry)
 }
@@ -301,12 +319,18 @@ func applyPlan(root, source string, plan *mergePlan) error {
 	skippedWrites := map[string]struct{}{}
 	for _, relative := range plan.removals {
 		fullPath := filepath.Join(root, filepath.FromSlash(relative))
+		if _, replacement := plan.replacementRemovals[relative]; replacement {
+			if err := renameAsideReplacement(root, plan, relative, fullPath); err != nil {
+				return errors.Join(err, rollbackReplacements(root, plan))
+			}
+			continue
+		}
 		if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %s: %w", relative, err)
 		}
 	}
 	if err := applyDirRemovals(root, plan, skippedWrites); err != nil {
-		return err
+		return errors.Join(err, rollbackReplacements(root, plan))
 	}
 	for _, entry := range plan.writes {
 		if _, skipped := skippedWrites[entry.Path]; skipped {
@@ -314,7 +338,7 @@ func applyPlan(root, source string, plan *mergePlan) error {
 		}
 		blocked, err := applyWrite(root, source, entry, plan.directoryModes)
 		if err != nil {
-			return err
+			return errors.Join(err, rollbackReplacements(root, plan))
 		}
 		if !blocked {
 			continue
@@ -325,9 +349,93 @@ func applyPlan(root, source string, plan *mergePlan) error {
 			plan.kept++
 		}
 	}
+	return commitReplacements(plan)
+}
+
+func replacementBackupPath(root, relative string) string {
+	sum := sha256.Sum256([]byte(relative))
+	return filepath.Join(
+		root,
+		filepath.Dir(filepath.FromSlash(relative)),
+		".home-merge-backup-"+hex.EncodeToString(sum[:16]),
+	)
+}
+
+// recoverInterruptedReplacements rolls back a replacement interrupted between
+// its rename-aside and the commitment of its new entry. The backup preserves
+// the pre-merge base entry, so the next merge sees the path as unchanged and
+// retries the replacement instead of treating its absence as a user deletion.
+func recoverInterruptedReplacements(root string, paths []string) error {
+	for _, relative := range paths {
+		backup := replacementBackupPath(root, relative)
+		if _, err := lstatPath(backup); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("stat replacement backup for %s: %w", relative, err)
+		}
+		target := filepath.Join(root, filepath.FromSlash(relative))
+		if _, err := lstatPath(target); err == nil {
+			if err := removeTree(target); err != nil {
+				return fmt.Errorf("remove unfinished replacement %s: %w", relative, err)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("stat unfinished replacement %s: %w", relative, err)
+		}
+		if err := renamePath(backup, target); err != nil {
+			return fmt.Errorf("restore interrupted replacement %s: %w", relative, err)
+		}
+	}
 	return nil
 }
 
+func renameAsideReplacement(root string, plan *mergePlan, relative, fullPath string) error {
+	if _, err := lstatPath(fullPath); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("stat %s: %w", relative, err)
+	}
+	backup := replacementBackupPath(root, relative)
+	if err := renamePath(fullPath, backup); err != nil {
+		return fmt.Errorf("set aside %s for replacement: %w", relative, err)
+	}
+	plan.replacementBackups[relative] = backup
+	return nil
+}
+
+func commitReplacements(plan *mergePlan) error {
+	relativePaths := slices.Sorted(maps.Keys(plan.replacementBackups))
+	for _, relative := range relativePaths {
+		if err := removePath(plan.replacementBackups[relative]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove replacement backup for %s: %w", relative, err)
+		}
+		delete(plan.replacementBackups, relative)
+	}
+	return nil
+}
+
+func rollbackReplacements(root string, plan *mergePlan) error {
+	relativePaths := slices.Sorted(maps.Keys(plan.replacementBackups))
+	var errs []error
+	for _, relative := range relativePaths {
+		backup := plan.replacementBackups[relative]
+		target := filepath.Join(root, filepath.FromSlash(relative))
+		if _, err := lstatPath(target); err == nil {
+			if err := removeTree(target); err != nil {
+				errs = append(errs, fmt.Errorf("remove unfinished replacement %s: %w", relative, err))
+				continue
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("stat unfinished replacement %s: %w", relative, err))
+			continue
+		}
+		if err := renamePath(backup, target); err != nil {
+			errs = append(errs, fmt.Errorf("restore replacement %s: %w", relative, err))
+			continue
+		}
+		delete(plan.replacementBackups, relative)
+	}
+	return errors.Join(errs...)
+}
 func resultOfPlan(plan *mergePlan) MergeResult {
 	conflicts := plan.conflicts
 	slices.Sort(conflicts)
@@ -364,11 +472,18 @@ func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]str
 		if err != nil {
 			return fmt.Errorf("read directory %s: %w", relative, err)
 		}
-		if len(children) > 0 {
-			if _, required := plan.requiredDirRemovals[relative]; required {
+		if _, required := plan.requiredDirRemovals[relative]; required {
+			if len(children) > 0 {
 				plan.conflicts = append(plan.conflicts, relative)
 				skippedWrites[relative] = struct{}{}
+				continue
 			}
+			if err := renameAsideReplacement(root, plan, relative, fullPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(children) > 0 {
 			continue
 		}
 		if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -609,7 +724,7 @@ func loadVolumeEntry(root, relative string) (*volumeEntry, bool, error) {
 		entry.kind = KindSymlink
 		entry.target = target
 	default:
-		return nil, false, fmt.Errorf("unsupported file type at %s: %s", relative, mode.Type())
+		entry.kind = kindOpaque
 	}
 	return entry, true, nil
 }
@@ -620,7 +735,10 @@ func volumeMatchesBase(volume *volumeEntry, base Entry) (bool, error) {
 	}
 	switch base.Kind {
 	case KindFile:
-		if volume.mode == base.Mode && volume.size == base.Size && volume.mtimeUnixNano == base.MtimeUnixNano {
+		if volume.mode != base.Mode {
+			return false, nil
+		}
+		if volume.size == base.Size && volume.mtimeUnixNano == base.MtimeUnixNano {
 			return true, nil
 		}
 		digest, err := volumeDigest(volume)

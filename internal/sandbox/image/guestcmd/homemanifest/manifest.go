@@ -191,20 +191,6 @@ func (m Manifest) Encode() ([]byte, error) {
 	return encoded, nil
 }
 
-// Equal reports whether two manifests describe the same entries, ignoring the
-// order of the entry slices.
-func (m Manifest) Equal(other Manifest) bool {
-	if m.Version != other.Version || len(m.Entries) != len(other.Entries) {
-		return false
-	}
-	left := slices.Clone(m.Entries)
-	right := slices.Clone(other.Entries)
-	compare := func(a, b Entry) int { return strings.Compare(a.Path, b.Path) }
-	slices.SortFunc(left, compare)
-	slices.SortFunc(right, compare)
-	return slices.Equal(left, right)
-}
-
 func (m Manifest) validate() error {
 	if m.Version != Version {
 		return fmt.Errorf("unsupported home manifest version %d", m.Version)

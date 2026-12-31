@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -1390,13 +1391,292 @@ func TestLoadVolumeEntryErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("unsupported type", func(t *testing.T) {
+	t.Run("unsupported type is opaque", func(t *testing.T) {
 		root := t.TempDir()
 		if err := syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
 			t.Skipf("mkfifo unsupported: %v", err)
 		}
-		if _, _, err := loadVolumeEntry(root, "fifo"); err == nil {
-			t.Fatal("loadVolumeEntry succeeded, want unsupported type error")
+		entry, exists, err := loadVolumeEntry(root, "fifo")
+		if err != nil || !exists {
+			t.Fatalf("loadVolumeEntry(fifo) = (%v, %v, %v), want an opaque entry", entry, exists, err)
+		}
+		if entry.kind != kindOpaque {
+			t.Fatalf("loadVolumeEntry(fifo).kind = %q, want %q", entry.kind, kindOpaque)
 		}
 	})
+}
+
+func TestMergeModeChangeOnBaseFileIsAConflict(t *testing.T) {
+	t.Run("image removes base file whose mode the user changed", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("locked.txt", "old", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "locked.txt", "old", 0o600)
+		source := t.TempDir()
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: mergeManifest()})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"locked.txt"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		if got := readMergeFile(t, volume, "locked.txt"); got != "old" {
+			t.Fatalf("locked.txt = %q, want kept", got)
+		}
+		if got := mergePathMode(t, volume, "locked.txt"); got != 0o600 {
+			t.Fatalf("locked.txt mode = %#o, want kept %#o", got, 0o600)
+		}
+	})
+
+	t.Run("image changes base file whose mode the user changed", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("locked.txt", "old", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "locked.txt", "old", 0o600)
+		source := t.TempDir()
+		writeMergeFile(t, source, "locked.txt", "new", 0o644)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"locked.txt"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		if got := readMergeFile(t, volume, "locked.txt"); got != "old" {
+			t.Fatalf("locked.txt = %q, want kept", got)
+		}
+		if got := mergePathMode(t, volume, "locked.txt"); got != 0o600 {
+			t.Fatalf("locked.txt mode = %#o, want kept %#o", got, 0o600)
+		}
+	})
+}
+
+func TestMergeUpdatesImageChangedWhenStatTupleMatchesBase(t *testing.T) {
+	base := mergeManifest(mergeFileEntry("app.conf", "old", 0o644))
+	volume := t.TempDir()
+	writeMergeFile(t, volume, "app.conf", "old", 0o644)
+
+	source := t.TempDir()
+	writeMergeFile(t, source, "app.conf", "new", 0o644)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if got := readMergeFile(t, volume, "app.conf"); got != "new" {
+		t.Fatalf("app.conf = %q, want updated to image content", got)
+	}
+}
+
+func TestMergeBaseStatMatchUpdatesWithoutHashingVolume(t *testing.T) {
+	stubHomemanifestHook(t, &volumeDigestHook, func(string) (string, error) {
+		return "", errors.New("unexpected hash of stat-matching file")
+	})
+	base := mergeManifest(mergeFileEntry("app.conf", "old", 0o644))
+	volume := t.TempDir()
+	writeMergeFile(t, volume, "app.conf", "old", 0o644)
+
+	source := t.TempDir()
+	writeMergeFileWithMtime(t, source, "app.conf", "new content", 0o644, mergeTestMtime+1)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if got := readMergeFile(t, volume, "app.conf"); got != "new content" {
+		t.Fatalf("app.conf = %q, want updated to image content", got)
+	}
+}
+
+func TestMergeKeepsSpecialFileConflict(t *testing.T) {
+	if err := syscall.Mkfifo(filepath.Join(t.TempDir(), "probe"), 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+
+	t.Run("image adds path where volume has a fifo", func(t *testing.T) {
+		volume := t.TempDir()
+		fifo := filepath.Join(volume, "pipe")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		theirs := mergeManifest(mergeFileEntry("pipe", "image", 0o644))
+		withMergeImageHome(t, t.TempDir())
+
+		result, err := Merge(volume, MergeRequest{Base: new(mergeManifest()), Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"pipe"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+		info, err := os.Lstat(fifo)
+		if err != nil {
+			t.Fatalf("lstat fifo: %v", err)
+		}
+		if info.Mode()&os.ModeNamedPipe == 0 {
+			t.Fatalf("fifo mode = %v, want named pipe kept", info.Mode())
+		}
+	})
+
+	t.Run("image changes path where volume has a fifo", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("pipe", "old", 0o644))
+		volume := t.TempDir()
+		fifo := filepath.Join(volume, "pipe")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		source := t.TempDir()
+		writeMergeFile(t, source, "pipe", "new", 0o644)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if want := []string{"pipe"}; !reflect.DeepEqual(result.Conflicts, want) {
+			t.Fatalf("Conflicts = %v, want %v", result.Conflicts, want)
+		}
+	})
+}
+
+func TestMergeRejectsUnsupportedImageManifestKind(t *testing.T) {
+	theirs := manifestWithUnknownKind()
+	if _, err := Merge(t.TempDir(), MergeRequest{Base: new(mergeManifest()), Theirs: theirs}); err == nil {
+		t.Fatal("Merge succeeded, want unsupported manifest kind error")
+	}
+}
+
+func manifestWithUnknownKind() Manifest {
+	return mergeManifest(Entry{Path: "socket", Kind: Kind("socket"), Mode: 0o600})
+}
+
+func TestMergeFailureRollsBackAndRetryCompletesReplacement(t *testing.T) {
+	t.Run("directory replaced by image file", func(t *testing.T) {
+		base := mergeManifest(mergeDirEntry("p"))
+		volume := t.TempDir()
+		makeMergeDir(t, volume, "p", 0o755)
+		source := t.TempDir()
+		writeMergeFile(t, source, "p", "now a file", 0o600)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		originalRename := renamePath
+		failInstall := true
+		stubHomemanifestHook(t, &renamePath, func(oldPath, newPath string) error {
+			if failInstall && filepath.Base(newPath) == "p" &&
+				strings.HasPrefix(filepath.Base(oldPath), ".home-merge-") &&
+				!strings.HasPrefix(filepath.Base(oldPath), ".home-merge-backup-") {
+				return errors.New("install boom")
+			}
+			return originalRename(oldPath, newPath)
+		})
+
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want install failure")
+		}
+		info, err := os.Lstat(filepath.Join(volume, "p"))
+		if err != nil {
+			t.Fatalf("lstat p after rollback: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("p mode = %v, want original directory restored", info.Mode())
+		}
+		if _, err := os.Lstat(replacementBackupPath(volume, "p")); !os.IsNotExist(err) {
+			t.Fatalf("backup lstat error = %v, want backup cleaned up", err)
+		}
+
+		failInstall = false
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("retry Merge: %v", err)
+		}
+		assertNoMergeConflicts(t, result)
+		if got := readMergeFile(t, volume, "p"); got != "now a file" {
+			t.Fatalf("p = %q, want replaced file", got)
+		}
+		if got := mergePathMode(t, volume, "p"); got != 0o600 {
+			t.Fatalf("p mode = %#o, want %#o", got, 0o600)
+		}
+	})
+
+	t.Run("file replaced by image directory with child", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "p", "base file", 0o644)
+		source := t.TempDir()
+		makeMergeDir(t, source, "p", 0o755)
+		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+
+		originalRename := renamePath
+		failInstall := true
+		stubHomemanifestHook(t, &renamePath, func(oldPath, newPath string) error {
+			if failInstall && strings.HasSuffix(filepath.ToSlash(newPath), "p/inside.txt") {
+				return errors.New("install child boom")
+			}
+			return originalRename(oldPath, newPath)
+		})
+
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want install failure")
+		}
+		if got := readMergeFile(t, volume, "p"); got != "base file" {
+			t.Fatalf("p = %q, want original file restored", got)
+		}
+
+		failInstall = false
+		result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+		if err != nil {
+			t.Fatalf("retry Merge: %v", err)
+		}
+		assertNoMergeConflicts(t, result)
+		if got := readMergeFile(t, volume, "p/inside.txt"); got != "inside" {
+			t.Fatalf("p/inside.txt = %q, want copied", got)
+		}
+		if got := mergePathMode(t, volume, "p"); got != 0o755 {
+			t.Fatalf("p mode = %#o, want directory %#o", got, 0o755)
+		}
+	})
+}
+
+func TestMergeRecoversInterruptedReplacementAfterCrash(t *testing.T) {
+	base := mergeManifest(mergeDirEntry("p"))
+	volume := t.TempDir()
+	makeMergeDir(t, volume, "p", 0o755)
+	// Simulate a crash after the old directory was set aside and before the
+	// replacement file was installed: the path is absent and only the backup
+	// remains.
+	if err := os.Rename(
+		filepath.Join(volume, "p"),
+		replacementBackupPath(volume, "p"),
+	); err != nil {
+		t.Fatalf("simulate crash set-aside: %v", err)
+	}
+	source := t.TempDir()
+	writeMergeFile(t, source, "p", "now a file", 0o600)
+	theirs := walkMergeTree(t, source)
+	withMergeImageHome(t, source)
+
+	result, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if got := readMergeFile(t, volume, "p"); got != "now a file" {
+		t.Fatalf("p = %q, want replacement installed", got)
+	}
+	if _, err := os.Lstat(replacementBackupPath(volume, "p")); !os.IsNotExist(err) {
+		t.Fatalf("backup lstat error = %v, want backup removed", err)
+	}
 }
