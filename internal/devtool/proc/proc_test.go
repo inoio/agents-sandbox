@@ -112,6 +112,11 @@ func TestProcHelper(t *testing.T) {
 		//testenv:allow the helper kills itself to exercise signaled-child reporting
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		os.Exit(1)
+	case "pgid":
+		if _, err := fmt.Fprintln(os.Stdout, syscall.Getpgrp()); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
 	case "ignore-term":
 		signal.Ignore(syscall.SIGTERM)
 		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
@@ -860,6 +865,32 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 			t.Fatalf("term-ignoring child %d still exists after cancellation: %v", pid, err)
 		}
 	})
+}
+
+func TestRunProcessGroupPlacement(t *testing.T) {
+	parentGroup := syscall.Getpgrp()
+	runPGID := func(t *testing.T, interactive bool) int {
+		t.Helper()
+		output, err := Run(context.Background(), helperCommand(t), Options{
+			Env:         helperEnv("pgid"),
+			Interactive: interactive,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		pgid, parseErr := strconv.Atoi(strings.TrimSpace(output.Stdout))
+		if parseErr != nil {
+			t.Fatalf("parse helper pgid %q: %v", output.Stdout, parseErr)
+		}
+		return pgid
+	}
+
+	if got := runPGID(t, true); got != parentGroup {
+		t.Fatalf("interactive child pgid = %d, want caller group %d", got, parentGroup)
+	}
+	if got := runPGID(t, false); got == parentGroup {
+		t.Fatalf("non-interactive child pgid = %d, want a separate group", got)
+	}
 }
 
 func TestRunInteractiveSkipsGroupCleanupOnNormalExit(t *testing.T) {

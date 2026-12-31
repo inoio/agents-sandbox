@@ -45,8 +45,9 @@ type Options struct {
 	Dir   string
 	Env   []string
 	Stdin []byte
-	// Grace is the wait between SIGTERM and SIGKILL when ending a process
-	// group. Zero uses the default one-second grace.
+	// Grace is the wait between SIGTERM and SIGKILL when terminating a
+	// process group or, for interactive commands, the child. Zero uses the
+	// default one-second grace.
 	Grace time.Duration
 	// Interactive starts the child in the caller's process group so it can
 	// read credentials from the terminal. Cancellation signals only the child.
@@ -59,7 +60,8 @@ type Output struct {
 	Stderr string
 }
 
-// Runner executes a command in its own process group.
+// Runner executes a command, in its own process group unless Options.Interactive
+// keeps it in the caller's group.
 type Runner interface {
 	Run(ctx context.Context, argv []string, opts Options) (Output, error)
 }
@@ -127,11 +129,14 @@ func Signaled(err error) bool {
 	return ok && procErr.Signaled
 }
 
-// Run executes argv in its own process group, capturing stdout and stderr to
-// temporary files so a descendant that outlives the child cannot hold the
-// caller. When ctx ends, the group receives SIGTERM followed by SIGKILL after
-// the grace period; after a normal exit, any remaining group members are
-// cleaned up the same way.
+// Run executes argv, capturing stdout and stderr to temporary files so a
+// descendant that outlives the child cannot hold the caller. Non-interactive
+// commands run in their own process group: when ctx ends, the group receives
+// SIGTERM followed by SIGKILL after the grace period; after a normal exit, any
+// remaining group members are cleaned up the same way. Interactive commands
+// stay in the caller's process group so they can read the terminal; when ctx
+// ends, only the child receives SIGTERM followed by SIGKILL, and no group
+// cleanup runs.
 func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	if len(argv) == 0 {
 		return Output{}, newError("proc: empty command", 1, false)
@@ -224,7 +229,7 @@ func createProcessFiles(stdin []byte) (processFiles, error) {
 }
 
 func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cmd {
-	//nolint:gosec,noctx // starts the caller-supplied command in its own process group
+	//nolint:gosec,noctx // starts the caller-supplied command, in its own group unless interactive
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = opts.Dir
 	if opts.Env != nil {
