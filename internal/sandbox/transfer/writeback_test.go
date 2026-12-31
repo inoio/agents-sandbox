@@ -1269,3 +1269,439 @@ func TestWrittenCredentialsAndReferencesFilterByChanges(t *testing.T) {
 	require.Len(t, result.WrittenReferences([][]string{{"b", "ref"}}), 1)
 	require.Empty(t, result.WrittenReferences([][]string{{"other"}}))
 }
+
+func TestSettingValueReturnsAnUnreviewedCandidateValue(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"fooPolicy":{"a":1}}`)
+
+	value := result.SettingValue([]string{"fooPolicy"})
+	require.NotNil(t, value)
+	require.Equal(t, configdecode.TransferObject, value.Kind)
+	require.Nil(t, result.SettingValue([]string{"missing"}))
+}
+
+func TestSelectionSettingsForOffersSelectableUnreviewedSettingsUntilASelectionIsFixed(t *testing.T) {
+	t.Parallel()
+	reviewed := ImportSetting{Name: "model", Paths: [][]string{{"model"}}, Selectable: true}
+	unmatchedReviewed := ImportSetting{Name: "theme", Paths: [][]string{{"theme"}}, Selectable: true}
+	unknown := ImportSetting{Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Unreviewed: true, Selectable: true}
+	unselectable := ImportSetting{
+		Name: "hidden", Paths: [][]string{{"hidden"}}, Unreviewed: true, Selectable: false,
+	}
+	duplicate := ImportSetting{Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Unreviewed: true, Selectable: true}
+	result := WriteBackResult{
+		Settings: []ImportSetting{reviewed, unmatchedReviewed, unknown, unselectable, duplicate},
+	} //exhaustruct:ignore // only the offered lines matter
+
+	require.Equal(t, []ImportSetting{reviewed, unknown}, result.SelectionSettingsFor([][]string{{"model"}}))
+	result.request.SelectedParts = &WriteBackSelection{}
+	require.Equal(t, []ImportSetting{reviewed}, result.SelectionSettingsFor([][]string{{"model"}}))
+}
+
+func TestInstallSelectedUnreviewedSkipsAMissingValue(t *testing.T) {
+	t.Parallel()
+	effect := parsedEffect(t, `{}`)
+	original := parsedEffect(t, `{}`)
+
+	installed := installSelectedUnreviewed(effect, original,
+		[][]string{{"missing"}}, [][]string{{"missing"}})
+
+	require.Empty(t, installed)
+	require.Nil(t, lookupMember(effect, "missing"))
+}
+
+func TestSetTransferPathCreatesIntermediateObjectsAndReplacesNonObjects(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"scalar":"x"}`)
+	value := lookupMember(parsedEffect(t, `{"v":true}`), "v")
+	require.NotNil(t, value)
+
+	SetTransferPath(document.Root, []string{"nested", "leaf"}, value)
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"scalar":"x","nested":{"leaf":true}}`, string(encoded))
+
+	SetTransferPath(document.Root, []string{"scalar", "leaf"}, value)
+	encoded, err = configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"scalar":{"leaf":true},"nested":{"leaf":true}}`, string(encoded))
+}
+
+func TestSetTransferPathReplacesAnExistingLeaf(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"a":"old","nested":{"b":"old"}}`)
+	value := lookupMember(parsedEffect(t, `{"v":42}`), "v")
+	require.NotNil(t, value)
+
+	SetTransferPath(document.Root, []string{"a"}, value)
+	SetTransferPath(document.Root, []string{"nested", "b"}, value)
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"a":42,"nested":{"b":42}}`, string(encoded))
+}
+
+func TestSetTransferPathKeepsAnExistingIntermediateObject(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"nested":{"keep":true}}`)
+	value := lookupMember(parsedEffect(t, `{"v":true}`), "v")
+	require.NotNil(t, value)
+
+	SetTransferPath(document.Root, []string{"nested", "leaf"}, value)
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"nested":{"keep":true,"leaf":true}}`, string(encoded))
+}
+
+func TestSetTransferPathCreatesAFreshIntermediateObjectForAnObjectValue(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{}`)
+	value := lookupMember(parsedEffect(t, `{"v":{"inner":true}}`), "v")
+	require.NotNil(t, value)
+
+	SetTransferPath(document.Root, []string{"outer", "leaf"}, value)
+	outer := lookupMember(document, "outer")
+	require.NotNil(t, outer)
+	require.NotSame(t, outer, value, "the missing intermediate object must not reuse the value")
+	require.Same(t, lookupMember(document, "outer", "leaf"), value)
+	require.Nil(t, lookupChild(value, "leaf"))
+}
+
+func TestInstallSelectedUnreviewedSkipsChangesNotSelectable(t *testing.T) {
+	t.Parallel()
+	effect := parsedEffect(t, `{}`)
+	original := parsedEffect(t, `{"installed":true,"skipped":true}`)
+
+	installed := installSelectedUnreviewed(effect, original,
+		[][]string{{"skipped"}, {"installed"}}, [][]string{{"installed"}})
+
+	require.Equal(t, [][]string{{"installed"}}, installed)
+	require.Nil(t, lookupMember(effect, "skipped"))
+	require.NotNil(t, lookupMember(effect, "installed"))
+}
+
+func TestInstallSelectedUnreviewedContinuesAfterAMissingSelectedValue(t *testing.T) {
+	t.Parallel()
+	effect := parsedEffect(t, `{}`)
+	original := parsedEffect(t, `{"present":true}`)
+
+	installed := installSelectedUnreviewed(effect, original,
+		[][]string{{"missing"}, {"present"}}, [][]string{{"missing"}, {"present"}})
+
+	require.Equal(t, [][]string{{"present"}}, installed)
+	require.NotNil(t, lookupMember(effect, "present"))
+}
+
+func TestLeftOutPartsWithoutOfferedSkipsAPartWithoutValue(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the baseline, original, and part path matter
+	comparison := &writeBackComparison{baseline: fingerprintOf(t, `{}`)}
+	//exhaustruct:ignore // only the part path and review state matter
+	parts := []settingPart{{paths: [][]string{{"missing"}}, unreviewed: true}}
+
+	kept := comparison.leftOutPartsWithoutOffered(
+		[]string{"missing"}, parts, parsedEffect(t, `{}`), nil,
+	)
+
+	require.Empty(t, kept)
+}
+
+func TestLeftOutPartsWithoutOfferedKeepsOnlyChangedUnreviewedPartsUnderParent(t *testing.T) {
+	t.Parallel()
+	type partCase struct {
+		paths      [][]string
+		unreviewed bool
+	}
+	for name, test := range map[string]struct {
+		baseline, original string
+		parent             []string
+		parts              []partCase
+		selectable         [][]string
+		want               [][]string
+	}{
+		"reviewed single-path part": {
+			baseline: `{}`, original: `{"model":"x"}`, parent: []string{"model"},
+			parts: []partCase{{paths: [][]string{{"model"}}}},
+		},
+		"unreviewed part with several paths": {
+			baseline: `{}`, original: `{"a":1,"b":2}`, parent: []string{"a"},
+			parts: []partCase{{paths: [][]string{{"a"}, {"b"}}, unreviewed: true}},
+		},
+		"part outside parent": {
+			baseline: `{}`, original: `{"foo":1}`, parent: []string{"other"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part unchanged from baseline": {
+			baseline: `{"foo":{"a":1}}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part missing from original while baseline holds it": {
+			baseline: `{"foo":{"a":1}}`, original: `{}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+		},
+		"part covered by selectable setting": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts:      []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+			selectable: [][]string{{"foo"}},
+		},
+		"changed unreviewed part": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{{paths: [][]string{{"foo"}}, unreviewed: true}},
+			want:  [][]string{{"foo"}},
+		},
+		"continues past a skipped part": {
+			baseline: `{}`, original: `{"model":"x","foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{
+				{paths: [][]string{{"model"}}},
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+			},
+			want: [][]string{{"foo"}},
+		},
+		"two parts naming one path": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+			},
+			want: [][]string{{"foo"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			//exhaustruct:ignore // only the baseline matters
+			comparison := &writeBackComparison{baseline: fingerprintOf(t, test.baseline)}
+			parts := make([]settingPart, 0, len(test.parts))
+			for _, part := range test.parts {
+				//exhaustruct:ignore // only the part paths and review state matter
+				parts = append(parts, settingPart{paths: part.paths, unreviewed: part.unreviewed})
+			}
+
+			kept := comparison.leftOutPartsWithoutOffered(
+				test.parent, parts, parsedEffect(t, test.original), test.selectable,
+			)
+
+			if diff := cmp.Diff(test.want, kept); diff != "" {
+				t.Errorf("kept left-out parts (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLeftOutPathsCoveredBySelectableUnreviewedSettings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		path       []string
+		selectable [][]string
+		want       bool
+	}{
+		"selectable holds a deeper path": {[]string{"foo"}, [][]string{{"foo", "bar"}}, true},
+		"selectable is above the path":   {[]string{"foo", "bar"}, [][]string{{"foo"}}, true},
+		"equal paths":                    {[]string{"foo"}, [][]string{{"foo"}}, true},
+		"unrelated":                      {[]string{"foo"}, [][]string{{"bar"}}, false},
+		"sibling paths":                  {[]string{"foo", "bar"}, [][]string{{"foo", "baz"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, coveredBySelectableUnreviewed(test.path, test.selectable))
+		})
+	}
+}
+
+func TestChangedUnreviewedPartsIgnoresReviewedParts(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"compaction":{"auto":true}}`)
+	//exhaustruct:ignore // only the part's path, node, effect, and review state matter
+	part := settingPart{
+		paths:  [][]string{{"compaction", "auto"}},
+		nodes:  []*configdecode.TransferValue{lookupMember(original, "compaction", "auto")},
+		effect: harmless,
+	}
+
+	changed := changedUnreviewedParts(policy, []settingPart{part}, original, nil, fingerprintOf(t, `{}`))
+
+	require.Empty(t, changed)
+}
+
+func TestChangedUnreviewedPartsRequiresASinglePath(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"a":1,"b":2}`)
+	//exhaustruct:ignore // only the part's paths, effect, and review state matter
+	part := settingPart{
+		paths:      [][]string{{"a"}, {"b"}},
+		effect:     harmless,
+		unreviewed: true,
+	}
+
+	changed := changedUnreviewedParts(policy, []settingPart{part}, original, nil, fingerprintOf(t, `{}`))
+
+	require.Empty(t, changed)
+}
+
+func TestChangedUnreviewedPartsSkipsAMissingNode(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{}`)
+	//exhaustruct:ignore // only the part's path, effect, and review state matter
+	part := settingPart{
+		paths:      [][]string{{"missing"}},
+		effect:     harmless,
+		unreviewed: true,
+	}
+
+	changed := changedUnreviewedParts(policy, []settingPart{part}, original, nil, fingerprintOf(t, `{"missing":1}`))
+
+	require.Empty(t, changed)
+}
+
+func TestChangedUnreviewedPartsSkipsUnreviewedSaveValues(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"approval_policy":"never"}`)
+	baseline, err := FingerprintEffect(policy, parsedEffect(t, `{}`))
+	require.NoError(t, err)
+	//exhaustruct:ignore // only the part's path, effect, and review state matter
+	part := settingPart{
+		paths:      [][]string{{"approval_policy"}},
+		effect:     harmless,
+		unreviewed: true,
+	}
+
+	changed := changedUnreviewedParts(policy, []settingPart{part}, original, nil, baseline)
+
+	require.Empty(t, changed)
+}
+
+func TestChangedUnreviewedPartsContinuesPastASkippedPart(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"fooPolicy":{"a":1}}`)
+	//exhaustruct:ignore // only the parts' paths, effect, and review state matter
+	reviewed := settingPart{paths: [][]string{{"model"}}, effect: harmless}
+	//exhaustruct:ignore // only the parts' paths, effect, and review state matter
+	missing := settingPart{
+		paths:      [][]string{{"missing"}},
+		effect:     harmless,
+		unreviewed: true,
+	}
+	//exhaustruct:ignore // only the parts' paths, nodes, effect, and review state matter
+	unreviewed := settingPart{
+		paths:      [][]string{{"fooPolicy"}},
+		nodes:      []*configdecode.TransferValue{lookupMember(original, "fooPolicy")},
+		effect:     harmless,
+		unreviewed: true,
+	}
+
+	changed := changedUnreviewedParts(
+		policy, []settingPart{reviewed, missing, unreviewed}, original, nil, fingerprintOf(t, `{}`))
+
+	require.Len(t, changed, 1)
+	require.Equal(t, [][]string{{"fooPolicy"}}, changed[0].paths)
+}
+
+func TestChangedUnreviewedPartsSkipsAChangeThatWouldLoseATableEntry(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"fooPolicy":{"nested":{"changed":2}}}`)
+	current := parsedEffect(t, `{"fooPolicy":{"nested":{"kept":1}}}`)
+	//exhaustruct:ignore // only the part's path, node, effect, and review state matter
+	part := settingPart{
+		paths:      [][]string{{"fooPolicy"}},
+		nodes:      []*configdecode.TransferValue{lookupMember(original, "fooPolicy")},
+		effect:     harmless,
+		unreviewed: true,
+	}
+
+	changed := changedUnreviewedParts(policy, []settingPart{part}, original, current, fingerprintOf(t, `{}`))
+
+	require.Empty(t, changed)
+}
+
+func TestChangedUnreviewedPartsStillOffersThePartsAfterOneThatWouldLoseAnEntry(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	original := parsedEffect(t, `{"fooPolicy":{"changed":2},"barPolicy":3}`)
+	current := parsedEffect(t, `{"fooPolicy":{"kept":1}}`)
+	parts := make([]settingPart, 0, 2)
+	for _, name := range []string{"fooPolicy", "barPolicy"} {
+		//exhaustruct:ignore // only the part's path, node, effect, and review state matter
+		parts = append(parts, settingPart{
+			paths:      [][]string{{name}},
+			nodes:      []*configdecode.TransferValue{lookupMember(original, name)},
+			effect:     harmless,
+			unreviewed: true,
+		})
+	}
+
+	changed := changedUnreviewedParts(policy, parts, original, current, fingerprintOf(t, `{}`))
+
+	require.Len(t, changed, 1)
+	require.Equal(t, [][]string{{"barPolicy"}}, changed[0].paths)
+}
+
+func TestLeftOutPartsWithoutOfferedKeepsEveryDistinctPart(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the baseline matters
+	comparison := &writeBackComparison{baseline: fingerprintOf(t, `{}`)}
+	//exhaustruct:ignore // only the part path and review state matter
+	parts := []settingPart{
+		{paths: [][]string{{"table", "a"}}, unreviewed: true},
+		{paths: [][]string{{"table", "b"}}, unreviewed: true},
+	}
+
+	kept := comparison.leftOutPartsWithoutOffered(
+		[]string{"table"}, parts, parsedEffect(t, `{"table":{"a":1,"b":2}}`), nil)
+
+	require.Equal(t, [][]string{{"table", "a"}, {"table", "b"}}, kept)
+}
+
+func TestSavingLosesATableEntryComparesMembersAtEveryDepth(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		current, candidate string
+		want               bool
+	}{
+		"a member absent above":        {`{"kept":1}`, `{"changed":2}`, true},
+		"a member absent at depth":     {`{"nested":{"kept":1}}`, `{"nested":{"changed":2}}`, true},
+		"an emptied table":             {`{"kept":1}`, `{}`, true},
+		"an emptied table at depth":    {`{"nested":{"kept":1}}`, `{"nested":{}}`, true},
+		"a table over a scalar":        {`{"kept":1}`, `"plain"`, true},
+		"a table over a list":          {`{"kept":1}`, `[1]`, true},
+		"a scalar over a table":        {`{"nested":{"kept":1}}`, `{"nested":"plain"}`, true},
+		"only additions":               {`{"kept":1}`, `{"kept":1,"added":2}`, false},
+		"only a changed value":         {`{"nested":{"kept":1}}`, `{"nested":{"kept":2}}`, false},
+		"a list is saved as one value": {`{"list":[1,2]}`, `{"list":[1]}`, false},
+		"a list current holds":         {`{"list":[1,2]}`, `{"list":[1,2,"added"]}`, false},
+		"no entry the current holds":   {`{}`, `{"changed":2}`, false},
+		"a scalar over an empty table": {`{}`, `"plain"`, false},
+		"the current holds a scalar":   {`"plain"`, `{"changed":2}`, false},
+		"the current holds a list":     {`[1,2]`, `{"changed":2}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var current, candidate *configdecode.TransferValue
+			if test.current != "" {
+				current = parsedEffect(t, test.current).Root
+			}
+			if test.candidate != "" {
+				candidate = parsedEffect(t, test.candidate).Root
+			}
+
+			require.Equal(t, test.want, savingLosesATableEntry(current, candidate), name)
+		})
+	}
+	require.True(t, savingLosesATableEntry(parsedEffect(t, `{"kept":1}`).Root, nil),
+		"a missing candidate loses every entry")
+	require.False(t, savingLosesATableEntry(nil, parsedEffect(t, `{}`).Root),
+		"a current without a table holds no entry to lose")
+	require.False(t, savingLosesATableEntry(nil, nil), "nothing on either side loses nothing")
+	require.False(t, savingLosesATableEntry(parsedEffect(t, `{}`).Root, nil),
+		"an empty table has no entry a missing candidate could lose")
+}

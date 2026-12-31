@@ -119,7 +119,7 @@ Scenario: strict-upgrade-from-default-copy
   And the harness shows the stub's reply
   When the user turns compaction off and adds an unreviewed setting in the agent's config
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Save all
+  And the user answers the exit prompt and accepts the managed config selection
   # check
   Then the per-slug scope holds the learned credential
   # check

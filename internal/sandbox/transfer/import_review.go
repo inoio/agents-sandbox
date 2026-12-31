@@ -38,6 +38,11 @@ type ImportSetting struct {
 	// ConsentDescription says what an asked write-back part authorizes.
 	//exhaustruct:optional
 	ConsentDescription string
+	// Unreviewed marks a write-back part for a setting the policy has not
+	// reviewed: its line shows only its name and type, and its whole redacted
+	// value is shown on request.
+	//exhaustruct:optional
+	Unreviewed bool
 	// Commands are the command lines a setting that runs a program shows whole,
 	// and CopiesScript is true when an import copies the script one calls.
 	// CommandHidden is true when a command cannot be shown, so it is not among

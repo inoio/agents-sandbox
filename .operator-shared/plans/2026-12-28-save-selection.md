@@ -46,7 +46,6 @@ strand and names what the default needs. The import's selection, whose dialog th
 - The rule is stated, not derived from the effect: import rightly calls codex's `danger-full-access` harmless.
 - How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block,
   or an endpoint that must match the baseline even when its path is unreviewed.
-- Unreviewed settings and values stay left out and named, as since #1450, until PR 9 offers them as asked lines.
 - Whole-save refusal stays for changed or removed security settings, user-declared paths, ordered blocks, and an existing
   provider's endpoint or key. `CheckSaved` proves that a result is authorized, not that it still restricts.
 

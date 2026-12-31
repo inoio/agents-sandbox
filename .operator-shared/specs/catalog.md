@@ -56,8 +56,8 @@ read_if: 'Locating the contract for a subsystem, package seam, or behaviour; cha
 #### `specs/network-and-secrets/` - Network profiles and secret scoping
 
 - `specs/network-and-secrets/`
-  - Description: Network and secret scoping: `network-profiles.md`, `secret-header-scoping.md`, `interception-and-proxy.md`.
-  - Read If: Changing `network.Policy`/profiles/`--network`; per-secret header substitution or `BuildSecretsFromSpecs`; TLS interception/proxy bypass or strict mode.
+  - Description: Network and secret contracts: `network-profiles.md`, `secret-header-scoping.md`, `interception-and-proxy.md`, `secret-file-writes.md`.
+  - Read If: Changing `network.Policy`/profiles/`--network`; per-secret header substitution or `BuildSecretsFromSpecs`; TLS interception/proxy bypass or strict mode; conditional `env.secret.yaml` writes and `ErrSecretFileChanged`.
 
 #### `specs/onboarding/` - First-run guidance and learn mode
 
@@ -111,4 +111,4 @@ read_if: 'Locating the contract for a subsystem, package seam, or behaviour; cha
 
 - `specs/worktrees/`
   - Description: `worktree-layout.md` — the `/workspace` bind rule and guest-CWD derivation.
-  - Read If: Changing bind-source resolution or guest CWD; the worktree mount rule or outside-worktree git-dir mount; a session hiding its worktree.
+  - Read If: Changing bind-source resolution or guest CWD; the worktree mount rule or outside-worktree refusal; a session hiding its worktree.

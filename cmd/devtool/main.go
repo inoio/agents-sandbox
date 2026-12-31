@@ -210,6 +210,7 @@ Subcommands:
   wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
   enqueue-pr                Enqueue a pull request or stack into the merge queue.
   journeys-summary          Render the harness-journey test2json stream as a report.
+  docs-examples             Validate fenced YAML examples in the documentation.
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
@@ -397,6 +398,8 @@ func dispatchSubcommand(
 		return runEnqueuePr(ctx, args, stdout, stderr, getenv)
 	case "journeys-summary":
 		return runJourneysSummary(args, os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
+	case "docs-examples":
+		return runDocsExamples(args, stdout, stderr, getenv)
 	case "brain-check":
 		return runBrainCheck(args, stdout, stderr, getenv, workingDirectory)
 	case "rebase-status":
@@ -441,7 +444,7 @@ func dispatchStandaloneSubcommand(
 func writeMissingSubcommand(stderr io.Writer) int {
 	fmt.Fprintln(
 		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, docs-examples, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
 	)
 	return 2
 }

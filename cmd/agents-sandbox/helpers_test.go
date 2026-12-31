@@ -22,6 +22,27 @@ func mustIdentity(t testing.TB, cwd string) git.Identity {
 	return identity
 }
 
+// outsideWorktreeDir builds a linked worktree checkout on disk without a git
+// binary: checkout/.git holds its worktree registration, and worktree/.git
+// points at it. It returns the checkout root and the worktree root.
+func outsideWorktreeDir(t testing.TB) (string, string) {
+	t.Helper()
+	checkout := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(checkout); err == nil {
+		checkout = resolved
+	}
+	gitDir := filepath.Join(checkout, ".git", "worktrees", "wt")
+	require.NoError(t, os.MkdirAll(gitDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o644))
+	worktree := filepath.Join(t.TempDir(), "wt")
+	require.NoError(t, os.MkdirAll(worktree, 0o755))
+	if resolved, err := filepath.EvalSymlinks(worktree); err == nil {
+		worktree = resolved
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+	return checkout, worktree
+}
+
 // unresolvableIdentityDir returns a directory whose .git file points at a git
 // directory that does not exist, so git.ResolveIdentity fails for it while the
 // directory itself still resolves.

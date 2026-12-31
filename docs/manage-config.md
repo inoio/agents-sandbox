@@ -20,6 +20,7 @@ Drop-in host-config provisioning is **opt-in**: an unset `provision-host-config`
 keeps your host agent config and credentials out of the VM. Nothing to do here unless you previously turned
 provisioning on — in that case set it back to false:
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 provision-host-config: false
@@ -55,6 +56,7 @@ the agent's pattern (e.g. `opencode*.json*`) are deep-merged into the VM config;
 Deliver API keys / tokens so they never touch the VM disk — see
 [Secrets]({% link configuration/secrets.md %}):
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 ANTHROPIC_API_KEY:

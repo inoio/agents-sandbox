@@ -913,3 +913,15 @@ func TestWriteBackSettingIsUnselectableWhenItsValueIsNotShowable(t *testing.T) {
 	require.NotEqual(t, valueTooLong, line.Value)
 	require.False(t, line.Selectable)
 }
+
+func TestWriteBackSettingMarksAnUnreviewedLineAskedWithItsReason(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"fooPolicy":{"a":1}}`)
+	setting := settingByPath(result.Settings, "fooPolicy")
+	require.NotNil(t, setting)
+
+	require.True(t, setting.Unreviewed)
+	require.True(t, setting.Asked)
+	require.Equal(t, "the agent wrote it; agents-sandbox has not reviewed it", setting.ConsentDescription)
+	require.Equal(t, "a table with 1 entry", setting.Shown)
+}

@@ -96,6 +96,14 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   whole family; the guard body stays covered by the dry-run-vm tests, and a real-run path is asserted not to take it.
   Note each table entry "`mode.SkipsVM()` → `true`" was an operand removal *of the `&&`*, not a standalone expression
   replacement — once the `&&` is gone no condition mutant is generated at all.
+- **A clearance guard does nothing under the tests whose input exactly satisfies the flag it guards; place the cleared
+  value where the flag is inherited instead.** `removed_credentials.go`'s `collectSecretContext` guarded its `add` with
+  `!IsReferenceValue(node.Scalar)`, but its `secret` flag rises only when `EntryLeaksValue(key, subtree)` holds, and
+  that rule is itself `!IsReferenceValue` for string leaves — a reference directly under the secret-shaped key makes
+  the flag false, so `!secret → true` mutants survive every "reference under apiKey is no credential" test that
+  walks the walk's own predicates. The guard acts only where `secret` is carried in from an ancestor whose subtree
+  leaks through a sibling literal, so the kill needs `{"apiKey":{"note":"<literal>","fileRef":"{file:...}"}}`:
+  the mutant collects the reference, the fix leaves only the literal.
 - **A selector argument that every caller ORs across calls is redundant — drop the parameter.** `hasDockerMarker(data,
   want)` had exactly two callers, each `OR`-ing the current and former marker forms, so its `ok && marker == want` was
   equivalent to `marker != ""`: any match satisfied both calls' `OR`. Returning "any marker" and dropping `want` deleted

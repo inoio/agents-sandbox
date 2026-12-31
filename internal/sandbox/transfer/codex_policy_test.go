@@ -261,8 +261,13 @@ base_url = "https://llm.corp.example/v1"
 		"tui.theme",
 	}, changedPathNames(result.Changes))
 	require.ElementsMatch(t, []string{
-		"model_context_window", "features.view_image", "features.unified_exec", "features.future_flag",
+		"model_context_window", "features.view_image", "features.unified_exec",
 	}, result.LeftOut)
+	futureFlag := settingByPath(result.Settings, "features", "future_flag")
+	require.NotNil(t, futureFlag, "an unreviewed feature is offered on its own line")
+	require.True(t, futureFlag.Asked)
+	require.True(t, futureFlag.Selectable)
+	require.Equal(t, "true or false", futureFlag.Shown)
 	require.Nil(t, lookupMember(result.Effect, "model_context_window"))
 	require.Nil(t, lookupMember(result.Effect, "features", "view_image"))
 	require.Nil(t, lookupMember(result.Effect, "features", "future_flag"))
@@ -659,6 +664,20 @@ func TestCodexWriteBackRefusesRemovingASecuritySetting(t *testing.T) {
 	}
 }
 
+// codex notes on its own that it detected no screen reader; a save that only
+// finds this marker has nothing to ask.
+func TestCodexWriteBackIgnoresTheScreenReaderDetectionMarker(t *testing.T) {
+	t.Parallel()
+
+	result := codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5\"\n[tui]\nscreen_reader_detection_done = true\n")
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.LeftOut)
+	require.Empty(t, result.Unreviewed)
+	require.Empty(t, result.Settings)
+}
+
 func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {
 	t.Parallel()
 	const provisioned = `model = "gpt-5"
@@ -804,6 +823,8 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`model_providers.corp.stream_idle_timeout_ms = 10000001`:   outside,
 		`model_providers.corp.websocket_connect_timeout_ms = -1`:   outside,
 		`model_providers.corp.usage_url = "https://x.example/u"`:   unreviewed,
+		`model_providers.corp.query_params = {}`:                   outside,
+		`model_providers.corp.query_params = 1`:                    outside,
 		`model_providers.corp.query_params.api-version = "1"`:      outside,
 		`model_providers.corp.http_headers.X-Corp = "abcd1234efg"`: ReasonExcludedPath,
 		`model_providers.corp.env_http_headers.X = "CORP"`:         outside,
@@ -818,6 +839,45 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 			want = []TransferReason{reason}
 		}
 		require.Equal(t, want, reasons(codexSeed(t, document).Refusals), document)
+	}
+}
+
+// The api-version query parameter is the only member of a provider's
+// query_params table the policy admits, and its value must be a date, its
+// -preview variant, or the word preview; every other member or shape refuses
+// where it sits, naming the parameter.
+func TestCodexPolicyJudgesQueryParamsByItsParameters(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		line     string
+		value    any
+		reason   TransferReason
+		location string
+	}{
+		"a date":             {line: `query_params = { api-version = "2025-04-01" }`, value: "2025-04-01"},
+		"a previewed date":   {line: `query_params = { api-version = "2025-04-01-preview" }`, value: "2025-04-01-preview"},
+		"the preview word":   {line: `query_params = { api-version = "preview" }`, value: "preview"},
+		"a plain number":     {line: `query_params = { api-version = "1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"another shape":      {line: `query_params = { api-version = "2025-4-1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"a reference":        {line: `query_params = { api-version = "${API_VERSION}" }`, reason: ReasonUnauthorizedReference, location: "model_providers.corp.query_params.api-version"},
+		"a non-string":       {line: `query_params = { api-version = 1 }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"another parameter":  {line: `query_params = { sig = "2024-02-01" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.sig"},
+		"an extra parameter": {line: `query_params = { api-version = "2025-04-01-preview", sig = "1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.sig"},
+		"an empty table":     {line: `query_params = {}`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params"},
+		"a scalar":           {line: `query_params = 1`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexSeed(t, corpProvider(test.line))
+			if test.reason != "" {
+				require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
+				require.Equal(t, []string{test.location}, locations(result.Refusals), name)
+				return
+			}
+			require.Empty(t, result.Refusals, name)
+			parameters := codexSettings(t, result)["model_providers"].(map[string]any)["corp"].(map[string]any)
+			require.Equal(t, map[string]any{"api-version": test.value}, parameters["query_params"], name)
+		})
 	}
 }
 

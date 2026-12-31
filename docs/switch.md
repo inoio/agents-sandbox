@@ -24,6 +24,7 @@ and credentials into the VM, so your normal agent,
 models, and permissions are available immediately, now running in a hardware-isolated VM with
 your project at `/workspace`.
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 provision-host-config: true

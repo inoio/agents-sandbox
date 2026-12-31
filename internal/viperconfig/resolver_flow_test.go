@@ -1995,30 +1995,6 @@ func TestPortsUnsetPublishFlagAddsNoPorts(t *testing.T) {
 	}
 }
 
-func TestPublishedPortsExampleLoads(t *testing.T) {
-	// The example published in docs/configuration/networking.md under
-	// "## Published ports": the bare port must stay quoted, because an
-	// unquoted 3000 reaches validation as a YAML int and is rejected (see the
-	// "non-string entry" case above).
-	const example = `ports:
-  - "3000"        # guest 3000 -> host 3000
-  - 8080:3000     # guest 3000 -> host 8080
-`
-	configpathstest.WithMockConfigPaths(t)
-	path := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(example), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewResolver(nil, configpaths.Get(), "")
-	if err != nil {
-		t.Fatalf("NewResolver(%q): %v", example, err)
-	}
-	want := []string{"3000", "8080:3000"}
-	if diff := cmp.Diff(want, r.cfg.Ports); diff != "" {
-		t.Errorf("Ports = %v, want %v (-want +got):\n%s", r.cfg.Ports, want, diff)
-	}
-}
-
 func TestDockerFromConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := os.MkdirAll(configpaths.Get().ProjectConfigDir(), 0o755); err != nil {

@@ -7,9 +7,10 @@ import (
 )
 
 // WorkspaceRootLocator returns the host directory a working directory binds at
-// /workspace: a checkout root, a bare checkout root, an outside worktree root,
-// or the resolved directory itself when it is not in a repository. git.BindRoot
-// is the production implementation.
+// /workspace: a checkout root, a bare checkout root, an outside worktree root
+// (deprecated compatibility for non-launch commands, eligible for removal in
+// 0.10.0), or the resolved directory itself when it is not in a repository.
+// git.BindRoot is the production implementation.
 type WorkspaceRootLocator func(cwd string) (string, bool)
 
 type workspaceRootLookup struct {

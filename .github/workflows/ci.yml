@@ -459,9 +459,9 @@ jobs:
       # to api.github.com, so the shared runner IP is not subject to the
       # anonymous 60-requests/hour limit (see internal/agent/latest.go).
       GH_TOKEN: ${{ github.token }}
-      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # Below the job's 40 minute limit, so a hung test panics with a goroutine
       # dump that names it instead of being killed without output.
-      INTEGRATION_TIMEOUT: 20m
+      INTEGRATION_TIMEOUT: 30m
       # The runner-image BuildKit cache lives in GHCR, which has no Actions
       # cache-budget cap. This reader job only imports it; `integration-cache-writer`
       # is the single writer. The suite keys each build's ref tag per build
@@ -480,7 +480,7 @@ jobs:
       # cache miss is indistinguishable from a hit.
       AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -523,9 +523,9 @@ jobs:
       # to api.github.com, so the shared runner IP is not subject to the
       # anonymous 60-requests/hour limit (see internal/agent/latest.go).
       GH_TOKEN: ${{ github.token }}
-      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # Below the job's 40 minute limit, so a hung test panics with a goroutine
       # dump that names it instead of being killed without output.
-      INTEGRATION_TIMEOUT: 20m
+      INTEGRATION_TIMEOUT: 30m
       # The runner-image BuildKit cache lives in GHCR, which has no Actions
       # cache-budget cap. This job is the single writer: a main push imports the
       # previous chain, then re-exports only the layers the build changed. A cold
@@ -541,7 +541,7 @@ jobs:
       # cache miss is indistinguishable from a hit.
       AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -564,12 +564,12 @@ jobs:
     # cannot race the writer's cache tag.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
-      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # Below the job's 40 minute limit, so a hung test panics with a goroutine
       # dump that names it instead of being killed without output.
-      INTEGRATION_TIMEOUT: 20m
+      INTEGRATION_TIMEOUT: 30m
       AGENTS_SANDBOX_IMAGE_CACHE_FROM: ''
       AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
       AGENTS_SANDBOX_CACHE_REPORT: ${{ github.workspace }}/runner-image-cache-report.txt

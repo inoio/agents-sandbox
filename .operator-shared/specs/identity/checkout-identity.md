@@ -1,6 +1,6 @@
 ---
-description: 'Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Covers the derivation, the artifact-to-slug table, the no-migration rule for pre-split identities, the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity.'
-read_if: 'Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the prune reference guard, a pre-split legacy identity/state/home-volume marker, or the identity of a worktree outside its checkout.'
+description: 'Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Covers the derivation, the artifact-to-slug table, the no-migration rule for pre-split identities, the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity for non-launch commands and is refused at launch.'
+read_if: 'Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the prune reference guard, a pre-split legacy identity/state/home-volume marker, or the identity or launch refusal of a worktree outside its checkout.'
 ---
 
 # Per-checkout project identity (issue #144)
@@ -54,7 +54,8 @@ slugs keep the `<folder>-<hash>` shape they already parse.
 - **non-repo folder**: both slugs are `<folder>-<hash(cwd)>` (today's fallback); behavior unchanged.
 - **subdirectory of a checkout**: the checkout slug is the checkout root's, matching the `/workspace`
   bind root from #145.
-- **outside worktree**: its own identity (below) — it cannot share its checkout's VM, so it gets one of its own.
+- **outside worktree**: its own identity for non-launch commands (below) — it cannot share its checkout's VM, so
+  it gets one of its own; launch refuses it.
 - **linked worktree vs plain `.git` file**: a linked worktree is recognized only by a `.git` file whose
   recorded gitdir names a registration directory `<shared>/worktrees/<name>` (one final path segment,
   validated on the raw text before it is made absolute) that carries a `commondir` marker. A
@@ -137,36 +138,30 @@ reads the *effective* config slug (`configpaths.UserSlugConfigDir`) while the la
 `--quiet` suppresses the `Outf` layer block but not the `Infof` hint. `--format json` is deferred until asked
 for.
 
-## Outside worktrees: their own identity
+## Outside worktrees: their own identity, refused at launch
 
-#145 warned and bound CWD for a worktree outside its checkout. Under checkout identity that is not enough:
-an outside worktree and its main clone share the same git common dir, so hashing the common dir would give
+An outside worktree and its main clone share the same git common dir, so hashing the common dir would give
 them **one** checkout slug and therefore one VM whose `/workspace` bind can only be one of the two — the
-#144 collision. Refusing would be deterministic, but it would take the tool away from every worktree that
-lives outside its checkout, which includes the ones opencode2 creates under
-`~/.local/share/opencode/worktree/` and the sibling worktrees of a bare clone.
+#144 collision. `ResolveIdentity` therefore hashes the **worktree root** instead of the git common dir for
+such a worktree, binding that worktree root at `/workspace` with its own state, VM, home volume and image
+tag, and reports the fact through `OutsideWorktree`. Non-launch commands (config, stop, kill, prune still
+read the identity) keep addressing any prior state under that slug without touching the enclosing checkout's.
 
-So an outside worktree becomes its own checkout: `ResolveIdentity` hashes the **worktree root** instead of
-the git common dir, binding that worktree root at `/workspace` with its own state, VM, home volume and image
-tag. The bind root does not follow the cwd: a run from a subdirectory of the worktree binds the worktree
-root and starts the agent in the subdirectory, exactly as an inside-worktree does. #145's rule is "bind the
-smallest enclosing checkout that contains the CWD", and under this change the outside worktree is that
-checkout — binding the cwd instead would hand the agent a workspace with no repository above it, and would
-make the mount source (and so the reconfig fingerprint) depend on which directory the run started in.
-`OutsideWorktree` stays a reported fact on the identity, naming the distinction, but nothing refuses on it
-and no caller has to special-case it.
+**Deprecated compatibility mechanism, eligible for removal in 0.10.0.** Outside-worktree launches are
+already refused, so this own-checkout identity survives only for non-launch commands addressing prior state.
+Removal drops the worktree-root hash/bind-root specialization and non-launch support; the launch refusal
+still needs and keeps the outside-worktree detection. The deprecation is recorded in
+`../conventions/deprecation-policy.md` and `docs/deprecations.md`.
 
-Because only the worktree is bound at `/workspace`, its `.git` file points at a git dir outside the bind, so
-`git.Identity` also carries `SharedGitDir` (the resolved path) and `RecordedSharedGitDir` (that path as the
-`.git` file records it). `prepare.withSharedGitDirMount`, wired in `PrepareSandbox`'s resolve-identity stage,
-adds a read-write bind of `SharedGitDir` at `RecordedSharedGitDir` so git resolves inside the VM (#426). It
-warns and leaves the mounts unchanged when the recorded path is relative (it cannot resolve in the guest) or
-cannot be resolved to a mount target, and a configured mount at the same target wins.
-
-What this costs: an outside worktree no longer shares state or a home volume with its checkout or with its
-sibling worktrees, so it onboards and authenticates on its own. "One VM per checkout" therefore means "one
-per enclosing checkout root, or one per detached worktree". The #145 layout is still the cheaper one:
-worktrees kept *inside* the checkout share its VM, state, volume and image.
+Launch refuses an `OutsideWorktree` before any state, volume, or VM work
+(`prepare.RefuseOutsideWorktree`, called by `resolveIdentityStage` and `PreviewSandbox`): only the worktree
+is bound at `/workspace`, and its `.git` file points at a shared git dir outside that bind. Mounting that
+git dir read-write inside the VM would expose the checkout's hooks, config, and refs, and using the recorded
+host path as a guest mount target could shadow guest paths or nest inside a configured mount. The error names
+the worktree and its checkout and points to the bare-worktree layout recipe (`docs/recipes/bare-worktrees.md`),
+where every worktree lives inside the bound checkout and git resolves without a second mount. This also keeps
+the #145 layout the supported worktree pattern: worktrees kept *inside* the checkout share its VM, state,
+volume and image.
 
 ## Legacy pre-split identities
 
@@ -210,7 +205,7 @@ home resolution recovers it. Images already have their own removal guard.
 
 ## Non-goals
 
-- Changing the #145 mount rule or guest-CWD derivation beyond giving an outside worktree its own identity.
+- Changing the #145 mount rule or guest-CWD derivation beyond giving an outside worktree its deprecated compatibility identity.
 - An `asb worktree` command or any change to `--worktree` / daemon worktrees.
 - A git-dir identity marker: identity is path-derived (see limitations).
 

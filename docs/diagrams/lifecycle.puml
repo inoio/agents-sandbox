@@ -94,7 +94,7 @@ else (yes)
     if (live modify failed with fallback allowed?) then (yes)
         :Recheck attached clients;\nzero: recreate VM from new config;\notherwise defer, keep VM and pending record;
     elseif (live modify applied?) then (yes)
-        :Reconnect same VM\n(mount modify stopped/started it;\npending mount record reruns boot setup);
+        :Reconnect same VM\n(mount modify stopped/started it;\nboot setup owed while /tmp marker missing);
     else (no)
         if (VM running?) then (yes)
             :Connect to existing VM;
@@ -104,15 +104,15 @@ else (yes)
     endif
 endif
 
-:Provisioning\ncopy agent config, home: key;
-if (boot-scoped?\nfresh boot or pending mount record?) then (yes)
+:Provisioning\ncopy agent config, home: key;\nfail before hooks when boot-scoped;
+if (boot-scoped?\nfresh boot, pending mount record,\nor missing /tmp boot-setup marker?) then (yes)
     :Run startup hooks;
     :Start dockerd (if present)\nno-op when already running;
     :Run docker hooks;
 endif
 if (daemon restart needed?) then (yes)
     if (boot-scoped?) then (yes)
-        :Ensure agent daemon\n(force restart only on connected VM\nwith restart requested and provisioned;\notherwise normal start);
+        :Ensure agent daemon\n(force restart only on connected VM\nwith restart requested;\notherwise normal start);
     else (no)
         :Restart agent daemon in place\ncommit verified fingerprint and\nclear PendingLiveModify after success;
     endif
@@ -121,7 +121,7 @@ else (no)
 endif
 if (boot-scoped?) then (yes)
     :Run ready hooks;
-    :Commit verified fingerprint;\nclear matching PendingLiveModify;
+    :Commit verified fingerprint;\nclear matching PendingLiveModify;\nwrite /tmp boot-setup marker when provisioned;
 endif
 
 if (--worktree?) then (yes)
