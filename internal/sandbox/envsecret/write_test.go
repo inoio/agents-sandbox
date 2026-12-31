@@ -387,6 +387,26 @@ func TestWriteSecretSpecWritesThroughSymlink(t *testing.T) {
 	assert.Contains(t, string(data), "new")
 }
 
+// TestWriteSecretSpecReplacesDanglingSymlink pins the uncontended contract: a
+// dangling env.secret.yaml symlink reads as an absent file, and the write
+// replaces the link itself with a regular file rather than reporting a conflict
+// or creating the missing target.
+func TestWriteSecretSpecReplacesDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	missingTarget := filepath.Join(dir, "missing.yaml")
+	link := filepath.Join(dir, "env.secret.yaml")
+	require.NoError(t, os.Symlink(missingTarget, link))
+
+	require.NoError(t, WriteSecretSpec(dir, "FOO", SecretSpec{Value: "v", Host: "a.example"}))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	assert.Zero(t, info.Mode()&os.ModeSymlink, "the dangling link must be replaced by a regular file")
+	assert.Equal(t, map[string]SecretSpec{"FOO": {Value: "v", Host: "a.example"}}, readBackSpecs(t, dir))
+	_, statErr := os.Stat(missingTarget)
+	assert.ErrorIs(t, statErr, os.ErrNotExist, "the dangling link's target must not be created")
+}
+
 // TestWriteSecretSpecRefusesUnapprovedSymlinkedProjectFile pins that a symlinked
 // project secret file is verified at its link path, where the guard keys the
 // approval: a link whose resolved bytes differ from the approved bytes is
@@ -982,6 +1002,65 @@ func TestWriteSecretSpecFailsWhenSymlinkRetargetedBeforeWrite(t *testing.T) {
 	retarget, readlinkErr := os.Readlink(link)
 	require.NoError(t, readlinkErr)
 	assert.Equal(t, newTarget, retarget)
+}
+
+// TestWriteSecretSpecFailsWhenDanglingSymlinkChangesBeforeWrite pins that a
+// dangling link's identity is part of the parsed version: retargeting or
+// removing the link, or creating its target, between parse and install is a
+// conflict rather than an uncontended replacement.
+func TestWriteSecretSpecFailsWhenDanglingSymlinkChangesBeforeWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		competingEdit func(t *testing.T, dir, link string)
+		assertKept    func(t *testing.T, dir, link string)
+	}{
+		"retargeted to another missing path": {
+			competingEdit: func(t *testing.T, dir, link string) {
+				require.NoError(t, os.Remove(link))
+				require.NoError(t, os.Symlink(filepath.Join(dir, "other-missing.yaml"), link))
+			},
+			assertKept: func(t *testing.T, dir, link string) {
+				linkTarget, err := os.Readlink(link)
+				require.NoError(t, err)
+				assert.Equal(t, filepath.Join(dir, "other-missing.yaml"), linkTarget)
+				_, statErr := os.Stat(filepath.Join(dir, "other-missing.yaml"))
+				assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not create the new link's target")
+			},
+		},
+		"removed": {
+			competingEdit: func(t *testing.T, _ string, link string) {
+				require.NoError(t, os.Remove(link))
+			},
+			assertKept: func(t *testing.T, _ string, link string) {
+				_, statErr := os.Lstat(link)
+				assert.ErrorIs(t, statErr, os.ErrNotExist, "a conflict must not recreate a deleted link")
+			},
+		},
+		"target created": {
+			competingEdit: func(t *testing.T, dir, _ string) {
+				require.NoError(t, os.WriteFile(
+					filepath.Join(dir, "missing.yaml"),
+					[]byte("BAR:\n  value: competing\n  host: b.example\n"),
+					0o600,
+				))
+			},
+			assertKept: func(t *testing.T, dir, _ string) {
+				assert.Equal(t, "BAR:\n  value: competing\n  host: b.example\n",
+					readFile(t, filepath.Join(dir, "missing.yaml")))
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			link := filepath.Join(dir, "env.secret.yaml")
+			require.NoError(t, os.Symlink(filepath.Join(dir, "missing.yaml"), link))
+			afterSecretParsingBeforeWrite(t, func() { tc.competingEdit(t, dir, link) })
+
+			err := WriteSecretSpec(dir, "FOO", SecretSpec{Value: "new", Host: "a.example"})
+
+			require.ErrorIs(t, err, ErrSecretFileChanged)
+			tc.assertKept(t, dir, link)
+		})
+	}
 }
 
 // TestSecretWriteConflictLeavesProjectguardApprovalUnchanged pins that a

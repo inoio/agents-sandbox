@@ -36,12 +36,14 @@ var beforeSecretFileCheck = func() {}
 var ErrSecretFileChanged = errors.New("secret file changed since it was parsed")
 
 // secretFileVersion is the version of env.secret.yaml an operation parsed: the
-// link-resolved target path, whether the file existed, and its exact bytes. An
-// absent file and an empty file are different versions.
+// link-resolved target path, whether the file existed, its exact bytes, and the
+// destination of a dangling symlink. An absent file, an empty file, and a
+// dangling symlink are different versions.
 type secretFileVersion struct {
-	target  string
-	existed bool
-	bytes   []byte
+	target         string
+	existed        bool
+	bytes          []byte
+	danglingTarget string
 }
 
 // SecretEdit is what one write of env.secret.yaml read and what it wrote.
@@ -165,8 +167,8 @@ func parseSecretDocument(dir string) (*oneyaml.Document, bool, error) {
 }
 
 // readSecretDocument parses dir's env.secret.yaml and records the version it
-// read: the link-resolved target, whether the file existed, and the exact bytes
-// parsed.
+// read: the link-resolved target, whether the file existed, the exact bytes
+// parsed, and a dangling link's destination.
 func readSecretDocument(dir string) (*oneyaml.Document, secretFileVersion, error) {
 	path := secretPath(dir)
 	target := resolvedSecretTarget(path)
@@ -180,7 +182,10 @@ func readSecretDocument(dir string) (*oneyaml.Document, secretFileVersion, error
 		// An absent file is an empty document; oneyaml.Parse of no input
 		// cannot fail.
 		document, _ := oneyaml.Parse(nil, oneyaml.Untrusted())
-		return document, secretFileVersion{target: target, existed: false, bytes: nil}, nil
+		return document, secretFileVersion{
+			target: target, existed: false, bytes: nil,
+			danglingTarget: danglingSymlinkTarget(path),
+		}, nil
 	case err != nil:
 		return nil, secretFileVersion{}, err
 	}
@@ -188,7 +193,7 @@ func readSecretDocument(dir string) (*oneyaml.Document, secretFileVersion, error
 	if err != nil {
 		return nil, secretFileVersion{}, yamlfmt.WrapErr(path, err)
 	}
-	return document, secretFileVersion{target: target, existed: true, bytes: data}, nil
+	return document, secretFileVersion{target: target, existed: true, bytes: data, danglingTarget: ""}, nil
 }
 
 // ValidateSecretFile reports whether dir's env.secret.yaml can be edited: it is
@@ -290,9 +295,10 @@ func entryValuePointer(document *oneyaml.Document, key string) (string, bool, er
 // the version parsed; a mismatch aborts with ErrSecretFileChanged before any
 // bytes or mode change and before the project guard accepts anything. The write
 // targets the same link-resolved path it checked, so a symlinked secret file is
-// edited at its target rather than replaced by a regular file. The edited bytes
-// are accepted as the approved project content, so a later read in the same
-// command does not refuse the write.
+// edited at its target rather than replaced by a regular file, while a
+// dangling symlink is replaced by a regular file. The edited bytes are accepted
+// as the approved project content, so a later read in the same command does not
+// refuse the write.
 func writeSecretDocument(dir, envVar string, document *oneyaml.Document, version secretFileVersion) error {
 	beforeSecretFileCheck()
 	path := secretPath(dir)
@@ -316,8 +322,9 @@ func writeSecretDocument(dir, envVar string, document *oneyaml.Document, version
 
 // checkedSecretTarget verifies that path still resolves to the version's target
 // and holds the parsed existence and exact bytes, returning the link-resolved
-// target to write. Any difference is a competing edit and fails with
-// ErrSecretFileChanged naming the file and env-var name only.
+// target to write. A dangling symlink matches only the same dangling destination
+// and is replaced in place; any other difference is a competing edit and fails
+// with ErrSecretFileChanged naming the file and env-var name only.
 func checkedSecretTarget(path, envVar string, version secretFileVersion) (string, error) {
 	target := resolvedSecretTarget(path)
 	changed := func() error {
@@ -327,6 +334,12 @@ func checkedSecretTarget(path, envVar string, version secretFileVersion) (string
 		return "", changed()
 	}
 	if !version.existed {
+		if version.danglingTarget != "" {
+			if danglingSymlinkTarget(path) != version.danglingTarget {
+				return "", changed()
+			}
+			return target, nil
+		}
 		if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 			return "", changed()
 		}
@@ -348,4 +361,33 @@ func resolvedSecretTarget(path string) string {
 		return path
 	}
 	return target
+}
+
+// danglingSymlinkTarget returns the path a symlink at path points to with its
+// existing prefix resolved, or "" when path is not a symlink. It resolves a
+// missing destination too, so retargeting a dangling link changes the result
+// and an absent path is told apart from a dangling one.
+func danglingSymlinkTarget(path string) string {
+	target, err := os.Readlink(path)
+	if err != nil {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return resolvePathPrefix(target)
+}
+
+// resolvePathPrefix resolves path's symlinks and leaves the missing suffix as
+// it is, so a dangling destination still reports its resolved location.
+func resolvePathPrefix(path string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(resolvePathPrefix(parent), filepath.Base(path))
 }
