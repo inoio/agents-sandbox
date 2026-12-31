@@ -52,3 +52,27 @@ func isNamedBareGitDir(dir string) bool {
 	}
 	return isBare(dir)
 }
+
+// HasCheckoutChild reports whether dir contains an immediate child directory
+// that is a checkout (a .git entry) or a bare git dir. It inspects one level
+// only and never recurses.
+func HasCheckoutChild(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		child := filepath.Join(dir, entry.Name())
+		info, statErr := os.Stat(child)
+		if statErr != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(child, ".git")); err == nil {
+			return true
+		}
+		if isNamedBareGitDir(child) {
+			return true
+		}
+	}
+	return false
+}

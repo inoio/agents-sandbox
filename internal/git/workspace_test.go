@@ -55,3 +55,52 @@ func TestIsNamedBareGitDirRequiresBareConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestHasCheckoutChild(t *testing.T) {
+	t.Run("child with .git directory", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "repo", ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = false, want true for child with .git dir")
+		}
+	})
+	t.Run("child with .git file", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "repo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "repo", ".git"), []byte("gitdir: /elsewhere\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = false, want true for child with .git file")
+		}
+	})
+	t.Run("child named bare git dir", func(t *testing.T) {
+		root := t.TempDir()
+		bare := filepath.Join(root, "repo.git")
+		if err := os.MkdirAll(bare, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bare, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bare, "config"), []byte("[core]\n\tbare = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = false, want true for child named bare git dir")
+		}
+	})
+	t.Run("no checkout child", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = true, want false with no checkout child")
+		}
+	})
+}
