@@ -2191,6 +2191,37 @@ func TestApplyHomeFileAliasRefusesBeforeSavingLoginSecret(t *testing.T) {
 	require.Equal(t, "memory: 4G\n", readFile(t, filepath.Join(groupDir, "config.yaml")))
 }
 
+// TestExecuteHomeFileRejectsGroupConfigAliasBeforeWriting pins the defensive
+// pre-write check when executeHomeFile is reached directly.
+func TestExecuteHomeFileRejectsGroupConfigAliasBeforeWriting(t *testing.T) {
+	groupDir, paths := withGroupLauncherConfig(t)
+	testutil.WriteFile(t, groupDir, "config.yaml", "memory: 4G\n")
+	perSlugDir := paths.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(perSlugDir, 0o750))
+	require.NoError(t, os.Symlink(
+		filepath.Join(groupDir, "config.yaml"),
+		filepath.Join(perSlugDir, "config.yaml"),
+	))
+	//exhaustruct:ignore // only the scope and home file matter
+	plan := plannedWrite{
+		write: analyser.Write{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.HomeFileWrite{
+				Target:  ".codex/auth.json",
+				Name:    "codex-auth.json",
+				Content: []byte("{}"),
+			},
+		},
+		dir: perSlugDir,
+	}
+
+	err := executeHomeFile(plan, ApplyOptions{Paths: paths, Slug: testSlug})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "group config")
+	require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.HomeFileDirName, "codex-auth.json"))
+	require.Equal(t, "memory: 4G\n", readFile(t, filepath.Join(groupDir, "config.yaml")))
+}
+
 // TestApplyRemovesAConfigKey pins the removal form: a per-slug finding whose
 // write removes a key deletes it through RemoveSetting.
 func TestApplyRemovesAConfigKey(t *testing.T) {

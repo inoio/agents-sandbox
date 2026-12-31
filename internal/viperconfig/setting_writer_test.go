@@ -38,6 +38,7 @@ func TestWriteSettingAtPreservesCaseDistinctPaths(t *testing.T) {
 }
 
 func TestValidateSettingAtDoesNotWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	for _, initial := range []string{"", "# keep this comment\nhome: {}\n"} {
 		t.Run(initial, func(t *testing.T) {
 			dir := t.TempDir()
@@ -45,7 +46,13 @@ func TestValidateSettingAtDoesNotWrite(t *testing.T) {
 			if initial != "" {
 				testutil.WritePath(t, path, initial)
 			}
-			if err := ValidateSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json"); err != nil {
+			if err := ValidateSettingAtForTarget(
+				configpaths.Get(),
+				"",
+				dir,
+				[]string{"home", ".codex/auth.json"},
+				"auth.json",
+			); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)
@@ -61,8 +68,9 @@ func TestValidateSettingAtDoesNotWrite(t *testing.T) {
 }
 
 func TestValidateSettingAtRefusesAnEmptyDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(t.TempDir())
-	err := ValidateSettingAt("", []string{"home", ".codex/auth.json"}, "auth.json")
+	err := ValidateSettingAtForTarget(configpaths.Get(), "", "", []string{"home", ".codex/auth.json"}, "auth.json")
 	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
 		t.Fatalf("unresolved config directory: got %v, want an explicit refusal", err)
 	}
@@ -72,6 +80,7 @@ func TestValidateSettingAtRefusesAnEmptyDirectory(t *testing.T) {
 }
 
 func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	for _, entry := range []struct {
 		name, content, message string
 	}{
@@ -83,7 +92,13 @@ func TestValidateSettingAtReportsDocumentEditErrors(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, entry.name)
 			testutil.WritePath(t, path, entry.content)
-			err := ValidateSettingAt(dir, []string{"home", ".codex/auth.json"}, "auth.json")
+			err := ValidateSettingAtForTarget(
+				configpaths.Get(),
+				"",
+				dir,
+				[]string{"home", ".codex/auth.json"},
+				"auth.json",
+			)
 			if err == nil || !strings.Contains(err.Error(), entry.message) {
 				t.Fatalf("ValidateSettingAt: got %v, want %q", err, entry.message)
 			}

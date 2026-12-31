@@ -424,13 +424,6 @@ func resolveExistingAncestor(path string) (string, bool) {
 	}
 }
 
-// ValidateSettingAt checks the same document edit as WriteSettingAt without
-// writing anything. Filesystem failures during the later write remain possible.
-func ValidateSettingAt(dir string, keyPath []string, value any) error {
-	_, err := prepareSetting(dir, keyPath, value, exactPathMatch)
-	return err
-}
-
 type settingEdit struct {
 	path, sourcePath string
 	data             []byte
