@@ -1072,3 +1072,29 @@ func TestClaudeWriteBackRefusalRefusesOnlyTwoNonEmptyCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeCodeDefaultModeOffersAnOffListWord(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(),
+		claudeSettings(`{"permissions":{"defaultMode":"hunter2"}}`))
+
+	require.Empty(t, result.Refusals)
+	setting := namedSetting(t, result, "permissions.defaultMode")
+	require.Nil(t, setting.Refusal)
+	require.Equal(t, AdviseNothing, setting.Advice)
+	require.NotEmpty(t, setting.Warning)
+	require.Empty(t, setting.Shown, "an unknown word may be a secret")
+
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"wrong type": {`{"permissions":{"defaultMode":5}}`, ReasonValueOutsideDomain},
+		"reference":  {`{"permissions":{"defaultMode":"${MODE}"}}`, ReasonUnauthorizedReference},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{test.reason}, claudeRefusalReasons(claudeSeed(t, test.document)))
+		})
+	}
+}

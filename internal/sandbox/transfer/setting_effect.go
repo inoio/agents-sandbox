@@ -4,6 +4,7 @@ package transfer
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -174,6 +175,88 @@ func chosenEveryTime(warning string) settingEffect {
 		copiesScript:   false,
 		quoted:         "",
 	}
+}
+
+// unknownWordEffect is an off-list word in a reviewed vocabulary, asked at
+// every import with its value withheld since it may be a credential.
+func unknownWordEffect() settingEffect {
+	effect := chosenEveryTime("uses a value agents-sandbox has not reviewed")
+	effect.withholdsValue = true
+	return effect
+}
+
+// hasUnknownWord reports whether node is a plain string, or holds one in a list,
+// outside known.
+func hasUnknownWord(node *configdecode.TransferValue, known func(string) bool) bool {
+	switch node.Kind {
+	case configdecode.TransferString:
+		return !holdsReference(node.Scalar) && !known(node.Scalar)
+	case configdecode.TransferArray:
+		return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+			return hasUnknownWord(element, known)
+		})
+	case configdecode.TransferObject, configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+	}
+	return false
+}
+
+// havingWordEffect returns the row with unknownWordEffect when its value holds
+// an off-list plain string, and effect for every other value.
+func (r policyRow) havingWordEffect(
+	known func(keyPath []string, word string, document *configdecode.TransferDocument) bool,
+	effect rowEffect,
+) policyRow {
+	return r.havingEffect(func(
+		keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	) settingEffect {
+		if hasUnknownWord(node, func(word string) bool { return known(keyPath, word, document) }) {
+			return unknownWordEffect()
+		}
+		return effect(keyPath, node, document)
+	})
+}
+
+// havingWordKnown returns the row with one effect for known words and
+// unknownWordEffect for an off-list plain string.
+func (r policyRow) havingWordKnown(
+	known func(string, *configdecode.TransferDocument) bool, effect settingEffect,
+) policyRow {
+	return r.havingWordEffect(
+		func(_ []string, word string, document *configdecode.TransferDocument) bool {
+			return known(word, document)
+		},
+		func([]string, *configdecode.TransferValue, *configdecode.TransferDocument) settingEffect {
+			return effect
+		},
+	)
+}
+
+// havingWordList returns the row with effect for words in values and
+// unknownWordEffect for an off-list plain string.
+func (r policyRow) havingWordList(values []string, effect settingEffect) policyRow {
+	return r.havingWordKnown(
+		func(word string, _ *configdecode.TransferDocument) bool { return slices.Contains(values, word) },
+		effect,
+	)
+}
+
+// havingWordValues returns the row with an effect per known word, with
+// unknownWordEffect for an off-list string and otherwise for every other value.
+func (r policyRow) havingWordValues(effects map[string]settingEffect, otherwise settingEffect) policyRow {
+	return r.havingWordEffect(
+		func(_ []string, word string, _ *configdecode.TransferDocument) bool {
+			_, ok := effects[word]
+			return ok
+		},
+		func(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+			if node.Kind == configdecode.TransferString {
+				if effect, ok := effects[node.Scalar]; ok {
+					return effect
+				}
+			}
+			return otherwise
+		},
+	)
 }
 
 // unreviewedEndpoint is the effect of an endpoint whose host nobody reviewed for

@@ -197,8 +197,9 @@ var claudeCodeRows = []policyRow{
 	).saved().having(harmless),
 
 	row(objectRow, named("permissions")).saved().having(harmless),
-	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).saved().
-		comparing(CompareHeld).consenting(claudeDefaultModeConsent).havingByValue(claudeDefaultModeEffects, undecided),
+	row(wordRow(claudeDefaultModes...), named("permissions"), named(keyDefaultMode)).saved().
+		comparing(CompareHeld).consenting(claudeDefaultModeConsent).
+		havingWordValues(claudeDefaultModeEffects, undecided),
 	// A rule the session adds to allow widens what the agent may do without
 	// asking, so it needs consent; a rule added to ask or deny only narrows it,
 	// and the baseline's rules there must stay.

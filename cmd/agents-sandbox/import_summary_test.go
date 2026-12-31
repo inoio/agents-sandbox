@@ -854,6 +854,23 @@ func TestImportSummaryKeepsASwitchedSettingWhenItsAdviceChanges(t *testing.T) {
 	require.Equal(t, []string{"sandbox_mode", "web_search"}, namesOf(offer, answer.LeftOut))
 }
 
+func TestImportSummaryWarnsAboutAnOffListWord(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+	offer := claudeOffer(t, `{"permissions":{"defaultMode":"hunter2"}}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Empty(t, answer.LeftOut)
+	require.Contains(t, ui.questions[0], "uses a value agents-sandbox has not reviewed")
+	require.NotContains(t, ui.questions[0], "hunter2")
+	require.Contains(t, ui.questions[1], "Warning: it uses a value agents-sandbox has not reviewed.")
+	require.NotContains(t, ui.questions[1], "hunter2")
+	require.Equal(t, []string{
+		"first-run setup: taking over permissions.defaultMode: uses a value agents-sandbox has not reviewed",
+	}, ui.WarnCalls)
+}
+
 func TestImportSummaryWarnsAboutAnUnreviewedEndpointPath(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a", "t")

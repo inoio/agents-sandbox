@@ -247,6 +247,14 @@ func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
 }
 
+// wordRow admits a word from a reviewed vocabulary and leaves any other plain
+// string to the user tier; wrong kinds and references still refuse.
+func wordRow(values ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(values, node.Scalar))
+	})
+}
+
 func matchingRow(pattern *regexp.Regexp) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
 }

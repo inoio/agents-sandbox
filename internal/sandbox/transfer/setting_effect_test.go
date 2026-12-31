@@ -317,7 +317,7 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 
 			require.Equal(t, test.effect, got.kind)
 			require.Equal(t, test.recommend, got.recommendation())
-			explained := test.effect != EffectHarmless && test.effect != EffectUndecided
+			explained := test.effect != EffectHarmless && (test.effect != EffectUndecided || got.askAlways)
 			require.Equal(t, explained, got.reason != "", "reason %q", got.reason)
 		})
 	}
@@ -348,7 +348,7 @@ func TestClaudeCodePermissionModesStateTheirEffect(t *testing.T) {
 
 		require.Equal(t, want.effect, got.kind, mode)
 		require.Equal(t, want.recommend, got.recommendation(), mode)
-		require.Equal(t, want.effect != EffectUndecided, got.reason != "", mode)
+		require.Equal(t, want.effect != EffectUndecided || got.askAlways, got.reason != "", mode)
 	}
 	for _, mode := range claudeDefaultModes {
 		require.Contains(t, expected, mode, "an admitted mode states its effect")
@@ -478,4 +478,72 @@ func TestEffectOfTakesTheFirstRowThatMatches(t *testing.T) {
 	require.Equal(t, undecided, table.effectOf([]string{"a"}, node, nil), "the row nobody classified decides")
 	require.Equal(t, harmless, table.effectOf([]string{"a", "b"}, node, nil))
 	require.Equal(t, undecided, table.effectOf([]string{"c"}, node, nil))
+}
+
+func TestAnUnknownWordIsAskedEveryTimeAndWithholdsItsValue(t *testing.T) {
+	t.Parallel()
+	effect := unknownWordEffect()
+
+	require.Equal(t, EffectUndecided, effect.kind)
+	require.True(t, effect.askAlways)
+	require.True(t, effect.withholdsValue)
+	require.NotEmpty(t, effect.reason)
+	require.Equal(t, AdviseNothing, effect.recommendation())
+}
+
+func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{
+		row(wordRow("allow", "deny"), named("effect")).
+			havingWordValues(map[string]settingEffect{
+				"allow": loosens("allows"),
+				"deny":  restricts("denies"),
+			}, undecided),
+		row(wordRow("text", "image"), named("modalities")).
+			havingWordList([]string{"text", "image"}, harmless),
+	}}
+	document := &configdecode.TransferDocument{Root: &configdecode.TransferValue{Kind: configdecode.TransferObject}}
+	for name, test := range map[string]struct {
+		path  []string
+		node  *configdecode.TransferValue
+		kind  EffectKind
+		ask   bool
+		value bool
+	}{
+		"known harmless word": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "text"},
+			EffectHarmless, false, false,
+		},
+		"known word in a list": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{
+				Kind:     configdecode.TransferArray,
+				Elements: []*configdecode.TransferValue{{Kind: configdecode.TransferString, Scalar: "text"}},
+			},
+			EffectHarmless, false, false,
+		},
+		"off-list word": {
+			[]string{"effect"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"},
+			EffectUndecided, true, true,
+		},
+		"off-list word in a list": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{
+				Kind:     configdecode.TransferArray,
+				Elements: []*configdecode.TransferValue{{Kind: configdecode.TransferString, Scalar: "smell"}},
+			},
+			EffectUndecided, true, true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := table.effectOf(test.path, test.node, document)
+
+			require.Equal(t, test.kind, effect.kind)
+			require.Equal(t, test.ask, effect.askAlways)
+			require.Equal(t, test.value, effect.withholdsValue)
+		})
+	}
 }

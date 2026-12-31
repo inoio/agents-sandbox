@@ -85,7 +85,7 @@ func TestTransferOpencode2WholeConfigs(t *testing.T) {
 		},
 		"a rule with an effect outside the domain": {
 			document: `{"permissions":[{"action":"read","resource":"*","effect":"maybe"}]}`,
-			want:     []TransferReason{ReasonValueOutsideDomain},
+			want:     []TransferReason{ReasonUnsupportedPath},
 		},
 		"a code selector in npm": {
 			document: `{"provider":{"local":{"npm":"file:../../evil"}}}`,
@@ -101,7 +101,7 @@ func TestTransferOpencode2WholeConfigs(t *testing.T) {
 		},
 		"an unknown default agent": {
 			document: `{"default_agent":"no-such-agent"}`,
-			want:     []TransferReason{ReasonValueOutsideDomain},
+			want:     []TransferReason{ReasonUnsupportedPath},
 		},
 		"a model without a provider": {
 			document: `{"model":"gpt-4o"}`,

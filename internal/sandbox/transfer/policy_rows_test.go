@@ -403,6 +403,7 @@ var pinnedRows = map[string][]string{
 		"permission: fixed, ordered group below",
 		"permission.*: fixed",
 		"permission.*.*: fixed",
+		"permission.*: fixed",
 		"permission: fixed",
 		"shell: fixed, exact below",
 		"share: left out",
@@ -485,4 +486,37 @@ var pinnedRows = map[string][]string{
 		"agent.*.permission|permissions: named, ordered group below",
 		"agent|command|instructions: named",
 	},
+}
+
+func TestWordRowLeavesAnOffListStringToTheUserTier(t *testing.T) {
+	t.Parallel()
+	decide := wordRow("allow", "deny")
+
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		want Decision
+	}{
+		"reviewed word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "allow"}, allow(),
+		},
+		"off-list word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"}, unreviewed(),
+		},
+		"empty word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: ""}, unreviewed(),
+		},
+		"reference": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${MODE}"},
+			refuse(ReasonUnauthorizedReference),
+		},
+		"wrong kind": {
+			&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue},
+			refuse(ReasonValueOutsideDomain),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, decide(opencode2Policy{}, nil, test.node, nil))
+		})
+	}
 }
