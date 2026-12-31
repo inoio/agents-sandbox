@@ -1,0 +1,213 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
+	"github.com/inoio/agents-sandbox/internal/workspaceguard"
+)
+
+func TestCommandBindsWorkspaceNamesRunAndShellCommands(t *testing.T) {
+	want := []string{
+		"agents-sandbox",
+		"agents-sandbox run",
+		"agents-sandbox sandbox run",
+		"agents-sandbox sandbox shell",
+		"agents-sandbox shell",
+	}
+	var got []string
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		if commandBindsWorkspace(cmd) {
+			got = append(got, cmd.CommandPath())
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(buildRootCmd(&termiotest.Mock{}))
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(want, got) {
+		t.Errorf("commands binding workspace = %q, want %q", got, want)
+	}
+}
+
+// workspaceGuardFixture installs mock paths, a fake identity rooted at home,
+// and a runtime-preparation seam that fails if reached. Callers stub the
+// seams they expect to pass through (prepareMSBRuntime, applyPreviewHome).
+func workspaceGuardFixture(
+	t *testing.T,
+	ui termio.UI,
+	args ...string,
+) (*cobra.Command, git.Identity, configpaths.ConfigPaths, func() error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := git.Identity{BindRoot: home, RepoSlug: "repo-slug", CheckoutSlug: "checkout-slug"}
+	origIdentity := resolveIdentity
+	resolveIdentity = func(string) (git.Identity, error) { return identity, nil }
+	t.Cleanup(func() { resolveIdentity = origIdentity })
+	origAssess := assessWorkspaceBind
+	assessWorkspaceBind = workspaceguard.Assess
+	t.Cleanup(func() { assessWorkspaceBind = origAssess })
+
+	root := buildRootCmd(ui)
+	cmd, flags, err := root.Find(args)
+	if err != nil {
+		t.Fatalf("find %v: %v", args, err)
+	}
+	if err := cmd.ParseFlags(flags); err != nil {
+		t.Fatalf("parse flags %v: %v", flags, err)
+	}
+	cmd.SetContext(context.Background())
+	run := func() error {
+		return runRootPreflight(cmd, nil, ui, configpaths.Get)
+	}
+	return cmd, identity, paths, run
+}
+
+func TestWorkspaceGuardRefusesHomeBindBeforeRuntime(t *testing.T) {
+	ui := &termiotest.Mock{}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("non-interactive run must not prompt")
+		return "", nil
+	}
+	_, _, _, run := workspaceGuardFixture(t, ui, cmdRun)
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("runtime preparation reached after guard refusal")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, workspaceguard.ErrConfirmationRequired) {
+		t.Fatalf("preflight error = %v, want ErrConfirmationRequired", err)
+	}
+}
+
+func TestWorkspaceGuardDryRunWarnsWithoutPrompt(t *testing.T) {
+	ui := &termiotest.Mock{}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("dry-run must not prompt")
+		return "", nil
+	}
+	_, _, _, run := workspaceGuardFixture(t, ui, cmdRun, "--dry-run")
+	origPreview := applyPreviewHome
+	applyPreviewHome = func() error { return nil }
+	t.Cleanup(func() { applyPreviewHome = origPreview })
+
+	if err := run(); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if len(ui.WarnCalls) == 0 || !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "home directory") {
+		t.Errorf("warnings = %v, want home-directory warning", ui.WarnCalls)
+	}
+}
+
+func TestWorkspaceGuardYesDoesNotApprove(t *testing.T) {
+	ui := &termiotest.Mock{}
+	_, _, _, run := workspaceGuardFixture(t, ui, cmdRun, "--yes")
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("runtime preparation reached after --yes refusal")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, workspaceguard.ErrConfirmationRequired) {
+		t.Fatalf("preflight error = %v, want ErrConfirmationRequired", err)
+	}
+}
+
+func TestWorkspaceGuardDryRunVMObeysPolicy(t *testing.T) {
+	ui := &termiotest.Mock{}
+	_, _, _, run := workspaceGuardFixture(t, ui, cmdRun, "--dry-run-vm")
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("runtime preparation reached after guard refusal")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, workspaceguard.ErrConfirmationRequired) {
+		t.Fatalf("preflight error = %v, want ErrConfirmationRequired", err)
+	}
+}
+
+func TestWorkspaceGuardConfiguredAllowProceedsWithInfo(t *testing.T) {
+	ui := &termiotest.Mock{}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("configured allow must not prompt")
+		return "", nil
+	}
+	_, _, paths, run := workspaceGuardFixture(t, ui, cmdRun)
+	if err := os.MkdirAll(paths.UserConfigDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(paths.UserConfigDir(), "config.yaml"),
+		[]byte("workspace:\n  on-sensitive-bind: allow\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("runtime prepared")
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error { return sentinel }
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("preflight error = %v, want sentinel after guard allowed the run", err)
+	}
+	joined := strings.Join(ui.InfoCalls, "\n")
+	for _, part := range []string{launcherconfig.KeyWorkspaceOnSensitiveBind, "allow", "home directory"} {
+		if !strings.Contains(joined, part) {
+			t.Errorf("info calls %q missing %q", joined, part)
+		}
+	}
+}
+
+func TestWorkspaceGuardInteractiveAcceptRemembersAllow(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "y", nil }
+	ui.ConfirmFn = func(string) bool { return true }
+	_, _, paths, run := workspaceGuardFixture(t, ui, cmdRun)
+	sentinel := errors.New("runtime prepared")
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error { return sentinel }
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("preflight error = %v, want sentinel after confirmation", err)
+	}
+	value, ok := launcherconfig.SettingValue(paths, "repo-slug", launcherconfig.KeyWorkspaceOnSensitiveBind)
+	if !ok || value != "allow" {
+		t.Errorf("remembered value = %v (ok %v), want allow", value, ok)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "saved") {
+		t.Errorf("info calls %v missing save confirmation", ui.InfoCalls)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -18,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/upgrade"
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
+	"github.com/inoio/agents-sandbox/internal/workspaceguard"
 )
 
 // launcherConfigKey is the context key type for storing the built
@@ -197,6 +199,9 @@ func runRootPreflight(
 	if settingsErr := applyCLISettings(cmd, ui, r); settingsErr != nil {
 		return settingsErr
 	}
+	if err := ensureWorkspaceBind(cmd, ui, identity, projectPaths(), r); err != nil {
+		return err
+	}
 	if setupErr := validateExplicitSetup(cmd, ui, identity.CheckoutSlug); setupErr != nil {
 		return setupErr
 	}
@@ -217,6 +222,55 @@ func runRootPreflight(
 		runImageCacheRefresh(cmd.Context(), ui)
 	}
 	return nil
+}
+
+// commandBindsWorkspace reports whether cmd mounts the host workspace at
+// /workspace: the implied root run, run, shell, and their sandbox aliases.
+func commandBindsWorkspace(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if !cmd.HasParent() {
+		return true
+	}
+	switch cmd.Name() {
+	case cmdRun, cmdShell:
+		return true
+	default:
+		return false
+	}
+}
+
+// assessWorkspaceBind is the preflight's assessment seam.
+var assessWorkspaceBind = workspaceguard.Assess
+
+// ensureWorkspaceBind applies the configured sensitive-bind policy before any
+// run or shell side effect. Previews warn only and never prompt.
+func ensureWorkspaceBind(
+	cmd *cobra.Command,
+	ui termio.UI,
+	identity git.Identity,
+	paths configpaths.ConfigPaths,
+	r *launcherconfig.Resolver,
+) error {
+	if !commandBindsWorkspace(cmd) {
+		return nil
+	}
+	preview := runoptions.ResolveMode(cmd).Previews()
+	assessment := assessWorkspaceBind(identity, paths, os.Getenv)
+	var remember workspaceguard.RememberFunc
+	if !preview {
+		remember = func(answer string) (string, error) {
+			return workspaceguard.Remember(paths, effectiveConfigSlug(identity), identity.CheckoutSlug, answer)
+		}
+	}
+	return workspaceguard.Ensure(
+		assessment,
+		workspaceguard.ParsePolicy(r.WorkspaceOnSensitiveBind()),
+		preview,
+		ui,
+		remember,
+	)
 }
 
 var prepareMSBRuntime = msbruntime.PrepareRuntime

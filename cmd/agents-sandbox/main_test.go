@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
+	"github.com/inoio/agents-sandbox/internal/workspaceguard"
 )
 
 func TestMain(m *testing.M) {
@@ -32,5 +33,11 @@ func TestMain(m *testing.M) {
 	// prepare does not read the developer's time zone, locale, or host git
 	// config; a test that asserts the merge opts in explicitly.
 	runSeams.HostEnvDefaults = func([]configpaths.ConfigScope) map[string]string { return nil }
+	// The mock config tree places the project root beside the mocked user dirs
+	// and home, so the real preflight assessment would treat every test project
+	// as exposing them. CLI guard tests install workspaceguard.Assess explicitly.
+	assessWorkspaceBind = func(git.Identity, configpaths.ConfigPaths, func(string) string) workspaceguard.Assessment {
+		return workspaceguard.Assessment{}
+	}
 	mocks.InitFailFastMocks(m)
 }
