@@ -33,6 +33,20 @@ const (
 // resolution error path deterministically.
 var evalSymlinks = filepath.EvalSymlinks
 
+// keyMatchMode selects how a setting edit walks an existing YAML document.
+type keyMatchMode int
+
+const (
+	// configKeyMatch matches config keys case-insensitively and resolves a
+	// literal dotted key ahead of a nested mapping, as viper reads them.
+	configKeyMatch keyMatchMode = iota
+	// nestedConfigKeyMatch matches config keys case-insensitively but walks
+	// nested mappings only, leaving an inert literal dotted entry untouched.
+	nestedConfigKeyMatch
+	// exactPathMatch matches each segment case-sensitively, for a home: target.
+	exactPathMatch
+)
+
 // LayerSettingOwner returns the directory of the file layer whose value the
 // launcher resolves for key (project config > per-slug user config > group
 // config dirs outer to inner > generic user config), or ok=false when no file
@@ -43,8 +57,16 @@ var evalSymlinks = filepath.EvalSymlinks
 // literal prefix first. A layer whose file cannot be read or parsed is skipped,
 // so one broken file cannot abort the whole resolution.
 func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string, bool) {
-	owner, _, ok := mergedLayerSetting(paths, slug, key)
+	owner, _, ok, _ := mergedLayerSetting(paths, slug, key)
 	return owner.dir, ok
+}
+
+// LayerSettingOwnerInfo returns the owner directory LayerSettingOwner reports,
+// whether the winning layer supplies key through a literal dotted key rather
+// than a nested mapping, and whether any layer sets it.
+func LayerSettingOwnerInfo(paths configpaths.ConfigPaths, slug, key string) (string, bool, bool) {
+	owner, _, ok, literal := mergedLayerSetting(paths, slug, key)
+	return owner.dir, literal, ok
 }
 
 // SettingValue returns the value the launcher resolves for key from the file
@@ -54,7 +76,7 @@ func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string,
 // than landing in a shadowed layer. A layer whose file cannot be read or parsed
 // is skipped.
 func SettingValue(paths configpaths.ConfigPaths, slug, key string) (any, bool) {
-	_, value, ok := mergedLayerSetting(paths, slug, key)
+	_, value, ok, _ := mergedLayerSetting(paths, slug, key)
 	return value, ok
 }
 
@@ -78,7 +100,7 @@ type sourcedSetting struct {
 // key shadows a nested path at any layer because the longest literal prefix
 // wins. The winning layer is the one the write must target for the next launch
 // to resolve it.
-func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerSetting, any, bool) {
+func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerSetting, any, bool, bool) {
 	layers := readableSettingLayers(paths, slug)
 	merged := make(map[string]sourcedSetting)
 	for index, layer := range layers {
@@ -88,14 +110,14 @@ func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerS
 	// Resolve a non-null value first, matching viper's read. A null placeholder
 	// owns the key only when nothing else resolves, so a higher nested value is
 	// not mistaken for a shadowed placeholder.
-	setting, ok := resolveSourcedSetting(merged, path, false)
+	setting, literal, ok := resolveSourcedSetting(merged, path, false)
 	if !ok {
-		setting, ok = resolveSourcedSetting(merged, path, true)
+		setting, literal, ok = resolveSourcedSetting(merged, path, true)
 	}
 	if !ok {
-		return layerSetting{dir: "", file: "", values: nil}, nil, false
+		return layerSetting{dir: "", file: "", values: nil}, nil, false, false
 	}
-	return layers[setting.layer], setting.value, true
+	return layers[setting.layer], setting.value, true, literal
 }
 
 // readableSettingLayers returns the file layers that could be decoded, lowest
@@ -172,12 +194,13 @@ func asSettingMapping(value any) (map[string]any, bool) {
 // way viper resolves it: longer literal prefixes win over shorter nested paths.
 // An explicit null at the full key is present only when includeNil is set, so
 // the caller counts a placeholder as the owner when no real value resolves, as
-// a write must replace the placeholder rather than being shadowed.
+// a write must replace the placeholder rather than being shadowed. It also
+// reports whether resolution traversed a literal dotted key.
 func resolveSourcedSetting(
 	root map[string]sourcedSetting,
 	path []string,
 	includeNil bool,
-) (sourcedSetting, bool) {
+) (sourcedSetting, bool, bool) {
 	for prefixLength := len(path); prefixLength > 0; prefixLength-- {
 		prefix := strings.ToLower(strings.Join(path[:prefixLength], "."))
 		setting, ok := root[prefix]
@@ -188,16 +211,18 @@ func resolveSourcedSetting(
 			if !includeNil && setting.mapping == nil && setting.value == nil {
 				continue
 			}
-			return setting, true
+			return setting, prefixLength > 1, true
 		}
 		if setting.mapping == nil {
 			continue
 		}
-		if resolved, ok := resolveSourcedSetting(setting.mapping, path[prefixLength:], includeNil); ok {
-			return resolved, true
+		if resolved, nestedLiteral, found := resolveSourcedSetting(
+			setting.mapping, path[prefixLength:], includeNil,
+		); found {
+			return resolved, prefixLength > 1 || nestedLiteral, true
 		}
 	}
-	return sourcedSetting{}, false
+	return sourcedSetting{}, false, false
 }
 
 // WriteSetting sets key to value in the config file in dir, creating config.yaml
@@ -208,20 +233,97 @@ func resolveSourcedSetting(
 // file keeps its permissions; a created one is private (0600). key is a dotted
 // path (network.egress-allow).
 func WriteSetting(dir, key string, value any) error {
-	return writeSetting(dir, strings.Split(key, "."), value, false)
+	return writeSetting(dir, strings.Split(key, "."), value, configKeyMatch)
 }
 
 // WriteSettingAt is WriteSetting for a key path given as segments, for a key
 // whose own name holds a dot: a home: target such as .codex/auth.json. Segments
 // match exactly, so case-distinct guest paths remain distinct.
 func WriteSettingAt(dir string, keyPath []string, value any) error {
-	return writeSetting(dir, keyPath, value, true)
+	return writeSetting(dir, keyPath, value, exactPathMatch)
+}
+
+// WriteLiteralSetting writes key as one literal dotted entry in the config in
+// dir, matching an existing entry case-insensitively. A group-owned redirect
+// uses it when the group's winning key is itself a literal dotted key, so the
+// override is not shadowed by it.
+func WriteLiteralSetting(dir, key string, value any) error {
+	return writeSetting(dir, []string{key}, value, configKeyMatch)
+}
+
+// WriteSettingForTarget writes key=value to dir, choosing a literal dotted
+// entry when another layer supplies key through a literal dotted key: viper
+// resolves a literal dotted key ahead of a nested mapping at any layer, so a
+// nested write to a higher layer would stay shadowed. A nested winner, or a
+// write to the owner's own directory where WriteSetting replaces an existing
+// literal key in place, keeps the nested write. A nested winner writes the
+// nested mapping path even when dir holds an inert literal dotted null, which
+// stays untouched rather than being promoted to a literal value. A write whose
+// resolved target aliases a project group config file is refused, so a symlink
+// in a writable layer cannot make automation rewrite a shared group config.
+func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string, value any) error {
+	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
+	keyPath := strings.Split(key, ".")
+	mode := configKeyMatch
+	switch {
+	case ok && literal && owner != dir:
+		keyPath = []string{key}
+	case ok && !literal:
+		mode = nestedConfigKeyMatch
+	}
+	edit, err := prepareSetting(dir, keyPath, value, mode)
+	if err != nil {
+		return err
+	}
+	if err := rejectGroupConfigWriteTarget(paths, slug, edit.path); err != nil {
+		return err
+	}
+	return commitSetting(edit)
+}
+
+// rejectGroupConfigWriteTarget refuses an automatic config write whose resolved
+// target aliases any config file candidate of a project group layer for slug.
+func rejectGroupConfigWriteTarget(paths configpaths.ConfigPaths, slug, target string) error {
+	targetForms := pathAliasForms(target)
+	for _, layer := range ConfigLayers(paths, slug) {
+		if layer.Name != LayerNameGroupConfig || layer.Path == "" {
+			continue
+		}
+		for _, candidate := range configpaths.ConfigFileCandidates(layer.Path) {
+			if slices.ContainsFunc(pathAliasForms(candidate), func(form string) bool {
+				return slices.Contains(targetForms, form)
+			}) {
+				return fmt.Errorf(
+					"refusing automatic config write to %s: it resolves to project group config file %s, which is shared and read-only to automation; remove the link or write to the per-slug config file instead",
+					target,
+					candidate,
+				)
+			}
+		}
+	}
+	return nil
+}
+
+// pathAliasForms returns path's cleaned, absolute, and symlink-resolved forms,
+// so two spellings of one file compare equal.
+func pathAliasForms(path string) []string {
+	forms := []string{filepath.Clean(path)}
+	if absolute, err := filepath.Abs(path); err == nil {
+		forms = append(forms, filepath.Clean(absolute))
+	}
+	if resolved, err := evalSymlinks(path); err == nil {
+		forms = append(forms, filepath.Clean(resolved))
+		if absolute, absErr := filepath.Abs(resolved); absErr == nil {
+			forms = append(forms, filepath.Clean(absolute))
+		}
+	}
+	return slices.Compact(forms)
 }
 
 // ValidateSettingAt checks the same document edit as WriteSettingAt without
 // writing anything. Filesystem failures during the later write remain possible.
 func ValidateSettingAt(dir string, keyPath []string, value any) error {
-	_, err := prepareSetting(dir, keyPath, value, true)
+	_, err := prepareSetting(dir, keyPath, value, exactPathMatch)
 	return err
 }
 
@@ -231,11 +333,15 @@ type settingEdit struct {
 	mode             os.FileMode
 }
 
-func writeSetting(dir string, keyPath []string, value any, caseSensitive bool) error {
-	edit, err := prepareSetting(dir, keyPath, value, caseSensitive)
+func writeSetting(dir string, keyPath []string, value any, mode keyMatchMode) error {
+	edit, err := prepareSetting(dir, keyPath, value, mode)
 	if err != nil {
 		return err
 	}
+	return commitSetting(edit)
+}
+
+func commitSetting(edit settingEdit) error {
 	// An edit the next load would refuse is never published.
 	if len(edit.data) > configread.MaxBytes {
 		return fmt.Errorf("edit config file %s: %w", edit.path, configread.ErrTooLarge)
@@ -247,7 +353,7 @@ func writeSetting(dir string, keyPath []string, value any, caseSensitive bool) e
 	return nil
 }
 
-func prepareSetting(dir string, keyPath []string, value any, caseSensitive bool) (settingEdit, error) {
+func prepareSetting(dir string, keyPath []string, value any, mode keyMatchMode) (settingEdit, error) {
 	if dir == "" {
 		return settingEdit{}, fmt.Errorf("config dir is empty; the config path did not resolve")
 	}
@@ -257,7 +363,7 @@ func prepareSetting(dir string, keyPath []string, value any, caseSensitive bool)
 	}
 	if !found {
 		path = filepath.Join(dir, "config.yaml")
-		data, editErr := editYAMLSetting(path, nil, keyPath, value, caseSensitive)
+		data, editErr := editYAMLSetting(path, nil, keyPath, value, mode)
 		return settingEdit{path: path, sourcePath: path, data: data, mode: 0o600}, editErr
 	}
 	if ext != extYAML && ext != extYML {
@@ -276,7 +382,7 @@ func prepareSetting(dir string, keyPath []string, value any, caseSensitive bool)
 	if joined := errors.Join(statErr, readErr); joined != nil {
 		return settingEdit{}, fmt.Errorf("read config file %s: %w", path, joined)
 	}
-	edited, err := editYAMLSetting(target, data, keyPath, value, caseSensitive)
+	edited, err := editYAMLSetting(target, data, keyPath, value, mode)
 	return settingEdit{path: target, sourcePath: path, data: edited, mode: info.Mode().Perm()}, err
 }
 
@@ -359,7 +465,7 @@ func removeDocumentValue(document *oneyaml.Document, keyPath []string) ([]byte, 
 	if root.Kind() != oneyaml.MappingNode {
 		return nil, errors.New("config file root is not a mapping")
 	}
-	_, valueNode, found := resolveExistingPath(root, keyPath, false)
+	_, valueNode, found := resolveExistingPath(root, keyPath, configKeyMatch)
 	if !found {
 		return nil, nil
 	}
@@ -375,12 +481,12 @@ func removeDocumentValue(document *oneyaml.Document, keyPath []string) ([]byte, 
 
 // editYAMLSetting returns the edited document bytes without writing them.
 // An empty data set starts a new document.
-func editYAMLSetting(path string, data []byte, keyPath []string, value any, caseSensitive bool) ([]byte, error) {
+func editYAMLSetting(path string, data []byte, keyPath []string, value any, mode keyMatchMode) ([]byte, error) {
 	document, err := oneyaml.Parse(data, oneyaml.Untrusted())
 	if err != nil {
 		return nil, yamlfmt.WrapErr(path, err)
 	}
-	edited, err := setDocumentValue(document, keyPath, value, caseSensitive)
+	edited, err := setDocumentValue(document, keyPath, value, mode)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -390,7 +496,7 @@ func editYAMLSetting(path string, data []byte, keyPath []string, value any, case
 // setDocumentValue sets the dotted key to value on document and returns the new
 // document bytes. An existing entry is replaced in place (keeping its spelling,
 // comments and style); a missing key is added, creating intermediate mappings.
-func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, caseSensitive bool) ([]byte, error) {
+func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, mode keyMatchMode) ([]byte, error) {
 	root := document.Root()
 	if !root.IsValid() {
 		if err := document.Set("", nestedValue(keyPath, value)); err != nil {
@@ -401,7 +507,7 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 	if root.Kind() != oneyaml.MappingNode {
 		return nil, errors.New("config file root is not a mapping")
 	}
-	tokens, valueNode, found := resolveExistingPath(root, keyPath, caseSensitive)
+	tokens, valueNode, found := resolveExistingPath(root, keyPath, mode)
 	if found {
 		if err := ensureReplaceableValue(root, valueNode, keyPath); err != nil {
 			return nil, err
@@ -431,16 +537,18 @@ func setDocumentValue(document *oneyaml.Document, keyPath []string, value any, c
 }
 
 // resolveExistingPath walks keyPath through root and reports the key spellings of the longest
-// existing prefix, the node the full path resolves to, and whether it resolved. At each
-// level it first tries the rest of the dotted path as one literal key, because viper
-// resolves a literal `memory-autogrow.max:` exactly like the nested mapping, so the edit
-// must target the entry that is actually there. The literal join applies only to
-// case-insensitive config keys, never to WriteSettingAt's literal path segments.
-func resolveExistingPath(root oneyaml.Node, keyPath []string, caseSensitive bool) ([]string, oneyaml.Node, bool) {
+// existing prefix, the node the full path resolves to, and whether it resolved. In
+// config-key mode each level first tries the rest of the dotted path as one literal key,
+// because viper resolves a literal `memory-autogrow.max:` exactly like the nested mapping,
+// so the edit must target the entry that is actually there. Nested-only mode walks mappings
+// segment by segment, leaving an inert literal dotted entry untouched. exactPathMatch never
+// joins a literal key, preserving Reference-path case sensitivity.
+func resolveExistingPath(root oneyaml.Node, keyPath []string, mode keyMatchMode) ([]string, oneyaml.Node, bool) {
 	var tokens []string
 	current := root
+	caseSensitive := mode == exactPathMatch
 	for index := 0; index < len(keyPath); {
-		if !caseSensitive {
+		if mode == configKeyMatch {
 			if key, next, ok := findEntry(current, strings.Join(keyPath[index:], "."), caseSensitive); ok {
 				return append(tokens, key.Value()), next, true
 			}

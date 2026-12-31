@@ -13,7 +13,7 @@ After slices 1 and 2, group scopes apply to runtime env/secrets/config/agent/hom
 
 ## Foundation
 
-Consumes the approved foundation in [Config paths and scopes](../specs/configuration/config-scopes.md) and the readers in [group launcher config](2026-12-31-group-launcher-config.md), [group agent config](2026-12-31-group-agent-config.md), and [group home provisioning](2026-12-31-group-home-provisioning.md).
+Consumes the approved foundation in [Config paths and scopes](../specs/configuration/config-scopes.md) and the readers in [group launcher config](../specs/configuration/config-scopes.md#project-group-scopes), [group agent config](2026-12-31-group-agent-config.md), and [group home provisioning](2026-12-31-group-home-provisioning.md).
 
 ## Contract
 

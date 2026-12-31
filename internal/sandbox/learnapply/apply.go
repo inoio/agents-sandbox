@@ -1742,16 +1742,17 @@ func executeConfigKey(plan plannedWrite, setting *analyser.ConfigKeyWrite, opts 
 	if plan.write.Scope == analyser.ScopeProject {
 		return executeProjectSetting(plan.dir, setting, opts)
 	}
-	return writeSetting(plan.dir, setting)
+	return writeSetting(opts.Paths, opts.Slug, plan.dir, setting)
 }
 
 // writeSetting writes setting's key to its value in dir's launcher config, or
-// removes the key.
-func writeSetting(dir string, setting *analyser.ConfigKeyWrite) error {
+// removes the key, using the literal override shape when a lower layer's
+// winning key would shadow a nested write.
+func writeSetting(paths configpaths.ConfigPaths, slug, dir string, setting *analyser.ConfigKeyWrite) error {
 	if setting.Remove {
 		return viperconfig.RemoveSetting(dir, setting.Key)
 	}
-	return viperconfig.WriteSetting(dir, setting.Key, setting.Value)
+	return viperconfig.WriteSettingForTarget(paths, slug, dir, setting.Key, setting.Value)
 }
 
 // secretFilePath returns the env.secret.yaml path a file-mode write targets in
@@ -1862,7 +1863,7 @@ func executeProjectSetting(dir string, setting *analyser.ConfigKeyWrite, opts Ap
 	if err != nil {
 		return err
 	}
-	if writeErr := writeSetting(dir, setting); writeErr != nil {
+	if writeErr := writeSetting(opts.Paths, opts.Slug, dir, setting); writeErr != nil {
 		restore()
 		return writeErr
 	}

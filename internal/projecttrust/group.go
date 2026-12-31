@@ -1,6 +1,8 @@
 package projecttrust
 
 import (
+	"slices"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
@@ -60,8 +62,20 @@ func (c inputCollector) addGroupLauncherConfigFile(groupDir string) error {
 	if err != nil {
 		return err
 	}
-	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: settingEntries(settings)})
+	c.add(Input{Path: path, Kind: KindLauncherConfig, Entries: groupSettingEntries(settings)})
 	return nil
+}
+
+// groupSettingEntries renders a group launcher config projection: its resolved
+// values and explicit nulls plus one literal-key entry per literal dotted key,
+// so rewriting a nested key as a literal dotted key changes the group approval.
+func groupSettingEntries(settings viperconfig.LayerSettings) []string {
+	entries := settingEntries(settings)
+	for _, key := range settings.LiteralKeys {
+		entries = append(entries, "literal-key: "+key)
+	}
+	slices.Sort(entries)
+	return entries
 }
 
 // GroupGuardLayer guards the group inputs ComputeGroup consumes: the launcher

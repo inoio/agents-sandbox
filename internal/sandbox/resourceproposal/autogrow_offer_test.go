@@ -339,6 +339,37 @@ func TestOfferEnableAutogrowReplacesALiteralDottedKey(t *testing.T) {
 	}
 }
 
+// TestOfferEnableAutogrowOverridesGroupLiteralDottedKey pins that accepting the
+// enable offer on a group-owned literal dotted key persists an override the
+// resolver actually reads, leaving the group file untouched.
+func TestOfferEnableAutogrowOverridesGroupLiteralDottedKey(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
+	cp := configpaths.Get()
+	const groupConfig = "memory-autogrow.enabled: false\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	k := permanentRaiseKey()
+	ui := &discardBeforeConfirmUI{
+		t:    t,
+		Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true},
+	}
+
+	if enabled := OfferEnableAutogrow(k, options.RunOptions{}, cp, 4096, 8192, ui); !enabled {
+		t.Fatal("OfferEnableAutogrow = false, want the accepted enable")
+	}
+	value, ok := viperconfig.SettingValue(cp, k.Slug, autogrowEnabledKey)
+	if !ok || value != true {
+		t.Errorf("%s = %v, %v; want true", autogrowEnabledKey, value, ok)
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+}
+
 // TestPresentMemoryRaiseAtExplicitCeilingBelowLiveMemory pins the OOM repair at
 // an explicit ceiling below the live memory: the offer must raise the ceiling
 // above the live limit, not merely above the useless old ceiling, and reject an

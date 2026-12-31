@@ -138,6 +138,29 @@ func TestComputeLauncherConfigIsOneEntryPerKey(t *testing.T) {
 	}
 }
 
+// TestComputeLauncherConfigTracksNestedValueBesideLiteralNull pins that a
+// literal dotted null does not freeze the project projection: the nested value
+// the resolver sees and the null's separately recorded clearing effect are both
+// projected, so changing either changes the digest.
+func TestComputeLauncherConfigTracksNestedValueBesideLiteralNull(t *testing.T) {
+	f := newProjectFixture(t)
+	path := f.write(t, "config.yaml", "network.profile: null\nnetwork:\n  profile: none\n")
+	before := f.compute(t)
+	got := inputAt(t, before, path, KindLauncherConfig)
+	want := []string{`network.profile: "none"`, "network.profile: null"}
+	if diff := cmp.Diff(want, got.Entries); diff != "" {
+		t.Errorf("config entries = %q, want %q (-want +got):\n%s", got.Entries, want, diff)
+	}
+	f.write(t, "config.yaml", "network.profile: null\nnetwork:\n  profile: public\n")
+	if after := f.compute(t).Digest(); after == before.Digest() {
+		t.Error("changing the nested profile beside a literal null kept the digest")
+	}
+	f.write(t, "config.yaml", "network:\n  profile: none\n")
+	if after := f.compute(t).Digest(); after == before.Digest() {
+		t.Error("removing the literal null beside the nested profile kept the digest")
+	}
+}
+
 // TestComputeHomeManifestKeepsTheKeysCase pins that the home: entries are
 // projected as home provisioning parses them: a case-only change to a key it
 // reads, which the lowercased config keys cannot tell apart, changes the digest.

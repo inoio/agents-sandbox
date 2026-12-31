@@ -3,6 +3,7 @@ package viperconfig
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -281,80 +282,81 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 	return &Resolver{cfg: cfg, slug: ""}
 }
 
+// LayerSettings is one launcher config file parsed on its own: the resolved
+// values the resolver sees, the explicit null leaf paths, and the keys written
+// with a literal dot in their spelling.
+type LayerSettings struct {
+	Values      map[string]any
+	NullPaths   []string
+	LiteralKeys []string
+}
+
 // ParseLayerSettings parses the launcher config file data read from path like
-// a merged layer, and returns the settings it sets (keys normalized, nested
-// maps kept, explicit nulls preserved as nil).
-func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
+// a merged layer and reports its resolved values, its explicit null paths, and
+// its literal dotted key paths. The values come from the same unmarked merge
+// the resolver sees, so a literal dotted key does not hide the nested value the
+// resolver resolves. Explicit nulls and literal dotted keys are collected from
+// the decoded document and kept apart from the resolved values, so neither can
+// overwrite the other in the projection.
+func ParseLayerSettings(path string, data []byte) (LayerSettings, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
-		return nil, err
+		return LayerSettings{}, err
 	}
 	v := viper.New()
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
-	// AllSettings drops nil values, so explicit nulls are marked before the
-	// merge and restored afterward.
-	_ = v.MergeConfigMap(markNullSettings(values))
-	settings := v.AllSettings()
-	restoreNullSettings(settings)
-	return settings, nil
+	_ = v.MergeConfigMap(values)
+	nullPaths, literalKeys := collectLayerSettingPaths(values)
+	return LayerSettings{
+		Values:      v.AllSettings(),
+		NullPaths:   sortedUniqueStrings(nullPaths),
+		LiteralKeys: sortedUniqueStrings(literalKeys),
+	}, nil
 }
 
-// nullSettingSentinel marks an explicit null leaf while viper normalizes a
-// layer, so AllSettings keeps the key.
-type nullSettingSentinel struct{}
-
-func markNullSettings(values map[string]any) map[string]any {
-	marked := make(map[string]any, len(values))
-	for key, child := range values {
-		marked[key] = markNullSetting(child)
-	}
-	return marked
+// collectLayerSettingPaths walks decoded config values collecting the dotted
+// paths of explicit null leaves and of keys whose raw spelling contains a dot.
+func collectLayerSettingPaths(values map[string]any) ([]string, []string) {
+	var nullPaths, literalKeys []string
+	collectLayerSettingPathsAt("", values, &nullPaths, &literalKeys)
+	return nullPaths, literalKeys
 }
 
-func markNullSetting(value any) any {
-	switch typed := value.(type) {
-	case nil:
-		return &nullSettingSentinel{}
-	case map[string]any:
-		return markNullSettings(typed)
-	case map[any]any:
-		marked := make(map[string]any, len(typed))
-		for key, child := range typed {
-			marked[fmt.Sprint(key)] = markNullSetting(child)
+func collectLayerSettingPathsAt(
+	prefix string,
+	values map[string]any,
+	nullPaths, literalKeys *[]string,
+) {
+	for key, value := range values {
+		normalized := strings.ToLower(key)
+		path := normalized
+		if prefix != "" {
+			path = prefix + "." + normalized
 		}
-		return marked
-	case []any:
-		marked := make([]any, len(typed))
-		for index, item := range typed {
-			marked[index] = markNullSetting(item)
+		if strings.Contains(normalized, ".") {
+			*literalKeys = append(*literalKeys, path)
 		}
-		return marked
-	default:
-		return value
+		switch typed := value.(type) {
+		case nil:
+			*nullPaths = append(*nullPaths, path)
+		case map[string]any:
+			collectLayerSettingPathsAt(path, typed, nullPaths, literalKeys)
+		case map[any]any:
+			converted := make(map[string]any, len(typed))
+			for childKey, child := range typed {
+				converted[fmt.Sprint(childKey)] = child
+			}
+			collectLayerSettingPathsAt(path, converted, nullPaths, literalKeys)
+		}
 	}
 }
 
-func restoreNullSettings(settings map[string]any) {
-	for key, value := range settings {
-		settings[key] = restoreNullSetting(value)
-	}
-}
-
-func restoreNullSetting(value any) any {
-	switch typed := value.(type) {
-	case *nullSettingSentinel:
+func sortedUniqueStrings(values []string) []string {
+	if len(values) == 0 {
 		return nil
-	case map[string]any:
-		restoreNullSettings(typed)
-		return typed
-	case []any:
-		for index, item := range typed {
-			typed[index] = restoreNullSetting(item)
-		}
-		return typed
-	default:
-		return value
 	}
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 // recordMountLayerSources records the config file that supplied each mount

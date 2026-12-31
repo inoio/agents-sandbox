@@ -205,7 +205,7 @@ func PersistSetting(
 		return "", err
 	}
 	defer release()
-	return persistSettingInDir(dir, paths, checkoutSlug, key, value, setByFlag)
+	return persistSettingInDir(dir, paths, slug, checkoutSlug, key, value, setByFlag)
 }
 
 // resolveSettingOwnerDir returns the config directory an automatic write for
@@ -218,10 +218,11 @@ func PersistSetting(
 // the write cannot land in a layer that another process selected after the lock
 // was taken.
 func resolveSettingOwnerDir(paths configpaths.ConfigPaths, slug, key string) (string, error) {
-	dir, ok := viperconfig.LayerSettingOwner(paths, slug, key)
+	owner, ok := viperconfig.LayerSettingOwner(paths, slug, key)
 	// A group config is shared and read-only to automation, so an automatic
 	// write lands in the per-slug override, which outranks the group layer.
-	if !ok || isGroupLayerOwner(paths, slug, dir) {
+	dir := owner
+	if !ok || isGroupLayerOwner(paths, slug, owner) {
 		dir = paths.UserSlugConfigDir(slug)
 	}
 	if err := requireWritableConfigDir(paths, dir); err != nil {
@@ -247,7 +248,7 @@ func isGroupLayerOwner(paths configpaths.ConfigPaths, slug, dir string) bool {
 func persistSettingInDir(
 	dir string,
 	paths configpaths.ConfigPaths,
-	checkoutSlug, key string,
+	slug, checkoutSlug, key string,
 	value any,
 	setByFlag bool,
 ) (string, error) {
@@ -257,7 +258,7 @@ func persistSettingInDir(
 	if dir == paths.ProjectConfigDir() {
 		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
 	}
-	if err := viperconfig.WriteSetting(dir, key, value); err != nil {
+	if err := viperconfig.WriteSettingForTarget(paths, slug, dir, key, value); err != nil {
 		return "", err
 	}
 	return dir, nil

@@ -151,13 +151,18 @@ Group scopes are approved by content per group directory, separately from projec
 applying command under a group (`run`, `shell`, `build`, `image build`) lists its shared inputs and asks you to
 approve them; a change to the group's launcher config file or its `env` values, a change to its secret names, hosts,
 header fields, or dangerous flags, or any added, removed, or changed file under its agent config directories asks
-again once for that canonical group directory, while a secret `value` change does not. Approved inputs are read only as approved: a command refuses if the
-group launcher config file or an agent config file is added, changed, or removed while it runs, rather than reading
-unapproved content. A group with no projected entries is
-approved automatically on first run. Without a terminal an applying command refuses, `--dry-run` reports the change
-and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is left out while an approved group scope stays. agents-sandbox never writes a
-group config file automatically: an automatic setting raise for a group-owned key writes the per-slug user override
-instead.
+again once for that canonical group directory, while a secret `value` change does not. Approved inputs are read only as
+approved: a command refuses if the group launcher config file or an agent config file is added, changed, or removed
+while it runs, rather than reading unapproved content. A group with no projected entries is approved automatically on
+first run.
+
+Without a terminal an applying command refuses, `--dry-run` reports the change and leaves the group out, and other
+commands warn and ignore it. An unapproved project config layer is left out while an approved group scope stays.
+
+agents-sandbox never writes a group config file automatically: an automatic per-slug override of a group-owned key
+(a setting raise, a config harden write, or a learned write) uses the same shape as the group key it replaces. A
+literal dotted group key gets a literal dotted override (which takes precedence over nested mappings at every layer),
+while a nested group key gets a nested per-slug override that a project-level nested value still overrides.
 
 ## Precedence
 

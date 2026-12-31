@@ -208,7 +208,7 @@ type Resolver struct {
 	slug string
 }
 
-// ConfigLayer is one launcher-config source. The three file layers carry the
+// ConfigLayer is one launcher-config source. Each file layer carries the
 // directory a config file would live in and whether one exists there; the env
 // and flag layers have no path.
 type ConfigLayer struct {
