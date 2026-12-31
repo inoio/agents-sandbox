@@ -998,6 +998,37 @@ func TestExecuteJoinsStateAndDirRemovalFailures(t *testing.T) {
 	}
 }
 
+// TestRemoveStateProcessesKeysAfterAFailedOne pins that a failed state removal
+// skips only its own key: the failing key comes first, and the later key is
+// still processed, so one unreadable state never decides whether another is
+// reclaimed.
+func TestRemoveStateProcessesKeysAfterAFailedOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	failing := state.Key{Slug: "aaaa-failing"}
+	succeeding := state.Key{Slug: "bbbb-succeeding"}
+	// A non-empty directory named state.yaml makes the state unreadable, so
+	// RemoveHomeStateIf fails for the failing key.
+	stateYAML := filepath.Join(state.KeyDir(failing), "state.yaml")
+	if err := os.MkdirAll(stateYAML, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateYAML, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedHomeState(succeeding, state.HomeState{}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	plan := &RemovalPlan{Keys: []state.Key{failing, succeeding}}
+	ui := &termiotest.Mock{}
+	errs := plan.removeState(context.Background(), map[string]struct{}{}, ui)
+	if len(errs) != 1 {
+		t.Errorf("errs = %v, want only the failing key's error", errs)
+	}
+	if _, err := state.ReadState(succeeding); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("the later key must still be processed after the failed one, got %v", err)
+	}
+}
+
 // TestStateRemovableAfterVolumes pins the tear-down predicate: a state with no
 // volume is removable, a settled or pending volume follows the removed set, and
 // a surviving volume keeps the state.
