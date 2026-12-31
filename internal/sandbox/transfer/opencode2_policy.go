@@ -20,11 +20,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
-
-// opencode2ReviewedVersion is the opencode2 release the policy rows were
-// probed against.
-const opencode2ReviewedVersion = "v2.2.5"
 
 // opencode2HostGateway is the name under which a sandbox reaches the host.
 const opencode2HostGateway = "host.microsandbox.internal"
@@ -195,7 +192,7 @@ func opencode2TransferPolicy() TransferPolicy {
 }
 
 func (opencode2Policy) Name() string           { return "opencode2" }
-func (opencode2Policy) HarnessVersion() string { return opencode2ReviewedVersion }
+func (opencode2Policy) HarnessVersion() string { return versions.Reviewed["opencode2"] }
 
 // opencode2ConfigUnit is the profile's statement of the files opencode2 reads
 // together; the policy only decides what to do with each.

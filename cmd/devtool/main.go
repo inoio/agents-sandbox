@@ -26,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
+	"github.com/inoio/agents-sandbox/internal/devtool/reviewed"
 )
 
 var (
@@ -63,6 +64,7 @@ var (
 
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run
+	reviewedReleases     = reviewed.Run
 	runChangelogFragment = changelog.Run
 
 	workingDirectory = os.Getwd
@@ -213,6 +215,7 @@ Subcommands:
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
+  reviewed-releases         Report agents whose latest release is ahead of the release their transfer policy was reviewed against.
   new-changelog-fragment    Create a changelog fragment under changelog.d/.
   classify-changes          Classify a changed-file list into code, exec, and harness flags.
 
@@ -273,6 +276,7 @@ var cancellationAwareCommands = map[string]struct{}{
 	"wait-for-review":           {},
 	"wait-for-greptile":         {},
 	"enqueue-pr":                {},
+	"reviewed-releases":         {},
 }
 
 func commandHonorsCancellation(args []string) bool {
@@ -432,6 +436,8 @@ func dispatchStandaloneSubcommand(
 		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
 	case "open-backport-pr":
 		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
+	case "reviewed-releases":
+		return runReviewedReleases(ctx, args, stdout, stderr, getenv), true
 	default:
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller ignores the status when handled is false"
 		return 0, false
@@ -441,7 +447,7 @@ func dispatchStandaloneSubcommand(
 func writeMissingSubcommand(stderr io.Writer) int {
 	fmt.Fprintln(
 		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, reviewed-releases, new-changelog-fragment, classify-changes",
 	)
 	return 2
 }

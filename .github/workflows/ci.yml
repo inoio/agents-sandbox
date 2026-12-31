@@ -643,6 +643,37 @@ jobs:
           echo "DOCKER_HOST=$DOCKER_HOST" >> "$GITHUB_ENV"
       - run: make test-integration
 
+  reviewed-releases:
+    name: reviewed releases
+    # A nightly report, off the merge path: for every agent whose strict
+    # transfer policy carries a reviewed version, it reports whether the
+    # agent's latest release is ahead of it. Not a gate: it runs on the
+    # schedule only (the same `if` as integration-fresh), so it is never a PR
+    # check, and an agent ahead only warns — the job fails only when an
+    # agent's latest release or its comparison cannot be resolved (exit 1;
+    # exit 2 is a usage error).
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The codex resolver reads api.github.com; the default token lifts the
+      # anonymous rate limit. internal/agent scopes the token to the GitHub
+      # API host, so the other release endpoints never see it.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Build devtool
+        run: go build -trimpath -o "${{ runner.temp }}/devtool" ./cmd/devtool
+      - name: Report the reviewed releases
+        run: |
+          "${{ runner.temp }}/devtool" reviewed-releases
+
   tag-guard:
     name: tag-guard
     # A release tag must be on main or a release branch, so a tag can never

@@ -14,13 +14,11 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
 const (
 	claudeCodePolicyName = "claude-code"
-	// claudeCodeReviewedVersion is the claude-code release the policy rows were
-	// checked against, with its settings reference.
-	claudeCodeReviewedVersion = "2.1.358"
 	// claudeCodeAPIHost is where claude-code sends its credentials unless a
 	// base URL says otherwise; the policy admits no other base URL.
 	claudeCodeAPIHost  = "api.anthropic.com"
@@ -112,7 +110,7 @@ type claudeCodePolicy struct{}
 func claudeCodeTransferPolicy() TransferPolicy { return claudeCodePolicy{} }
 
 func (claudeCodePolicy) Name() string           { return claudeCodePolicyName }
-func (claudeCodePolicy) HarnessVersion() string { return claudeCodeReviewedVersion }
+func (claudeCodePolicy) HarnessVersion() string { return versions.Reviewed["claude-code"] }
 
 // FileSupported admits the files the profile's unit says the transfer copies.
 func (claudeCodePolicy) FileSupported(filePath string) bool {

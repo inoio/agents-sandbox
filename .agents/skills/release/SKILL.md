@@ -159,8 +159,15 @@ the mutant with `// gomutants:disable <TYPE> reason="..."` — and leave one you
 debt, not a release blocker. If you do strengthen tests, that is the one write in steps 1-4: nothing
 reaches a remote until step 5.
 
+Run `./scripts/devtool.sh reviewed-releases` and surface its table: for every agent whose strict
+transfer policy carries a reviewed version, it reports whether the agent's latest release is ahead of
+it. An agent ahead is #1453 re-review work, not a release blocker; exit 1 means an agent's latest
+release or its comparison could not be resolved, which you note for the maintainer (exit 2 is a
+usage error).
+
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
-line), the last `main` fuzz run green, and the real-docker integration and harness-smoke steps run or noted
+line), the last `main` fuzz run green, the reviewed-releases table surfaced with any agent ahead noted
+for #1453, and the real-docker integration and harness-smoke steps run or noted
 for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
 its error, and shown a positive control that exercises the same mechanism and passes — one relevant to
 that failure, not a stand-in. For the integration build's certificate verification (above), the control is
@@ -297,6 +304,8 @@ On major/minor releases (from `main` branch):
   line the release shipped (a runtime-line crossing is a deliberate migration that needs the
   `msb-seam` work first, and a release that must remain downgradable pins the same line)
 - Bump the non-Go tool versions per [NON-GO-DEPS.md](NON-GO-DEPS.md), push to PR
+- Run `make modelsdev-catalogue` and commit the regenerated catalogue when it changes: the strict
+  transfer policies read the pinned models.dev data
 
 Completion: the bumps are on `main` (or found unnecessary), and the tagged branch's `[Unreleased]`/`changelog.d/`
 invariant holds.
