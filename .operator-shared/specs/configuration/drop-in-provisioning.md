@@ -31,6 +31,16 @@ where the launcher's config and credential files live, and `agent.EvalManagedPro
 walk that applies it. A file the glob also selects deeper than the top level — a skill's `config.json`,
 a theme, a plugin — is never a managed file.
 
+## Writes into configured bind mounts
+
+A configured bind mount's guest target is off-limits to provisioning writes. Before any VM or state work, the run
+rejects a `home:` entry, a drop-in file beside the main config, a mirror file, or a state default at or beneath a
+configured bind mount, with one error naming the config file that declares the mount, the mount's guest target and host
+source, and every conflicting entry or file (a `home:` entry with its key and declaring config file; a drop-in or
+mirror file with its host source path). The fix is to mount a subdirectory or remove the conflict. A mount with nothing
+to write beneath it stays valid. `config provision --target` ignores mounts and is unaffected. Stale cleanup and
+main-config reconciliation keep skipping mounted paths without error (`main-config-ownership.md`).
+
 ## Stale removal when provisioning is off
 
 With `provision-host-config` off, `reprovision.LoadConfigFilesForHost` appends the drop-in

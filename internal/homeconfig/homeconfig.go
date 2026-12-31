@@ -82,15 +82,23 @@ func parseManifestValue(raw any, path string) (Manifest, error) {
 // ReadHomeFromConfigDir reads the config file in dir and returns its home
 // manifest. The boolean reports whether a home key was present.
 func ReadHomeFromConfigDir(dir string) (Manifest, bool, error) {
+	_, m, present, err := readHomeFromConfigDir(dir)
+	return m, present, err
+}
+
+// readHomeFromConfigDir reads dir's config file and also returns the file path
+// that declared the manifest.
+func readHomeFromConfigDir(dir string) (string, Manifest, bool, error) {
 	path, _, ok, err := configdecode.FindFile(dir)
 	if !ok {
-		return Manifest{}, false, err
+		return "", Manifest{}, false, err
 	}
 	root, err := configdecode.DecodeFile(path, "config")
 	if err != nil {
-		return nil, false, err
+		return "", nil, false, err
 	}
-	return homeSection(root, path)
+	m, present, err := homeSection(root, path)
+	return path, m, present, err
 }
 
 // ParseHomeConfig returns the home manifest of the config file data read from
@@ -175,10 +183,11 @@ func optionalField[T any](val map[string]any, key, kind string) (T, error) {
 }
 
 // Layer pairs a home manifest with the config dir its relative sources resolve
-// against.
+// against and the config file that declared it.
 type Layer struct {
-	Manifest Manifest
-	Dir      string
+	Manifest   Manifest
+	Dir        string
+	ConfigFile string
 }
 
 // Layers is an ordered set of home layers, one per config dir.
@@ -191,14 +200,14 @@ func LoadLayers(dirs []string) ([]Layer, bool, error) {
 	layers := make([]Layer, 0, len(dirs))
 	has := false
 	for _, dir := range dirs {
-		m, present, err := ReadHomeFromConfigDir(dir)
+		path, m, present, err := readHomeFromConfigDir(dir)
 		if err != nil {
 			return nil, false, err
 		}
 		if present {
 			has = true
 		}
-		layers = append(layers, Layer{Manifest: m, Dir: dir})
+		layers = append(layers, Layer{Manifest: m, Dir: dir, ConfigFile: path})
 	}
 	return layers, has, nil
 }
@@ -283,6 +292,9 @@ type HomeFile struct {
 	// KeepLogin is the entry's keep-login flag: provisioning leaves a target
 	// that holds a renewing login in place.
 	KeepLogin bool
+	// Key is the home: entry's target key as declared in ConfigFile.
+	Key        string
+	ConfigFile string
 }
 
 // BuildHomeFilesWithModes loads the home manifests from dirs in order, merges
@@ -305,8 +317,12 @@ func BuildHomeFilesWithModes(
 	}
 	resolved := resolveLayerSources(layers)
 	merged := Manifest{}
+	declaredIn := make(map[string]string)
 	for _, l := range resolved {
 		maps.Copy(merged, l.Manifest)
+		for target := range l.Manifest {
+			declaredIn[target] = l.ConfigFile
+		}
 	}
 	// An empty merged manifest short-circuits to an empty (non-nil) map, which is
 	// exactly what the general path below returns for zero entries; the boundary
@@ -337,7 +353,13 @@ func BuildHomeFilesWithModes(
 			missing = append(missing, e.Source)
 			continue
 		}
-		files[vmPath] = HomeFile{Data: data, Mode: info.Mode().Perm(), KeepLogin: e.KeepLogin}
+		files[vmPath] = HomeFile{
+			Data:       data,
+			Mode:       info.Mode().Perm(),
+			KeepLogin:  e.KeepLogin,
+			Key:        target,
+			ConfigFile: declaredIn[target],
+		}
 	}
 	// Reaching here means merged has at least one entry, which requires a layer
 	// that declared a home key, so has is always true here.

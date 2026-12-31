@@ -330,7 +330,8 @@ func TestLauncherAndHomeLoadersSelectTheSameConfigFile(t *testing.T) {
 	}
 
 	v := viper.New()
-	if err := mergeDir(v, dir); err != nil {
+
+	if _, _, err := mergeDirFile(v, dir); err != nil {
 		t.Fatalf("mergeDir(%q): %v", dir, err)
 	}
 	if got := v.GetUint8("cpus"); got != 1 {
@@ -559,7 +560,8 @@ func TestMergeDirRefusesAGoneApprovedConfig(t *testing.T) {
 	t.Cleanup(projectguard.Install([]string{dir}, map[string]projectguard.Approval{
 		filepath.Join(dir, "config.yaml"): projectguard.ApprovalOf([]byte("network:\n  profile: none\n")),
 	}))
-	if err := mergeDir(viper.New(), dir); !errors.Is(err, projectguard.ErrNotApproved) {
+
+	if _, _, err := mergeDirFile(viper.New(), dir); !errors.Is(err, projectguard.ErrNotApproved) {
 		t.Errorf("mergeDir = %v, want ErrNotApproved", err)
 	}
 }

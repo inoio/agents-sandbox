@@ -463,6 +463,25 @@ type sessionIdentity struct {
 	agent    agent.Resolved
 	identity git.Identity
 	key      state.Key
+	// configFiles is the provisioning config loaded by resolve-identity when a
+	// configured bind mount exists, so a write conflict aborts before any state
+	// or VM work and does not reload the config later.
+	configFiles *reprovision.ConfigFiles
+}
+
+// loadConfigFilesForMountCheck loads the provisioning config and rejects writes
+// under a configured bind mount before any state or VM work.
+func loadConfigFilesForMountCheck(
+	a agent.Resolved, opts options.RunOptions, configured mounts.Mounts, ui termio.Logger,
+) (*reprovision.ConfigFiles, error) {
+	configFiles, err := reprovision.LoadConfigFiles(a, opts.ConfigSlug, ui, provisionHostConfig(opts))
+	if err != nil {
+		return nil, err
+	}
+	if err := reprovision.ValidateMountWrites(configFiles, configured); err != nil {
+		return nil, err
+	}
+	return configFiles, nil
 }
 
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
@@ -487,13 +506,26 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
-	return sessionIdentity{
-		cwd:      cwd,
-		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
-		agent:    a,
-		identity: identity,
-		key:      state.Key{Slug: adoption.Slug, Agent: a.Profile.Name()},
-	}, nil
+	session := sessionIdentity{
+		cwd:         cwd,
+		guestCWD:    guestWorkspacePath(identity.BindRoot, cwd),
+		agent:       a,
+		identity:    identity,
+		key:         state.Key{Slug: adoption.Slug, Agent: a.Profile.Name()},
+		configFiles: nil,
+	}
+	if len(opts.Mounts) > 0 {
+		checkOpts := opts
+		checkOpts.ConfigSlug = reprovision.EffectiveConfigSlug(
+			identity.RepoSlug,
+			identity.LegacyRepoSlugs,
+		)
+		session.configFiles, err = loadConfigFilesForMountCheck(a, checkOpts, opts.Mounts, ui)
+		if err != nil {
+			return sessionIdentity{}, err
+		}
+	}
+	return session, nil
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
@@ -707,9 +739,13 @@ func planReconfigStage(
 	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
 		return reconfigPlan{}, fmt.Errorf("network config: %w", err)
 	}
-	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
-	if err != nil {
-		return reconfigPlan{}, err
+	configFiles := session.configFiles
+	if configFiles == nil {
+		var err error
+		configFiles, err = reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
+		if err != nil {
+			return reconfigPlan{}, err
+		}
 	}
 	bindMountTargets := mounts.MountTargets(opts.Mounts)
 	configFiles.BindMountTargets = bindMountTargets

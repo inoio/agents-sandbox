@@ -240,6 +240,31 @@ func TestResolveBindMountsRejectsRelativeSourceThatExists(t *testing.T) {
 	}
 }
 
+func TestResolveBindMountsKeepsConfiguredSource(t *testing.T) {
+	got, err := ResolveBindMounts(Mounts{
+		"/home/dev/.m2": {Source: t.TempDir(), ConfiguredSource: "~/.m2"},
+	})
+	if err != nil {
+		t.Fatalf("ResolveBindMounts: %v", err)
+	}
+	if gotConfigured := got["/home/dev/.m2"].ConfiguredSource; gotConfigured != "~/.m2" {
+		t.Errorf("ConfiguredSource = %q, want %q", gotConfigured, "~/.m2")
+	}
+}
+
+func TestResolveBindMountsDefaultsConfiguredSourceToSource(t *testing.T) {
+	dir := t.TempDir()
+	got, err := ResolveBindMounts(Mounts{
+		"/home/dev/.m2": {Source: dir},
+	})
+	if err != nil {
+		t.Fatalf("ResolveBindMounts: %v", err)
+	}
+	if gotConfigured := got["/home/dev/.m2"].ConfiguredSource; gotConfigured != dir {
+		t.Errorf("ConfiguredSource = %q, want %q", gotConfigured, dir)
+	}
+}
+
 func TestResolveBindMountsKeepsReadonly(t *testing.T) {
 	got, err := ResolveBindMounts(Mounts{
 		"/home/dev/ref": {Source: t.TempDir(), Readonly: true},

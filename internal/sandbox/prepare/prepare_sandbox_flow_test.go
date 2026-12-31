@@ -3191,3 +3191,99 @@ func TestPrepareSandboxLogsKeepAliveStopErrorOnSetupFailure(t *testing.T) {
 		t.Errorf("verbose calls = %v, want a line containing %q", ui.VerboseCalls, wantLog)
 	}
 }
+
+// TestPrepareSandboxRefusesProvisioningWriteUnderBindMount pins that a home
+// entry at or beneath a configured bind mount aborts at resolve-identity,
+// before any state is written or VM is stopped, recreated, or created.
+func TestPrepareSandboxRefusesProvisioningWriteUnderBindMount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	stubPrepareSandboxImage(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	seedMatchingHomeState(t, key)
+	beforeState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState before: %v", err)
+	}
+
+	mountSource := t.TempDir()
+	homeSource := filepath.Join(mountSource, "settings.xml")
+	testutil.WritePath(t, homeSource, "<settings/>")
+	configFile := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
+	testutil.WritePath(t, configFile, ""+
+		"mounts:\n"+
+		"  /home/dev/.m2: "+mountSource+"\n"+
+		"home:\n"+
+		"  .m2/settings.xml: "+homeSource+"\n")
+	resolvedMounts := mounts.Mounts{
+		"/home/dev/.m2": {Source: mountSource, ConfigFile: configFile},
+	}
+
+	connectSandbox := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: connectSandbox,
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, _ string) error { return nil },
+		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+			}, nil
+		},
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.SetGotSandbox(handle)
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: resolvedMounts}),
+		false,
+		&ui,
+	)
+	if sess != nil {
+		t.Fatalf("PrepareSandbox returned a session, want nil on invalid configuration")
+	}
+	if err == nil {
+		t.Fatal("PrepareSandbox succeeded, want a mount-write conflict error")
+	}
+	for _, want := range []string{
+		configFile,
+		"/home/dev/.m2",
+		mountSource,
+		`.m2/settings.xml`,
+		"Mount a subdirectory instead",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PrepareSandbox error = %v, want it to name %q", err, want)
+		}
+	}
+	if len(mock.CreatedSandboxCalls) != 0 {
+		t.Errorf("created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+	}
+	if handle.DidStop || handle.DidRmv || handle.Destroyed || len(handle.ModifiedOptions) != 0 {
+		t.Errorf(
+			"the existing VM was touched: stop=%v remove=%v destroy=%v modify=%d",
+			handle.DidStop, handle.DidRmv, handle.Destroyed, len(handle.ModifiedOptions),
+		)
+	}
+	afterState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState after: %v", err)
+	}
+	if !reflect.DeepEqual(beforeState, afterState) {
+		t.Errorf("state changed on a refused configuration: before = %+v, after = %+v", beforeState, afterState)
+	}
+}

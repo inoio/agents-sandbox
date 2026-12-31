@@ -105,12 +105,15 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	}
 	v := viper.New()
 
+	mountFiles := make(map[string]string)
 	for _, layer := range ConfigLayers(paths, slug) {
-		// mergeDir with an empty path is a no-op, so the env and flag
+		// mergeDirFile with an empty path is a no-op, so the env and flag
 		// layers need no guard here.
-		if err := mergeDir(v, layer.Path); err != nil {
+		values, path, err := mergeDirFile(v, layer.Path)
+		if err != nil {
 			return nil, err
 		}
+		recordMountLayerSources(mountFiles, path, values)
 	}
 
 	// Env vars are bound explicitly rather than through viper's AutomaticEnv:
@@ -160,6 +163,7 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	if err != nil {
 		return nil, fmt.Errorf("decode launcher config: %w", err)
 	}
+	assignMountConfigFiles(decodedMounts, mountFiles)
 	cfg.Mounts = decodedMounts
 	cfg.Notify = decodeNotify(v)
 
@@ -223,14 +227,34 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	return v.AllSettings(), nil
 }
 
-func mergeDir(v *viper.Viper, dir string) error {
+// recordMountLayerSources records the config file that supplied each mount
+// target in one layer's snapshot, so later layers overwrite earlier sources.
+func recordMountLayerSources(sources map[string]string, path string, values map[string]any) {
+	rawMounts, _ := values["mounts"].(map[string]any)
+	for target := range rawMounts {
+		sources[target] = path
+	}
+}
+
+// assignMountConfigFiles stamps each decoded mount with its declaring config
+// file.
+func assignMountConfigFiles(decodedMounts mounts.Mounts, sources map[string]string) {
+	for target, mount := range decodedMounts {
+		mount.ConfigFile = sources[target]
+		decodedMounts[target] = mount
+	}
+}
+
+// mergeDirFile merges dir's launcher config into v and returns that file's own
+// settings, with normalized keys, and its path.
+func mergeDirFile(v *viper.Viper, dir string) (map[string]any, string, error) {
 	path, _, ok, err := configdecode.FindFile(dir)
 	if !ok {
-		return err
+		return nil, "", err
 	}
 	values, err := configdecode.DecodeFile(path, "launcher config")
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	return v.MergeConfigMap(values)
+	return values, path, v.MergeConfigMap(values)
 }

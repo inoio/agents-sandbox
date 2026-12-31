@@ -1348,6 +1348,14 @@ func TestLoadConfigFilesMirror(t *testing.T) {
 	if !slices.Contains(cf.Keys, wantTUI) || !slices.Contains(cf.Keys, wantAgent) {
 		t.Errorf("Keys = %v, want mirror paths %s and %s", cf.Keys, wantTUI, wantAgent)
 	}
+	mirrorDir := filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())
+	wantHostPaths := map[string]string{
+		wantTUI:   filepath.Join(mirrorDir, "tui.json"),
+		wantAgent: filepath.Join(mirrorDir, "agents", "coder.md"),
+	}
+	if !reflect.DeepEqual(wantHostPaths, cf.MirrorHostPaths) {
+		t.Errorf("MirrorHostPaths = %v, want %v", cf.MirrorHostPaths, wantHostPaths)
+	}
 }
 
 func TestLoadConfigFilesMirrorPrecedence(t *testing.T) {
@@ -1407,12 +1415,9 @@ func TestLoadConfigFilesMirrorHomeYAMLWins(t *testing.T) {
 	vmHome := t.TempDir()
 
 	a, _ := agent.Lookup("opencode")
-	testutil.WriteFile(
-		t,
-		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
-		"tui.json",
-		`{"theme":"mirror"}`,
-	)
+	mirrorDir := configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName()))
+	testutil.WriteFile(t, mirrorDir, "tui.json", `{"theme":"mirror"}`)
+	testutil.WriteFile(t, mirrorDir, "other.json", `{"theme":"other"}`)
 	// home maps the same VM path explicitly; it must win over the mirror.
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "tui-home.json", `{"theme":"home"}`)
 	if err := os.Chmod(filepath.Join(cp.ProjectConfigDir(), "tui-home.json"), 0o755); err != nil {
@@ -1437,6 +1442,20 @@ func TestLoadConfigFilesMirrorHomeYAMLWins(t *testing.T) {
 	}
 	if cf.Modes[wantTUI].Perm() != 0o755 {
 		t.Errorf("home override mode = %o, want 755", cf.Modes[wantTUI].Perm())
+	}
+	wantOther := filepath.Join(vmHome, ".config", "opencode", "other.json")
+	wantMirrorHostPaths := map[string]string{wantOther: filepath.Join(mirrorDir, "other.json")}
+	if !reflect.DeepEqual(wantMirrorHostPaths, cf.MirrorHostPaths) {
+		t.Errorf("MirrorHostPaths = %v, want %v", cf.MirrorHostPaths, wantMirrorHostPaths)
+	}
+	wantDeclarations := map[string]HomeDeclaration{
+		wantTUI: {
+			Key:        ".config/opencode/tui.json",
+			ConfigFile: filepath.Join(cp.ProjectConfigDir(), "config.yaml"),
+		},
+	}
+	if !reflect.DeepEqual(wantDeclarations, cf.HomeDeclarations) {
+		t.Errorf("HomeDeclarations = %v, want %v", cf.HomeDeclarations, wantDeclarations)
 	}
 }
 
