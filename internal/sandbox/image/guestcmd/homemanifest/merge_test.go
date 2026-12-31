@@ -1681,23 +1681,7 @@ func TestMergeRecoversInterruptedReplacementAfterCrash(t *testing.T) {
 	}
 }
 
-func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
-	t.Run("merge propagates recovery stat error", func(t *testing.T) {
-		root := t.TempDir()
-		base := mergeManifest(mergeFileEntry("x", "old", 0o644))
-		backup := replacementBackupPath(root, "x")
-		original := lstatPath
-		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
-			if name == backup {
-				return nil, errors.New("backup stat boom")
-			}
-			return original(name)
-		})
-		if _, err := Merge(root, MergeRequest{Base: &base, Theirs: base}); err == nil {
-			t.Fatal("Merge succeeded, want recovery stat error")
-		}
-	})
-
+func TestMergeRecoverySkipsBlockedAncestors(t *testing.T) {
 	t.Run("recovery skips looping symlink ancestor", func(t *testing.T) {
 		root := t.TempDir()
 		makeMergeSymlink(t, root, ".config", ".config")
@@ -1750,6 +1734,24 @@ func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
 		})
 		if err := recoverInterruptedReplacements(root, []string{".config/app.conf"}); err == nil {
 			t.Fatal("recoverInterruptedReplacements succeeded, want ancestor stat error")
+		}
+	})
+}
+
+func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
+	t.Run("merge propagates recovery stat error", func(t *testing.T) {
+		root := t.TempDir()
+		base := mergeManifest(mergeFileEntry("x", "old", 0o644))
+		backup := replacementBackupPath(root, "x")
+		original := lstatPath
+		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
+			if name == backup {
+				return nil, errors.New("backup stat boom")
+			}
+			return original(name)
+		})
+		if _, err := Merge(root, MergeRequest{Base: &base, Theirs: base}); err == nil {
+			t.Fatal("Merge succeeded, want recovery stat error")
 		}
 	})
 
