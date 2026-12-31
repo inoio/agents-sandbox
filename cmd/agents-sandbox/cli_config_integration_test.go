@@ -13,9 +13,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
-// TestConfigCommandsWorkOutsideWorktree pins that config resolution stays on the
-// repo slug. The per-slug user config dir is shared by every clone of an origin,
-// so an outside worktree — which has its own checkout slug — must still read it.
+// TestConfigCommandsWorkOutsideWorktree pins the deprecated compatibility path
+// (eligible for removal in 0.10.0) that config commands still work in an outside
+// worktree after launches from one are refused: resolution stays on the repo
+// slug. The per-slug user config dir is shared by every clone of an origin, so
+// an outside worktree — which keeps its own checkout slug — must still read it.
 // The config commands are the reason the launcher-config resolver must not move
 // to the checkout slug.
 func TestConfigCommandsWorkOutsideWorktree(t *testing.T) {

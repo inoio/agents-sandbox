@@ -36,18 +36,6 @@ func TestEnsureNoFindingsDoesNothing(t *testing.T) {
 	}
 }
 
-func TestEnsureReportsSharedGitDir(t *testing.T) {
-	ui := &termiotest.Mock{}
-	assessment := sampleAssessment()
-	assessment.SharedGitDir = "/srv/repo/.git"
-	if err := Ensure(assessment, PolicyAllow, true, ui, nil); err != nil {
-		t.Fatalf("Ensure preview: %v", err)
-	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "/srv/repo/.git") {
-		t.Errorf("warn calls = %v, want shared git dir", ui.WarnCalls)
-	}
-}
-
 func TestEnsureInteractiveSelectErrorWraps(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {

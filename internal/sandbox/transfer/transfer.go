@@ -96,6 +96,11 @@ type Decision struct {
 	// that a user pattern covers.
 	//exhaustruct:optional
 	CredentialHelper bool
+	// LeftOutSetting marks an unreviewed value of a row the write-back names and
+	// leaves out as a reviewed independent setting, rather than offering it as an
+	// unknown setting.
+	//exhaustruct:optional
+	LeftOutSetting bool
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -430,6 +435,11 @@ type TransferResult struct {
 	// TransferRequest.SetAsideUnreviewed, and of each credential helper.
 	// Original still holds them; Installed and Content never do.
 	SetAside [][]string
+	// UnreviewedSettings holds the topmost paths of the unreviewed settings left
+	// out under TransferRequest.SetAsideUnreviewed that the write-back may offer
+	// as chosen lines: rows the policy leaves out and credential helpers are
+	// excluded.
+	UnreviewedSettings [][]string
 	// removedCredentials are the values that may be credentials of the settings
 	// TransferRequest.LeftOut removes, which Residue looks for too.
 	removedCredentials []string
@@ -477,11 +487,12 @@ type transferWalk struct {
 	references         []CredentialReference
 	approved           [][]string
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
-	approvedSeen map[string]bool
-	declarable   []DeclarablePath
-	missing      []MissingSecret
-	droppedState [][]string
-	setAside     [][]string
+	approvedSeen       map[string]bool
+	declarable         []DeclarablePath
+	missing            []MissingSecret
+	droppedState       [][]string
+	setAside           [][]string
+	unreviewedSettings [][]string
 	// keys are the member names the walk visited, in document order.
 	keys []walkedKey
 }
@@ -510,8 +521,9 @@ func Transfer(req TransferRequest) TransferResult {
 		Declarable: walk.declarable,
 		Missing:    walk.missing,
 
-		DroppedState: walk.droppedState,
-		SetAside:     walk.setAside,
+		DroppedState:       walk.droppedState,
+		SetAside:           walk.setAside,
+		UnreviewedSettings: walk.unreviewedSettings,
 	}
 	for _, static := range walk.statics {
 		result.storedValues = append(result.storedValues, static.value)
@@ -888,6 +900,9 @@ func (v *transferVisitor) setsAside(
 		return false
 	}
 	v.walk.setAside = append(v.walk.setAside, slices.Clone(decoded))
+	if !decision.LeftOutSetting {
+		v.walk.unreviewedSettings = append(v.walk.unreviewedSettings, slices.Clone(decoded))
+	}
 	return true
 }
 

@@ -157,9 +157,6 @@ func Remember(paths configpaths.ConfigPaths, configSlug, checkoutSlug, answer st
 func renderReport(assessment Assessment) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "  /workspace <- %s\n", termio.EscapeControl(assessment.BindRoot))
-	if assessment.SharedGitDir != "" {
-		fmt.Fprintf(&b, "  shared git dir <- %s\n", termio.EscapeControl(assessment.SharedGitDir))
-	}
 	for _, finding := range assessment.Findings {
 		fmt.Fprintf(&b, "  - %s (%s)\n", termio.EscapeControl(finding.Path), termio.EscapeControl(finding.Reason))
 	}

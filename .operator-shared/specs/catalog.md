@@ -111,4 +111,4 @@ read_if: 'Locating the contract for a subsystem, package seam, or behaviour; cha
 
 - `specs/worktrees/`
   - Description: `worktree-layout.md` (bind rule, guest CWD) and `sensitive-bind-guard.md` (sensitive host-path confirmation).
-  - Read If: Changing bind-source resolution or guest CWD; the worktree mount rule or outside-worktree git-dir mount; a session hiding its worktree; `workspace.on-sensitive-bind`, `workspaceguard`, or a start that unexpectedly prompts/refuses.
+  - Read If: Changing bind-source resolution or guest CWD; the worktree mount rule or outside-worktree refusal; a session hiding its worktree; `workspace.on-sensitive-bind`, `workspaceguard`, or a start that unexpectedly prompts/refuses.

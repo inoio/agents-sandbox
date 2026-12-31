@@ -35,9 +35,8 @@ type Finding struct {
 // Assessment is the result of checking a workspace bind against protected host
 // paths.
 type Assessment struct {
-	BindRoot     string
-	SharedGitDir string
-	Findings     []Finding
+	BindRoot string
+	Findings []Finding
 }
 
 // Sensitive reports whether any protected path matched.
@@ -51,14 +50,14 @@ type protectedSource struct {
 
 var goos = runtime.GOOS
 
-// Assess checks the identity's /workspace bind source and any outside-worktree
-// shared git dir against the protected host paths derived from paths and env.
+// Assess checks the identity's /workspace bind source against the protected
+// host paths derived from paths and env.
 func Assess(identity git.Identity, paths configpaths.ConfigPaths, env func(string) string) Assessment {
 	if env == nil {
 		env = func(string) string { return "" }
 	}
 	bindRoot := resolvePath(identity.BindRoot)
-	assessment := Assessment{BindRoot: bindRoot, SharedGitDir: "", Findings: nil}
+	assessment := Assessment{BindRoot: bindRoot, Findings: nil}
 	sources := protectedSources(paths, env)
 
 	for _, source := range sources {
@@ -67,18 +66,6 @@ func Assess(identity git.Identity, paths configpaths.ConfigPaths, env func(strin
 				Path:   source.path,
 				Reason: source.reason,
 			})
-		}
-	}
-	if identity.OutsideWorktree && identity.SharedGitDir != "" {
-		sharedGitDir := resolvePath(identity.SharedGitDir)
-		assessment.SharedGitDir = sharedGitDir
-		for _, source := range sources {
-			if matches(source, sharedGitDir) {
-				assessment.Findings = append(assessment.Findings, Finding{
-					Path:   source.path,
-					Reason: "outside-worktree shared git dir: " + source.reason,
-				})
-			}
 		}
 	}
 	if identity.CheckoutRoot == "" && bindRoot != "" && git.HasCheckoutChild(bindRoot) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -703,4 +704,25 @@ func chooseManagedConfigParts(
 	ui termio.Prompter, finding analyser.Finding, acceptAll bool,
 ) (*transfer.WriteBackSelection, bool, error) {
 	return chooseManagedConfigPartsChecked(ui, finding, acceptAll, nil)
+}
+
+func TestRenderManagedConfigValuesSkipsLargeValuesAndShowsUnreviewedOnes(t *testing.T) {
+	settings := []transfer.ImportSetting{
+		{Name: "model", Paths: [][]string{{"model"}}, Value: `"opus"`, Selectable: true},
+		{
+			Name: "permissions.deny", Paths: [][]string{{"permissions", "deny"}},
+			Value: "whole large value", Shown: "1 entry", Selectable: true, Large: true,
+		},
+		{
+			Name: "fooPolicy", Paths: [][]string{{"fooPolicy"}}, Value: `{"a": 1}`,
+			Shown: "a table with 1 entry", Selectable: true, Asked: true, Unreviewed: true,
+		},
+	} //exhaustruct:ignore // only names, values, size, and state matter
+	selection := newManagedConfigSelection(settings)
+
+	rendered := renderManagedConfigValues(settings, selection)
+
+	if diff := cmp.Diff("Values:\n    1  model = \"opus\"\n    3  fooPolicy = {\"a\": 1}", rendered); diff != "" {
+		t.Errorf("rendered values (-want +got):\n%s", diff)
+	}
 }

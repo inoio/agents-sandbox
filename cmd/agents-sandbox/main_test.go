@@ -37,11 +37,7 @@ func TestMain(m *testing.M) {
 	// and home, so the real preflight assessment would treat every test project
 	// as exposing them. CLI guard tests install workspaceguard.Assess explicitly.
 	assessWorkspaceBind = func(identity git.Identity, _ configpaths.ConfigPaths, _ func(string) string) workspaceguard.Assessment {
-		assessment := workspaceguard.Assessment{BindRoot: identity.BindRoot}
-		if identity.OutsideWorktree && identity.SharedGitDir != "" {
-			assessment.SharedGitDir = identity.SharedGitDir
-		}
-		return assessment
+		return workspaceguard.Assessment{BindRoot: identity.BindRoot}
 	}
 	mocks.InitFailFastMocks(m)
 }

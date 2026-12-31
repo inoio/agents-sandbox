@@ -127,10 +127,7 @@ func TestWorkspaceGuardPreflightAssessmentReachesRunAndShellOptions(t *testing.T
 			initTestProjectDir(t)
 			isolateLauncherEnv(t)
 			stubFirstRunMenu(t)
-			assessed := workspaceguard.Assessment{
-				BindRoot:     "/assessed/workspace",
-				SharedGitDir: "/assessed/shared-git",
-			}
+			assessed := workspaceguard.Assessment{BindRoot: "/assessed/workspace"}
 			origAssess := assessWorkspaceBind
 			assessWorkspaceBind = func(git.Identity, configpaths.ConfigPaths, func(string) string) workspaceguard.Assessment {
 				return assessed
@@ -163,11 +160,10 @@ func TestWorkspaceGuardPreflightAssessmentReachesRunAndShellOptions(t *testing.T
 			if captured.WorkspaceBind == nil {
 				t.Fatal("RunOptions.WorkspaceBind = nil, want preflight assessment")
 			}
-			if captured.WorkspaceBind.BindRoot != assessed.BindRoot ||
-				captured.WorkspaceBind.SharedGitDir != assessed.SharedGitDir {
+			if captured.WorkspaceBind.BindRoot != assessed.BindRoot {
 				t.Errorf(
-					"RunOptions.WorkspaceBind = %+v, want BindRoot %q SharedGitDir %q",
-					*captured.WorkspaceBind, assessed.BindRoot, assessed.SharedGitDir,
+					"RunOptions.WorkspaceBind = %+v, want BindRoot %q",
+					*captured.WorkspaceBind, assessed.BindRoot,
 				)
 			}
 		})

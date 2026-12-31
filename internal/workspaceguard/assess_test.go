@@ -258,28 +258,6 @@ func TestAssessCheckoutParentHeuristic(t *testing.T) {
 	}
 }
 
-func TestAssessOutsideWorktreeSharedGitDir(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	home, err := paths.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	worktree := t.TempDir()
-	env := envFrom(map[string]string{})
-
-	normal := filepath.Join(home, "repo", ".git")
-	got := Assess(git.Identity{BindRoot: worktree, OutsideWorktree: true, SharedGitDir: normal}, paths, env)
-	if got.Sensitive() {
-		t.Errorf("normal home git dir findings = %+v, want none", got.Findings)
-	}
-	sensitive := filepath.Join(home, ".ssh")
-	got = Assess(git.Identity{BindRoot: worktree, OutsideWorktree: true, SharedGitDir: sensitive}, paths, env)
-	if !hasFinding(got, sensitive, "outside-worktree shared git dir") {
-		t.Errorf("sensitive shared git dir findings = %+v, want prefixed finding", got.Findings)
-	}
-}
-
 func TestAssessNilEnv(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()

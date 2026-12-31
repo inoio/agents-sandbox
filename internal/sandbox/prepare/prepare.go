@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -447,6 +448,10 @@ func newSession(
 			offerBootMaxMemoryMiB = hostMax
 		}
 	}
+	homeVolume := plan.homeVolume
+	if boot != vm.VMBootCreated && plan.keptHomeVolume != "" {
+		homeVolume = plan.keptHomeVolume
+	}
 	return &Session{
 		Sandbox:               sb,
 		Target:                sandboxTarget,
@@ -454,7 +459,7 @@ func newSession(
 		ServeHostPort:         plan.serveHostPort,
 		ServePortDeferred:     plan.decision.ServePortDeferred,
 		Key:                   session.key,
-		HomeVolume:            plan.homeVolume,
+		HomeVolume:            homeVolume,
 		ImageDigest:           imageDigest,
 		AppliedLimits:         appliedLimitsOf(plan.limits),
 		Resizer:               resizer,
@@ -478,8 +483,7 @@ type sessionIdentity struct {
 	agent    agent.Resolved
 	identity git.Identity
 	key      state.Key
-	// mounts are the configured mounts plus the shared git dir bind an outside
-	// worktree needs, computed once and passed explicitly to later stages.
+	// mounts are the configured mounts, passed explicitly to later stages.
 	mounts mounts.Mounts
 	// configFiles is the provisioning config loaded by resolve-identity when a
 	// configured bind mount exists, so a write conflict aborts before any state
@@ -502,6 +506,24 @@ func loadConfigFilesForMountCheck(
 	return configFiles, nil
 }
 
+// RefuseOutsideWorktree refuses a linked worktree outside its checkout: its
+// shared git dir lies outside the /workspace bind, and mounting that git dir
+// into the VM read-write would expose the checkout's hooks, config, and refs
+// inside the sandbox and could shadow guest paths. The error points at the
+// contained bare-checkout layout instead.
+func RefuseOutsideWorktree(identity git.Identity) error {
+	if !identity.OutsideWorktree {
+		return nil
+	}
+	return fmt.Errorf(
+		"worktree %q is outside its checkout %q: agents-sandbox refuses to run an outside worktree; "+
+			"keep worktrees inside the checkout or use the bare-worktree layout: %s",
+		identity.WorktreeRoot,
+		identity.CheckoutRoot,
+		docslink.PageURL("recipes/bare-worktrees"),
+	)
+}
+
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
@@ -519,6 +541,9 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	if err = RefuseOutsideWorktree(identity); err != nil {
+		return sessionIdentity{}, err
+	}
 	if guardErr := checkAssessedWorkspaceBind(opts, identity); guardErr != nil {
 		return sessionIdentity{}, guardErr
 	}
@@ -532,7 +557,7 @@ func resolveIdentityStage(
 		agent:       opts.ResolvedAgent,
 		identity:    identity,
 		key:         key,
-		mounts:      withSharedGitDirMount(opts.Mounts, identity, ui),
+		mounts:      opts.Mounts,
 		configFiles: nil,
 	}
 	if len(opts.Mounts) > 0 {
@@ -545,25 +570,23 @@ func resolveIdentityStage(
 }
 
 // checkAssessedWorkspaceBind refuses a re-resolved workspace bind whose bind
-// root or outside-worktree shared git dir differs from what the CLI preflight
-// assessed under workspace.on-sensitive-bind, so a .git edit during runtime
-// preparation cannot mount an unassessed host path.
+// root differs from what the CLI preflight assessed under
+// workspace.on-sensitive-bind, so a .git edit during runtime preparation cannot
+// mount an unassessed host path.
 func checkAssessedWorkspaceBind(opts options.RunOptions, identity git.Identity) error {
 	assessed := opts.WorkspaceBind
 	if assessed == nil {
 		return nil
 	}
-	if identity.BindRoot == assessed.BindRoot && identity.SharedGitDir == assessed.SharedGitDir {
+	if identity.BindRoot == assessed.BindRoot {
 		return nil
 	}
 	return fmt.Errorf(
-		"workspace bind changed during startup (%s was assessed for /workspace <- %s and shared git dir %s, "+
-			"but it now resolves to %s and %s); refusing to mount an unassessed host path, rerun the command",
+		"workspace bind changed during startup (%s was assessed for /workspace <- %s, "+
+			"but it now resolves to %s); refusing to mount an unassessed host path, rerun the command",
 		viperconfig.KeyWorkspaceOnSensitiveBind,
 		termio.EscapeControl(assessed.BindRoot),
-		termio.EscapeControl(assessed.SharedGitDir),
 		termio.EscapeControl(identity.BindRoot),
-		termio.EscapeControl(identity.SharedGitDir),
 	)
 }
 
@@ -786,8 +809,9 @@ func settleHostCopy(
 }
 
 // markHostCopy records that the home volume may hold a host copy, for a run that
-// copies host config. It runs after any home action, which would otherwise hand
-// the run a volume recorded as never having had one.
+// copies host config. It runs before a recreate's home action (the second call
+// after ensure-vm covers the volume that action installed) so no volume this run
+// provisions is left recorded as never having had a host copy.
 func markHostCopy(k state.Key, skipVM bool, opts options.RunOptions) error {
 	if skipVM || !opts.ProvisionsHostConfig() {
 		return nil
@@ -1122,8 +1146,18 @@ type reconfigPlan struct {
 	// serveHostPort is the published host port the agent server is reachable at
 	// in serve-only mode after resolving a free probe for a new VM (0 when not
 	// serving).
-	serveHostPort int
-	homeVolume    string
+	serveHostPort     int
+	keptServeHostPort int
+	// keptServePortDeferred is the serve-port deferral a kept VM needs when a
+	// late client defers a planned recreate.
+	keptServePortDeferred bool
+	homeVolume            string
+	// keptHomeVolume is the readable named home mount of an existing VM this
+	// run kept (connected, started, or a deferred recreate), when it differs
+	// from the persisted homeVolume. The returned session reports it so host
+	// watchers follow the running VM's mount; homeVolume stays the persisted
+	// value for state and learning-retirement decisions.
+	keptHomeVolume string
 	// limits are the run's resource limits, including raises accepted while
 	// planning.
 	limits plannedLimits
@@ -1551,8 +1585,11 @@ func imageDecisionHasCurrent(decision imageDecision) bool {
 }
 
 // planReconfigFromAssessment is the plan-reconfig stage: it resolves the final
-// recreate/restart decision against the assessed live VM, applies the resulting
-// home-volume action, and resolves the serve-only host port.
+// recreate/restart decision against the assessed live VM and resolves the
+// serve-only host port. A real run's home-volume action is deferred to the
+// ensure-vm stage, where it runs under the exclusive project lock only after
+// the attached-client check confirms the recreate proceeds; a dry run applies
+// its no-VM action here because it never enters the VM lifecycle.
 func planReconfigFromAssessment(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
@@ -1572,12 +1609,19 @@ func planReconfigFromAssessment(
 	if err != nil {
 		return reconfigPlan{}, err
 	}
+	if decision.HomeAction != nil && *decision.HomeAction == volume.ActionQuit {
+		ui.Infof("exiting as requested by user")
+		return reconfigPlan{}, &vm.ExitError{Code: 1}
+	}
 
-	homeVolume, err := applyReconfigHomeAction(
-		ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
-	)
-	if err != nil {
-		return reconfigPlan{}, err
+	homeVolume := home.homeVolume
+	if skipVM && decision.HomeAction != nil {
+		// A dry run never replaces the home volume, and after the quit check
+		// above its action cannot fail: keep records the digest best-effort and
+		// migrate/reset only log the deferral.
+		_, _ = applyReconfigHomeAction(
+			ctx, home.client, home.volumes, session.key, home.homeVolume, imageInfo, skipVM, decision, ui,
+		)
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	serveHostPort, err := resolveServeHostPort(opts, decision.ServeHostPort)
@@ -1588,17 +1632,23 @@ func planReconfigFromAssessment(
 	if assessment.live.config != nil {
 		connectedImageRef = assessment.live.config.Image
 	}
+	keptServeHostPort := existingServeHostPort(assessment.live.config, decision.ServeHostPort, opts.Ports)
+	keptServePortDeferred := opts.ServeOnly && assessment.live.handle != nil &&
+		!serveBindingReachable(assessment.live, opts.Ports)
 	return reconfigPlan{
-		configFiles:       assessment.configFiles,
-		existingVM:        assessment.live.handle,
-		connectedImageRef: connectedImageRef,
-		decision:          decision,
-		serveHostPort:     serveHostPort,
-		homeVolume:        homeVolume,
-		limits:            plannedLimitsOf(opts),
-		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
-		pendingLiveModify: nil,
-		liveModifyBasis:   liveModifyBasisOf(home.homeState),
+		configFiles:           assessment.configFiles,
+		existingVM:            assessment.live.handle,
+		connectedImageRef:     connectedImageRef,
+		decision:              decision,
+		serveHostPort:         serveHostPort,
+		keptServeHostPort:     keptServeHostPort,
+		keptServePortDeferred: keptServePortDeferred,
+		homeVolume:            homeVolume,
+		keptHomeVolume:        "",
+		limits:                plannedLimitsOf(opts),
+		bootMaxMemoryMiB:      bootMaxMemoryMiB(assessment.live),
+		pendingLiveModify:     nil,
+		liveModifyBasis:       liveModifyBasisOf(home.homeState),
 	}, nil
 }
 
@@ -1621,6 +1671,9 @@ func ensureVMStage(
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
 		return nil, boot, err
+	}
+	if !skipVM && boot != vm.VMBootCreated {
+		plan.keptHomeVolume = keptVMMountedHome(plan.existingVM)
 	}
 	return sb, boot, nil
 }
@@ -1686,6 +1739,23 @@ func projectVMCreationFor(
 			// next launch but must not hand this launch an obligation to complete
 			// or run boot setup against a configuration that was not applied.
 			plan.pendingLiveModify = nil
+		},
+		ApplyHomeAction: func(ctx context.Context) (string, error) {
+			homeVolume, err := applyReconfigHomeAction(
+				ctx, home.client, home.volumes, session.key, plan.homeVolume, imageInfo, skipVM,
+				plan.decision, ui,
+			)
+			if err != nil {
+				return "", err
+			}
+			plan.homeVolume = homeVolume
+			return homeVolume, nil
+		},
+		OnRecreateDeferred: func() {
+			plan.decision.Recreate = false
+			plan.decision.HomeAction = nil
+			plan.serveHostPort = plan.keptServeHostPort
+			plan.decision.ServePortDeferred = plan.keptServePortDeferred
 		},
 		OnVMCreated: func() {
 			// Runs under the exclusive project lock immediately after creation, so
@@ -2122,6 +2192,20 @@ func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 	}); err != nil {
 		ui.Warnf("could not persist project state: %v (continuing)", err)
 	}
+}
+
+// keptVMMountedHome returns the named home volume the kept VM mounts, or ""
+// when the handle is absent, its mounts are unreadable, or it has no named home
+// mount.
+func keptVMMountedHome(handle msb.SandboxHandle) string {
+	if handle == nil {
+		return ""
+	}
+	liveMounts, err := handle.ConfigMounts()
+	if err != nil {
+		return ""
+	}
+	return liveMounts[mounts.VMHomeDir].Named
 }
 
 // liveHomeVolume returns the home volume currently mounted by the project VM,

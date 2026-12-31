@@ -9,7 +9,7 @@ nav_order: 10
 
 Run the agent in its own git worktree, created inside the sandbox. The worktree files live in the VM; the host checkout's git dir gains a `worktrees/<name>` registration (`.git/worktrees/<name>` in a normal checkout).
 
-By default, agents-sandbox runs in the current directory (`/workspace`). To start an isolated development session in its own worktree, use `--worktree <name>[:<base>]` (`-w`). The daemon creates an isolated git worktree **inside the VM**, but because the checkout bound at `/workspace` resolves to the host's git dir — contained in the bound root for a normal or bare checkout, and bind-mounted in separately for an outside worktree — the worktree's registration also appears in the host's git dir.
+By default, agents-sandbox runs in the current directory (`/workspace`). To start an isolated development session in its own worktree, use `--worktree <name>[:<base>]` (`-w`). The daemon creates an isolated git worktree **inside the VM**, but because the checkout bound at `/workspace` resolves to the host's git dir — contained in the bound root for a normal or bare checkout — the worktree's registration also appears in the host's git dir.
 
 > **Warning:** Each worktree registers in the host checkout's git dir, and its `gitdir` file points at guest paths:
 > `.git/worktrees/<name>` in a normal checkout; `<bare-root>/.git/worktrees/<name>` in a bare checkout whose bare root
@@ -36,7 +36,7 @@ agents-sandbox -w bugfix-fix-thing:main -y # worktree from local base ref
 When you pass `--worktree <name>`:
 
 1. The launcher passes the name to the agent daemon inside the running VM via its worktree API.
-2. The daemon creates or reuses a worktree inside the VM under the guest home volume (`~/.local/share/opencode/worktree/<short-project-id>/<name>`, where the id is a truncated project hash). The daemon's `git worktree add` runs against the checkout bound at `/workspace`, whose git dir is the host's — inside the bound root for a normal or bare checkout, and bind-mounted in separately for an outside worktree — so the worktree also registers on the host under `worktrees/<name>` in that git dir (`.git/worktrees/<name>` in a normal checkout).
+2. The daemon creates or reuses a worktree inside the VM under the guest home volume (`~/.local/share/opencode/worktree/<short-project-id>/<name>`, where the id is a truncated project hash). The daemon's `git worktree add` runs against the checkout bound at `/workspace`, whose git dir is the host's — inside the bound root for a normal or bare checkout — so the worktree also registers on the host under `worktrees/<name>` in that git dir (`.git/worktrees/<name>` in a normal checkout).
 3. The launcher attaches the agent with the worktree directory as its working directory — `opencode2` takes it as a positional argument. This is where the agent reads source files and writes edits.
 4. The host repository's working files are not modified, but the host's git dir is not left untouched: it holds the `worktrees/<name>` registration from step 2 (`.git/worktrees/<name>` in a normal checkout). Host `git worktree list` shows the entry as prunable, but a host `git worktree prune` while any guest worktree exists would orphan them and their commits.
 
@@ -53,11 +53,11 @@ When you pass `--worktree <name>`:
 
 ## Outside worktrees on the host
 
-You can also launch a normal session from a git worktree you created on the host. A worktree that lives *outside* its
-checkout binds its own root and gets its own identity; the checkout's shared git dir is mounted read-write at its host
-path so `git` resolves inside the VM. That mount is refused when the shared git dir sits under `/workspace` or `/tmp`,
-where mounting would shadow the managed mount's content. agents-sandbox then warns that
-`git may not resolve inside the VM`, and `git` commands fail with `fatal: not a git repository`.
+Agents-sandbox refuses to launch from a git worktree that lives *outside* its checkout. Its shared git dir sits outside
+the `/workspace` bind, and mounting that git dir read-write inside the VM would expose the checkout's hooks, config, and
+refs. The error names the worktree and its checkout and points to the
+[Bare Checkout with Worktrees Inside]({% link recipes/bare-worktrees.md %}) layout, where every worktree lives inside
+the bound checkout. To work on an existing outside worktree, move it under its checkout or into a bare checkout.
 
 ## When to use
 

@@ -6,8 +6,8 @@ read_if: 'Changing /workspace bind safety, workspaceguard.Assess/Ensure/Remember
 # Sensitive host-bind guard
 
 `run` and `shell` bind the host directory chosen by `git.ResolveIdentity` at `/workspace` read-write. Before any
-side effect, the launcher checks whether that bind source, or an outside worktree's automatically mounted shared git
-dir, overlaps a protected host path. A match is confirmed interactively, default no.
+side effect, the launcher checks whether that bind source overlaps a protected host path. A match is confirmed
+interactively, default no. An outside worktree is refused earlier by `prepare.RefuseOutsideWorktree`, before any bind.
 
 ## Where it runs
 
@@ -19,10 +19,9 @@ aliases. Other commands are untouched.
 Because the key is read after the project-config trust gate, an unapproved project layer contributes no `allow` and
 asks for its own approval first.
 
-The preflight assessment's bind root and outside-worktree shared git dir are carried into preparation. When the
-resolve-identity stage re-resolves the checkout after runtime preparation, a bind root or shared git dir that differs
-from the assessed value is refused before any VM is created, so a `.git` edit during startup cannot mount an unassessed
-host path.
+The preflight assessment's bind root is carried into preparation. When the resolve-identity stage re-resolves the
+checkout after runtime preparation, a bind root that differs from the assessed value is refused before any VM is
+created, so a `.git` edit during startup cannot mount an unassessed host path.
 
 ## Config key
 
@@ -40,8 +39,7 @@ host path.
 
 ## Confirmation and remembering
 
-The prompt lists the resolved bind root, any outside-worktree shared git dir, and each matched path with its reason,
-all escaped for the terminal, and warns that the agent can read and modify those files and may send their contents to
+The prompt lists the resolved bind root and each matched path with its reason, all escaped for the terminal, and warns that the agent can read and modify those files and may send their contents to
 the model and external networks. Choices are `y` Continue / `n` Quit, default `n`; a non-`y` answer returns an error
 wrapping `termio.ErrCancelled`. The prompt uses `Select`, not `Confirm`, so assume-yes cannot approve it.
 
@@ -79,11 +77,6 @@ When `BindRoot` is a non-repo directory (`CheckoutRoot` empty) and `git.HasCheck
 a `.git` entry or a bare git-dir marker, a "contains other checkouts" finding is added: sibling checkouts, their
 `.env`/CI secrets, and writable corruption are exposed. `HasCheckoutChild` resolves symlinked children and excludes
 targets outside the bind root, matching in-root targets by filesystem identity as well. One level only.
-
-For an outside worktree (`OutsideWorktree`, `SharedGitDir` non-empty), the resolved shared git dir is checked against
-the same table with the bind root replaced by that mount source. A git dir merely under `$HOME` is normal; overlap
-with a sensitive path adds a finding prefixed as the outside-worktree shared git dir. The check is conservative even
-when `withSharedGitDirMount` would later skip the mount (relative recorded path or configured-target collision).
 
 ## Non-goals
 

@@ -170,6 +170,16 @@ type ProjectVMCreation struct {
 	// OnLiveModifyDeferred clears pending live-modify actions when a failed or
 	// deferred live modification keeps the current VM.
 	OnLiveModifyDeferred func()
+	// ApplyHomeAction runs under the exclusive project lock after the
+	// attached-client check confirms a recreate may proceed, and before the old
+	// VM is destroyed. It returns the home volume the replacement VM mounts; a
+	// failed action aborts the recreate while the old VM is still running.
+	ApplyHomeAction func(context.Context) (string, error)
+	// OnRecreateDeferred reconciles the calling run's plan when an ordinary
+	// recreate keeps the current VM because a client attached or the count is
+	// incomplete. It runs under the exclusive project lock after the held VM
+	// has been reconnected.
+	OnRecreateDeferred func()
 	// OnVMCreated runs immediately after createProjectVM succeeds while the
 	// exclusive project lock is still held, and before EnsureProjectVM returns.
 	// It is called only for an actual creation or recreation, never for a
@@ -242,7 +252,7 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
 	// the launcher never re-looks-up the name to adopt a replacement.
 	if found {
-		outcome, err := recreateHeldVM(ctx, creation, name, fallbackFailure)
+		outcome, err := recreateHeldVM(ctx, &creation, name, fallbackFailure)
 		if err != nil {
 			// gomutants:disable-next-line RETURN_ZERO reason="VMBootConnected is the VMBoot zero value (it is the first iota constant), so a RETURN_ZERO replacement of VMBootConnected is the identical constant"
 			return nil, VMBootConnected, err
@@ -291,31 +301,41 @@ type recreateOutcome struct {
 	done bool
 }
 
-// recreateHeldVM destroys the held VM under the exclusive recreate lock. For a
-// live-modify fallback it first re-checks attached clients immediately before
-// the destroy: any client attached defers without destroying or warning about
-// a recreate, while zero clients emits the recreate warning and proceeds.
+// recreateHeldVM destroys the held VM under the exclusive recreate lock. It
+// first re-checks attached clients immediately before the destroy: any client
+// attached or an incomplete count defers without destroying, while zero clients
+// applies the planned home action and proceeds.
 func recreateHeldVM(
 	ctx context.Context,
-	creation ProjectVMCreation,
+	creation *ProjectVMCreation,
 	name string,
 	fallbackFailure error,
 ) (recreateOutcome, error) {
-	if fallbackFailure != nil {
-		// The exclusive project-VM lock is held across this count and the
-		// destroy below; client lease acquisition takes the same lock shared, so
-		// no client can acquire a lease and attach between the check and destroy.
-		// An incomplete count fails closed and defers like an attached client.
-		active, countErr := state.CountActiveClientsChecked(creation.Key)
-		if countErr != nil || active > 0 {
-			sb, boot, err := deferFallbackLiveModify(ctx, creation, name, fallbackFailure, countErr)
+	// The exclusive project-VM lock is held across this count, the home action,
+	// and the destroy below; client lease acquisition takes the same lock shared,
+	// so no client can acquire a lease and attach between the check and destroy.
+	// An incomplete count fails closed and defers like an attached client.
+	active, countErr := state.CountActiveClientsChecked(creation.Key)
+	if countErr != nil || active > 0 {
+		if fallbackFailure != nil {
+			sb, boot, err := deferFallbackLiveModify(ctx, *creation, name, fallbackFailure, countErr)
 			return recreateOutcome{sb: sb, boot: boot, done: true}, err
 		}
+		return deferRecreate(ctx, *creation, name, active, countErr)
+	}
+	if fallbackFailure != nil {
 		creation.UI.Warnf(
 			"live %s update failed: %v; recreating the project VM",
 			creation.LiveModify.label(),
 			fallbackFailure,
 		)
+	}
+	if creation.ApplyHomeAction != nil {
+		homeVolume, applyErr := creation.ApplyHomeAction(ctx)
+		if applyErr != nil {
+			return recreateOutcome{}, applyErr
+		}
+		creation.HomeVolume = homeVolume
 	}
 	alreadyGone, destroyErr := destroyProjectVMHandle(
 		context.Background(),
@@ -334,6 +354,40 @@ func recreateHeldVM(
 	// The replaced VM may have carried a legacy name; recreate under the
 	// prefix-free scheme so the rename takes effect.
 	return recreateOutcome{name: ProjectVMName(creation.Key)}, nil
+}
+
+// deferRecreate keeps the held existing VM connected and defers an ordinary
+// recreate when a client attached or the active-client count is incomplete. It
+// runs under the exclusive recreate lock after the client count.
+func deferRecreate(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	active int,
+	countErr error,
+) (recreateOutcome, error) {
+	// Resolve the held VM before the deferral callback so the callback runs
+	// against a verified, connected live VM and a replaced handle fails before it
+	// can mutate the plan.
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, nil)
+	if err != nil {
+		return recreateOutcome{}, err
+	}
+	if creation.OnRecreateDeferred != nil {
+		creation.OnRecreateDeferred()
+	}
+	if countErr != nil {
+		creation.UI.Warnf(
+			"project VM config change deferred: cannot confirm no active clients (%v); keeping the current VM and deferring the change",
+			countErr,
+		)
+	} else {
+		creation.UI.Warnf(
+			"project VM config change deferred: %d active client(s) attached before recreate; keeping the current VM and deferring the change",
+			active,
+		)
+	}
+	return recreateOutcome{sb: sb, boot: boot, done: true}, nil
 }
 
 // deferFallbackLiveModify emits the deferral warning and keeps the existing VM

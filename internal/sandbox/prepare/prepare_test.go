@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -1400,7 +1401,7 @@ func TestResolveIdentityStageRefusesAssessedWorkspaceBindChange(t *testing.T) {
 	}
 	opts := resolvedRunOptions(t, options.RunOptions{
 		Agent:         "opencode2",
-		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: identity.BindRoot, SharedGitDir: identity.SharedGitDir},
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: identity.BindRoot},
 	})
 	if _, err := resolveIdentityStage(context.Background(), opts, &termiotest.Mock{}); err != nil {
 		t.Fatalf("resolveIdentityStage with matching assessment: %v", err)
@@ -1417,24 +1418,44 @@ func TestResolveIdentityStageRefusesAssessedWorkspaceBindChange(t *testing.T) {
 	}
 }
 
-// TestCheckAssessedWorkspaceBind covers the outside-worktree shared git dir
-// comparison and the bypass when no preflight assessment is carried.
+// TestCheckAssessedWorkspaceBind covers the bind-root comparison and the bypass
+// when no preflight assessment is carried.
 func TestCheckAssessedWorkspaceBind(t *testing.T) {
-	identity := git.Identity{BindRoot: "/work", SharedGitDir: "/shared/.git"}
+	identity := git.Identity{BindRoot: "/work"}
 	if err := checkAssessedWorkspaceBind(options.RunOptions{}, identity); err != nil {
 		t.Fatalf("unassessed options refused: %v", err)
 	}
 	if err := checkAssessedWorkspaceBind(options.RunOptions{
-		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work", SharedGitDir: "/shared/.git"},
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work"},
 	}, identity); err != nil {
 		t.Fatalf("matching assessment refused: %v", err)
 	}
 	err := checkAssessedWorkspaceBind(options.RunOptions{
-		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work", SharedGitDir: "/other/.git"},
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/other"},
 	}, identity)
-	if err == nil || !strings.Contains(err.Error(), "/other/.git") {
-		t.Errorf("shared git dir change error = %v, want refusal naming assessed shared git dir", err)
+	if err == nil || !strings.Contains(err.Error(), "/other") {
+		t.Errorf("bind root change error = %v, want refusal naming assessed bind root", err)
 	}
+}
+
+// TestResolveIdentityStageRefusesOutsideWorktree pins that an outside worktree
+// is refused before any state or VM work, naming both roots and the
+// bare-worktree layout recipe that the error points to.
+func TestResolveIdentityStageRefusesOutsideWorktree(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	checkout, worktree := outsideWorktreeDir(t)
+	t.Chdir(worktree)
+
+	_, err := resolveIdentityStage(
+		context.Background(),
+		options.RunOptions{ResolvedAgent: opencodeResolved(t)},
+		&termiotest.Mock{},
+	)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "outside its checkout")
+	require.Contains(t, err.Error(), worktree)
+	require.Contains(t, err.Error(), checkout)
+	require.Contains(t, err.Error(), docslink.PageURL("recipes/bare-worktrees"))
 }
 
 // TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
@@ -2183,6 +2204,79 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 
 	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "home-vol" || err != nil {
 		t.Errorf("liveHomeVolume() = %q, %v; want %q and no error", got, err, "home-vol")
+	}
+}
+
+// TestKeptVMMountedHome pins the readable named home mount lookup a kept VM's
+// session reports, including every way the mount can be unknown.
+func TestKeptVMMountedHome(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		handle msb.SandboxHandle
+		want   string
+	}{
+		"nil handle":        {handle: nil, want: ""},
+		"unreadable mounts": {handle: &msbtest.MockSandboxHandle{MountsErr: errors.New("mounts boom")}, want: ""},
+		"no home mount": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			"/data": msb.Mount.Named("data", msb.MountOptions{}),
+		}}, want: ""},
+		"named home": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			mounts.VMHomeDir: msb.Mount.Named("mounted-home", msb.MountOptions{}),
+		}}, want: "mounted-home"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := keptVMMountedHome(testCase.handle); got != testCase.want {
+				t.Errorf("keptVMMountedHome() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestPlanReconfigStageSkipVMKeepsTheHomeVolume pins that a dry run applies its
+// migrate action without replacing the volume, logging the deferral instead.
+func TestPlanReconfigStageSkipVMKeepsTheHomeVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     "vm",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: &msbtest.MockSandbox{},
+		Cfg:       &msb.SandboxConfig{Image: "img:old"},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	ui := termiotest.NewTestMock(t)
+	opts := options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "migrate"}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"},
+	}
+
+	plan, err := planReconfigForTest(t,
+		context.Background(),
+		configpaths.Get(),
+		session,
+		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
+		home,
+		true,
+		opts,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigForTest: %v", err)
+	}
+	if plan.homeVolume != "vol" {
+		t.Errorf("plan homeVolume = %q, want the skipped dry run's vol", plan.homeVolume)
+	}
+	if plan.decision.HomeAction == nil || *plan.decision.HomeAction != volume.ActionMigrate {
+		t.Errorf("plan HomeAction = %v, want migrate", plan.decision.HomeAction)
+	}
+	if !contains(joinStrings(ui.InfoCalls), "dry-run-vm: migrate deferred") {
+		t.Errorf("infos = %v, want the migrate deferral notice", ui.InfoCalls)
 	}
 }
 
