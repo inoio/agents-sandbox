@@ -237,12 +237,14 @@ The dialog does not show what the script contains.
 
 A script stays out if it is missing, links out of the directory, is not a text file, is very large, or holds a
 credential your settings name. A line the screen is unsure of — a word that could be a token behind a secret-named
-`${VAR:+…` only after the first `;`, `|` or `&` in its operand with no secret-named assignment after it, or any command-substitution fallback of a key-like
-variable, quoted or nested alike, such as `${API_TOKEN:-$(cat secrets-v2/token)}` — does not keep the script out by
+`${VAR:+…` only after the first `;`, `|` or `&` in its operand with no secret-named assignment after it, or a command
+substitution `$(…)` directly after the `-`, `:-`, `=` or `:=` of a key-like variable, quoted or not, such as
+`${API_TOKEN:-$(cat secrets-v2/token)}` — does not keep the script out by
 itself: the hook question names the line it starts on (`from line N`), and asks whether to copy the script anyway, with
 `no` as the default and the line shown only on request. `no` leaves out the hook and its script, and the report names
 the line; a question that fails decides like a `no`. A declined script stays out for every referrer, such as a status
-line.
+line. A fallback of a key-like variable written with a backtick or with text before the `$(` keeps the script out
+with no question.
 
 A script whose check is certain — a known token shape, a literal under a secret-named name, a webhook URL, or a
 `${…:+…}` find whose operand holds a word that could be a token before the first `;`, `|` or `&`, including an

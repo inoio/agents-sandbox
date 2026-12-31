@@ -706,13 +706,14 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   at the first `;`, `|` or `&`: a token-shaped word (eight or more characters with a letter and a digit) before the
   cut is certain as on main, one only after it is certain when the part after the cut assigns to a secret-named
   variable (plain, `export` or `local`), and one only after it is unsure, with nothing else deciding. Certain finds —
-  a known token shape, a literal under a secret-named name, a webhook URL, and a `${…:+…}` find with a token before
+  a known token shape, a literal under a secret-named name, a webhook URL, a backtick or text before the `$(` in a
+  fallback of a key-like variable, and a `${…:+…}` find with a token before
   the cut (`PASSWORD="${TOKEN:+on}<literal>"`, also across a backslash continuation) or one only after the cut with a
   secret-named assignment after it — keep hook and script out without a
   question, and name their line in the hooks question and left-out report when a single line holds the find, never
   the line's content, and name no line when only the whole script matches. Unsure finds — a
-  token only after the cut (`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`), and any command-substitution fallback of a
-  key-like variable, quoted or nested alike and always asking without reading its body
+  token only after the cut (`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`), and a command substitution `$(…)` directly
+  after the `-`, `:-`, `=` or `:=` of a key-like variable, quoted or not, always asking without reading its body
   (`${API_TOKEN:-$(cat secrets-v2/token)}`) — take their line and text from the regex match offset, so a fallback split
   across lines names the line it starts on, and make the hooks question name them: "`check.sh` from line 3 may contain a
   secret. Copy it anyway?" (default no; the line is shown only on request), with the note that the value can go into
