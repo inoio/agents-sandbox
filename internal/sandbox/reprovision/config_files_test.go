@@ -176,11 +176,13 @@ func TestResolveConfigSource(t *testing.T) {
 				name = tc.wantFallback
 			}
 			want := ConfigSource{
-				UserDirs:          []string{filepath.Join(cp.UserConfigDir(), name)},
-				ProjectDir:        filepath.Join(cp.ProjectConfigDir(), name),
-				Fallback:          tc.wantFallback,
-				PrimaryUserDirs:   []string{filepath.Join(cp.UserConfigDir(), "opencode2")},
-				PrimaryProjectDir: filepath.Join(cp.ProjectConfigDirAbs(), "opencode2"),
+				UserDirs:            []string{filepath.Join(cp.UserConfigDir(), name)},
+				UserDirKinds:        []configpaths.ScopeKind{configpaths.ScopeGenericUser},
+				ProjectDir:          filepath.Join(cp.ProjectConfigDir(), name),
+				Fallback:            tc.wantFallback,
+				PrimaryUserDirs:     []string{filepath.Join(cp.UserConfigDir(), "opencode2")},
+				PrimaryUserDirKinds: []configpaths.ScopeKind{configpaths.ScopeGenericUser},
+				PrimaryProjectDir:   filepath.Join(cp.ProjectConfigDirAbs(), "opencode2"),
 			}
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("ResolveConfigSource = %+v, want %+v (-want +got):\n%s", got, want, diff)
@@ -193,15 +195,21 @@ func TestDescribeConfigScopes(t *testing.T) {
 	existing := t.TempDir()
 	missing := filepath.Join(t.TempDir(), "missing")
 	userDirs := func(dirs ...string) []string { return dirs }
+	userKinds := func(kinds ...configpaths.ScopeKind) []configpaths.ScopeKind { return kinds }
 
-	if got := describeConfigScopes(userDirs(missing), missing, true); got != "(none)" {
+	if got := describeConfigScopes(
+		userDirs(missing),
+		userKinds(configpaths.ScopeGenericUser),
+		missing,
+		true,
+	); got != "(none)" {
 		t.Errorf("onlyExisting with nothing present = %q, want (none)", got)
 	}
-	onlyExisting := describeConfigScopes(userDirs(existing), missing, true)
+	onlyExisting := describeConfigScopes(userDirs(existing), userKinds(configpaths.ScopeGenericUser), missing, true)
 	if !strings.Contains(onlyExisting, "user: ") || strings.Contains(onlyExisting, "project:") {
 		t.Errorf("onlyExisting should list only the present scope, got %q", onlyExisting)
 	}
-	targets := describeConfigScopes(userDirs(existing), missing, false)
+	targets := describeConfigScopes(userDirs(existing), userKinds(configpaths.ScopeGenericUser), missing, false)
 	if !strings.Contains(targets, "user: ") || !strings.Contains(targets, "project: ") {
 		t.Errorf("targets should list both scopes, got %q", targets)
 	}
@@ -212,6 +220,7 @@ func TestDescribeConfigScopes(t *testing.T) {
 	// project scope being the only one present must not drop the user scope.
 	if got, want := describeConfigScopes(
 		userDirs(missing),
+		userKinds(configpaths.ScopeGenericUser),
 		existing,
 		false,
 	), fmt.Sprintf(
@@ -225,6 +234,7 @@ func TestDescribeConfigScopes(t *testing.T) {
 	// user scope being absent must not drop the project scope.
 	if got, want := describeConfigScopes(
 		userDirs(missing),
+		userKinds(configpaths.ScopeGenericUser),
 		existing,
 		true,
 	), fmt.Sprintf(
@@ -236,6 +246,7 @@ func TestDescribeConfigScopes(t *testing.T) {
 	// Every user scope dir is named, in order, before the project dir.
 	if got, want := describeConfigScopes(
 		userDirs(existing, missing),
+		userKinds(configpaths.ScopeGenericUser, configpaths.ScopePerSlugUser),
 		existing,
 		true,
 	), fmt.Sprintf("user: %q, project: %q", existing, existing); got != want {
@@ -243,7 +254,15 @@ func TestDescribeConfigScopes(t *testing.T) {
 	}
 	// An empty projectDir must not be named as if it were a read scope: the
 	// project entry is emitted only when a dir is present.
-	if got := describeConfigScopes(userDirs(existing), "", false); strings.Contains(got, "project:") {
+	if got := describeConfigScopes(
+		userDirs(existing),
+		userKinds(configpaths.ScopeGenericUser),
+		"",
+		false,
+	); strings.Contains(
+		got,
+		"project:",
+	) {
 		t.Errorf("an empty project dir must not be described, got %q", got)
 	}
 }
@@ -2322,6 +2341,13 @@ func TestResolveConfigSourceOneNamespaceAcrossScopes(t *testing.T) {
 	if diff := cmp.Diff(wantUserDirs, src.UserDirs); diff != "" {
 		t.Errorf("UserDirs = %v, want %v (-want +got):\n%s", src.UserDirs, wantUserDirs, diff)
 	}
+	wantUserKinds := []configpaths.ScopeKind{configpaths.ScopeGenericUser, configpaths.ScopePerSlugUser}
+	if diff := cmp.Diff(wantUserKinds, src.UserDirKinds); diff != "" {
+		t.Errorf("UserDirKinds = %v, want %v (-want +got):\n%s", src.UserDirKinds, wantUserKinds, diff)
+	}
+	if diff := cmp.Diff(wantUserKinds, src.PrimaryUserDirKinds); diff != "" {
+		t.Errorf("PrimaryUserDirKinds = %v, want %v (-want +got):\n%s", src.PrimaryUserDirKinds, wantUserKinds, diff)
+	}
 	if want := filepath.Join(project, "opencode2"); src.ProjectDir != want {
 		t.Errorf("ProjectDir = %q, want %q", src.ProjectDir, want)
 	}
@@ -2352,7 +2378,7 @@ func TestResolveConfigSourceFallbackWarningNamesLegacy(t *testing.T) {
 	if src.Fallback != "opencode" {
 		t.Errorf("Fallback = %q, want opencode", src.Fallback)
 	}
-	described := describeConfigScopes(src.UserDirs, src.ProjectDir, true)
+	described := describeConfigScopes(src.UserDirs, src.UserDirKinds, src.ProjectDir, true)
 	if !strings.Contains(described, legacy) {
 		t.Errorf("describeConfigScopes = %q, want the legacy dir %q", described, legacy)
 	}

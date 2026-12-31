@@ -32,21 +32,27 @@ var evalProvisionRules = agent.EvalProvisionRules
 const VMHomeDir = mounts.VMHomeDir
 
 // ConfigSource is the resolved launcher config dirs for an agent. UserDirs holds
-// every user scope's config dir in precedence order (generic, per-slug), and
-// ProjectDir holds the project scope's. Fallback is the legacy dir name actually
-// in use, or "" when the primary dirs are used. PrimaryUserDirs/PrimaryProjectDir
-// are the primary (non-fallback) dirs the agent migrates to, carried from
-// resolution so a caller need not re-derive (and re-validate) them.
+// every user scope's config dir in precedence order (generic, project groups
+// outer to inner, per-slug), and UserDirKinds carries the matching scope kind
+// for each entry in order. ProjectDir holds the project scope's. Fallback is the
+// legacy dir name actually in use, or "" when the primary dirs are used.
+// PrimaryUserDirs/PrimaryUserDirKinds/PrimaryProjectDir are the primary
+// (non-fallback) dirs the agent migrates to, carried from resolution so a caller
+// need not re-derive (and re-validate) them.
 type ConfigSource struct {
-	UserDirs          []string
-	ProjectDir        string
-	Fallback          string
-	PrimaryUserDirs   []string
-	PrimaryProjectDir string
+	UserDirs            []string
+	UserDirKinds        []cp.ScopeKind
+	ProjectDir          string
+	Fallback            string
+	PrimaryUserDirs     []string
+	PrimaryUserDirKinds []cp.ScopeKind
+	PrimaryProjectDir   string
 }
 
 // ResolveConfigSource picks the agent's launcher config dirs from the ordered
-// config scopes. The primary namespace wins when its dir exists in any scope;
+// config scopes. Every non-project scope (generic user, project groups, and
+// per-slug user) is a user scope in order and contributes its kind parallel to
+// its dir. The primary namespace wins when its dir exists in any scope;
 // otherwise the first alias whose dir exists in any scope is used for every scope.
 // When nothing exists the primary dirs are returned and Fallback is empty. The
 // choice is one global decision: a per-slug primary dir drops a generic legacy
@@ -57,6 +63,10 @@ func ResolveConfigSource(a agent.Agent, scopes []cp.ConfigScope) (ConfigSource, 
 		return ConfigSource{}, err
 	}
 	userScopes, projectScope, hasProject := splitConfigScopes(scopes)
+	userKinds := make([]cp.ScopeKind, len(userScopes))
+	for i, scope := range userScopes {
+		userKinds[i] = scope.Kind
+	}
 	userCandidates := make([][]string, len(names))
 	projectCandidates := make([]string, len(names))
 	for i, name := range names {
@@ -68,11 +78,13 @@ func ResolveConfigSource(a agent.Agent, scopes []cp.ConfigScope) (ConfigSource, 
 		}
 	}
 	src := ConfigSource{
-		UserDirs:          userCandidates[0],
-		ProjectDir:        projectCandidates[0],
-		Fallback:          "",
-		PrimaryUserDirs:   userCandidates[0],
-		PrimaryProjectDir: projectCandidates[0],
+		UserDirs:            userCandidates[0],
+		UserDirKinds:        userKinds,
+		ProjectDir:          projectCandidates[0],
+		Fallback:            "",
+		PrimaryUserDirs:     userCandidates[0],
+		PrimaryUserDirKinds: userKinds,
+		PrimaryProjectDir:   projectCandidates[0],
 	}
 	primaryExists, err := anyDirExists(candidateDirs(userCandidates[0], projectCandidates[0])...)
 	if err != nil {
@@ -89,6 +101,7 @@ func ResolveConfigSource(a agent.Agent, scopes []cp.ConfigScope) (ConfigSource, 
 		}
 		if exists {
 			src.UserDirs = userCandidates[i]
+			src.UserDirKinds = userKinds
 			src.ProjectDir = projectCandidates[i]
 			src.Fallback = names[i]
 			return src, nil
@@ -164,15 +177,26 @@ func anyDirExists(dirs ...string) (bool, error) {
 	return false, statErr
 }
 
-// describeConfigScopes renders every user scope dir and the project dir. When
-// onlyExisting is set, scopes whose dir is absent are omitted rather than named as
-// if read.
-func describeConfigScopes(userDirs []string, projectDir string, onlyExisting bool) string {
+// describeConfigScopes renders every user scope dir and the project dir. Each
+// user dir is labelled group when its parallel scope kind is ScopeGroup and user
+// otherwise. When onlyExisting is set, scopes whose dir is absent are omitted
+// rather than named as if read.
+func describeConfigScopes(
+	userDirs []string,
+	userKinds []cp.ScopeKind,
+	projectDir string,
+	onlyExisting bool,
+) string {
 	var parts []string
-	for _, dir := range userDirs {
-		if !onlyExisting || IsDir(dir) {
-			parts = append(parts, fmt.Sprintf("user: %q", dir))
+	for i, dir := range userDirs {
+		if onlyExisting && !IsDir(dir) {
+			continue
 		}
+		label := "user"
+		if i < len(userKinds) && userKinds[i] == cp.ScopeGroup {
+			label = "group"
+		}
+		parts = append(parts, fmt.Sprintf("%s: %q", label, dir))
 	}
 	if projectDir != "" && (!onlyExisting || IsDir(projectDir)) {
 		parts = append(parts, fmt.Sprintf("project: %q", projectDir))
@@ -340,13 +364,15 @@ func LoadConfigFiles(
 // explicit host and VM home directories: the merged agent config, the home
 // files (from the home: key of the config files), and the default drop-in copy of the
 // agent's host config (per its provision rules, unless host config provisioning
-// is disabled). Home files and hooks are read from every config scope in
-// precedence order (generic user, per-slug user when configSlug is set, then
-// project), with later scopes overriding earlier ones. It warns about any home
-// source that does not exist on the host and about malformed provision rules.
-// Home files and the merged config override provisioned defaults for the same VM
-// path. The agent's merged-config path is reserved: a home target colliding with
-// it is rejected.
+// is disabled). The merged agent config is read from every config scope in
+// precedence order (generic user, project groups outer to inner, per-slug user
+// when configSlug is set, then project), with later scopes overriding earlier
+// ones. Home files and hooks remain group-free in this slice: they are read from
+// the group-free config scopes (generic user, per-slug user when configSlug is
+// set, then project). It warns about any home source that does not exist on the
+// host and about malformed provision rules. Home files and the merged config
+// override provisioned defaults for the same VM path. The agent's merged-config
+// path is reserved: a home target colliding with it is rejected.
 func LoadConfigFilesForHost(
 	a agent.Resolved,
 	configSlug string,
@@ -354,12 +380,13 @@ func LoadConfigFilesForHost(
 	ui termio.Logger,
 	provisionHostConfig bool,
 ) (*ConfigFiles, error) {
-	scopes := cp.ConfigScopes(cp.Get(), configSlug)
+	paths := cp.Get()
+	scopes := cp.ConfigScopesWithGroups(paths, configSlug)
 	src, err := ResolveConfigSource(a.Profile, scopes)
 	if err != nil {
 		return nil, err
 	}
-	scopeDirs := cp.ScopeDirs(scopes)
+	scopeDirs := cp.ScopeDirs(cp.ConfigScopes(paths, configSlug))
 	subject := resolveConfigSubject(a, vmHome)
 	merged, err := subject.buildMergedConfig(src, nil)
 	if err != nil {
@@ -413,10 +440,10 @@ func LoadConfigFilesForHost(
 				"a partial copy will not fall back for the rest. The guest ~/.config/opencode path is unchanged.",
 			a.Profile.Name(),
 			src.Fallback,
-			describeConfigScopes(legacyUserDirs, legacyProject, true),
+			describeConfigScopes(legacyUserDirs, src.UserDirKinds, legacyProject, true),
 			a.Profile.ConfigDirName(),
 			a.Profile.ConfigDirName(),
-			describeConfigScopes(src.PrimaryUserDirs, src.PrimaryProjectDir, false),
+			describeConfigScopes(src.PrimaryUserDirs, src.PrimaryUserDirKinds, src.PrimaryProjectDir, false),
 		)
 	}
 	return &ConfigFiles{
