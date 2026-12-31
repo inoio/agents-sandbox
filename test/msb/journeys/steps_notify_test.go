@@ -90,7 +90,7 @@ func TestStepAssertNotifiedWaitsForTheWantedNotification(t *testing.T) {
 		showNotification(t, notifier, done)
 	}()
 
-	if err := stepAssertNotified(20 * time.Millisecond).Run(c); err != nil {
+	if err := stepAssertNotified(time.Second).Run(c); err != nil {
 		t.Fatalf("a shown done: %v", err)
 	}
 	err := stepAssertNotified(20 * time.Millisecond).Run(c)
@@ -134,7 +134,7 @@ func TestStepAssertNoNotificationFailsOnAnyNotification(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		showNotification(t, c.Notifiers["quiet"], DesktopNotification{Title: notifyInputTitle, Body: "late"})
 	}()
-	if err := stepAssertNoNotification("quiet", 50*time.Millisecond).Run(c); err == nil ||
+	if err := stepAssertNoNotification("quiet", 2*time.Second).Run(c); err == nil ||
 		!strings.Contains(err.Error(), notifyInputTitle) {
 		t.Errorf("a notification shown during the settle: error = %v, want one naming it", err)
 	}

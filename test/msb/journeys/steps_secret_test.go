@@ -220,7 +220,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 }
 
 func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
-	t.Parallel()
+	// Not parallel: replaces the package-level write seam.
 	facts := *opencode2Harness.Secret
 	original := secretWriteFile
 	t.Cleanup(func() { secretWriteFile = original })

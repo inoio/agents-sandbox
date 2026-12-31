@@ -463,7 +463,7 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 }
 
 func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T) {
-	t.Parallel()
+	// Not parallel: writes to the shared upstreamAuths map.
 	const agentName = "test-empty-imported-credential"
 	upstreamAuths[agentName] = upstreamAuth{}
 	t.Cleanup(func() { delete(upstreamAuths, agentName) })

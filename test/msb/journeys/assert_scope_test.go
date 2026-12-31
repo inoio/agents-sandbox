@@ -192,7 +192,7 @@ func TestAssertCredentialValueAbsentReportsScopeInspectionErrors(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentReportsWalkErrors(t *testing.T) {
-	t.Parallel()
+	// Not parallel: replaces the package-level walk seam.
 	dir := t.TempDir()
 	file := filepath.Join(dir, "settings.json")
 	writeTestFile(t, file, "{}")
@@ -238,7 +238,7 @@ func TestAssertCredentialValueAbsentSkipsDirectories(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentReportsFileReadErrors(t *testing.T) {
-	t.Parallel()
+	// Not parallel: replaces the package-level read seam.
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "settings.json"), "{}")
 	originalRead := readCredentialScopeFile

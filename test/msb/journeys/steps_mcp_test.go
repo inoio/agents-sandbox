@@ -365,7 +365,7 @@ func (l *fakeLoopbackListener) Close() error {
 func (l *fakeLoopbackListener) Addr() net.Addr { return l.addr }
 
 func TestFreeLoopbackCallbackPortRetriesEightTimes(t *testing.T) {
-	t.Parallel()
+	// Not parallel: replaces the package-level probe.
 	sentinel := errors.New("probe boom")
 	calls := 0
 	original := probeFreeLoopbackCallbackPort
@@ -384,7 +384,7 @@ func TestFreeLoopbackCallbackPortRetriesEightTimes(t *testing.T) {
 }
 
 func TestFreeLoopbackCallbackPortReturnsTheFirstSuccess(t *testing.T) {
-	t.Parallel()
+	// Not parallel: replaces the package-level probe.
 	calls := 0
 	original := probeFreeLoopbackCallbackPort
 	t.Cleanup(func() { probeFreeLoopbackCallbackPort = original })

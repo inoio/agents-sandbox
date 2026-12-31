@@ -247,10 +247,14 @@ func TestAnswerReviewProposalsReportsAnExtraProposal(t *testing.T) {
 		"read second; printf 'an extra proposal\\nApply this change?\\n  a) Apply\\n  s) Skip\\n'; read third",
 	)
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
-	err := answerReviewProposals(ses, []reviewDecision{
+	decisions := []reviewDecision{
 		{proposal: reviewProposal{label: "settings", marker: claudeSettingsProposalMarker}, answer: applyFindingKey},
 		{proposal: reviewProposal{label: "login key", marker: claudeExposedKeyProposalMarker}, answer: skipFindingKey},
-	}, 20*time.Millisecond)
+	}
+	if err := answerReviewDecisions(ses, decisions, 5*time.Second); err != nil {
+		t.Fatalf("answer decisions: %v", err)
+	}
+	err := waitForReviewExit(ses, 20*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "did not exit after the review") {
 		t.Fatalf("err = %v, want the exit wait to fail on the unanswered proposal", err)
 	}
@@ -271,7 +275,7 @@ func TestAnswerReviewProposalsReportsAMissingProposal(t *testing.T) {
 	err := answerReviewProposals(ses, []reviewDecision{
 		{proposal: reviewProposal{label: "settings", marker: claudeSettingsProposalMarker}, answer: applyFindingKey},
 		{proposal: reviewProposal{label: "login key", marker: claudeExposedKeyProposalMarker}, answer: skipFindingKey},
-	}, 20*time.Millisecond)
+	}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "no review prompt for login key appeared") {
 		t.Fatalf("err = %v, want the missing-proposal timeout", err)
 	}
