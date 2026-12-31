@@ -268,7 +268,7 @@ func persistSettingInDir(
 // key and then writes it to the project config in dir, restoring the previous
 // approval when the write fails.
 func writeApprovedProjectSetting(dir, checkoutSlug, key string, value any) error {
-	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value)
+	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value, false)
 	if err != nil {
 		return err
 	}

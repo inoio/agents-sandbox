@@ -804,44 +804,52 @@ func TestWriteSettingReplacesLiteralDottedKey(t *testing.T) {
 	}
 }
 
-// TestWriteLiteralSettingWritesALiteralDottedEntry pins the group-redirect
-// helper: it creates a top-level literal dotted entry rather than a nested
-// mapping, replaces an existing literal spelling case-insensitively, and adds
-// the literal entry beside an existing nested mapping.
-func TestWriteLiteralSettingWritesALiteralDottedEntry(t *testing.T) {
+// TestWriteSettingForTargetWritesLiteralOverride pins the literal override
+// shape: a literal winner in another directory makes the target create a
+// top-level literal dotted entry, replace an existing literal spelling
+// case-insensitively, and add the literal entry beside an existing nested
+// mapping.
+func TestWriteSettingForTargetWritesLiteralOverride(t *testing.T) {
 	for _, tc := range []struct {
-		name, initial, want string
+		name, ownerConfig, targetConfig, want string
 	}{
 		{
-			name: "empty file creates literal key",
-			want: "memory-autogrow.enabled: true\n",
+			name:        "empty target creates literal key",
+			ownerConfig: "memory-autogrow.enabled: false\n",
+			want:        "memory-autogrow.enabled: true\n",
 		},
 		{
-			name:    "replaces literal key case-insensitively",
-			initial: "Memory-Autogrow.Enabled: false\n",
-			want:    "Memory-Autogrow.Enabled: true\n",
+			name:         "replaces literal key case-insensitively",
+			targetConfig: "Memory-Autogrow.Enabled: false\n",
+			want:         "Memory-Autogrow.Enabled: true\n",
 		},
 		{
-			name:    "adds literal key beside nested mapping",
-			initial: "memory-autogrow:\n  enabled: false\n",
-			want:    "memory-autogrow:\n  enabled: false\nmemory-autogrow.enabled: true\n",
+			name:         "adds literal key beside nested mapping",
+			ownerConfig:  "memory-autogrow.enabled: false\n",
+			targetConfig: "memory-autogrow:\n  enabled: false\n",
+			want:         "memory-autogrow:\n  enabled: false\nmemory-autogrow.enabled: true\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			dir := configpaths.Get().UserConfigDir()
-			if tc.initial != "" {
-				testutil.WriteFile(t, dir, "config.yaml", tc.initial)
+			cp := configpaths.Get()
+			ownerDir := cp.UserConfigDir()
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if tc.ownerConfig != "" {
+				testutil.WriteFile(t, ownerDir, "config.yaml", tc.ownerConfig)
+			}
+			if tc.targetConfig != "" {
+				testutil.WriteFile(t, targetDir, "config.yaml", tc.targetConfig)
 			}
 
-			if err := WriteLiteralSetting(dir, "memory-autogrow.enabled", true); err != nil {
-				t.Fatalf("WriteLiteralSetting: %v", err)
+			if err := WriteSettingForTarget(cp, settingSlug, targetDir, "memory-autogrow.enabled", true); err != nil {
+				t.Fatalf("WriteSettingForTarget: %v", err)
 			}
 
-			if got := readTestFile(t, filepath.Join(dir, "config.yaml")); got != tc.want {
+			if got := readTestFile(t, filepath.Join(targetDir, "config.yaml")); got != tc.want {
 				t.Errorf("config = %q, want %q", got, tc.want)
 			}
-			value, ok := SettingValue(configpaths.Get(), "", "memory-autogrow.enabled")
+			value, ok := SettingValue(cp, settingSlug, "memory-autogrow.enabled")
 			if !ok || value != true {
 				t.Errorf("SettingValue(memory-autogrow.enabled) = %v, %v; want true", value, ok)
 			}
@@ -960,6 +968,24 @@ func TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner(t *test
 		filepath.Join(targetDir, "config.yaml"),
 	), "memory-autogrow.enabled: true\n"; got != want {
 		t.Errorf("target config = %q, want literal %q", got, want)
+	}
+}
+
+// TestSettingWriteIsNested pins that a nested winner is reported as nested
+// while a literal owner and an unowned key are not.
+func TestSettingWriteIsNested(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow:\n  enabled: false\n")
+	if !SettingWriteIsNested(cp, settingSlug, "memory-autogrow.enabled") {
+		t.Error("nested owner: SettingWriteIsNested = false, want true")
+	}
+	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
+	if SettingWriteIsNested(cp, settingSlug, "memory-autogrow.enabled") {
+		t.Error("literal owner: SettingWriteIsNested = true, want false")
+	}
+	if SettingWriteIsNested(cp, settingSlug, "unset-key") {
+		t.Error("unowned key: SettingWriteIsNested = true, want false")
 	}
 }
 

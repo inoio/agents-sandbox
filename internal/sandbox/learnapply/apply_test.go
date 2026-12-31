@@ -2316,6 +2316,39 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 	}
 }
 
+// TestApplyProjectWriteBesideLiteralNullKeepsTheApproval pins that a project
+// harden write to a nested value beside an inert literal dotted null leaves the
+// retained null in the recorded approval, so the next run does not ask for
+// approval of the launcher's own edit.
+func TestApplyProjectWriteBesideLiteralNullKeepsTheApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "network.profile")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "network.profile: null\nnetwork:\n  profile: public\n")
+	approveProjectLayer(t, cp)
+
+	ui, _ := interactiveUI()
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+		},
+	}
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
+	})
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+	if !projectLayerApproved(t, cp) {
+		t.Error("a project-scope write beside a literal null left the project config needing approval")
+	}
+	written := readFile(t, filepath.Join(cp.ProjectConfigDir(), "config.yaml"))
+	if !strings.Contains(written, "network.profile: null") || !strings.Contains(written, "profile: none") {
+		t.Errorf("project config = %q, want the inert null kept and nested profile none", written)
+	}
+}
+
 // secretFindingFor builds a one-write finding proposing a static secret with a
 // derivable host.
 func secretFindingFor(envVar string) analyser.Finding {
