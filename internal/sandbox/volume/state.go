@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -289,8 +290,12 @@ func (vm *Manager) commitHomeVolumePlan(
 	if !callbackRan {
 		// The transaction failed before it could run the callback (lock or read
 		// failure): still return a usable state rebuilt from the recovered
-		// volume alone, without prior carry-forward.
-		recoveredState = applyRecoveredHomeState(new(state.HomeState), plan.volume, info.Digest, true, fingerprints)
+		// volume alone, carrying only the retained-replacement record forward.
+		prior := new(state.HomeState)
+		if plan.state != nil {
+			prior.RetainedHomeVolumes = slices.Clone(plan.state.RetainedHomeVolumes)
+		}
+		recoveredState = applyRecoveredHomeState(prior, plan.volume, info.Digest, true, fingerprints)
 	}
 	return plan.volume, recoveredState, nil
 }
@@ -343,8 +348,10 @@ func applyRecoveredHomeState(
 ) state.HomeState {
 	learn := cur.Learn
 	if rebuild {
+		retained := slices.Clone(cur.RetainedHomeVolumes)
 		*cur = state.NewHomeState(recoveredVolume, digest)
 		*cur = fingerprints.Apply(*cur)
+		cur.RetainedHomeVolumes = retained
 	} else {
 		cur.HomeVolume = recoveredVolume
 		cur.ImageDigest = digest
@@ -396,6 +403,7 @@ func (vm *Manager) EnsureNewHome(
 	if skipVM {
 		volName := HomeVolumeName(k)
 		hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
+		hs.RetainedHomeVolumes = slices.Clone(observed.RetainedHomeVolumes)
 		ui.Infof("dry-run-vm: would create and prefill home volume %q (deferred to the next run with a VM)", volName)
 		return volName, hs, nil
 	}
@@ -429,6 +437,7 @@ func (vm *Manager) EnsureNewHome(
 			!reflect.DeepEqual(cur.Learn, observed.Learn)) {
 			return false, errors.New("learning session changed concurrently; retry the run to resolve its home")
 		}
+		hs.RetainedHomeVolumes = slices.Clone(cur.RetainedHomeVolumes)
 		*cur = hs
 		return true, nil
 	}); err != nil {

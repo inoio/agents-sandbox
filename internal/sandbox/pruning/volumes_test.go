@@ -3,11 +3,14 @@ package pruning
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -611,6 +614,88 @@ func TestPruneVolumesFailsClosedOnUnreadableRootState(t *testing.T) {
 	}
 }
 
+// TestPruneVolumesKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot
+// pins the #1043 data-loss race: the runtime volume list is a snapshot taken
+// before a concurrent edit creates and records a retained replacement, so
+// absence from the list proves nothing. The state is its only retention record
+// and must survive because the replacement exists at the runtime when the state
+// is decided.
+func TestPruneVolumesKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		slug        = "late-retained-1mjusbm3wikhb0"
+		staleVolume = "agents-sandbox-home-late-retained-1mjusbm3wikhb0-opencode-20260806T143022"
+		newRetained = "agents-sandbox-home-late-retained-1mjusbm3wikhb0-opencode-20260806T143099"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{staleHomeHandle(staleVolume)},
+	}
+	client.RemoveVolumeFn = func(_ context.Context, name string) error {
+		if name != staleVolume {
+			return nil
+		}
+		client.Volumes = append(client.Volumes, staleHomeHandle(newRetained))
+		return seedHomeState(key, state.HomeState{RetainedHomeVolumes: []string{newRetained}})
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := &termiotest.Mock{}
+	r, err := PruneVolumes(context.Background(), PruneState{
+		ToPrune: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}},
+	}, false, ui)
+	if err != nil {
+		t.Fatalf("PruneVolumes: %v", err)
+	}
+	if r.VolumesPruned != 1 || len(client.RemovedVolumes) != 1 || client.RemovedVolumes[0] != staleVolume {
+		t.Fatalf("expected only the stale volume removed: report=%+v removed=%v", r, client.RemovedVolumes)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("state whose retained replacement appeared after the snapshot must survive, got err=%v", err)
+	}
+	if diff := cmp.Diff([]string{newRetained}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
+// TestPruneVolumesKeepsStateWhenRetainedLookupFails pins the fail-closed
+// lookup: a transient error other than not-found must keep the state that
+// records the retained replacement rather than treating the volume as gone.
+func TestPruneVolumesKeepsStateWhenRetainedLookupFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		slug        = "lookup-fail-1mjusbm3wikhb0"
+		staleVolume = "agents-sandbox-home-lookup-fail-1mjusbm3wikhb0-opencode-20260806T143022"
+		retained    = "agents-sandbox-home-lookup-fail-1mjusbm3wikhb0-opencode-20260806T143099"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		Volumes:      []msb.VolumeHandle{staleHomeHandle(staleVolume)},
+		GetVolumeErr: errors.New("daemon unavailable"),
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := &termiotest.Mock{}
+	if _, err := PruneVolumes(context.Background(), PruneState{
+		ToPrune: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}},
+	}, false, ui); err != nil {
+		t.Fatalf("PruneVolumes: %v", err)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state must survive the failed retained-volume lookup, got err=%v", err)
+	}
+	if !warnContains(ui.WarnCalls, "failed to check the retained replacement volume") {
+		t.Errorf("WarnCalls = %v, want the fail-closed lookup warning", ui.WarnCalls)
+	}
+}
+
 func TestPruneVolumesKeepsStateWhenReferencedVolumeSiblingRemoved(t *testing.T) {
 	// The guard holds back the referenced volume, so removed[key] == 1 while
 	// exists[key] == 2, and the state names the surviving referenced volume.
@@ -653,6 +738,68 @@ func TestPruneVolumesKeepsStateWhenReferencedVolumeSiblingRemoved(t *testing.T) 
 			referenced,
 			err,
 		)
+	}
+}
+
+// TestPruneVolumesKeepsRetainedVolumes pins the #1043 ownership guard: a
+// replacement a failed edit retained in state is kept (and warned as a
+// retained replacement) while the same age would reclaim an unreferenced home
+// volume, and its state file survives with it.
+func TestPruneVolumesKeepsRetainedVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		slug       = "proj-aBc1234D"
+		retained   = "agents-sandbox-home-proj-aBc1234D-opencode-20260806T143022"
+		goneHome   = "agents-sandbox-home-proj-aBc1234D-opencode-20260801T090000"
+		otherAgent = "pi"
+	)
+	if err := seedHomeState(
+		state.Key{Slug: slug, Agent: "opencode"},
+		state.HomeState{HomeVolume: goneHome, RetainedHomeVolumes: []string{retained}},
+	); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	// Record the same keep under the other agent key: one obsolete counterpart
+	// must not block or change the retained volume's own verdict.
+	if err := seedHomeState(
+		state.Key{Slug: slug, Agent: otherAgent},
+		state.HomeState{RetainedHomeVolumes: []string{retained}},
+	); err != nil {
+		t.Fatalf("seed second key state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{staleHomeHandle(retained)},
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := &termiotest.Mock{}
+
+	r, err := PruneVolumes(context.Background(), PruneState{
+		Age: 7 * 24 * time.Hour,
+	}, false, ui)
+	if err != nil {
+		t.Fatalf("PruneVolumes: %v", err)
+	}
+	if r.VolumesPruned != 0 {
+		t.Errorf("VolumesPruned = %d, want 0 (the retained replacement is kept)", r.VolumesPruned)
+	}
+	if len(client.RemovedVolumes) != 0 {
+		t.Errorf("RemovedVolumes = %v, want none", client.RemovedVolumes)
+	}
+	wants := []string{
+		fmt.Sprintf(
+			"keeping home volume %s: still owned by %s/opencode (retained replacement), %s/pi (retained replacement)",
+			retained,
+			slug,
+			slug,
+		),
+	}
+	for _, want := range wants {
+		if !warnContains(ui.WarnCalls, want) {
+			t.Errorf("WarnCalls = %v, want %q", ui.WarnCalls, want)
+		}
+	}
+	if _, err := state.ReadState(state.Key{Slug: slug, Agent: "opencode"}); err != nil {
+		t.Errorf("the state of the kept volume's key must survive, got err=%v", err)
 	}
 }
 
@@ -811,6 +958,7 @@ func TestRemoveStateForGoneKeysProcessesKeysAfterASkippedOne(t *testing.T) {
 	}
 	ui := &termiotest.Mock{}
 	removeStateForGoneKeys(
+		context.Background(),
 		ui,
 		map[state.Key]int{kept: 1, gone: 1},
 		map[state.Key]int{kept: 2, gone: 0},
@@ -837,9 +985,44 @@ func TestRemoveStateForGoneKeysWarnsOnRemoveError(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui := &termiotest.Mock{}
-	removeStateForGoneKeys(ui, map[state.Key]int{k: 1}, nil)
+	removeStateForGoneKeys(context.Background(), ui, map[state.Key]int{k: 1}, nil)
 	if len(ui.WarnCalls) == 0 {
 		t.Error("expected a warning when state removal fails")
+	}
+}
+
+// TestRemoveStateForGoneKeysProcessesKeysAfterAFailedOne pins that a failed
+// state removal skips only its own key: the failing key sorts first, and the
+// later key is still processed, so one unreadable state never decides whether
+// another is reclaimed.
+func TestRemoveStateForGoneKeysProcessesKeysAfterAFailedOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	failing := state.Key{Slug: "aaaa-failing"}
+	succeeding := state.Key{Slug: "bbbb-succeeding"}
+	// A non-empty directory named state.yaml makes the state unreadable, so
+	// RemoveHomeStateIf fails for the failing key.
+	stateYAML := filepath.Join(state.KeyDir(failing), "state.yaml")
+	if err := os.MkdirAll(stateYAML, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateYAML, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedHomeState(succeeding, state.HomeState{}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	ui := &termiotest.Mock{}
+	removeStateForGoneKeys(
+		context.Background(),
+		ui,
+		map[state.Key]int{failing: 1, succeeding: 1},
+		map[state.Key]int{failing: 0, succeeding: 0},
+	)
+	if !warnContains(ui.WarnCalls, "failed to remove state file for key") {
+		t.Errorf("WarnCalls = %v, want the removal failure warning", ui.WarnCalls)
+	}
+	if _, err := state.ReadState(succeeding); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("the later key must still be processed after the failed one, got %v", err)
 	}
 }
 
@@ -898,7 +1081,7 @@ func TestPruneHomeVolumesSkipsAndContinues(t *testing.T) {
 
 	removed := pruneHomeVolumes(
 		context.Background(), client, handles, pruneState,
-		volume.NewVolumeOwnership(references, nil), false, ui, report)
+		volume.NewVolumeOwnership(references, nil, nil), false, ui, report)
 
 	if report.VolumesPruned != 1 {
 		t.Errorf(
@@ -962,7 +1145,7 @@ func TestRemoveStateForGoneKeysRemovesEveryKey(t *testing.T) {
 		removed[k] = 1
 	}
 
-	removeStateForGoneKeys(&termiotest.Mock{}, removed, map[state.Key]int{})
+	removeStateForGoneKeys(context.Background(), &termiotest.Mock{}, removed, map[state.Key]int{})
 
 	for _, k := range keys {
 		if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
@@ -982,7 +1165,12 @@ func TestRemoveStateForGoneKeysKeepsStateNamingAVolume(t *testing.T) {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 
-	removeStateForGoneKeys(&termiotest.Mock{}, map[state.Key]int{kept: 1}, map[state.Key]int{kept: 1})
+	removeStateForGoneKeys(
+		context.Background(),
+		&termiotest.Mock{},
+		map[state.Key]int{kept: 1},
+		map[state.Key]int{kept: 1},
+	)
 
 	if _, err := state.ReadState(kept); err != nil {
 		t.Errorf("state naming a home volume must survive, got err=%v", err)
@@ -1000,10 +1188,184 @@ func TestRemoveStateForGoneKeysKeepsStateNamingARecoveredVolume(t *testing.T) {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 
-	removeStateForGoneKeys(&termiotest.Mock{}, map[state.Key]int{kept: 1}, map[state.Key]int{kept: 1})
+	removeStateForGoneKeys(
+		context.Background(),
+		&termiotest.Mock{},
+		map[state.Key]int{kept: 1},
+		map[state.Key]int{kept: 1},
+	)
 
 	if _, err := state.ReadState(kept); err != nil {
 		t.Errorf("state naming a pending recovered volume must survive, got err=%v", err)
+	}
+}
+
+// TestRemoveStateForGoneKeysKeepsStateNamingARetainedVolume pins that a
+// retained replacement record (#1043) protects the state exactly like the
+// other recorded pointers: discarding it would orphan the failed edit's kept
+// replacement, which prune still keeps.
+func TestRemoveStateForGoneKeysKeepsStateNamingARetainedVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	kept := state.Key{Slug: "names-a-retained"}
+	if err := seedHomeState(kept, state.HomeState{RetainedHomeVolumes: []string{"vol-retained"}}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "vol-retained"}},
+	})
+
+	removeStateForGoneKeys(
+		context.Background(),
+		&termiotest.Mock{},
+		map[state.Key]int{kept: 1},
+		map[state.Key]int{kept: 1},
+	)
+
+	if _, err := state.ReadState(kept); err != nil {
+		t.Errorf("state naming a retained replacement must survive, got err=%v", err)
+	}
+}
+
+// TestPruneVolumesDropsStateWhoseOnlyRetainedVolumeIsGone pins that a stale
+// retained record whose volume no longer exists does not keep a state that
+// volume prune would otherwise drop.
+func TestPruneVolumesDropsStateWhoseOnlyRetainedVolumeIsGone(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		slug         = "gone-1mjusbm3wikhb0"
+		volume       = "agents-sandbox-home-gone-1mjusbm3wikhb0-opencode-20260806T143022"
+		goneRetained = "agents-sandbox-home-gone-1mjusbm3wikhb0-opencode-20251201T000000"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{goneRetained},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	client := &msbtest.MockMsbClient{Volumes: []msb.VolumeHandle{staleHomeHandle(volume)}}
+	msbtest.WithMsbMock(t, client)
+	ui := &termiotest.Mock{}
+	r, err := PruneVolumes(context.Background(), PruneState{Age: 7 * 24 * time.Hour}, false, ui)
+	if err != nil {
+		t.Fatalf("PruneVolumes: %v", err)
+	}
+	if r.VolumesPruned != 1 || len(client.RemovedVolumes) != 1 || client.RemovedVolumes[0] != volume {
+		t.Fatalf("expected the stale volume removed: report=%+v removed=%v", r, client.RemovedVolumes)
+	}
+	if _, err := state.ReadState(key); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("state whose only retained volume is gone should be dropped, err=%v", err)
+	}
+}
+
+// TestRetainedVolumeGoneHelpersIgnoreEmptyNames pins that an empty retained
+// entry is skipped by the gone-name helpers and never keeps a state.
+func TestRetainedVolumeGoneHelpersIgnoreEmptyNames(t *testing.T) {
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	runtimeGone, err := goneRetainedNamesInRuntime(context.Background(), []string{"", "gone"})
+	if err != nil {
+		t.Fatalf("goneRetainedNamesInRuntime: %v", err)
+	}
+	if len(runtimeGone) != 1 {
+		t.Errorf("goneRetainedNamesInRuntime = %v, want only \"gone\"", runtimeGone)
+	}
+	if !stateHasNoLiveVolume(
+		&state.HomeState{RetainedHomeVolumes: []string{"", "gone"}},
+		runtimeGone,
+	) {
+		t.Error("an empty retained entry must not keep the state")
+	}
+	if stateHasNoLiveVolume(
+		&state.HomeState{RetainedHomeVolumes: []string{"", "live"}},
+		runtimeGone,
+	) {
+		t.Error("an empty retained entry must not hide a later live retained volume")
+	}
+}
+
+func TestGoneRetainedNamesInRuntimeHandlesExistingGoneAndErrors(t *testing.T) {
+	t.Run("continues past an existing volume to a gone one", func(t *testing.T) {
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "present"}},
+		})
+		gone, err := goneRetainedNamesInRuntime(context.Background(), []string{"present", "gone"})
+		if err != nil {
+			t.Fatalf("goneRetainedNamesInRuntime: %v", err)
+		}
+		want := map[string]struct{}{"gone": {}}
+		if diff := cmp.Diff(want, gone); diff != "" {
+			t.Errorf("gone retained names differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("continues past an existing volume to a transient error and wraps it", func(t *testing.T) {
+		cause := errors.New("daemon unavailable")
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+				if name == "present" {
+					return &msbtest.MockVolumeHandle{Name_: name}, nil
+				}
+				var handle msb.VolumeHandle
+				return handle, cause
+			},
+		})
+		gone, err := goneRetainedNamesInRuntime(context.Background(), []string{"present", "broken"})
+		if !errors.Is(err, cause) {
+			t.Fatalf("error = %v, want it to wrap %v", err, cause)
+		}
+		if gone != nil {
+			t.Errorf("gone retained names = %v, want nil on error", gone)
+		}
+	})
+}
+
+// TestStateHasNoLiveVolumeInRuntime pins the runtime decision: a state that
+// records a live home volume is kept from the recorded pointer alone, without
+// consulting the runtime, so a retained lookup error cannot surface for it; a
+// retained lookup that fails for any reason other than not-found fails closed,
+// keeping the state and returning the error.
+func TestStateHasNoLiveVolumeInRuntime(t *testing.T) {
+	cause := errors.New("daemon unavailable")
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{GetVolumeErr: cause})
+
+	t.Run("a recorded volume keeps the state without consulting the runtime", func(t *testing.T) {
+		for _, cur := range []state.HomeState{
+			{HomeVolume: "vol-settled", RetainedHomeVolumes: []string{"vol-retained"}},
+			{RecoveredHomeVolume: "vol-recovered", RetainedHomeVolumes: []string{"vol-retained"}},
+		} {
+			removable, err := stateHasNoLiveVolumeInRuntime(context.Background(), &cur)
+			if err != nil {
+				t.Errorf("stateHasNoLiveVolumeInRuntime(%+v) = %v, want no error", cur, err)
+			}
+			if removable {
+				t.Errorf("state %+v records a live volume, want not removable", cur)
+			}
+		}
+	})
+
+	t.Run("a retained lookup error fails closed", func(t *testing.T) {
+		removable, err := stateHasNoLiveVolumeInRuntime(context.Background(), &state.HomeState{
+			RetainedHomeVolumes: []string{"vol-retained"},
+		})
+		if !errors.Is(err, cause) {
+			t.Errorf("error = %v, want it to wrap %v", err, cause)
+		}
+		if removable {
+			t.Error("a failed retained lookup must not mark the state removable")
+		}
+	})
+}
+
+// TestStateHasNoLiveVolumeKeepsRecordedVolumes pins that a recorded settled or
+// pending-recovery home volume keeps the state on its own, with no retained
+// record left to consult.
+func TestStateHasNoLiveVolumeKeepsRecordedVolumes(t *testing.T) {
+	for _, cur := range []state.HomeState{
+		{HomeVolume: "vol-settled"},
+		{RecoveredHomeVolume: "vol-recovered"},
+	} {
+		if stateHasNoLiveVolume(&cur, nil) {
+			t.Errorf("state %+v records a live volume, want not removable", cur)
+		}
 	}
 }
 
