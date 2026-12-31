@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1933,14 +1934,51 @@ func resolveWorkspacePath(dir string) (string, error) {
 
 // guestWorkspacePath maps the host cwd to the directory the agent should start
 // in inside the VM, given the host directory bound at /workspace: the cwd's
-// path relative to the bind root, appended with POSIX separators. A cwd that
-// cannot be related to the bind root starts at the workspace mount path.
+// path relative to the bind root, appended with POSIX separators. Components
+// align by filesystem identity like git's containment check, so a
+// differently-spelled alias of the bind root still resolves inside /workspace.
+// A relative path or a cwd outside the bind root starts at the workspace mount
+// path.
 func guestWorkspacePath(bindRoot, cwd string) string {
-	rel, err := filepath.Rel(bindRoot, cwd)
-	if err != nil {
-		return mounts.WorkspaceMountPath
+	guestParts := append([]string{mounts.WorkspaceMountPath}, workspaceOffset(bindRoot, cwd)...)
+	return path.Join(guestParts...)
+}
+
+// workspaceOffset returns the components of cwd below bindRoot, or nil when the
+// paths are relative, cwd is not under bindRoot, or they cannot be aligned.
+func workspaceOffset(bindRoot, cwd string) []string {
+	if !filepath.IsAbs(bindRoot) || !filepath.IsAbs(cwd) {
+		return nil
 	}
-	return path.Join(mounts.WorkspaceMountPath, filepath.ToSlash(rel))
+	rootParts := workspacePathComponents(bindRoot)
+	cwdParts := workspacePathComponents(cwd)
+	if len(cwdParts) < len(rootParts) {
+		return nil
+	}
+	for i, rootPart := range rootParts {
+		if rootPart == cwdParts[i] {
+			continue
+		}
+		rootInfo, rootErr := os.Stat(workspaceComponentPrefix(rootParts[:i+1]))
+		cwdInfo, cwdErr := os.Stat(workspaceComponentPrefix(cwdParts[:i+1]))
+		if rootErr != nil || cwdErr != nil || !os.SameFile(rootInfo, cwdInfo) {
+			return nil
+		}
+	}
+	return cwdParts[len(rootParts):]
+}
+
+func workspacePathComponents(path string) []string {
+	return strings.FieldsFunc(filepath.Clean(path), func(r rune) bool {
+		return r == rune(filepath.Separator)
+	})
+}
+
+func workspaceComponentPrefix(parts []string) string {
+	all := make([]string, 0, len(parts)+1)
+	all = append(all, string(filepath.Separator))
+	all = append(all, parts...)
+	return filepath.Join(all...)
 }
 
 // reportPublishedPorts prints the requested user mappings. Whether the running

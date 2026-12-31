@@ -1603,7 +1603,8 @@ func TestGuestWorkspacePath(t *testing.T) {
 		{"cwd is bind root", "/workspace", "/workspace", "/workspace"},
 		{"nested directory", "/repo", "/repo/internal/foo", "/workspace/internal/foo"},
 		{"nested worktree root", "/root/wt", "/root/wt", "/workspace"},
-		{"rel error falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
+		{"cwd ancestor of bind root", "/repo/internal", "/repo", mounts.WorkspaceMountPath},
+		{"relative bind falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := guestWorkspacePath(tc.bindRoot, tc.cwd); got != tc.want {
@@ -1611,6 +1612,41 @@ func TestGuestWorkspacePath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("mixed spelling aligns by component identity", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		realParent := filepath.Join(base, "RealParent")
+		bindRoot := filepath.Join(realParent, "Checkout")
+		if err := os.MkdirAll(filepath.Join(bindRoot, "wt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		aliasParent := filepath.Join(base, "alias-parent")
+		if err := os.Symlink(realParent, aliasParent); err != nil {
+			t.Fatal(err)
+		}
+		cwd := filepath.Join(aliasParent, "Checkout", "wt")
+		if got := guestWorkspacePath(bindRoot, cwd); got != "/workspace/wt" {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want /workspace/wt", bindRoot, cwd, got)
+		}
+	})
+	t.Run("sibling directories fall back to mount path", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindRoot := filepath.Join(base, "bind")
+		sibling := filepath.Join(base, "sibling")
+		for _, dir := range []string{bindRoot, sibling} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := guestWorkspacePath(bindRoot, sibling); got != mounts.WorkspaceMountPath {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want %q", bindRoot, sibling, got, mounts.WorkspaceMountPath)
+		}
+	})
 }
 
 // TestResolveServeHostPort pins the host port a run publishes the agent server

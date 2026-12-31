@@ -9,17 +9,25 @@ import (
 // TestWithinSeparatorBoundary pins the separator-aware prefix check: a sibling
 // whose name merely starts with the parent's must not count as inside it.
 func TestWithinSeparatorBoundary(t *testing.T) {
-	if !within("/a/b", "/a/b") {
+	base := t.TempDir()
+	parent := filepath.Join(base, "b")
+	sibling := filepath.Join(base, "bc")
+	for _, dir := range []string{parent, sibling} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !within(parent, parent) {
 		t.Error("a path must be within itself")
 	}
-	if !within("/a/b", "/a/b/c") {
-		t.Error("/a/b/c is within /a/b")
+	if !within(parent, filepath.Join(parent, "c")) {
+		t.Error("a child is within its parent")
 	}
-	if within("/a/b", "/a/bc") {
-		t.Error("/a/bc is not within /a/b (no separator boundary)")
+	if within(parent, sibling) {
+		t.Error("a sibling sharing the parent's name prefix is not within it")
 	}
-	if within("/a/b/c", "/a/b") {
-		t.Error("/a/b is not within its descendant /a/b/c")
+	if within(filepath.Join(parent, "c"), parent) {
+		t.Error("the parent is not within its descendant")
 	}
 	if !within("a/b", "a/b/c") {
 		t.Error("relative a/b/c is within a/b")
