@@ -176,8 +176,8 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 		return nil, err
 	}
 
-	// Group home content is staged for the home slice: home layers stay on the
-	// group-free scopes while the launcher file layers read groups.
+	// Home layers stay on the group-free scopes: group home layers are not
+	// loaded while the launcher file layers read groups.
 	homeLayers, hasHome, err := homeconfig.LoadLayers(
 		configpaths.ScopeDirs(configpaths.ConfigScopes(paths, slug)),
 	)
@@ -282,8 +282,8 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 }
 
 // ParseLayerSettings parses the launcher config file data read from path like
-// a merged layer, and returns the settings it sets (keys lowercased, nested
-// maps kept).
+// a merged layer, and returns the settings it sets (keys normalized, nested
+// maps kept, explicit nulls preserved as nil).
 func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
@@ -291,8 +291,70 @@ func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
 	}
 	v := viper.New()
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
-	_ = v.MergeConfigMap(values)
-	return v.AllSettings(), nil
+	// AllSettings drops nil values, so explicit nulls are marked before the
+	// merge and restored afterward.
+	_ = v.MergeConfigMap(markNullSettings(values))
+	settings := v.AllSettings()
+	restoreNullSettings(settings)
+	return settings, nil
+}
+
+// nullSettingSentinel marks an explicit null leaf while viper normalizes a
+// layer, so AllSettings keeps the key.
+type nullSettingSentinel struct{}
+
+func markNullSettings(values map[string]any) map[string]any {
+	marked := make(map[string]any, len(values))
+	for key, child := range values {
+		marked[key] = markNullSetting(child)
+	}
+	return marked
+}
+
+func markNullSetting(value any) any {
+	switch typed := value.(type) {
+	case nil:
+		return &nullSettingSentinel{}
+	case map[string]any:
+		return markNullSettings(typed)
+	case map[any]any:
+		marked := make(map[string]any, len(typed))
+		for key, child := range typed {
+			marked[fmt.Sprint(key)] = markNullSetting(child)
+		}
+		return marked
+	case []any:
+		marked := make([]any, len(typed))
+		for index, item := range typed {
+			marked[index] = markNullSetting(item)
+		}
+		return marked
+	default:
+		return value
+	}
+}
+
+func restoreNullSettings(settings map[string]any) {
+	for key, value := range settings {
+		settings[key] = restoreNullSetting(value)
+	}
+}
+
+func restoreNullSetting(value any) any {
+	switch typed := value.(type) {
+	case *nullSettingSentinel:
+		return nil
+	case map[string]any:
+		restoreNullSettings(typed)
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = restoreNullSetting(item)
+		}
+		return typed
+	default:
+		return value
+	}
 }
 
 // recordMountLayerSources records the config file that supplied each mount

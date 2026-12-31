@@ -576,6 +576,56 @@ func TestParseLayerSettingsReadsOneLayerAlone(t *testing.T) {
 	}
 }
 
+// TestParseLayerSettingsPreservesExplicitNulls pins that one layer's explicit
+// null leaves stay in the projection with viper's key normalization, because a
+// higher layer's null clears a lower layer's value during the merge even though
+// AllSettings drops nil values.
+func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
+	want := map[string]any{
+		"memory":   nil,
+		"tmp-size": nil,
+		"network": map[string]any{
+			"profile": "public",
+			"extra":   nil,
+		},
+	}
+	for ext, data := range map[string]string{
+		".yaml":  "Memory: null\nTmp-Size: null\nNetwork:\n  Profile: public\n  Extra: null\n",
+		".json5": "{Memory: null, 'Tmp-Size': null, Network: {Profile: 'public', Extra: null}}",
+	} {
+		t.Run(ext, func(t *testing.T) {
+			settings, err := ParseLayerSettings("config"+ext, []byte(data))
+			if err != nil {
+				t.Fatalf("ParseLayerSettings: %v", err)
+			}
+			if diff := cmp.Diff(want, settings); diff != "" {
+				t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+			}
+		})
+	}
+}
+
+// TestNewResolverStillClearsALowerLayerWithAnExplicitNull pins that the
+// resolver's merge keeps clearing a lower layer's value when a higher layer
+// sets the key to null.
+func TestNewResolverStillClearsALowerLayerWithAnExplicitNull(t *testing.T) {
+	groupDir, _ := withGroupLauncherConfig(t)
+	cp := configpaths.Get()
+	if err := os.MkdirAll(cp.UserConfigDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{KeyDocker: true})
+	testutil.WriteFile(t, groupDir, "config.yaml", KeyDocker+": null\n")
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	if r.Config().Docker {
+		t.Error("Docker = true, want false after the group null override")
+	}
+}
+
 func TestParseLayerSettingsReportsAnUnparsableFile(t *testing.T) {
 	for ext, data := range map[string]string{".yaml": "memory: [unclosed\n", ".json5": "{memory: [}"} {
 		if _, err := ParseLayerSettings("config"+ext, []byte(data)); err == nil {

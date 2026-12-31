@@ -34,8 +34,9 @@ const (
 var evalSymlinks = filepath.EvalSymlinks
 
 // LayerSettingOwner returns the directory of the file layer whose value the
-// launcher resolves for key (project config > per-slug user config > generic
-// user config), or ok=false when no file layer sets it. It follows the same
+// launcher resolves for key (project config > per-slug user config > group
+// config dirs outer to inner > generic user config), or ok=false when no file
+// layer sets it. It follows the same
 // merge precedence as NewResolver: the file layers merge lowest to highest, and
 // a literal dotted key such as memory-autogrow.max keeps shadowing a nested
 // memory-autogrow.max at a higher layer because viper resolves the longest

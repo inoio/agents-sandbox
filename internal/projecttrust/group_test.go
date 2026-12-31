@@ -75,6 +75,68 @@ func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestGroupApprovalBindsExplicitNullLauncherSettings pins that adding or
+// changing an explicit-null key changes the group projection digest, requires
+// approval, and is refused by the guard read until re-approved.
+func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		beforeConfig string
+		after        string
+		wantEntry    string
+	}{
+		{
+			name:      "env-only group gains a null-only config",
+			after:     "memory: null\n",
+			wantEntry: "memory: null",
+		},
+		{
+			name:         "existing config gains a null key",
+			beforeConfig: "memory: 8G\n",
+			after:        "memory: 8G\ntmp-size: null\n",
+			wantEntry:    "tmp-size: null",
+		},
+		{
+			name:         "existing config changes a value to null",
+			beforeConfig: "memory: 8G\n",
+			after:        "memory: null\n",
+			wantEntry:    "memory: null",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+			if tc.beforeConfig != "" {
+				writeGroupFile(t, groupDir, "config.yaml", tc.beforeConfig)
+			}
+			initial, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			approval := toApproval(initial)
+			require.True(t, Evaluate(initial, approval).Approved)
+
+			t.Cleanup(projectguard.Install(nil, nil))
+			GuardLayers(GroupGuardLayer(groupDir, initial))
+
+			writeGroupFile(t, groupDir, "config.yaml", tc.after)
+			changed, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			require.NotEqual(t, initial.Digest(), changed.Digest())
+			require.False(t, Evaluate(changed, approval).Approved)
+
+			var entries []string
+			for _, input := range changed.Inputs {
+				if input.Kind == KindLauncherConfig {
+					entries = append(entries, input.Entries...)
+				}
+			}
+			require.Contains(t, entries, tc.wantEntry)
+
+			_, err = projectguard.ReadFile(filepath.Join(groupDir, "config.yaml"), os.ReadFile)
+			require.ErrorIs(t, err, projectguard.ErrNotApproved)
+		})
+	}
+}
+
 func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
 	cwd := t.TempDir()
 	writeGroupFile(t, cwd, configpaths.EnvFileName, "CWD_ENV=must-not-be-read\n")
