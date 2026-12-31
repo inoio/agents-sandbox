@@ -713,7 +713,10 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 			selected: []string{nodeHook, plainHook}, asked: []string{nodeHook}, installed: true,
 			imported: []string{plainHook}, leftOut: []string{nodeHook},
 		},
-		"declined alone": {selected: []string{nodeHook}, asked: []string{nodeHook}, installed: true},
+		"declined alone": {
+			selected: []string{nodeHook}, asked: []string{nodeHook}, installed: true,
+			leftOut: []string{nodeHook},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked []string
@@ -938,4 +941,187 @@ func TestStrictSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
 
 	require.ErrorContains(t, err, "Did not copy the transfer unit")
 	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
+}
+
+// unsureHookSettings are hooks whose scripts the import offers, so the answers
+// to the unsure scripts can be recorded like the prompt records them.
+const unsureHookSettings = `{"hooks":{"Stop":[{"hooks":[` +
+	`{"type":"command","command":"echo done"},` +
+	"{" +
+	`"type":"command","command":"bash ~/.claude/hooks/check.sh"}]}]}}`
+
+// unsureHookScript is a script whose line the screen is unsure of: the operand
+// of `${CORP_TOKEN:+…` holds what may be a new command.
+const unsureHookScript = "#!/bin/sh\n" +
+	`echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md` + "\n"
+
+// answerUnsureScripts answers the hook question the way the prompt does, and
+// keeps the offers: a yes copies the script the screen is unsure of, a no
+// leaves its hook out.
+func answerUnsureScripts(offers *[]HookOffer, copies map[string]bool) func(HookOffer) ([]transfer.Hook, bool) {
+	return func(offer HookOffer) ([]transfer.Hook, bool) {
+		*offers = append(*offers, offer)
+		var chosen []transfer.Hook
+		for _, hook := range offer.Runnable {
+			if _, unsure := offer.Unsure[hook]; unsure && !copies[hook.Script] {
+				if offer.DeclinedUnsure != nil {
+					offer.DeclinedUnsure[hook] = true
+				}
+				continue
+			}
+			chosen = append(chosen, hook)
+		}
+		return chosen, len(chosen) > 0
+	}
+}
+
+func TestStrictSeedNamesTheUnsureLineOfAHookScriptAndCopiesTheScriptOnYes(t *testing.T) {
+	var offers []HookOffer
+
+	slugDir, result, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": true})})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	unsured, unsure := hookWithScript(offers[0].Runnable)
+	require.True(t, unsure, "the hook that questions can run")
+	require.Equal(t, UnsureSecret{
+		Line:     2,
+		Text:     `echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md`,
+		Variable: "CORP_TOKEN",
+	}, offers[0].Unsure[unsured], "the question names the line of the find and the variable")
+	require.FileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"), "the answer copies it")
+	require.Contains(t, managedClaudeSettings(t, slugDir), "check.sh")
+	require.Empty(t, result.LeftOutHooks)
+}
+
+func TestStrictSeedLeavesAHookOutWhenTheAnswerLeavesItsUnsureScriptOut(t *testing.T) {
+	var offers []HookOffer
+
+	slugDir, result, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": false})})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	leftOut, unsure := hookWithScript(result.LeftOutHooks)
+	require.True(t, unsure)
+	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined",
+		leftOut.Reason, "the answer is told")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+	require.Contains(t, managedClaudeSettings(t, slugDir), "echo done", "the other hook imports")
+	require.NotContains(t, managedClaudeSettings(t, slugDir), "check.sh")
+}
+
+func TestStrictSeedReportsTheLineOfADeclinedUnsureScriptAlone(t *testing.T) {
+	const settings = `{"hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"bash ~/.claude/hooks/check.sh"}]}]}}`
+	var offers []HookOffer
+
+	slugDir, result, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{SelectHooks: answerUnsureScripts(&offers, map[string]bool{"check.sh": false})})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	leftOut, unsure := hookWithScript(result.LeftOutHooks)
+	require.True(t, unsure, "the declined script's hook is reported even alone")
+	require.Equal(t, "line 2 of the script may contain a secret; the copy was declined", leftOut.Reason)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+// TestStrictSeedReportsEveryLeftOutHookWhenTurningNodeDownEmptiesTheSelection
+// pins that the report names each hook that stays out exactly once when the
+// declined unsure script's hook and the refused node hook leave nothing to
+// import.
+func TestStrictSeedReportsEveryLeftOutHookWhenTurningNodeDownEmptiesTheSelection(t *testing.T) {
+	const settings = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
+		`{"type":"command","command":"bash ~/.claude/hooks/check.sh"}]}]}}`
+	var offers []HookOffer
+
+	slugDir, result, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.js": "x\n", ".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{
+			SelectHooks:     answerUnsureScripts(&offers, map[string]bool{"check.sh": false}),
+			ImportNodeHooks: func([]transfer.Hook) bool { return false },
+		})
+
+	require.NoError(t, err)
+	require.Len(t, result.LeftOutHooks, 2, "each left-out hook is reported exactly once")
+	reasons := map[string]string{}
+	for _, hook := range result.LeftOutHooks {
+		reasons[hook.Script] = hook.Reason
+	}
+	require.Equal(t, map[string]string{
+		"check.sh": "line 2 of the script may contain a secret; the copy was declined",
+		"done.js":  needsNodeReason,
+	}, reasons)
+	require.Contains(t, managedClaudeSettings(t, slugDir), "claude-sonnet-4-5")
+	require.NotContains(t, managedClaudeSettings(t, slugDir), "command")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.js"))
+}
+
+func TestStrictSeedDoesNotCallAnUnchosenUnsureHookDeclined(t *testing.T) {
+	slugDir, result, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{SelectHooks: importHooksShown("echo done")})
+
+	require.NoError(t, err)
+	require.Empty(t, result.LeftOutHooks, "the user did not choose the hook, so no copy was declined")
+	require.Contains(t, managedClaudeSettings(t, slugDir), "echo done")
+	require.NotContains(t, managedClaudeSettings(t, slugDir), "check.sh")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+// TestStrictSeedCopiesNoUnsureHookScriptWithoutTheQuestion pins the surfaces
+// where no question can be asked: without the hooks question, no script copy,
+// as yesterday, whether or not the settings import.
+func TestStrictSeedCopiesNoUnsureHookScriptWithoutTheQuestion(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, _, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": unsureHookScript},
+		SeedOptions{ChooseSettings: takePrograms(&offers)})
+
+	require.NoError(t, err)
+	require.NotEmpty(t, offers)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+func TestStrictSeedReportsTheLineOfACertainScriptSecretWithoutItsText(t *testing.T) {
+	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	var offers []HookOffer
+	slugDir, result, err := claudeCodeStrictSeedIn(t, unsureHookSettings,
+		map[string]string{".claude/hooks/check.sh": "#!/bin/sh\necho ok\nexport API_TOKEN=" + token + "\n"},
+		SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			offers = append(offers, offer)
+			return offer.Runnable, true
+		}})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	blocked, found := hookWithScript(offers[0].Blocked)
+	require.True(t, found)
+	require.Equal(t, "the script looks like it holds a secret from line 3", blocked.Reason)
+	require.NotContains(t, blocked.Reason, token)
+	require.NotContains(t, blocked.Reason, "API_TOKEN")
+	leftOut, found := hookWithScript(result.LeftOutHooks)
+	require.True(t, found)
+	require.Equal(t, "the script looks like it holds a secret from line 3", leftOut.Reason)
+	require.NotContains(t, leftOut.Reason, token)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "check.sh"))
+}
+
+// hookWithScript is the hook of the hooks that runs a script of that name, and
+// whether it is there.
+func hookWithScript(hooks []transfer.Hook) (transfer.Hook, bool) {
+	for _, hook := range hooks {
+		if hook.Script == "check.sh" {
+			return hook, true
+		}
+	}
+	return transfer.Hook{}, false
 }

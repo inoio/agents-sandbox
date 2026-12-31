@@ -94,7 +94,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		leftOut:        nil,
 		hooks:          nil,
 		plugins:        nil,
-		hookScripts:    newHookScripts(hostHome, targetDir, scopes),
+		hookScripts:    newRunHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes, opts),
 		lookupEnv:      opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -206,7 +206,9 @@ func (run *seedRun) screenAndChooseHooks(
 ) codexHookChoice {
 	separatesHooks := transfer.SeparatesHooks(f.Agent, f.StrictTransfer)
 	if separatesHooks {
-		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes)
+		// Only codex's hooks travel apart from the config, so they review on
+		// their own agent.
+		run.hookScripts = newRunHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes, opts)
 	}
 	// The heuristic seed imports no hooks to screen.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
