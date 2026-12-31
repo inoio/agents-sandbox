@@ -17,6 +17,23 @@ const promptTypeAttempts = 10
 // text before it is typed again.
 const promptEchoWait = 3 * time.Second
 
+// promptSubmitPause separates the echoed prompt from the Enter that submits it.
+// A TUI that gets both within milliseconds can drop the Enter, as kimi-code did
+// on every prompt. It is the gap between two keypresses, so the timeout factor
+// does not scale it.
+const promptSubmitPause = 500 * time.Millisecond
+
+// typeForSubmit types text until the harness echoes it (see typeUntilEchoed) and
+// then holds promptSubmitPause, so the caller's Enter arrives as its own keypress.
+func typeForSubmit(terminal echoTerminal, text string, attempts int, echoWait time.Duration) error {
+	if err := typeUntilEchoed(terminal, text, attempts, echoWait); err != nil {
+		return err
+	}
+	//testenv:allow the harness's input read needs a gap between the text and Enter
+	time.Sleep(promptSubmitPause)
+	return nil
+}
+
 // echoPollInterval is how often an attempt checks the output for the echo.
 const echoPollInterval = 100 * time.Millisecond
 

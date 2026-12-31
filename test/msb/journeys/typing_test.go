@@ -87,6 +87,26 @@ func TestTypeUntilEchoedTypesOnceWhenTheFirstWriteEchoes(t *testing.T) {
 	}
 }
 
+func TestTypeForSubmitPausesAfterTheEcho(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+
+	if err := typeForSubmit(&fakeTerminal{}, "hello", 1, fastEchoWait); err != nil {
+		t.Fatalf("typeForSubmit: %v", err)
+	}
+	if spent := time.Since(start); spent < promptSubmitPause {
+		t.Errorf("typeForSubmit returned after %s, want at least %s", spent, promptSubmitPause)
+	}
+}
+
+func TestTypeForSubmitFailsWhenThePromptIsNeverEchoed(t *testing.T) {
+	t.Parallel()
+
+	if err := typeForSubmit(&fakeTerminal{swallowed: 1}, "hello", 1, fastEchoWait); err == nil {
+		t.Error("typeForSubmit succeeded although nothing was echoed")
+	}
+}
+
 // An echo is only what the terminal printed after the write: a placeholder or an
 // earlier message already on screen that contains the prompt text is not one.
 func TestTypeUntilEchoedIgnoresThePromptTextAlreadyOnScreen(t *testing.T) {

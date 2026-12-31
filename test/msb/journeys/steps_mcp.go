@@ -243,7 +243,7 @@ func StepCallMCPServer() Step {
 		if err != nil {
 			return err
 		}
-		if err = typeUntilEchoed(
+		if err = typeForSubmit(
 			ses,
 			mcp.CallPrompt(stubMCPServerName),
 			promptTypeAttempts,

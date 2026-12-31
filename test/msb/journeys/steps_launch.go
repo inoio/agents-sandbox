@@ -358,7 +358,7 @@ func firstShownMarker(output string, markers []string) int {
 }
 
 // StepSendPrompt types prompt into the harness's editor, retyping it until the
-// harness echoes it (see typeUntilEchoed), and presses Enter.
+// harness echoes it, pauses and presses Enter (see typeForSubmit).
 func StepSendPrompt(prompt string) Step {
 	return Step{Name: "the user sends the prompt " + strconv.Quote(prompt), Run: func(c *Context) error {
 		ses, err := session(c)
@@ -367,7 +367,7 @@ func StepSendPrompt(prompt string) Step {
 		}
 		c.markPrompt(ses)
 		echoWait := c.scaled(promptEchoWait)
-		if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+		if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
@@ -397,7 +397,7 @@ func StepSendPrompt(prompt string) Step {
 			logf:  c.TB.Logf,
 			enter: enter,
 			retype: func() error {
-				if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+				if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 					return err
 				}
 				return enter()
