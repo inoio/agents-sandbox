@@ -109,11 +109,21 @@ func TestHelperExitConstantsMatchGuestContract(t *testing.T) {
 	}
 }
 
+// guestHelperModulePrefix is the standalone guest module path the image builds
+// under; its own subpackages (such as homemanifest) resolve locally there.
+const guestHelperModulePrefix = "agents-sandbox-guest/"
+
+// sharedHomeManifestImport is the repo path of the shared package whose source
+// is embedded under guestcmd/homemanifest; the standalone build bridge imports
+// its guest-module alias instead.
+const sharedHomeManifestImport = "github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
+
 // TestProductionFilesImportOnlyStandardLibrary pins the helper's standalone
 // source boundary: the image stage compiles these files with GOPROXY=off and no
 // repo module graph, so every production file must import only the standard
-// library. Test files are excluded because they may import
-// internal/sandbox/guest to pin the shared constants.
+// library, the shared homemanifest package, and the guest module's own
+// packages. Test files are excluded because they may import internal/sandbox/guest
+// to pin the shared constants.
 func TestProductionFilesImportOnlyStandardLibrary(t *testing.T) {
 	violations, files, err := nonStandardLibraryImports(".")
 	if err != nil {
@@ -125,7 +135,8 @@ func TestProductionFilesImportOnlyStandardLibrary(t *testing.T) {
 	for _, violation := range violations {
 		t.Errorf(
 			"guestcmd production file %s imports non-standard-library package %q; "+
-				"the helper must stay stdlib-only for the GOPROXY=off image build",
+				"the helper may only use stdlib and agents-sandbox-guest/ packages "+
+				"for the GOPROXY=off image build",
 			violation.file, violation.importPath,
 		)
 	}
@@ -141,6 +152,9 @@ func TestNonStandardLibraryImportsClassifiesFiles(t *testing.T) {
 import (
 	"fmt"
 	"net/http"
+
+	_ "github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
+	_ "agents-sandbox-guest/homemanifest"
 )
 
 var _ = fmt.Sprint
@@ -215,7 +229,9 @@ func nonStandardLibraryImports(dir string) ([]nonStandardLibraryImport, int, err
 			if unquoteErr != nil {
 				return nil, files, fmt.Errorf("unquote import in %s: %w", name, unquoteErr)
 			}
-			if standardLibrary[importPath] {
+			if standardLibrary[importPath] ||
+				importPath == sharedHomeManifestImport ||
+				strings.HasPrefix(importPath, guestHelperModulePrefix) {
 				continue
 			}
 			violations = append(violations, nonStandardLibraryImport{file: name, importPath: importPath})

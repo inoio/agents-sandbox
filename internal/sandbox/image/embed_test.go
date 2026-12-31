@@ -542,6 +542,44 @@ func TestGuestHelperSourceFilesIncludesSharedHomemanifest(t *testing.T) {
 	}
 }
 
+// TestGuestHelperSourcesCompileStandalone pins that the embedded build-context
+// sources compile as the standalone agents-sandbox-guest module with the image
+// stage's gueststandalone tag, exercising the guest-module homemanifest bridge.
+func TestGuestHelperSourcesCompileStandalone(t *testing.T) {
+	dir := t.TempDir()
+	moduleDir := filepath.Join(dir, "guestcmd")
+	if err := os.MkdirAll(moduleDir, 0o750); err != nil {
+		t.Fatalf("mkdir module dir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(moduleDir, "go.mod"),
+		[]byte("module agents-sandbox-guest\n\ngo 1.27\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+	for _, file := range guestHelperSourceFiles() {
+		path := filepath.Join(dir, filepath.FromSlash(file.name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("mkdir for %s: %v", file.name, err)
+		}
+		if err := os.WriteFile(path, file.content, 0o600); err != nil {
+			t.Fatalf("write %s: %v", file.name, err)
+		}
+	}
+	binary := filepath.Join(t.TempDir(), "agents-sandbox-guest")
+	build := exec.Command("go", "build", "-tags", "gueststandalone", "-o", binary, ".")
+	build.Dir = moduleDir
+	build.Env = append(os.Environ(), //testenv:allow the build inherits the test toolchain environment
+		"CGO_ENABLED=0",
+		"GOTOOLCHAIN=local",
+		"GOPROXY=off",
+	)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build standalone guest helper: %v\n%s", err, output)
+	}
+}
+
 func TestGuestHelperSourceFilesPanicsOnReadDirError(t *testing.T) {
 	original := guestHelperSources
 	t.Cleanup(func() { guestHelperSources = original })

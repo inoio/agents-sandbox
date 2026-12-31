@@ -1,0 +1,616 @@
+package homemanifest
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// MergeRequest is the input to Merge. Base is the manifest of the image the
+// volume was last synced with; nil means the volume predates manifests.
+type MergeRequest struct {
+	Base   *Manifest `json:"base,omitempty"`
+	Theirs Manifest  `json:"theirs"`
+}
+
+// MergeResult reports what a merge did. Conflicts lists the user paths kept
+// over an incompatible image change, sorted; Kept counts existing paths kept by
+// a pre-manifest merge.
+type MergeResult struct {
+	Conflicts []string `json:"conflicts"`
+	Kept      int      `json:"kept"`
+}
+
+// imageHomePath is where Merge reads image files from when copying entries.
+// Inside the guest helper this is the new image's /home/dev next to the mounted
+// volume. Tests substitute a fixture tree.
+var imageHomePath = "/home/dev"
+
+// Merge applies the three-way merge of Theirs against Base onto the home tree
+// at root, reading image file contents from imageHomePath.
+func Merge(root string, req MergeRequest) (MergeResult, error) {
+	return mergeFrom(root, imageHomePath, req)
+}
+
+type mergePlan struct {
+	writes              []Entry
+	removals            []string
+	dirRemovals         []string
+	requiredDirRemovals map[string]struct{}
+	conflicts           []string
+	kept                int
+}
+
+type volumeEntry struct {
+	fullPath      string
+	kind          Kind
+	mode          fs.FileMode
+	size          int64
+	mtimeUnixNano int64
+	target        string
+	digest        string
+	digestLoaded  bool
+}
+
+func newMergePlan() mergePlan {
+	return mergePlan{
+		writes:              nil,
+		removals:            nil,
+		dirRemovals:         nil,
+		requiredDirRemovals: map[string]struct{}{},
+		conflicts:           nil,
+		kept:                0,
+	}
+}
+
+func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
+	if err := validateMergeRoot(root); err != nil {
+		return MergeResult{}, err
+	}
+	if err := req.Theirs.validate(); err != nil {
+		return MergeResult{}, err
+	}
+	if req.Base != nil {
+		if err := req.Base.validate(); err != nil {
+			return MergeResult{}, err
+		}
+	}
+
+	baseEntries, theirsEntries, paths := buildMergeIndex(req)
+	plan := newMergePlan()
+	if err := planMerge(root, req.Base != nil, baseEntries, theirsEntries, paths, &plan); err != nil {
+		return MergeResult{}, err
+	}
+	if err := applyPlan(root, source, &plan); err != nil {
+		return MergeResult{}, err
+	}
+	return resultOfPlan(&plan), nil
+}
+
+func validateMergeRoot(root string) error {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("stat home root: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("home root %s is not a directory", root)
+	}
+	return nil
+}
+
+func buildMergeIndex(req MergeRequest) (map[string]Entry, map[string]Entry, []string) {
+	var baseEntries map[string]Entry
+	if req.Base != nil {
+		baseEntries = make(map[string]Entry, len(req.Base.Entries))
+		for _, entry := range req.Base.Entries {
+			baseEntries[entry.Path] = entry
+		}
+	}
+	theirsEntries := make(map[string]Entry, len(req.Theirs.Entries))
+	paths := make([]string, 0, len(req.Theirs.Entries)+len(baseEntries))
+	for _, entry := range req.Theirs.Entries {
+		theirsEntries[entry.Path] = entry
+		paths = append(paths, entry.Path)
+	}
+	if req.Base != nil {
+		for _, entry := range req.Base.Entries {
+			if _, exists := theirsEntries[entry.Path]; !exists {
+				paths = append(paths, entry.Path)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return baseEntries, theirsEntries, paths
+}
+
+func planMerge(
+	root string,
+	manifestsPresent bool,
+	baseEntries map[string]Entry,
+	theirsEntries map[string]Entry,
+	paths []string,
+	plan *mergePlan,
+) error {
+	for _, relative := range paths {
+		baseEntry, hasBase := baseEntries[relative]
+		theirEntry, hasTheirs := theirsEntries[relative]
+		volume, exists, err := loadVolumeEntry(root, relative)
+		if err != nil {
+			return err
+		}
+		if !manifestsPresent {
+			planPreManifestPath(plan, exists, theirEntry)
+			continue
+		}
+		if err := planManifestPath(
+			plan, relative, baseEntry, hasBase, theirEntry, hasTheirs, volume, exists,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func planPreManifestPath(plan *mergePlan, exists bool, entry Entry) {
+	if exists {
+		plan.kept++
+		return
+	}
+	plan.writes = append(plan.writes, entry)
+}
+
+func planManifestPath(
+	plan *mergePlan,
+	relative string,
+	baseEntry Entry,
+	hasBase bool,
+	theirEntry Entry,
+	hasTheirs bool,
+	volume *volumeEntry,
+	exists bool,
+) error {
+	if hasBase && !hasTheirs {
+		return planImageRemovedPath(plan, relative, baseEntry, volume, exists)
+	}
+	if !hasBase && hasTheirs {
+		return planImageAddedPath(plan, relative, theirEntry, volume, exists)
+	}
+	return planImageChangedPath(plan, relative, baseEntry, theirEntry, volume, exists)
+}
+
+func planImageRemovedPath(
+	plan *mergePlan, relative string, baseEntry Entry, volume *volumeEntry, exists bool,
+) error {
+	if !exists {
+		return nil
+	}
+	matchesBase, err := volumeMatchesBase(volume, baseEntry)
+	if err != nil {
+		return err
+	}
+	if !matchesBase {
+		plan.conflicts = append(plan.conflicts, relative)
+		return nil
+	}
+	if baseEntry.Kind == KindDir {
+		plan.dirRemovals = append(plan.dirRemovals, relative)
+	} else {
+		plan.removals = append(plan.removals, relative)
+	}
+	return nil
+}
+
+func planImageAddedPath(
+	plan *mergePlan, relative string, theirEntry Entry, volume *volumeEntry, exists bool,
+) error {
+	if !exists {
+		plan.writes = append(plan.writes, theirEntry)
+		return nil
+	}
+	matchesTheirs, err := volumeMatchesTheirs(volume, theirEntry)
+	if err != nil {
+		return err
+	}
+	if !matchesTheirs {
+		plan.conflicts = append(plan.conflicts, relative)
+	}
+	return nil
+}
+
+func planImageChangedPath(
+	plan *mergePlan,
+	relative string,
+	baseEntry Entry,
+	theirEntry Entry,
+	volume *volumeEntry,
+	exists bool,
+) error {
+	if semanticEntryEqual(baseEntry, theirEntry) || !exists {
+		return nil
+	}
+	matchesTheirs, err := volumeMatchesTheirs(volume, theirEntry)
+	if err != nil {
+		return err
+	}
+	if matchesTheirs {
+		return nil
+	}
+	matchesBase, err := volumeMatchesBase(volume, baseEntry)
+	if err != nil {
+		return err
+	}
+	if !matchesBase {
+		plan.conflicts = append(plan.conflicts, relative)
+		return nil
+	}
+	planWrite(plan, relative, baseEntry, theirEntry)
+	return nil
+}
+
+func planWrite(plan *mergePlan, relative string, baseEntry, theirEntry Entry) {
+	if baseEntry.Kind == KindDir && theirEntry.Kind != KindDir {
+		plan.requiredDirRemovals[relative] = struct{}{}
+		plan.dirRemovals = append(plan.dirRemovals, relative)
+	} else if baseEntry.Kind != KindDir && theirEntry.Kind == KindDir {
+		plan.removals = append(plan.removals, relative)
+	}
+	plan.writes = append(plan.writes, theirEntry)
+}
+
+func applyPlan(root, source string, plan *mergePlan) error {
+	skippedWrites := map[string]struct{}{}
+	for _, relative := range plan.removals {
+		fullPath := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", relative, err)
+		}
+	}
+	if err := applyDirRemovals(root, plan, skippedWrites); err != nil {
+		return err
+	}
+	for _, entry := range plan.writes {
+		if _, skipped := skippedWrites[entry.Path]; skipped {
+			continue
+		}
+		blocked, err := applyWrite(root, source, entry)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			plan.conflicts = append(plan.conflicts, entry.Path)
+		}
+	}
+	return nil
+}
+
+func resultOfPlan(plan *mergePlan) MergeResult {
+	conflicts := plan.conflicts
+	slices.Sort(conflicts)
+	conflicts = slices.Compact(conflicts)
+	if conflicts == nil {
+		conflicts = []string{}
+	}
+	return MergeResult{Conflicts: conflicts, Kept: plan.kept}
+}
+
+func applyDirRemovals(root string, plan *mergePlan, skippedWrites map[string]struct{}) error {
+	directories := slices.Clone(plan.dirRemovals)
+	slices.SortFunc(directories, func(a, b string) int {
+		depthA := strings.Count(a, "/")
+		depthB := strings.Count(b, "/")
+		if depthA != depthB {
+			return depthB - depthA
+		}
+		return strings.Compare(b, a)
+	})
+	for _, relative := range directories {
+		fullPath := filepath.Join(root, filepath.FromSlash(relative))
+		info, err := os.Lstat(fullPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stat %s: %w", relative, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		children, err := os.ReadDir(fullPath)
+		if err != nil {
+			return fmt.Errorf("read directory %s: %w", relative, err)
+		}
+		if len(children) > 0 {
+			if _, required := plan.requiredDirRemovals[relative]; required {
+				plan.conflicts = append(plan.conflicts, relative)
+				skippedWrites[relative] = struct{}{}
+			}
+			continue
+		}
+		if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove directory %s: %w", relative, err)
+		}
+	}
+	return nil
+}
+
+func applyWrite(root, source string, entry Entry) (bool, error) {
+	blocked, err := ancestorBlocks(root, entry.Path)
+	if err != nil {
+		return false, err
+	}
+	if blocked {
+		return true, nil
+	}
+
+	fullPath := filepath.Join(root, filepath.FromSlash(entry.Path))
+	switch entry.Kind {
+	case KindDir:
+		return false, writeDirectoryEntry(root, entry, fullPath)
+	case KindFile:
+		if err := ensureParentDirectories(root, entry.Path); err != nil {
+			return false, err
+		}
+		return false, writeFileEntry(source, entry, fullPath)
+	case KindSymlink:
+		if err := ensureParentDirectories(root, entry.Path); err != nil {
+			return false, err
+		}
+		return false, writeSymlinkEntry(entry, fullPath)
+	default:
+		return false, fmt.Errorf("write %s: unknown entry kind %q", entry.Path, entry.Kind)
+	}
+}
+
+func writeDirectoryEntry(root string, entry Entry, fullPath string) error {
+	if err := ensureParentDirectories(root, entry.Path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(fullPath)
+	switch {
+	case err == nil:
+		if !info.IsDir() {
+			return fmt.Errorf("create directory %s: path exists as non-directory", entry.Path)
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		if mkdirErr := os.Mkdir(fullPath, entry.Mode); mkdirErr != nil {
+			return fmt.Errorf("create directory %s: %w", entry.Path, mkdirErr)
+		}
+	default:
+		return fmt.Errorf("stat %s: %w", entry.Path, err)
+	}
+	if chmodErr := os.Chmod(fullPath, entry.Mode); chmodErr != nil {
+		return fmt.Errorf("chmod %s: %w", entry.Path, chmodErr)
+	}
+	return nil
+}
+
+func writeFileEntry(source string, entry Entry, fullPath string) error {
+	sourcePath := filepath.Join(source, filepath.FromSlash(entry.Path))
+	sourceInfo, err := os.Lstat(sourcePath)
+	if err != nil {
+		return fmt.Errorf("stat image file %s: %w", entry.Path, err)
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fmt.Errorf("image entry %s is not a regular file", entry.Path)
+	}
+	sourceFile, err := os.Open(sourcePath)
+	if err != nil {
+		return fmt.Errorf("open image file %s: %w", entry.Path, err)
+	}
+	defer func() { _ = sourceFile.Close() }()
+
+	tempFile, err := os.CreateTemp(filepath.Dir(fullPath), ".home-merge-*")
+	if err != nil {
+		return fmt.Errorf("create temporary file for %s: %w", entry.Path, err)
+	}
+	tempName := tempFile.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tempName)
+		}
+	}()
+
+	hash := sha256.New()
+	written, err := io.Copy(io.MultiWriter(tempFile, hash), sourceFile)
+	if err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("copy image file %s: %w", entry.Path, err)
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	if written != entry.Size || digest != entry.Digest {
+		_ = tempFile.Close()
+		return fmt.Errorf("image file %s does not match its manifest entry", entry.Path)
+	}
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("close temporary file for %s: %w", entry.Path, err)
+	}
+	mtime := time.Unix(0, entry.MtimeUnixNano)
+	if err := os.Chtimes(tempName, mtime, mtime); err != nil {
+		return fmt.Errorf("set mtime of %s: %w", entry.Path, err)
+	}
+	if err := os.Chmod(tempName, entry.Mode); err != nil {
+		return fmt.Errorf("chmod %s: %w", entry.Path, err)
+	}
+	if err := os.Rename(tempName, fullPath); err != nil {
+		return fmt.Errorf("install %s: %w", entry.Path, err)
+	}
+	renamed = true
+	return nil
+}
+
+func writeSymlinkEntry(entry Entry, fullPath string) error {
+	tempFile, err := os.CreateTemp(filepath.Dir(fullPath), ".home-merge-*")
+	if err != nil {
+		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
+	}
+	tempName := tempFile.Name()
+	if err := tempFile.Close(); err != nil {
+		_ = os.Remove(tempName)
+		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
+	}
+	if err := os.Remove(tempName); err != nil {
+		return fmt.Errorf("reserve temporary path for %s: %w", entry.Path, err)
+	}
+	if err := os.Symlink(entry.Target, tempName); err != nil {
+		return fmt.Errorf("create symlink %s: %w", entry.Path, err)
+	}
+	if err := os.Rename(tempName, fullPath); err != nil {
+		_ = os.Remove(tempName)
+		return fmt.Errorf("install symlink %s: %w", entry.Path, err)
+	}
+	return nil
+}
+
+func ensureParentDirectories(root, relative string) error {
+	parent := path.Dir(relative)
+	if parent == "." {
+		return nil
+	}
+	fullParent := filepath.Join(root, filepath.FromSlash(parent))
+	if err := os.MkdirAll(fullParent, 0o750); err != nil {
+		return fmt.Errorf("create parent directory for %s: %w", relative, err)
+	}
+	return nil
+}
+
+func ancestorBlocks(root, relative string) (bool, error) {
+	segments := strings.Split(relative, "/")
+	for index := 1; index < len(segments); index++ {
+		prefix := strings.Join(segments[:index], "/")
+		fullPath := filepath.Join(root, filepath.FromSlash(prefix))
+		info, err := os.Lstat(fullPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("stat %s: %w", prefix, err)
+		}
+		if !info.IsDir() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func loadVolumeEntry(root, relative string) (*volumeEntry, bool, error) {
+	blocked, err := ancestorBlocks(root, relative)
+	if err != nil {
+		return nil, false, err
+	}
+	if blocked {
+		return nil, false, nil
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(relative))
+	info, err := os.Lstat(fullPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("stat %s: %w", relative, err)
+	}
+	entry := &volumeEntry{
+		fullPath:      fullPath,
+		kind:          "",
+		mode:          info.Mode().Perm(),
+		size:          info.Size(),
+		mtimeUnixNano: info.ModTime().UnixNano(),
+		target:        "",
+		digest:        "",
+		digestLoaded:  false,
+	}
+	switch mode := info.Mode(); {
+	case mode.IsRegular():
+		entry.kind = KindFile
+	case mode.IsDir():
+		entry.kind = KindDir
+	case mode&os.ModeSymlink != 0:
+		target, err := os.Readlink(fullPath)
+		if err != nil {
+			return nil, false, fmt.Errorf("read symlink %s: %w", relative, err)
+		}
+		entry.kind = KindSymlink
+		entry.target = target
+	default:
+		return nil, false, fmt.Errorf("unsupported file type at %s: %s", relative, mode.Type())
+	}
+	return entry, true, nil
+}
+
+func volumeMatchesBase(volume *volumeEntry, base Entry) (bool, error) {
+	if volume.kind != base.Kind {
+		return false, nil
+	}
+	switch base.Kind {
+	case KindFile:
+		if volume.mode == base.Mode && volume.size == base.Size && volume.mtimeUnixNano == base.MtimeUnixNano {
+			return true, nil
+		}
+		digest, err := volumeDigest(volume)
+		if err != nil {
+			return false, err
+		}
+		return digest == base.Digest, nil
+	case KindDir:
+		return volume.mode == base.Mode, nil
+	case KindSymlink:
+		return volume.mode == base.Mode && volume.target == base.Target, nil
+	default:
+		return false, nil
+	}
+}
+
+func volumeMatchesTheirs(volume *volumeEntry, theirs Entry) (bool, error) {
+	if volume.kind != theirs.Kind {
+		return false, nil
+	}
+	switch theirs.Kind {
+	case KindFile:
+		if volume.mode != theirs.Mode {
+			return false, nil
+		}
+		if volume.size == theirs.Size && volume.mtimeUnixNano == theirs.MtimeUnixNano {
+			return true, nil
+		}
+		digest, err := volumeDigest(volume)
+		if err != nil {
+			return false, err
+		}
+		return digest == theirs.Digest, nil
+	case KindDir:
+		return volume.mode == theirs.Mode, nil
+	case KindSymlink:
+		return volume.mode == theirs.Mode && volume.target == theirs.Target, nil
+	default:
+		return false, nil
+	}
+}
+
+func volumeDigest(volume *volumeEntry) (string, error) {
+	if volume.digestLoaded {
+		return volume.digest, nil
+	}
+	digest, err := fileDigest(volume.fullPath)
+	if err != nil {
+		return "", err
+	}
+	volume.digest = digest
+	volume.digestLoaded = true
+	return digest, nil
+}
+
+func semanticEntryEqual(older, newer Entry) bool {
+	return older.Kind == newer.Kind &&
+		older.Mode == newer.Mode &&
+		older.Digest == newer.Digest &&
+		older.Target == newer.Target
+}

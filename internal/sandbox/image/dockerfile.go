@@ -645,7 +645,7 @@ RUN set -e; case "$(uname -m)" in \
 COPY guestcmd /src/guestcmd
 RUN set -e; cd /src/guestcmd; \
     printf 'module agents-sandbox-guest\n\ngo 1.27\n' > go.mod; \
-    CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off \
+    CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-tags=gueststandalone \
       /usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .
 `, toolbaseStageAlias, guestStageAlias, guestHelperGoVersion)
 }
