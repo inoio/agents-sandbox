@@ -187,6 +187,43 @@ type ProjectVMCreation struct {
 	OnVMCreated func()
 }
 
+// StopProjectVMForVolumeMutation stops the existing project VM before a
+// home-volume merge mutates the volume it mounts. The caller holds the
+// exclusive project-VM lock (recreateHeldVM runs ApplyHomeAction under it). An
+// inactive VM holds no runtime and is already safe; a paused or unknown status
+// fails closed so the merge never runs against a live mount. The later recreate
+// still destroys this stopped handle before creating the replacement.
+func StopProjectVMForVolumeMutation(
+	ctx context.Context,
+	handle msb.SandboxHandle,
+	ui LifecycleUI,
+) error {
+	if handle == nil {
+		return nil
+	}
+	status := handle.Status()
+	switch {
+	case msb.IsSandboxInactive(status):
+		return nil
+	case !msb.IsSandboxActive(status):
+		return fmt.Errorf(
+			"cannot stop project VM %q with unexpected status %q before merging the home volume",
+			handle.Name(),
+			status,
+		)
+	case status == msb.SandboxStatusPaused:
+		return fmt.Errorf(
+			"cannot stop paused project VM %q before merging the home volume",
+			handle.Name(),
+		)
+	}
+	if err := handle.Stop(ctx, msb.LifecycleOptions{Timeout: options.SandboxStopTimeout}); err != nil {
+		return fmt.Errorf("stop project VM %q before merging the home volume: %w", handle.Name(), err)
+	}
+	ui.Verbosef("stopped project VM %s before merging the home volume", handle.Name())
+	return nil
+}
+
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
 // entered the running state this run: VMBootCreated on first boot or
 // recreation, VMBootStarted when this invocation booted an existing VM, or

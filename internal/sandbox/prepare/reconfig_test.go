@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -3078,5 +3079,149 @@ func TestResolveReconfigDecisionPendingRecordHonorsKeep(t *testing.T) {
 				t.Errorf("decision = %+v, want keep to defer every change and restart", decision)
 			}
 		})
+	}
+}
+
+type keepMergeOrderSandbox struct {
+	*msbtest.MockSandbox
+
+	oldVMStopped    func() bool
+	mergeRan        bool
+	stoppedAtMerge  bool
+	chownAfterMerge bool
+}
+
+func (s *keepMergeOrderSandbox) Exec(
+	_ context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if len(args) == 0 {
+		return msbtest.NewTestResult(true, 0, "", "", nil), nil
+	}
+	switch args[0] {
+	case "home-merge":
+		s.mergeRan = true
+		s.stoppedAtMerge = s.oldVMStopped()
+		return msbtest.NewTestResult(true, 0, `{"conflicts":[],"kept":0}`, "", nil), nil
+	case "chown":
+		s.chownAfterMerge = s.mergeRan
+		return msbtest.NewTestResult(true, 0, "", "", nil), nil
+	default:
+		return msbtest.NewTestResult(true, 0, "", "", nil), nil
+	}
+}
+
+func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := testVMKey()
+	oldVolume := "agents-sandbox-home-testproj-old"
+	baseEncoded, err := (homemanifest.Manifest{Version: homemanifest.Version}).Encode()
+	if err != nil {
+		t.Fatalf("encode base manifest: %v", err)
+	}
+	theirsEncoded, err := (homemanifest.Manifest{
+		Version: homemanifest.Version,
+		Entries: []homemanifest.Entry{{
+			Path: "new.txt", Kind: homemanifest.KindFile, Mode: 0o644,
+			Size: 1, MtimeUnixNano: 1, Digest: strings.Repeat("a", 64),
+		}},
+	}).Encode()
+	if err != nil {
+		t.Fatalf("encode image manifest: %v", err)
+	}
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:   oldVolume,
+		ImageDigest:  "sha256:old",
+		HomeManifest: string(baseEncoded),
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ReadImageFileFn: func(context.Context, string, string) ([]byte, error) {
+			return theirsEncoded, nil
+		},
+	})
+	stopped := false
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     "testproj-opencode2",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{Image: "img:old", CPUs: 4, MemoryMiB: 4096},
+		ConnectSb: &msbtest.MockSandbox{},
+	}
+	handle.OnStop = func() { stopped = true }
+	mergeSandbox := &keepMergeOrderSandbox{
+		MockSandbox:  &msbtest.MockSandbox{Name_: "merge"},
+		oldVMStopped: func() bool { return stopped },
+	}
+	client := &msbtest.MockMsbClient{
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return handle, nil
+		},
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{Digest: "sha256:new"}, nil
+		},
+		CreateSandboxFn: func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+			return mergeSandbox, nil
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+
+	provisionHostConfig := false
+	opts := options.RunOptions{
+		Agent:                   "opencode2",
+		ProvisionHostConfig:     &provisionHostConfig,
+		HomeVolumeOnImageChange: "keep",
+	}
+	session := sessionIdentity{key: key, agent: opencodeResolved(t)}
+	ui := termiotest.NewTestMock(t)
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: oldVolume,
+		homeState: state.HomeState{
+			HomeVolume:   oldVolume,
+			ImageDigest:  "sha256:old",
+			HomeManifest: string(baseEncoded),
+		},
+	}
+	imageInfo := image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"}
+
+	plan, err := planReconfigForTest(
+		t, context.Background(), configpaths.Get(), session, imageInfo, home, false, opts, &ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigForTest: %v", err)
+	}
+	if handle.DidStop || mergeSandbox.mergeRan {
+		t.Fatal("plan stage stopped the VM or ran the keep merge before the recreate is confirmed")
+	}
+	if _, _, err := ensureVMStage(
+		context.Background(), session, imageInfo, home, &plan, false, opts, &ui,
+	); err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if !handle.DidStop {
+		t.Error("project VM was not stopped before the keep merge")
+	}
+	if !mergeSandbox.mergeRan {
+		t.Fatal("home merge did not run")
+	}
+	if !mergeSandbox.stoppedAtMerge {
+		t.Error("home merge ran while the old project VM was still running")
+	}
+	if !mergeSandbox.chownAfterMerge {
+		t.Error("home merge result was not chowned after the merge")
+	}
+	if plan.homeVolume != oldVolume {
+		t.Errorf("plan.homeVolume = %q, want %q", plan.homeVolume, oldVolume)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if st.ImageDigest != "sha256:new" || st.HomeManifest != string(theirsEncoded) {
+		t.Errorf("state digest/manifest = %q/%q, want recorded new image", st.ImageDigest, st.HomeManifest)
 	}
 }

@@ -2012,3 +2012,65 @@ func TestProjectVMStartLockDefaultIsShared(t *testing.T) {
 		t.Fatal("a second starter waited on the first: the default start lock is not shared")
 	}
 }
+
+func TestStopProjectVMForVolumeMutation(t *testing.T) {
+	newUI := func() *termiotest.Mock {
+		ui := termiotest.NewTestMock(t)
+		return &ui
+	}
+
+	t.Run("nil handle is a no-op", func(t *testing.T) {
+		if err := StopProjectVMForVolumeMutation(context.Background(), nil, newUI()); err != nil {
+			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
+		}
+	})
+
+	t.Run("inactive VM is already safe", func(t *testing.T) {
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusStopped}
+		if err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI()); err != nil {
+			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
+		}
+		if handle.DidStop {
+			t.Error("stopped an already inactive VM")
+		}
+	})
+
+	t.Run("running VM is stopped", func(t *testing.T) {
+		handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: msb.SandboxStatusRunning}
+		ui := newUI()
+		if err := StopProjectVMForVolumeMutation(context.Background(), handle, ui); err != nil {
+			t.Fatalf("StopProjectVMForVolumeMutation: %v", err)
+		}
+		if !handle.DidStop || handle.StopOptions.Timeout != options.SandboxStopTimeout {
+			t.Errorf("stop = (didStop %v, timeout %v), want stop with %v",
+				handle.DidStop, handle.StopOptions.Timeout, options.SandboxStopTimeout)
+		}
+		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "before merging the home volume") {
+			t.Errorf("verbose calls = %v, want stop notice", ui.VerboseCalls)
+		}
+	})
+
+	t.Run("paused and unknown statuses fail closed", func(t *testing.T) {
+		for _, status := range []msb.SandboxStatus{msb.SandboxStatusPaused, msb.SandboxStatus("")} {
+			handle := &msbtest.MockSandboxHandle{Name_: "vm", Status_: status}
+			err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI())
+			if err == nil {
+				t.Errorf("status %q: expected an error", status)
+			}
+			if handle.DidStop {
+				t.Errorf("status %q: stopped a VM that must fail closed", status)
+			}
+		}
+	})
+
+	t.Run("stop failure is returned", func(t *testing.T) {
+		stopErr := errors.New("stop failed")
+		handle := &msbtest.MockSandboxHandle{
+			Name_: "vm", Status_: msb.SandboxStatusRunning, StopErr: stopErr,
+		}
+		err := StopProjectVMForVolumeMutation(context.Background(), handle, newUI())
+		if !errors.Is(err, stopErr) {
+			t.Fatalf("StopProjectVMForVolumeMutation error = %v, want %v", err, stopErr)
+		}
+	})
+}
