@@ -645,6 +645,10 @@ func TestHomeKeyFromPerSlugConfig(t *testing.T) {
 func TestParseLayerSettingsReadsOneLayerAlone(t *testing.T) {
 	want := LayerSettings{
 		Values: map[string]any{"memory": "8G", "network": map[string]any{"profile": "public"}},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"memory"}, Value: "8G"},
+			{KeyPath: []string{"network", "profile"}, Value: "public"},
+		},
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "memory: 8G\nnetwork:\n  profile: public\n",
@@ -668,6 +672,12 @@ func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
 	want := LayerSettings{
 		Values:    map[string]any{"network": map[string]any{"profile": "public"}},
 		NullPaths: []string{"memory", "network.extra", "tmp-size"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"memory"}, Value: nil},
+			{KeyPath: []string{"network", "extra"}, Value: nil},
+			{KeyPath: []string{"network", "profile"}, Value: "public"},
+			{KeyPath: []string{"tmp-size"}, Value: nil},
+		},
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "Memory: null\nTmp-Size: null\nNetwork:\n  Profile: public\n  Extra: null\n",
@@ -692,9 +702,13 @@ func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
 // nested profile, while the null path stays separate beside it.
 func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 	want := LayerSettings{
-		Values:      map[string]any{"network": map[string]any{"profile": "none"}},
-		NullPaths:   []string{"network.profile", "other"},
-		LiteralKeys: []string{"network.profile"},
+		Values:    map[string]any{"network": map[string]any{"profile": "none"}},
+		NullPaths: []string{"network.profile", "other"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"network", "profile"}, Value: "none"},
+			{KeyPath: []string{"network.profile"}, Value: nil},
+			{KeyPath: []string{"other"}, Value: nil},
+		},
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "network.profile: null\nnetwork:\n  profile: none\nother: null\n",
@@ -714,7 +728,7 @@ func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 
 // TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull pins
 // that an explicit null ancestor and a deeper literal null do not overwrite a
-// resolved leaf: the resolved values, null paths, and literal key shapes are
+// resolved leaf: the resolved values, null paths, and raw leaf key shapes are
 // reported independently.
 func TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull(t *testing.T) {
 	data := []byte("agents: null\nagents.pi:\n  network:\n    profile: none\nagents.pi.network.profile: null\n")
@@ -726,8 +740,12 @@ func TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull(t *te
 				},
 			},
 		},
-		NullPaths:   []string{"agents", "agents.pi.network.profile"},
-		LiteralKeys: []string{"agents.pi", "agents.pi.network.profile"},
+		NullPaths: []string{"agents", "agents.pi.network.profile"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"agents"}, Value: nil},
+			{KeyPath: []string{"agents.pi", "network", "profile"}, Value: "none"},
+			{KeyPath: []string{"agents.pi.network.profile"}, Value: nil},
+		},
 	}
 	settings, err := ParseLayerSettings("config.yaml", data)
 	if err != nil {
@@ -758,9 +776,12 @@ func TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull(t *te
 func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T) {
 	data := []byte("a: null\na.b.c: none\n")
 	want := LayerSettings{
-		Values:      map[string]any{"a": map[string]any{"b": map[string]any{"c": "none"}}},
-		NullPaths:   []string{"a"},
-		LiteralKeys: []string{"a.b.c"},
+		Values:    map[string]any{"a": map[string]any{"b": map[string]any{"c": "none"}}},
+		NullPaths: []string{"a"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"a"}, Value: nil},
+			{KeyPath: []string{"a.b.c"}, Value: "none"},
+		},
 	}
 	for call := range 20 {
 		settings, err := ParseLayerSettings("config.yaml", data)
@@ -778,9 +799,12 @@ func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T
 func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.T) {
 	data := []byte("a: null\na.b: null\n")
 	want := LayerSettings{
-		Values:      map[string]any{},
-		NullPaths:   []string{"a", "a.b"},
-		LiteralKeys: []string{"a.b"},
+		Values:    map[string]any{},
+		NullPaths: []string{"a", "a.b"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"a"}, Value: nil},
+			{KeyPath: []string{"a.b"}, Value: nil},
+		},
 	}
 	for call := range 200 {
 		settings, err := ParseLayerSettings("config.yaml", data)
@@ -801,9 +825,12 @@ func TestParseLayerSettingsKeepsDuplicateNullPathOnce(t *testing.T) {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
 	want := LayerSettings{
-		Values:      map[string]any{},
-		NullPaths:   []string{"a.b"},
-		LiteralKeys: []string{"a.b"},
+		Values:    map[string]any{},
+		NullPaths: []string{"a.b"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"a", "b"}, Value: nil},
+			{KeyPath: []string{"a.b"}, Value: nil},
+		},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
@@ -818,9 +845,12 @@ func TestParseLayerSettingsRetainsNullUnderScalarAncestor(t *testing.T) {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
 	want := LayerSettings{
-		Values:      map[string]any{"a": 5},
-		NullPaths:   []string{"a.b"},
-		LiteralKeys: []string{"a.b"},
+		Values:    map[string]any{"a": 5},
+		NullPaths: []string{"a.b"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"a"}, Value: 5},
+			{KeyPath: []string{"a.b"}, Value: nil},
+		},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
@@ -839,33 +869,47 @@ func TestParseLayerSettingsHandlesNullsUnderNonStringKeyMappings(t *testing.T) {
 	want := LayerSettings{
 		Values:    map[string]any{},
 		NullPaths: []string{"memory-autogrow.1", "memory-autogrow.max"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"memory-autogrow", "1"}, Value: nil},
+			{KeyPath: []string{"memory-autogrow", "max"}, Value: nil},
+		},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 	}
 }
 
-// TestCollectLayerSettingPathsConvertsMapAnyAny pins that a nested mapping
-// decoded with non-string keys still contributes its null leaves and literal
-// dotted keys with stringified path segments.
-func TestCollectLayerSettingPathsConvertsMapAnyAny(t *testing.T) {
-	nullPaths, literalKeys := collectLayerSettingPaths(map[string]any{
+// TestCollectRawLeavesSortsCaseFoldedSiblingsByValue pins deterministic leaf
+// ordering when a non-group document holds case-folded sibling keys.
+func TestCollectRawLeavesSortsCaseFoldedSiblingsByValue(t *testing.T) {
+	leaves := collectRawLeaves(map[string]any{"A": "b", "a": "a"})
+	want := []RawLeaf{
+		{KeyPath: []string{"a"}, Value: "a"},
+		{KeyPath: []string{"a"}, Value: "b"},
+	}
+	if diff := cmp.Diff(want, leaves); diff != "" {
+		t.Errorf("leaves = %#v, want %#v (-want +got):\n%s", leaves, want, diff)
+	}
+}
+
+// TestCollectRawLeavesConvertsMapAnyAny pins that a nested mapping decoded
+// with non-string keys still contributes its raw leaves with stringified,
+// lowercased path segments.
+func TestCollectRawLeavesConvertsMapAnyAny(t *testing.T) {
+	leaves := collectRawLeaves(map[string]any{
 		"Outer": map[any]any{
 			1: map[any]any{"Inner.Null": nil},
 		},
 	})
-	want := []string{"outer.1.inner.null"}
-	if diff := cmp.Diff(want, nullPaths); diff != "" {
-		t.Errorf("nullPaths = %q, want %q (-want +got):\n%s", nullPaths, want, diff)
-	}
-	if diff := cmp.Diff(want, literalKeys); diff != "" {
-		t.Errorf("literalKeys = %q, want %q (-want +got):\n%s", literalKeys, want, diff)
+	want := []RawLeaf{{KeyPath: []string{"outer", "1", "inner.null"}, Value: nil}}
+	if diff := cmp.Diff(want, leaves); diff != "" {
+		t.Errorf("leaves = %#v, want %#v (-want +got):\n%s", leaves, want, diff)
 	}
 }
 
-// TestParseLayerSettingsReportsLiteralDottedKeysAtDepth pins that a literal
-// dotted key under a mapping contributes its full dotted path.
-func TestParseLayerSettingsReportsLiteralDottedKeysAtDepth(t *testing.T) {
+// TestParseLayerSettingsReportsRawLeavesAtDepth pins that a literal dotted key
+// under a mapping keeps its single dotted segment beside a sibling leaf.
+func TestParseLayerSettingsReportsRawLeavesAtDepth(t *testing.T) {
 	data := []byte("Memory-Autogrow:\n  Enabled: true\n  autogrow.max: 4G\n")
 	settings, err := ParseLayerSettings("config.yaml", data)
 	if err != nil {
@@ -878,7 +922,10 @@ func TestParseLayerSettingsReportsLiteralDottedKeysAtDepth(t *testing.T) {
 				"autogrow": map[string]any{"max": "4G"},
 			},
 		},
-		LiteralKeys: []string{"memory-autogrow.autogrow.max"},
+		RawLeaves: []RawLeaf{
+			{KeyPath: []string{"memory-autogrow", "autogrow.max"}, Value: "4G"},
+			{KeyPath: []string{"memory-autogrow", "enabled"}, Value: true},
+		},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
@@ -896,6 +943,89 @@ func TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath(t *testing.T) {
 	want := LayerSettings{
 		Values:    map[string]any{},
 		NullPaths: []string{"a.b"},
+		RawLeaves: []RawLeaf{{KeyPath: []string{"a", "b"}, Value: nil}},
+	}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+}
+
+// TestParseGroupLayerSettingsRejectsCaseCollidingKeys pins that group parsing
+// refuses sibling keys that collide after viper's lowercasing, including
+// stringified non-string keys and mappings inside sequences, while naming the
+// file and conflicting keys.
+func TestParseGroupLayerSettingsRejectsCaseCollidingKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		wantParts  []string
+	}{
+		{
+			name:      "top-level",
+			data:      "NETWORK:\n  profile: none\nNetwork:\n  profile: public\n",
+			wantParts: []string{"config.yaml", `"NETWORK"`, `"Network"`, `normalize to "network"`},
+		},
+		{
+			name:      "nested",
+			data:      "network:\n  Profile: none\n  profile: public\n",
+			wantParts: []string{"config.yaml", `"Profile"`, `"profile"`, "at network", `normalize to "profile"`},
+		},
+		{
+			name:      "mapping in sequence",
+			data:      "entries:\n  - Name: a\n    name: b\n",
+			wantParts: []string{"config.yaml", `"Name"`, `"name"`, "at entries", `normalize to "name"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseGroupLayerSettings("config.yaml", []byte(tc.data))
+			if err == nil {
+				t.Fatal("ParseGroupLayerSettings accepted case-colliding keys")
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("err = %v; want it to contain %q", err, part)
+				}
+			}
+		})
+	}
+}
+
+// TestParseGroupLayerSettingsAcceptsNonCollidingSequence pins that a sequence
+// of mappings without case-colliding siblings passes the group collision check.
+func TestParseGroupLayerSettingsAcceptsNonCollidingSequence(t *testing.T) {
+	if _, err := ParseGroupLayerSettings(
+		"config.yaml",
+		[]byte("entries:\n  - Name: a\n    value: b\n"),
+	); err != nil {
+		t.Fatalf("ParseGroupLayerSettings: %v", err)
+	}
+}
+
+// TestRejectCaseCollidingKeysStringifiesNonStringKeys pins that sibling keys
+// viper stringifies from a non-string mapping still collide after lowercasing.
+func TestRejectCaseCollidingKeysStringifiesNonStringKeys(t *testing.T) {
+	err := rejectCaseCollidingKeys("config.yaml", map[string]any{
+		"network": map[any]any{1: "none", "1": "public"},
+	})
+	if err == nil {
+		t.Fatal("rejectCaseCollidingKeys accepted stringified colliding keys")
+	}
+	for _, part := range []string{"config.yaml", "at network", `normalize to "1"`} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("err = %v; want it to contain %q", err, part)
+		}
+	}
+}
+
+// TestParseGroupLayerSettingsAcceptsNonCollidingKeys pins that a group file
+// with distinct normalized keys parses like ParseLayerSettings.
+func TestParseGroupLayerSettingsAcceptsNonCollidingKeys(t *testing.T) {
+	settings, err := ParseGroupLayerSettings("config.yaml", []byte("Network:\n  Profile: public\n"))
+	if err != nil {
+		t.Fatalf("ParseGroupLayerSettings: %v", err)
+	}
+	want := LayerSettings{
+		Values:    map[string]any{"network": map[string]any{"profile": "public"}},
+		RawLeaves: []RawLeaf{{KeyPath: []string{"network", "profile"}, Value: "public"}},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)

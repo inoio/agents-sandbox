@@ -1,6 +1,7 @@
 package viperconfig
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -283,72 +284,179 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 }
 
 // LayerSettings is one launcher config file parsed on its own: the resolved
-// values the resolver sees, the explicit null leaf paths, and the keys written
-// with a literal dot in their spelling.
+// values the resolver sees, the explicit null leaf paths, and every raw leaf
+// the decoded document holds with its lowercased mapping-key path.
 type LayerSettings struct {
-	Values      map[string]any
-	NullPaths   []string
-	LiteralKeys []string
+	Values    map[string]any
+	NullPaths []string
+	RawLeaves []RawLeaf
+}
+
+// RawLeaf is one leaf of a decoded config document: the mapping-key segments
+// from the root, lowercased as viper normalizes them, and the leaf's value.
+// Keeping the segments separate keeps a literal dotted key ("a.b") distinct
+// from a nested path ("a", "b") and retains shadowed leaves in a projection.
+type RawLeaf struct {
+	KeyPath []string
+	Value   any
 }
 
 // ParseLayerSettings parses the launcher config file data read from path like
 // a merged layer and reports its resolved values, its explicit null paths, and
-// its literal dotted key paths. The values come from the same unmarked merge
-// the resolver sees, so a literal dotted key does not hide the nested value the
-// resolver resolves. Explicit nulls and literal dotted keys are collected from
+// every raw leaf of the decoded document. The values come from the same
+// unmarked merge the resolver sees, so a literal dotted key does not hide the
+// nested value the resolver resolves. Nulls and raw leaves are collected from
 // the decoded document and kept apart from the resolved values, so neither can
 // overwrite the other in the projection.
 func ParseLayerSettings(path string, data []byte) (LayerSettings, error) {
+	return parseLayerSettings(path, data, false)
+}
+
+// ParseGroupLayerSettings is ParseLayerSettings for a project-group launcher
+// config file. It refuses recursively case-colliding sibling keys before any
+// merge, because viper normalizes keys case-insensitively and would otherwise
+// pick one of them in map-iteration order, so an approval and the resolver
+// could see different values in the same bytes.
+func ParseGroupLayerSettings(path string, data []byte) (LayerSettings, error) {
+	return parseLayerSettings(path, data, true)
+}
+
+func parseLayerSettings(path string, data []byte, rejectCaseCollisions bool) (LayerSettings, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
 		return LayerSettings{}, err
 	}
+	if rejectCaseCollisions {
+		if err := rejectCaseCollidingKeys(path, values); err != nil {
+			return LayerSettings{}, err
+		}
+	}
 	v := viper.New()
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
 	_ = v.MergeConfigMap(values)
-	nullPaths, literalKeys := collectLayerSettingPaths(values)
+	rawLeaves := collectRawLeaves(values)
+	var nullPaths []string
+	for _, leaf := range rawLeaves {
+		if leaf.Value == nil {
+			nullPaths = append(nullPaths, strings.Join(leaf.KeyPath, "."))
+		}
+	}
 	return LayerSettings{
-		Values:      v.AllSettings(),
-		NullPaths:   sortedUniqueStrings(nullPaths),
-		LiteralKeys: sortedUniqueStrings(literalKeys),
+		Values:    v.AllSettings(),
+		NullPaths: sortedUniqueStrings(nullPaths),
+		RawLeaves: rawLeaves,
 	}, nil
 }
 
-// collectLayerSettingPaths walks decoded config values collecting the dotted
-// paths of explicit null leaves and of keys whose raw spelling contains a dot.
-func collectLayerSettingPaths(values map[string]any) ([]string, []string) {
-	var nullPaths, literalKeys []string
-	collectLayerSettingPathsAt("", values, &nullPaths, &literalKeys)
-	return nullPaths, literalKeys
+// rawMappingEntry is one raw key/value pair of a decoded mapping, with a
+// non-string key stringified as viper normalizes it.
+type rawMappingEntry struct {
+	key   string
+	value any
 }
 
-func collectLayerSettingPathsAt(
-	prefix string,
-	values map[string]any,
-	nullPaths, literalKeys *[]string,
-) {
-	for key, value := range values {
-		normalized := strings.ToLower(key)
-		path := normalized
-		if prefix != "" {
-			path = prefix + "." + normalized
+// rawMappingEntries returns value's entries when it is a decoded mapping.
+func rawMappingEntries(value any) ([]rawMappingEntry, bool) {
+	var entries []rawMappingEntry
+	switch typed := value.(type) {
+	case map[string]any:
+		entries = make([]rawMappingEntry, 0, len(typed))
+		for key, nested := range typed {
+			entries = append(entries, rawMappingEntry{key: key, value: nested})
 		}
-		if strings.Contains(normalized, ".") {
-			*literalKeys = append(*literalKeys, path)
+	case map[any]any:
+		entries = make([]rawMappingEntry, 0, len(typed))
+		for key, nested := range typed {
+			entries = append(entries, rawMappingEntry{key: fmt.Sprint(key), value: nested})
 		}
-		switch typed := value.(type) {
-		case nil:
-			*nullPaths = append(*nullPaths, path)
-		case map[string]any:
-			collectLayerSettingPathsAt(path, typed, nullPaths, literalKeys)
-		case map[any]any:
-			converted := make(map[string]any, len(typed))
-			for childKey, child := range typed {
-				converted[fmt.Sprint(childKey)] = child
+	default:
+		return nil, false
+	}
+	return entries, true
+}
+
+// rejectCaseCollidingKeys refuses a decoded document whose sibling mapping keys
+// collide after viper's lowercasing (including stringified non-string keys and
+// mappings inside sequences), naming the file and the conflicting keys.
+func rejectCaseCollidingKeys(path string, values map[string]any) error {
+	return rejectCaseCollidingKeysIn(path, "", values)
+}
+
+func rejectCaseCollidingKeysIn(path, prefix string, value any) error {
+	if items, ok := value.([]any); ok {
+		for _, item := range items {
+			if err := rejectCaseCollidingKeysIn(path, prefix, item); err != nil {
+				return err
 			}
-			collectLayerSettingPathsAt(path, converted, nullPaths, literalKeys)
+		}
+		return nil
+	}
+	entries, isMapping := rawMappingEntries(value)
+	if !isMapping {
+		return nil
+	}
+	slices.SortFunc(entries, func(a, b rawMappingEntry) int { return strings.Compare(a.key, b.key) })
+	seen := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		normalized := strings.ToLower(entry.key)
+		if previous, exists := seen[normalized]; exists {
+			location := ""
+			if prefix != "" {
+				location = " at " + prefix
+			}
+			return fmt.Errorf(
+				"parse group launcher config %s: keys %q and %q%s both normalize to %q",
+				path, previous, entry.key, location, normalized,
+			)
+		}
+		seen[normalized] = entry.key
+	}
+	for _, entry := range entries {
+		normalized := strings.ToLower(entry.key)
+		childPrefix := normalized
+		if prefix != "" {
+			childPrefix = prefix + "." + normalized
+		}
+		if err := rejectCaseCollidingKeysIn(path, childPrefix, entry.value); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// collectRawLeaves returns every leaf of the decoded document sorted by its
+// lowercased key-segment path and value.
+func collectRawLeaves(values map[string]any) []RawLeaf {
+	var leaves []RawLeaf
+	collectRawLeavesAt(nil, values, &leaves)
+	slices.SortFunc(leaves, compareRawLeaves)
+	return leaves
+}
+
+func collectRawLeavesAt(prefix []string, value any, leaves *[]RawLeaf) {
+	entries, isMapping := rawMappingEntries(value)
+	if !isMapping {
+		*leaves = append(*leaves, RawLeaf{KeyPath: prefix, Value: value})
+		return
+	}
+	for _, entry := range entries {
+		path := make([]string, len(prefix)+1)
+		copy(path, prefix)
+		path[len(prefix)] = strings.ToLower(entry.key)
+		collectRawLeavesAt(path, entry.value, leaves)
+	}
+}
+
+func compareRawLeaves(a, b RawLeaf) int {
+	if order := slices.Compare(a.KeyPath, b.KeyPath); order != 0 {
+		return order
+	}
+	return strings.Compare(rawLeafValue(a.Value), rawLeafValue(b.Value))
+}
+
+func rawLeafValue(value any) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
 }
 
 func sortedUniqueStrings(values []string) []string {

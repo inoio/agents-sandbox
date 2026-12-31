@@ -256,7 +256,7 @@ func persistSettingInDir(
 		return "", fmt.Errorf("%s is set by %s; not writing a config value it would override", key, source)
 	}
 	if dir == paths.ProjectConfigDir() {
-		return dir, writeApprovedProjectSetting(dir, checkoutSlug, key, value)
+		return dir, writeApprovedProjectSetting(paths, slug, dir, checkoutSlug, key, value)
 	}
 	if err := viperconfig.WriteSettingForTarget(paths, slug, dir, key, value); err != nil {
 		return "", err
@@ -266,13 +266,23 @@ func persistSettingInDir(
 
 // writeApprovedProjectSetting extends the checkout's project config approval by
 // key and then writes it to the project config in dir, restoring the previous
-// approval when the write fails.
-func writeApprovedProjectSetting(dir, checkoutSlug, key string, value any) error {
-	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value, false)
+// approval when the write fails. The approval keeps a retained literal null
+// exactly as the pending write leaves it, and a write whose resolved target
+// aliases a shared group config file is refused with the approval restored.
+func writeApprovedProjectSetting(
+	paths configpaths.ConfigPaths,
+	slug, dir, checkoutSlug, key string,
+	value any,
+) error {
+	leavesNull, err := viperconfig.SettingWriteLeavesNull(paths, slug, dir, key, value)
 	if err != nil {
 		return err
 	}
-	if err := viperconfig.WriteSetting(dir, key, value); err != nil {
+	restoreApproval, err := projecttrust.ApproveSettingWrite(checkoutSlug, key, value, leavesNull)
+	if err != nil {
+		return err
+	}
+	if err := viperconfig.WriteSettingForTarget(paths, slug, dir, key, value); err != nil {
 		restoreApproval()
 		return err
 	}

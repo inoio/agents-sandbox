@@ -781,6 +781,76 @@ func resolvedAutogrowEnabled(t *testing.T, cp configpaths.ConfigPaths) bool {
 	return resolver.Config().MemoryAutogrow.Enabled
 }
 
+// TestPersistSettingProjectWriteRejectsGroupConfigSymlinkAndRestoresApproval
+// pins that a project-owned automatic raise whose project config symlinks to a
+// shared group config file is refused before writing, and the project approval
+// staged for the write is restored rather than left ahead of the file.
+func TestPersistSettingProjectWriteRejectsGroupConfigSymlinkAndRestoresApproval(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	const groupConfig = "memory: 4G\n"
+	testutil.WriteFile(t, groupConfigDir, "config.yaml", groupConfig)
+	projectDir := cp.ProjectConfigDir()
+	requireProjectDir(t, projectDir)
+	if err := os.Symlink(
+		filepath.Join(groupConfigDir, "config.yaml"),
+		filepath.Join(projectDir, "config.yaml"),
+	); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	approveProjectLayer(t, cp)
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a project config symlink to a group config file")
+	} else if !strings.Contains(err.Error(), "group config") {
+		t.Errorf("err = %v; want an actionable group-config refusal", err)
+	}
+	got, err := os.ReadFile(filepath.Join(groupConfigDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("read group config: %v", err)
+	}
+	if string(got) != groupConfig {
+		t.Errorf("group config.yaml = %q; want it unchanged %q", got, groupConfig)
+	}
+	if !projectLayerApproved(t, cp) {
+		t.Error("a refused project write left the staged approval in place")
+	}
+}
+
+// TestPersistSettingRejectsPerSlugDirSymlinkToEmptyGroupConfigDir pins that a
+// per-slug config dir symlink into a group dir with no config file is refused
+// through the resolved parent, and no config file is created in the group dir.
+func TestPersistSettingRejectsPerSlugDirSymlinkToEmptyGroupConfigDir(t *testing.T) {
+	groupConfigDir := withGroupConfigOwner(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	perSlugDir := cp.UserSlugConfigDir(testSlug)
+	if err := os.MkdirAll(filepath.Dir(perSlugDir), 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.Symlink(groupConfigDir, perSlugDir); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if _, err := PersistSetting(cp, testSlug, testCheckoutSlug, memoryKey, "6144M", false); err == nil {
+		t.Fatal("PersistSetting succeeded through a per-slug dir symlink to an empty group config dir")
+	} else if !strings.Contains(err.Error(), "group config") {
+		t.Errorf("err = %v; want an actionable group-config refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(groupConfigDir, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("group dir config file exists or failed to stat: %v", err)
+	}
+}
+
+// requireProjectDir creates the project config dir and fails on error.
+func requireProjectDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", dir, err)
+	}
+}
+
 // TestPersistSettingStillWritesProjectWhenProjectOverridesGroup pins that a
 // project layer setting the key still owns the write even when a group sets it
 // too: the project file is edited and the group file is left alone.

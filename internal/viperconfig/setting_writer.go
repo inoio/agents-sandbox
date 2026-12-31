@@ -231,16 +231,31 @@ func resolveSourcedSetting(
 // file is never corrupted. A YAML file is edited through its document tree, so
 // unrelated keys and the user's comments, spacing and styles survive. An edited
 // file keeps its permissions; a created one is private (0600). key is a dotted
-// path (network.egress-allow).
+// path (network.egress-allow). It is the direct, unguarded primitive for a
+// caller that already chose a trusted target; automatic launcher edits use
+// WriteSettingForTarget so a target aliasing a group config file is refused.
+//
+//deadcode:ignore reason="direct trusted-target config writer kept as the unguarded primitive; automatic launcher edits use WriteSettingForTarget"
 func WriteSetting(dir, key string, value any) error {
-	return writeSetting(dir, strings.Split(key, "."), value, configKeyMatch)
+	edit, err := prepareSetting(dir, strings.Split(key, "."), value, configKeyMatch)
+	if err != nil {
+		return err
+	}
+	return commitSetting(edit)
 }
 
 // WriteSettingAt is WriteSetting for a key path given as segments, for a key
 // whose own name holds a dot: a home: target such as .codex/auth.json. Segments
-// match exactly, so case-distinct guest paths remain distinct.
+// match exactly, so case-distinct guest paths remain distinct. Automatic
+// launcher edits use WriteSettingAtForTarget for the group-target guard.
+//
+//deadcode:ignore reason="direct trusted-target config writer kept as the unguarded primitive; automatic launcher edits use WriteSettingAtForTarget"
 func WriteSettingAt(dir string, keyPath []string, value any) error {
-	return writeSetting(dir, keyPath, value, exactPathMatch)
+	edit, err := prepareSetting(dir, keyPath, value, exactPathMatch)
+	if err != nil {
+		return err
+	}
+	return commitSetting(edit)
 }
 
 // WriteSettingForTarget writes key=value to dir, choosing a literal dotted
@@ -254,6 +269,61 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 // resolved target aliases a project group config file is refused, so a symlink
 // in a writable layer cannot make automation rewrite a shared group config.
 func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string, value any) error {
+	edit, err := prepareSettingForTarget(paths, slug, dir, key, value)
+	if err != nil {
+		return err
+	}
+	return commitGuardedSetting(paths, slug, edit)
+}
+
+// WriteSettingAtForTarget is WriteSettingAt with the project-group write guard:
+// a write whose resolved target aliases a group config file is refused before
+// anything is committed.
+func WriteSettingAtForTarget(
+	paths configpaths.ConfigPaths,
+	slug, dir string,
+	keyPath []string,
+	value any,
+) error {
+	edit, err := prepareSetting(dir, keyPath, value, exactPathMatch)
+	if err != nil {
+		return err
+	}
+	return commitGuardedSetting(paths, slug, edit)
+}
+
+// ValidateSettingAtForTarget checks the same document edit and group-target
+// refusal as WriteSettingAtForTarget without writing anything.
+func ValidateSettingAtForTarget(
+	paths configpaths.ConfigPaths,
+	slug, dir string,
+	keyPath []string,
+	value any,
+) error {
+	edit, err := prepareSetting(dir, keyPath, value, exactPathMatch)
+	if err != nil {
+		return err
+	}
+	return rejectGroupConfigWriteTarget(paths, slug, edit.path)
+}
+
+// commitGuardedSetting refuses a staged edit whose target aliases a project
+// group config file, then commits it.
+func commitGuardedSetting(paths configpaths.ConfigPaths, slug string, edit settingEdit) error {
+	if err := rejectGroupConfigWriteTarget(paths, slug, edit.path); err != nil {
+		return err
+	}
+	return commitSetting(edit)
+}
+
+// prepareSettingForTarget prepares the edit WriteSettingForTarget commits for
+// key=value in dir, choosing the literal or nested key shape from the layer that
+// currently owns key.
+func prepareSettingForTarget(
+	paths configpaths.ConfigPaths,
+	slug, dir, key string,
+	value any,
+) (settingEdit, error) {
 	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
 	keyPath := strings.Split(key, ".")
 	mode := configKeyMatch
@@ -263,24 +333,38 @@ func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string,
 	case ok && !literal:
 		mode = nestedConfigKeyMatch
 	}
-	edit, err := prepareSetting(dir, keyPath, value, mode)
-	if err != nil {
-		return err
-	}
-	if err := rejectGroupConfigWriteTarget(paths, slug, edit.path); err != nil {
-		return err
-	}
-	return commitSetting(edit)
+	return prepareSetting(dir, keyPath, value, mode)
 }
 
-// SettingWriteIsNested reports whether WriteSettingForTarget writes key as a
-// nested mapping rather than a literal dotted entry for paths and slug. A nested
-// write leaves an inert literal dotted null entry in the target file untouched,
-// so a recorded launcher config approval must keep that null entry.
-func SettingWriteIsNested(paths configpaths.ConfigPaths, slug, key string) bool {
-	_, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
-	return ok && !literal
+// SettingWriteLeavesNull reports whether applying the pending
+// WriteSettingForTarget edit for key=value in dir leaves an explicit null at
+// key's path in the resulting config file, such as an inert literal dotted null
+// beside a nested value. Callers updating a recorded launcher config approval
+// use it to decide whether to keep the key's null entry.
+func SettingWriteLeavesNull(
+	paths configpaths.ConfigPaths,
+	slug, dir, key string,
+	value any,
+) (bool, error) {
+	edit, err := prepareSettingForTarget(paths, slug, dir, key, value)
+	if err != nil {
+		return false, err
+	}
+	// The launcher-facing source path carries the config extension when a
+	// symlinked config.yaml points at an extensionless target; the resolved
+	// edit path need not have one. A decode failure is returned rather than
+	// read as "no null", which would drop a null the file still holds.
+	parsed, err := parseSettingProbe(edit.sourcePath, edit.data)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(parsed.NullPaths, strings.ToLower(key)), nil
 }
+
+// parseSettingProbe decodes the edited bytes for SettingWriteLeavesNull;
+// substituted by tests to exercise the decode-error path, which an edit
+// produced by this package's writer cannot normally trigger.
+var parseSettingProbe = ParseLayerSettings
 
 // rejectGroupConfigWriteTarget refuses an automatic config write whose resolved
 // target aliases any config file candidate of a project group layer for slug.
@@ -312,7 +396,7 @@ func pathAliasForms(path string) []string {
 	if absolute, err := filepath.Abs(path); err == nil {
 		forms = append(forms, filepath.Clean(absolute))
 	}
-	if resolved, err := evalSymlinks(path); err == nil {
+	if resolved, ok := resolveExistingAncestor(path); ok {
 		forms = append(forms, filepath.Clean(resolved))
 		if absolute, absErr := filepath.Abs(resolved); absErr == nil {
 			forms = append(forms, filepath.Clean(absolute))
@@ -321,25 +405,29 @@ func pathAliasForms(path string) []string {
 	return slices.Compact(forms)
 }
 
-// ValidateSettingAt checks the same document edit as WriteSettingAt without
-// writing anything. Filesystem failures during the later write remain possible.
-func ValidateSettingAt(dir string, keyPath []string, value any) error {
-	_, err := prepareSetting(dir, keyPath, value, exactPathMatch)
-	return err
+// resolveExistingAncestor resolves path's symlinks through its deepest existing
+// ancestor and appends the missing suffix, so a target file not created yet
+// still compares with the path its parent directory links resolve to.
+func resolveExistingAncestor(path string) (string, bool) {
+	suffix := ""
+	current := path
+	for {
+		if resolved, err := evalSymlinks(current); err == nil {
+			return filepath.Join(resolved, suffix), true
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		suffix = filepath.Join(filepath.Base(current), suffix)
+		current = parent
+	}
 }
 
 type settingEdit struct {
 	path, sourcePath string
 	data             []byte
 	mode             os.FileMode
-}
-
-func writeSetting(dir string, keyPath []string, value any, mode keyMatchMode) error {
-	edit, err := prepareSetting(dir, keyPath, value, mode)
-	if err != nil {
-		return err
-	}
-	return commitSetting(edit)
 }
 
 func commitSetting(edit settingEdit) error {
@@ -394,64 +482,115 @@ func prepareSetting(dir string, keyPath []string, value any, mode keyMatchMode) 
 // Removal is the harden contract: it narrows a broad setting or strips a
 // misplaced secret. A key the file does not set leaves it byte-identical, so a
 // decline or a repeated removal never rewrites the user's config, and a removal
-// never creates config.yaml.
+// never creates config.yaml. It is the direct, unguarded primitive for a
+// trusted target; automatic launcher edits use RemoveSettingForTarget.
+//
+//deadcode:ignore reason="direct trusted-target config remover kept as the unguarded primitive; automatic launcher edits use RemoveSettingForTarget"
 func RemoveSetting(dir, key string) error {
-	if dir == "" {
-		return fmt.Errorf("config dir is empty; the config path did not resolve")
-	}
-	path, ext, found, err := configdecode.FindFile(dir)
+	edit, err := prepareSettingRemoval(dir, key)
 	if err != nil {
 		return err
 	}
-	if !found {
+	return commitSettingRemoval(edit)
+}
+
+// RemoveSettingForTarget is RemoveSetting with the project-group write guard: a
+// removal whose resolved target aliases a group config file is refused before
+// anything is committed.
+func RemoveSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string) error {
+	edit, err := prepareSettingRemoval(dir, key)
+	if err != nil {
+		return err
+	}
+	if !edit.changed {
 		return nil
 	}
+	if err := rejectGroupConfigWriteTarget(paths, slug, edit.path); err != nil {
+		return err
+	}
+	return commitSettingRemoval(edit)
+}
+
+// settingRemoval is one staged removal edit. changed is false when the file or
+// key is absent, which is a byte-preserving no-op.
+type settingRemoval struct {
+	path, sourcePath string
+	data             []byte
+	mode             os.FileMode
+	changed          bool
+}
+
+func prepareSettingRemoval(dir, key string) (settingRemoval, error) {
+	if dir == "" {
+		return settingRemoval{}, fmt.Errorf("config dir is empty; the config path did not resolve")
+	}
+	path, ext, found, err := configdecode.FindFile(dir)
+	if err != nil {
+		return settingRemoval{}, err
+	}
+	if !found {
+		return settingRemoval{}, nil
+	}
 	if ext != extYAML && ext != extYML {
-		return ErrUnsupportedConfigFormat
+		return settingRemoval{}, ErrUnsupportedConfigFormat
 	}
 	// Edit the link target, not the link: atomicwrite renames its temporary
 	// file over path, which would replace a symlinked config with a regular file.
 	target, err := evalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("resolve config file link %s: %w", path, err)
+		return settingRemoval{}, fmt.Errorf("resolve config file link %s: %w", path, err)
 	}
 	info, statErr := os.Stat(target)
 	// The file is read as the approved project config it must still be, so a
 	// change made since the approval is never edited into an approved file.
 	data, readErr := projectguard.ReadFile(path, configread.ReadFile)
 	if joined := errors.Join(statErr, readErr); joined != nil {
-		return fmt.Errorf("read config file %s: %w", path, joined)
+		return settingRemoval{}, fmt.Errorf("read config file %s: %w", path, joined)
 	}
-	edited, err := removeYAMLSetting(target, data, info.Mode().Perm(), key)
+	edited, changed, err := editYAMLSettingRemoval(target, data, key)
 	if err != nil {
-		return err
+		return settingRemoval{}, err
 	}
-	if edited == nil {
-		return nil
-	}
-	projectguard.Accept(path, edited)
-	return nil
+	return settingRemoval{
+		path:       target,
+		sourcePath: path,
+		data:       edited,
+		mode:       info.Mode().Perm(),
+		changed:    changed,
+	}, nil
 }
 
-// removeYAMLSetting applies a removal of the dotted key to the YAML document in
-// data, writes the result atomically to path with mode perm, and returns the
-// written bytes. It returns nil bytes without writing when the key is absent, so
-// an absent key is a byte-preserving no-op. A non-mapping root is refused, since
-// the document cannot hold the key at all. An anchored value an alias still uses
-// is refused by the document edit, leaving the file untouched.
-func removeYAMLSetting(path string, data []byte, perm os.FileMode, key string) ([]byte, error) {
+func commitSettingRemoval(edit settingRemoval) error {
+	if !edit.changed {
+		return nil
+	}
+	return commitSetting(settingEdit{
+		path:       edit.path,
+		sourcePath: edit.sourcePath,
+		data:       edit.data,
+		mode:       edit.mode,
+	})
+}
+
+// editYAMLSettingRemoval applies a removal of the dotted key to the YAML
+// document in data and returns the edited bytes, reporting whether the key was
+// present. An absent key returns changed=false without touching the file. A
+// non-mapping root is refused, since the document cannot hold the key at all.
+// An anchored value an alias still uses is refused by the document edit,
+// leaving the file untouched.
+func editYAMLSettingRemoval(path string, data []byte, key string) ([]byte, bool, error) {
 	document, err := oneyaml.Parse(data, oneyaml.Untrusted())
 	if err != nil {
-		return nil, yamlfmt.WrapErr(path, err)
+		return nil, false, yamlfmt.WrapErr(path, err)
 	}
 	edited, err := removeDocumentValue(document, strings.Split(key, "."))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
 	if edited == nil {
-		return nil, nil
+		return nil, false, nil
 	}
-	return edited, atomicwrite.WriteFileMode(path, edited, perm)
+	return edited, true, nil
 }
 
 // removeDocumentValue removes the dotted key from document and returns the new

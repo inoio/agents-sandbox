@@ -206,6 +206,27 @@ func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestComputeGroupRejectsCaseCollidingLauncherConfigKeys pins that a group
+// config whose sibling keys fold together under viper's lowercasing fails the
+// projection instead of letting approval and resolution disagree on which one
+// wins.
+func TestComputeGroupRejectsCaseCollidingLauncherConfigKeys(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(
+		t,
+		groupDir,
+		"config.yaml",
+		"NETWORK:\n  profile: none\nNetwork:\n  profile: public\n",
+	)
+
+	_, err := ComputeGroup(groupDir)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "config.yaml")
+	require.Contains(t, err.Error(), `"NETWORK"`)
+	require.Contains(t, err.Error(), `"Network"`)
+	require.Contains(t, err.Error(), `normalize to "network"`)
+}
+
 // TestGroupApprovalBindsExplicitNullLauncherSettings pins that adding or
 // changing an explicit-null key changes the group projection digest, requires
 // approval, and is refused by the guard read until re-approved.
@@ -317,22 +338,25 @@ func TestGroupApprovalBindsResolvedLeafBesideAncestorAndLiteralNull(t *testing.T
 // projections keep the same entries.
 func TestGroupApprovalBindsLauncherConfigKeyShape(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		nested      string
-		literal     string
-		wantEntries []string
+		name               string
+		nested             string
+		literal            string
+		wantNestedEntries  []string
+		wantLiteralEntries []string
 	}{
 		{
-			name:        "value",
-			nested:      "network:\n  profile: public\n",
-			literal:     "network.profile: public\n",
-			wantEntries: []string{`network.profile: "public"`},
+			name:               "value",
+			nested:             "network:\n  profile: public\n",
+			literal:            "network.profile: public\n",
+			wantNestedEntries:  []string{`network.profile: "public"`, `raw-key ["network","profile"]: "public"`},
+			wantLiteralEntries: []string{`network.profile: "public"`, `raw-key ["network.profile"]: "public"`},
 		},
 		{
-			name:        "literal null",
-			nested:      "network:\n  profile: null\n",
-			literal:     "network.profile: null\n",
-			wantEntries: []string{"network.profile: null"},
+			name:               "literal null",
+			nested:             "network:\n  profile: null\n",
+			literal:            "network.profile: null\n",
+			wantNestedEntries:  []string{"network.profile: null", `raw-key ["network","profile"]: null`},
+			wantLiteralEntries: []string{"network.profile: null", `raw-key ["network.profile"]: null`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,7 +364,7 @@ func TestGroupApprovalBindsLauncherConfigKeyShape(t *testing.T) {
 			writeGroupFile(t, groupDir, "config.yaml", tc.nested)
 			nestedProjection, err := ComputeGroup(groupDir)
 			require.NoError(t, err)
-			require.Equal(t, tc.wantEntries, launcherConfigEntries(nestedProjection))
+			require.Equal(t, tc.wantNestedEntries, launcherConfigEntries(nestedProjection))
 			approval := toApproval(nestedProjection)
 
 			writeGroupFile(t, groupDir, "config.yaml", tc.literal)
@@ -348,32 +372,67 @@ func TestGroupApprovalBindsLauncherConfigKeyShape(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEqual(t, nestedProjection.Digest(), literalProjection.Digest())
 			require.False(t, Evaluate(literalProjection, approval).Approved)
-			require.Equal(
-				t,
-				append([]string{"literal-key: network.profile"}, tc.wantEntries...),
-				launcherConfigEntries(literalProjection),
-			)
+			require.Equal(t, tc.wantLiteralEntries, launcherConfigEntries(literalProjection))
 		})
 	}
 }
 
-// TestProjectApprovalIgnoresLauncherConfigKeyShape pins that project launcher
-// config entries never gain the group-only literal-key entries.
-func TestProjectApprovalIgnoresLauncherConfigKeyShape(t *testing.T) {
-	for _, tc := range []struct {
-		name, content, wantEntry string
-	}{
-		{"nested", "network:\n  profile: public\n", `network.profile: "public"`},
-		{"literal", "network.profile: public\n", `network.profile: "public"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			projectDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
-			writeGroupFile(t, projectDir, "config.yaml", tc.content)
-			projection, err := Compute(Sources{ProjectConfigDir: projectDir})
-			require.NoError(t, err)
-			require.Equal(t, []string{tc.wantEntry}, launcherConfigEntries(projection))
-		})
-	}
+// TestGroupApprovalBindsShadowedRawLeaf pins that a group leaf shadowed by a
+// literal key still changes the approval digest when only the shadowed nested
+// value changes, so a file edit cannot change resolution without re-approval.
+func TestGroupApprovalBindsShadowedRawLeaf(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	const before = "network.profile: none\nnetwork:\n  profile: none\n"
+	const after = "network.profile: none\nnetwork:\n  profile: public\n"
+	writeGroupFile(t, groupDir, "config.yaml", before)
+
+	initial, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	approval := toApproval(initial)
+	require.True(t, Evaluate(initial, approval).Approved)
+	require.Contains(t, launcherConfigEntries(initial), `raw-key ["network","profile"]: "none"`)
+
+	writeGroupFile(t, groupDir, "config.yaml", after)
+	changed, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.Digest(), changed.Digest())
+	require.False(t, Evaluate(changed, approval).Approved)
+	require.Contains(t, launcherConfigEntries(changed), `raw-key ["network","profile"]: "public"`)
+}
+
+// TestGroupApprovalDistinguishesLiteralAndNestedRawLeaves pins that the same
+// dotted key spelled literally or nested projects distinct raw-key entries and
+// digests, so the two shapes cannot alias in the group approval.
+func TestGroupApprovalDistinguishesLiteralAndNestedRawLeaves(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "network:\n  observe:\n    skip-upstream-verify: true\n")
+	nested, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.Contains(
+		t,
+		launcherConfigEntries(nested),
+		`raw-key ["network","observe","skip-upstream-verify"]: true`,
+	)
+	require.NotContains(
+		t,
+		launcherConfigEntries(nested),
+		`raw-key ["network.observe.skip-upstream-verify"]: true`,
+	)
+
+	writeGroupFile(t, groupDir, "config.yaml", "network.observe.skip-upstream-verify: true\n")
+	literal, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.Contains(
+		t,
+		launcherConfigEntries(literal),
+		`raw-key ["network.observe.skip-upstream-verify"]: true`,
+	)
+	require.NotContains(
+		t,
+		launcherConfigEntries(literal),
+		`raw-key ["network","observe","skip-upstream-verify"]: true`,
+	)
+	require.NotEqual(t, nested.Digest(), literal.Digest())
 }
 
 // TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey pins the full
