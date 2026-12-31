@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -71,9 +72,11 @@ type mergeExecCall struct {
 type mergeSandbox struct {
 	*msbtest.MockSandbox
 
-	calls  []mergeExecCall
-	result msb.ShellResult
-	err    error
+	calls       []mergeExecCall
+	result      msb.ShellResult
+	err         error
+	chownResult msb.ShellResult
+	chownErr    error
 }
 
 func newMergeSandbox() *mergeSandbox {
@@ -91,6 +94,15 @@ func (s *mergeSandbox) Exec(
 		args:    append([]string(nil), args...),
 		req:     req,
 	})
+	if len(args) > 0 && args[0] == "chown" {
+		if s.chownErr != nil {
+			return nil, s.chownErr
+		}
+		if s.chownResult != nil {
+			return s.chownResult, nil
+		}
+		return msbtest.NewTestResult(true, 0, "", "", nil), nil
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -98,6 +110,13 @@ func (s *mergeSandbox) Exec(
 		return s.result, nil
 	}
 	return msbtest.NewTestResult(true, 0, "{}", "", nil), nil
+}
+
+func requireChownCall(t *testing.T, call mergeExecCall) {
+	t.Helper()
+	require.Equal(t, guest.HelperPath, call.command)
+	require.Equal(t, []string{"chown", "--recursive", "dev:dev", homeMount}, call.args)
+	require.Equal(t, guest.RootUser, call.req.User)
 }
 
 func newMergeMock(sandbox msb.Sandbox) *msbtest.MockMsbClient {
@@ -243,7 +262,7 @@ func TestSyncHomeManifestOnKeep_DifferingManifestMergesAndRecords(t *testing.T) 
 		homeMount: msb.Mount.Named(mergeTestOldVolume, msb.MountOptions{}),
 	}, mock.CreatedSandboxCalls[0].Spec.Mounts)
 	require.True(t, sandbox.Destroyed)
-	require.Len(t, sandbox.calls, 1)
+	require.Len(t, sandbox.calls, 2)
 	call := sandbox.calls[0]
 	require.Equal(t, guest.HelperPath, call.command)
 	require.Equal(t, []string{"home-merge", homeMount}, call.args)
@@ -252,6 +271,7 @@ func TestSyncHomeManifestOnKeep_DifferingManifestMergesAndRecords(t *testing.T) 
 	require.NotNil(t, request.Base)
 	require.Equal(t, base, *request.Base)
 	require.Equal(t, theirs, request.Theirs)
+	requireChownCall(t, sandbox.calls[1])
 	require.Equal(t, []string{
 		"home file changed in both the image and the volume; kept your version: a/path",
 		"home file changed in both the image and the volume; kept your version: z/path",
@@ -307,7 +327,8 @@ func TestSyncHomeManifestOnKeep_MergeFailureLeavesStateAndVolumeUnchanged(t *tes
 
 			require.ErrorContains(t, err, configure.wantErr)
 			require.Empty(t, vol)
-			require.Len(t, sandbox.calls, 1)
+			require.Len(t, sandbox.calls, 2)
+			requireChownCall(t, sandbox.calls[1])
 			require.Empty(t, mock.RemovedVolumes)
 			require.Empty(t, ui.InfoCalls)
 			st, err := state.ReadState(k)
@@ -380,7 +401,8 @@ func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *test
 
 			require.NoError(t, err)
 			require.Equal(t, mergeTestOldVolume, vol)
-			require.Len(t, sandbox.calls, 1)
+			require.Len(t, sandbox.calls, 2)
+			requireChownCall(t, sandbox.calls[1])
 			raw := map[string]json.RawMessage{}
 			require.NoError(t, json.Unmarshal(sandbox.calls[0].req.StdinBytes, &raw))
 			_, hasBase := raw["base"]
@@ -497,4 +519,183 @@ func TestSyncHomeManifestOnKeep_MissingStateIsNoop(t *testing.T) {
 	require.Empty(t, ui.InfoCalls)
 	_, err = state.ReadState(k)
 	require.ErrorIs(t, err, state.ErrStateNotFound)
+}
+
+func TestSyncHomeManifestOnKeep_ChownFailureSurfacesAndLeavesStateUnchanged(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	base := mergeManifest(t, "a")
+	theirs := mergeManifest(t, "b")
+	baseEncoded := encodedMergeManifest(t, base)
+	theirsEncoded := encodedMergeManifest(t, theirs)
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	useDockerManifest(t, []byte(theirsEncoded), nil)
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(true, 0, "{}", "", nil)
+	chownErr := errors.New("chown failed")
+	sandbox.chownErr = chownErr
+	mock := newMergeMock(sandbox)
+	forbidVolumeOperations(t, mock)
+	ui := &termiotest.Mock{}
+
+	vol, err := applyKeep(t, k, mock, ui, false)
+
+	require.ErrorContains(t, err, "hand merged home files to dev")
+	require.ErrorIs(t, err, chownErr)
+	require.Empty(t, vol)
+	require.Len(t, sandbox.calls, 2)
+	requireChownCall(t, sandbox.calls[1])
+	require.Empty(t, ui.InfoCalls)
+	st, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldDigest, st.ImageDigest)
+	require.Equal(t, baseEncoded, st.HomeManifest)
+	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
+}
+
+func TestSyncHomeManifestOnKeep_PartialFailureChownErrorIsSurfaced(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	base := mergeManifest(t, "a")
+	theirs := mergeManifest(t, "b")
+	baseEncoded := encodedMergeManifest(t, base)
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	useDockerManifest(t, []byte(encodedMergeManifest(t, theirs)), nil)
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(false, 1, "", "merge boom", nil)
+	chownErr := errors.New("partial chown failed")
+	sandbox.chownErr = chownErr
+	mock := newMergeMock(sandbox)
+	forbidVolumeOperations(t, mock)
+	ui := &termiotest.Mock{}
+
+	_, err := applyKeep(t, k, mock, ui, false)
+
+	require.ErrorContains(t, err, "home merge failed (exit 1): merge boom")
+	require.ErrorContains(t, err, "hand partially merged home files to dev")
+	require.ErrorIs(t, err, chownErr)
+	require.Len(t, sandbox.calls, 2)
+	requireChownCall(t, sandbox.calls[1])
+}
+
+func TestSyncHomeManifestOnKeep_TransportErrorWarnsAndLeavesStateUnchanged(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	useDockerManifest(t, nil, errors.New("daemon unavailable"))
+	mock := newMergeMock(nil)
+	forbidVolumeOperations(t, mock)
+	forbidSandboxCreation(t, mock)
+	ui := &termiotest.Mock{}
+
+	vol, err := applyKeep(t, k, mock, ui, false)
+
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldVolume, vol)
+	require.Empty(t, mock.CreatedSandboxes)
+	require.Empty(t, ui.InfoCalls)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "failed to read home manifest from image")
+	require.Contains(t, ui.WarnCalls[0], "daemon unavailable")
+	st, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldDigest, st.ImageDigest)
+	require.Equal(t, baseEncoded, st.HomeManifest)
+	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
+}
+
+func TestSyncHomeManifestOnKeep_MissingImageWarnsAndLeavesStateUnchanged(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	missingImage := fmt.Errorf("%w: %w", docker.ErrImageNotFound, cerrdefs.ErrNotFound.WithMessage("No such image"))
+	useDockerManifest(t, nil, missingImage)
+	mock := newMergeMock(nil)
+	forbidVolumeOperations(t, mock)
+	forbidSandboxCreation(t, mock)
+	ui := &termiotest.Mock{}
+
+	vol, err := applyKeep(t, k, mock, ui, false)
+
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldVolume, vol)
+	require.Empty(t, mock.CreatedSandboxes)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "failed to read home manifest from image")
+	st, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldDigest, st.ImageDigest)
+	require.Equal(t, baseEncoded, st.HomeManifest)
+}
+
+func TestRecordHomeImageAndManifestRejectsConcurrentStateChange(t *testing.T) {
+	for name, mutate := range map[string]func(*state.HomeState){
+		"volume changed": func(hs *state.HomeState) {
+			hs.HomeVolume = "agents-sandbox-home-mergeproj-other"
+		},
+		"base manifest changed": func(hs *state.HomeState) {
+			hs.HomeManifest = encodedMergeManifest(t, mergeManifest(t, "c"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := mergeTestKey()
+			baseManifest := encodedMergeManifest(t, mergeManifest(t, "a"))
+			require.NoError(t, seedHomeState(k, state.HomeState{
+				HomeVolume:   mergeTestOldVolume,
+				ImageDigest:  mergeTestOldDigest,
+				HomeManifest: baseManifest,
+			}))
+			require.NoError(t, state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
+				mutate(cur)
+				return true, nil
+			}))
+			concurrent, err := state.ReadState(k)
+			require.NoError(t, err)
+			newManifest := encodedMergeManifest(t, mergeManifest(t, "b"))
+
+			vm := NewManager(docker.Get())
+			err = vm.recordHomeImageAndManifest(
+				k, mergeTestNewDigest, newManifest, mergeTestOldVolume, baseManifest,
+			)
+
+			require.ErrorIs(t, err, errHomeStateChangedConcurrently)
+			after, readErr := state.ReadState(k)
+			require.NoError(t, readErr)
+			require.Equal(t, *concurrent, *after)
+		})
+	}
+}
+
+func TestImageManifestForRecordUsesDockerTagFallback(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	encoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+	refs := useDockerManifest(t, []byte(encoded), nil)
+	info := image.ImageInfo{DockerTag: "fallback-img:latest"}
+	vm := NewManager(docker.Get())
+	ui := &termiotest.Mock{}
+
+	got := vm.imageManifestForRecord(context.Background(), info, ui)
+
+	require.Equal(t, encoded, got)
+	require.Equal(t, []string{"fallback-img:latest"}, *refs)
+	require.Empty(t, ui.WarnCalls)
 }

@@ -414,7 +414,7 @@ func (vm *Manager) EnsureNewHome(
 
 	hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
 	hs.HostCopySettledVolume = volName
-	hs.HomeManifest = vm.imageManifestForRecord(ctx, info.Digest, ui)
+	hs.HomeManifest = vm.imageManifestForRecord(ctx, info, ui)
 	var concurrentState *state.HomeState
 	// Replace wholesale through the recovery transaction: a fresh home volume's
 	// state is authoritative, and the path is also reached to repair a malformed
@@ -473,25 +473,35 @@ func createHomeVolume(ctx context.Context, client msb.Client, k state.Key) (stri
 	}
 }
 
-// imageManifestForRecord returns the canonical home manifest carried by digest
+// imageRefFor resolves the Docker reference to read an image's home manifest
+// from: the content digest when recorded, else the Docker tag.
+func imageRefFor(info image.ImageInfo) string {
+	if info.Digest != "" {
+		return info.Digest
+	}
+	return info.DockerTag
+}
+
+// imageManifestForRecord returns the canonical home manifest carried by info
 // for recording on a new home volume, or empty when the image has no manifest
 // or it cannot be read. A missing manifest is normal for pre-manifest images;
 // any other read failure warns and leaves the manifest empty.
 func (vm *Manager) imageManifestForRecord(
 	ctx context.Context,
-	digest string,
+	info image.ImageInfo,
 	ui termio.Logger,
 ) string {
-	manifest, err := image.ReadHomeManifest(ctx, vm.dclient, digest)
+	imageRef := imageRefFor(info)
+	manifest, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
 	if err != nil {
 		if !errors.Is(err, image.ErrNoHomeManifest) {
-			ui.Warnf("failed to read home manifest from image %s: %v", digest, err)
+			ui.Warnf("failed to read home manifest from image %s: %v", imageRef, err)
 		}
 		return ""
 	}
 	encoded, err := manifest.Encode()
 	if err != nil {
-		ui.Warnf("failed to encode home manifest from image %s: %v", digest, err)
+		ui.Warnf("failed to encode home manifest from image %s: %v", imageRef, err)
 		return ""
 	}
 	return string(encoded)
