@@ -311,7 +311,15 @@ func TestClaudeWriteBackLeavesOutASettingNoRowReviewed(t *testing.T) {
 
 		require.Empty(t, result.Refusals, name)
 		require.Equal(t, [][]string{{"model"}}, result.Changes, name)
-		require.Equal(t, []string{name}, result.LeftOut, name)
+		if name == "enabledPlugins" {
+			setting := settingByPath(result.Settings, name)
+			require.NotNil(t, setting, name)
+			require.True(t, setting.Asked, name)
+			require.True(t, setting.Selectable, name)
+			require.Empty(t, result.LeftOut, name)
+		} else {
+			require.Equal(t, []string{name}, result.LeftOut, name)
+		}
 		require.Nil(t, lookupMember(result.Effect, name), name)
 	}
 }

@@ -1311,6 +1311,33 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
 }
 
+func TestOfferedValueDigestMarksAMissingValueAbsent(t *testing.T) {
+	require.Equal(t, "absent", offeredValueDigest(nil))
+}
+
+func TestStrictWriteBackKeysAnUnreviewedDeclineByTheOfferedValue(t *testing.T) {
+	digestOf := func(candidate string) (string, string, transfer.ImportSetting) {
+		facts, _ := strictFacts(t, `{}`, candidate)
+		findings := managedConfigFindings(t, facts)
+		require.Len(t, findings, 1)
+		settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+		require.Len(t, settings, 1)
+		return findings[0].Evidence.Digest, findings[0].EvidenceHash, settings[0]
+	}
+
+	firstDigest, firstHash, first := digestOf(`{"fooPolicy":{"a":1}}`)
+	changedDigest, changedHash, changed := digestOf(`{"fooPolicy":{"a":2}}`)
+	sameDigest, sameHash, _ := digestOf(`{"fooPolicy":{"a":1}}`)
+
+	require.Equal(t, first.Name, changed.Name)
+	require.Equal(t, first.Shown, changed.Shown)
+	require.Equal(t, first.Paths, changed.Paths)
+	require.NotEqual(t, firstDigest, changedDigest)
+	require.NotEqual(t, firstHash, changedHash)
+	require.Equal(t, firstDigest, sameDigest)
+	require.Equal(t, firstHash, sameHash)
+}
+
 func TestStrictWriteBackDeclineHashIgnoresSettingOrder(t *testing.T) {
 	const baseline = `{"snapshot":false,"compaction":{"auto":false}}`
 	findingOf := func(candidate string) Finding {
@@ -2927,4 +2954,61 @@ env_key = "OTHER_KEY"
 	require.NotNil(t, managed)
 	require.ElementsMatch(t, []string{"CORP_KEY", "OTHER_KEY"}, managed.RequiresEnvVars)
 	require.Len(t, managed.References, 2)
+}
+
+func TestStrictWriteBackOffersSelectionLinesWhenSnippetWriteKeepsNoChange(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true},"fooPolicy":{"a":1}}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"auto":false}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.True(t, settings[0].Unreviewed)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "no longer holds")
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingWithALiteralCredential(t *testing.T) {
+	const secret = "sk-ant-api03-hidden-unselectable-123456"
+	facts, _ := strictFacts(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+}
+
+func TestStrictWriteBackStillOffersAnUnreviewedLineWhenAProviderChangeIsRefused(t *testing.T) {
+	const sibling = ".config/opencode/opencode.json"
+	facts, ui := strictFacts(t, `{}`, `{"model":"openai/gpt-4o","fooPolicy":{"a":1}}`)
+	facts.BaselineMembers = []string{sibling}
+	writeManagedConfig(t, facts.Home, sibling, `{}`)
+	facts.ReadBack.Changed = append(facts.ReadBack.Changed, sibling)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "`"+sibling+"`")
+}
+
+func TestStrictWriteBackKeepsTheConsentOfAReviewedLineAfterAnUnreviewedLine(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"a":1},"model":"anthropic/claude-fable-5"}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"fooPolicy"}}},
+		{Paths: [][]string{{"model"}}},
+	}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 2)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.True(t, settings[0].Asked)
+	require.Equal(t, "model", settings[1].Name)
+	require.True(t, settings[1].Asked)
+	require.Contains(t, settings[1].ConsentDescription, "anthropic")
 }

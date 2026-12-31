@@ -261,8 +261,13 @@ base_url = "https://llm.corp.example/v1"
 		"tui.theme",
 	}, changedPathNames(result.Changes))
 	require.ElementsMatch(t, []string{
-		"model_context_window", "features.view_image", "features.unified_exec", "features.future_flag",
+		"model_context_window", "features.view_image", "features.unified_exec",
 	}, result.LeftOut)
+	futureFlag := settingByPath(result.Settings, "features", "future_flag")
+	require.NotNil(t, futureFlag, "an unreviewed feature is offered on its own line")
+	require.True(t, futureFlag.Asked)
+	require.True(t, futureFlag.Selectable)
+	require.Equal(t, "true or false", futureFlag.Shown)
 	require.Nil(t, lookupMember(result.Effect, "model_context_window"))
 	require.Nil(t, lookupMember(result.Effect, "features", "view_image"))
 	require.Nil(t, lookupMember(result.Effect, "features", "future_flag"))
@@ -657,6 +662,20 @@ func TestCodexWriteBackRefusesRemovingASecuritySetting(t *testing.T) {
 			require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
 		})
 	}
+}
+
+// codex notes on its own that it detected no screen reader; a save that only
+// finds this marker has nothing to ask.
+func TestCodexWriteBackIgnoresTheScreenReaderDetectionMarker(t *testing.T) {
+	t.Parallel()
+
+	result := codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5\"\n[tui]\nscreen_reader_detection_done = true\n")
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.LeftOut)
+	require.Empty(t, result.Unreviewed)
+	require.Empty(t, result.Settings)
 }
 
 func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {

@@ -80,7 +80,12 @@ var (
 	}
 
 	// codexState is what codex records in its config about its own use.
-	codexState = [][]string{{"projects"}, {"notice"}, {keyCodexTUI, "model_availability_nux"}}
+	codexState = [][]string{
+		{"projects"},
+		{"notice"},
+		{keyCodexTUI, "model_availability_nux"},
+		{keyCodexTUI, "screen_reader_detection_done"},
+	}
 	// codexOmittableTopLevel are the top-level entries that run a command, load
 	// code or send telemetry; the user tier may authorize them, and the seed may
 	// leave them out.

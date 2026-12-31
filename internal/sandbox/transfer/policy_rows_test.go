@@ -179,6 +179,8 @@ func TestRowTableOnlyComparesAnUnreviewedFixedEndpointDuringWriteBack(t *testing
 		decision := table.decide([]string{path}, node, context)
 		require.Equal(t, want, decision.Disposition, path)
 	}
+	leftOutDecision := table.decide([]string{"leftOutEndpoint"}, node, context)
+	require.True(t, leftOutDecision.LeftOutSetting)
 
 	seedDecision := table.decide([]string{"fixedEndpoint"}, node, &PolicyContext{Direction: TransferSeed})
 	require.Equal(t, Unreviewed, seedDecision.Disposition)

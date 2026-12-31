@@ -87,6 +87,9 @@ type settingPart struct {
 	// savedTogether is whether a write-back writes every changed member of the
 	// part or none.
 	savedTogether bool
+	// unreviewed marks a write-back part the policy has not reviewed, whose
+	// changed value is offered as an asked line.
+	unreviewed bool
 }
 
 // parts divides document into its parts, in document order.
@@ -269,6 +272,7 @@ func mergeSettingPart(target *settingPart, addition settingPart) {
 	target.paths = append(target.paths, addition.paths...)
 	target.nodes = append(target.nodes, addition.nodes...)
 	target.effects = append(target.effects, addition.effects...)
+	target.unreviewed = target.unreviewed || addition.unreviewed
 }
 
 // groupCodexSecurityParts puts codex's sandbox mode, approval policy and web
@@ -322,6 +326,7 @@ func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocum
 	mcp := settingPart{
 		paths: [][]string{{keyMCP}}, nodes: []*configdecode.TransferValue{lookupMember(document, keyMCP)},
 		effects: []settingEffect{effect}, effect: effect, leftOut: "", mcpServer: "", savedTogether: false,
+		unreviewed: false,
 	}
 
 	var grouped []settingPart
@@ -414,6 +419,7 @@ func (t rowTable) partAt(
 		leftOut:       "",
 		mcpServer:     "",
 		savedTogether: false,
+		unreviewed:    false,
 	}
 	if decisive.part.mcpServer {
 		part.mcpServer = keyPath[len(keyPath)-1]

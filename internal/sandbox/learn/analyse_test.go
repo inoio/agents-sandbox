@@ -1366,6 +1366,7 @@ func TestSameSelectionSettingComparesEveryDisplayedField(t *testing.T) {
 		"shown":              func(setting *transfer.ImportSetting) { setting.Shown = "other" },
 		"value":              func(setting *transfer.ImportSetting) { setting.Value = `"other"` },
 		"selectable":         func(setting *transfer.ImportSetting) { setting.Selectable = false },
+		"unreviewed":         func(setting *transfer.ImportSetting) { setting.Unreviewed = true },
 		"asked":              func(setting *transfer.ImportSetting) { setting.Asked = false },
 		"large":              func(setting *transfer.ImportSetting) { setting.Large = true },
 		"too large":          func(setting *transfer.ImportSetting) { setting.TooLarge = true },
