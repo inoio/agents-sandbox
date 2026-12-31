@@ -54,6 +54,11 @@ func commitNewHomeVolume(
 				cur.HomeVolume,
 			)
 		}
+		if len(cur.RetainedHomeVolumes) > 0 {
+			// A reused retained replacement became the recorded home volume:
+			// recovering it spends that keep record and leaves earlier ones.
+			cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, newVolume)
+		}
 		if origin == originImage || origin == originCopy && cur.HostCopySettledVolume == expectedVolume {
 			cur.HostCopySettledVolume = newVolume
 		}

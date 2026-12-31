@@ -47,6 +47,11 @@ const (
 	// OwnerMalformedClaim is an adoption claim that names no attributable owner
 	// (malformed registry key or empty checkout slug); it fails closed.
 	OwnerMalformedClaim
+	// OwnerRetainedReplacement is a state record naming a kept edit replacement
+	// the project retains until release: volume prune and the ownership guards
+	// see it, but it is not the project's home volume, and `volume remove` is
+	// how the record is released.
+	OwnerRetainedReplacement
 )
 
 // Owner is one recorded pointer to a home volume.
@@ -58,12 +63,20 @@ type Owner struct {
 
 // Label renders the owner for warnings and refusal messages: a state key or
 // claim checkout identity as "slug/agent" (or "slug" for a legacy state key),
-// and a malformed marker for un-attributable claims.
+// a retained-replacement record marked as such, a malformed marker for
+// un-attributable claims, and an unknown marker for a kind neither this
+// snapshot nor this binary knows.
 func (o Owner) Label() string {
-	if o.Kind == OwnerState || o.Kind == OwnerAdoptionClaim {
+	switch o.Kind {
+	case OwnerState, OwnerAdoptionClaim:
 		return formatOwnerKey(o.Key)
+	case OwnerRetainedReplacement:
+		return formatOwnerKey(o.Key) + " (retained replacement)"
+	case OwnerMalformedClaim:
+		return "malformed adoption claim"
+	default:
+		return "unknown owner kind"
 	}
-	return "malformed adoption claim"
 }
 
 func formatOwnerKey(k state.Key) string {
@@ -74,15 +87,17 @@ func formatOwnerKey(k state.Key) string {
 }
 
 // VolumeOwnership is a snapshot of every recorded pointer to a home volume:
-// project state references, well-formed adoption claims, and malformed claims.
+// project state references, well-formed adoption claims, malformed claims, and
+// retained replacement records.
 type VolumeOwnership struct {
 	owners map[string][]Owner
 }
 
-// LoadVolumeOwnership reads project state references and root state and fails
-// closed on an unreadable or corrupt document.
+// LoadVolumeOwnership reads project state references, retained replacement
+// records, and root state and fails closed on an unreadable or corrupt
+// document.
 func LoadVolumeOwnership() (*VolumeOwnership, error) {
-	references, err := state.HomeVolumeReferences()
+	home, retained, err := state.VolumeReferenceScans()
 	if err != nil {
 		return nil, fmt.Errorf("scan project state references: %w", err)
 	}
@@ -90,26 +105,19 @@ func LoadVolumeOwnership() (*VolumeOwnership, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read root state: %w", err)
 	}
-	return NewVolumeOwnership(references, root), nil
+	return NewVolumeOwnership(home, retained, root), nil
 }
 
 // NewVolumeOwnership builds the snapshot from already-read inputs, for callers
 // that re-derive ownership while holding the root lock.
-func NewVolumeOwnership(references map[string][]state.Key, root *state.RootState) *VolumeOwnership {
+func NewVolumeOwnership(
+	references, retained map[string][]state.Key, root *state.RootState,
+) *VolumeOwnership {
 	ownership := &VolumeOwnership{owners: make(map[string][]Owner)}
 	var noClaim AdoptionClaim
 	var noKey state.Key
-	for name, keys := range references {
-		if name != "" {
-			for _, key := range keys {
-				ownership.owners[name] = append(ownership.owners[name], Owner{
-					Kind:  OwnerState,
-					Key:   key,
-					Claim: noClaim,
-				})
-			}
-		}
-	}
+	ownership.owners = appendStateOwners(ownership.owners, references, noClaim, OwnerState)
+	ownership.owners = appendStateOwners(ownership.owners, retained, noClaim, OwnerRetainedReplacement)
 	if root != nil {
 		for _, claim := range AdoptionClaims(root) {
 			if claim.Volume == "" {
@@ -137,6 +145,26 @@ func NewVolumeOwnership(references map[string][]state.Key, root *state.RootState
 	return ownership
 }
 
+// appendStateOwners adds one state-derived owner per key for every volume name
+// in the reference scan (state references, or the retained-replacement records
+// with their own kind). An empty volume name contributes nothing.
+func appendStateOwners(
+	owners map[string][]Owner,
+	references map[string][]state.Key,
+	sharedClaim AdoptionClaim,
+	kind OwnerKind,
+) map[string][]Owner {
+	for name, keys := range references {
+		if name == "" {
+			continue
+		}
+		for _, key := range keys {
+			owners[name] = append(owners[name], Owner{Kind: kind, Key: key, Claim: sharedClaim})
+		}
+	}
+	return owners
+}
+
 func compareOwners(a, b Owner) int {
 	if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
 		return c
@@ -156,14 +184,14 @@ func compareOwners(a, b Owner) int {
 }
 
 // OwnersOf returns every recorded owner of volume (state references, well-formed
-// claims, malformed claims), deterministically ordered.
+// claims, malformed claims, retained replacement records), deterministically ordered.
 func (o *VolumeOwnership) OwnersOf(volume string) []Owner {
 	return slices.Clone(o.owners[volume])
 }
 
 // AttributionKeys returns the project keys a volume is attributed to for
-// candidate reporting: state keys that reference it plus each well-formed
-// claim's checkout key. Malformed claims contribute no key.
+// candidate reporting: state keys that reference it, each well-formed claim's
+// checkout key, and every retained record's key. Malformed claims contribute no key.
 func (o *VolumeOwnership) AttributionKeys(volume string) []state.Key {
 	var keys []state.Key
 	for _, owner := range o.owners[volume] {
@@ -183,7 +211,7 @@ func (o *VolumeOwnership) SplitByScope(volume string, scope Scope) ([]Owner, []O
 	var owned, elsewhere []Owner
 	for _, owner := range o.owners[volume] {
 		switch owner.Kind {
-		case OwnerState:
+		case OwnerState, OwnerRetainedReplacement:
 			if scope.OwnsKey(owner.Key) {
 				owned = append(owned, owner)
 			} else {

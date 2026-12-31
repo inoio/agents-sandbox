@@ -211,7 +211,7 @@ func TestRefuseOwnedVolumesContinuesAndFormatsLabels(t *testing.T) {
 	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
 	ownership := NewVolumeOwnership(map[string][]state.Key{
 		"vol-owned": {key},
-	}, nil)
+	}, nil, nil)
 
 	err := refuseOwnedVolumes([]string{"vol-free", "vol-owned"}, ownership)
 	if err == nil {
@@ -296,5 +296,43 @@ func TestRemoveVolumesRefusesMalformedClaim(t *testing.T) {
 	}
 	if len(client.RemovedVolumes) != 0 {
 		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)
+	}
+}
+
+// TestRemoveVolumesReleasesRetainedReplacement pins the retained-replacement
+// release contract (#1043): a volume a state retained as a failed edit's
+// replacement is removable without --force (that record is the launcher's own
+// pending keep, not a dependency), the removal clears the record, and the
+// project's recorded home stays untouched.
+func TestRemoveVolumesReleasesRetainedReplacement(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	retained := "agents-sandbox-home-proj-aBc1234D-opencode-20260812T123456"
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+
+	ui := &termiotest.Mock{}
+	ui.SetAssumeYes(true)
+	if err := RemoveVolumes(context.Background(), []string{retained}, false, ui); err != nil {
+		t.Fatalf("RemoveVolumes(retained replacement): %v", err)
+	}
+	if len(client.RemovedVolumes) != 1 || client.RemovedVolumes[0] != retained {
+		t.Fatalf("RemovedVolumes = %v, want [%q]", client.RemovedVolumes, retained)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if st.HomeVolume != "recorded-vol" || len(st.RetainedHomeVolumes) != 0 {
+		t.Errorf(
+			"state = (home %q, retained %v), want (\"recorded-vol\", [])",
+			st.HomeVolume, st.RetainedHomeVolumes,
+		)
 	}
 }

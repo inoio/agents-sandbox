@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,9 +80,10 @@ func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) erro
 }
 
 // volDryRunFunc returns the dry-run message string for the given operation.
-// It receives the resolved source volume; the project slug and other context
-// are captured by the enclosing command's closure.
-type volDryRunFunc func(oldVolume string) string
+// It receives the resolved source volume, the planned replacement name, and
+// whether that replacement is a reused retained replacement; the project slug
+// and other context are captured by the enclosing command's closure.
+type volDryRunFunc func(oldVolume, replacement string, reused bool) string
 
 // volMainFunc implements the operation's main behavior after volume
 // preflight (state read, active-VM check, volume creation, prefill). It
@@ -99,7 +101,13 @@ type volCallbacks struct {
 	// already have moved files out of the source; migrate and reset have no
 	// session, so their replacement is safe to remove.
 	preserveReplacementOnCommitFailure bool
-	origin                             volumeOrigin
+	// reuseRetainedReplacement makes the operation reuse the key's retained
+	// replacement (a previous edit's kept volume) instead of creating a fresh
+	// deterministic-name replacement. Only edit reuses: migrate and reset have
+	// no session on a kept replacement, so a fresh name is always right for
+	// them.
+	reuseRetainedReplacement bool
+	origin                   volumeOrigin
 	// guard, if set, can refuse the commit under the state lock.
 	guard func(*state.HomeState) error
 }
@@ -130,10 +138,10 @@ func CmdMigrate(
 	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
-		dryRun: func(oldVolume string) string {
+		dryRun: func(oldVolume, replacement string, _ bool) string {
 			return fmt.Sprintf(
 				"dry-run: Would create volume %q, copy files from %q",
-				HomeVolumeName(k),
+				replacement,
 				oldVolume,
 			)
 		},
@@ -147,6 +155,7 @@ func CmdMigrate(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		reuseRetainedReplacement:           false,
 		origin:                             originCopy,
 		guard:                              nil,
 	}, ui)
@@ -178,10 +187,10 @@ func resetHome(
 	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
-		dryRun: func(oldVolume string) string {
+		dryRun: func(oldVolume, replacement string, _ bool) string {
 			return fmt.Sprintf(
 				"dry-run: Would create fresh volume %q, remove %q",
-				HomeVolumeName(k),
+				replacement,
 				oldVolume,
 			)
 		},
@@ -195,6 +204,7 @@ func resetHome(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		reuseRetainedReplacement:           false,
 		origin:                             originImage,
 		guard:                              guard,
 	}, ui)
@@ -219,10 +229,17 @@ func CmdEdit(
 		return ErrEditNeedsTerminal
 	}
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
-		dryRun: func(oldVolume string) string {
+		dryRun: func(oldVolume, replacement string, reused bool) string {
+			if reused {
+				return fmt.Sprintf(
+					"dry-run: Would reuse the retained replacement volume %q (of a failed edit) alongside %q for manual transfer",
+					replacement,
+					oldVolume,
+				)
+			}
 			return fmt.Sprintf(
 				"dry-run: Would create volume %q alongside %q for manual transfer",
-				HomeVolumeName(k),
+				replacement,
 				oldVolume,
 			)
 		},
@@ -244,6 +261,7 @@ func CmdEdit(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: true,
+		reuseRetainedReplacement:           true,
 		origin:                             originUnknown,
 		guard:                              nil,
 	}, ui)
@@ -278,54 +296,49 @@ func volumeOp(
 		return fmt.Errorf("read state: %w", err)
 	}
 
-	oldVolume := volumeName
+	// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
+	// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
+	// empty until home resolution runs. Use the pending volume as the source so
+	// a first volume op works instead of failing.
+	oldVolume := cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
 	if oldVolume == "" {
-		oldVolume = st.HomeVolume
-		if oldVolume == "" {
-			// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
-			// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
-			// empty until home resolution runs. Use the pending volume as the source
-			// so a first volume op works instead of failing.
-			oldVolume = st.RecoveredHomeVolume
-		}
-		if oldVolume == "" {
-			return errors.New("no volume to operate on: state has no home_volume set")
-		}
+		return errors.New("no volume to operate on: state has no home_volume set")
 	}
 
 	if vmErr := checkForActiveVMs(ctx, client, k); vmErr != nil {
 		return vmErr
 	}
 
-	if dryRun {
-		ui.Info(cbs.dryRun(oldVolume))
-		return nil
+	// The replacement decision must be shared with the dry-run preview so the
+	// two cannot drift.
+	newVolumeName, reused, staleRetained, err := planReplacement(
+		ctx, client, k, st, oldVolume, cbs.reuseRetainedReplacement, ui,
+	)
+	if err != nil {
+		return err
 	}
 
-	newVolumeName := HomeVolumeName(k)
-	newVol, err := client.CreateVolume(ctx, newVolumeName, msb.VolumeSpec{Kind: msb.VolumeKindDir})
-	if err != nil {
-		return fmt.Errorf("create volume %s: %w", newVolumeName, err)
+	if dryRun {
+		ui.Info(cbs.dryRun(oldVolume, newVolumeName, reused))
+		return nil
+	}
+	for _, name := range staleRetained {
+		clearRetainedRecord(k, name, ui)
 	}
 
 	vm := NewManager(dclient)
-	if err := vm.PrefillVolume(ctx, client, k, newVol.Name(), info, ui); err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), options.SandboxStopTimeout)
-		defer cancel()
-		vm.cleanupVolume(cleanupCtx, client, newVolumeName, ui)
-		return fmt.Errorf("prefill new volume: %w", err)
+	if err := prepareReplacement(ctx, vm, client, k, newVolumeName, info, reused, ui); err != nil {
+		return err
 	}
 
 	if err := cbs.main(client, dclient, oldVolume, newVolumeName); err != nil {
 		if _, preserved := errors.AsType[*editSessionPreservedError](err); preserved {
-			// The session started, so files may already have moved from the
-			// source into the replacement. Removing it could destroy their only
-			// copy; leave it for the operator under the name the error reports.
+			markRetainedReplacement(k, newVolumeName, ui)
 			return err
 		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), options.SandboxStopTimeout)
-		defer cancel()
-		vm.cleanupVolume(cleanupCtx, client, newVolumeName, ui)
+		if !reused {
+			cleanupFreshReplacement(vm, client, newVolumeName, ui)
+		}
 		return err
 	}
 
@@ -340,16 +353,14 @@ func volumeOp(
 		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
 		cbs.guard,
 	); err != nil {
-		return handleCommitFailure(
-			ctx, client, vm, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui,
-		)
+		return handleCommitFailure(ctx, client, vm, k, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui)
 	}
 	// If the operation replaced a volume an identity adoption preserved, its
 	// claim is spent; retire it so it is not left stale.
 	clearAdoptionClaim(k, oldVolume, ui)
 
-	if rmOld {
-		if err := client.RemoveVolume(ctx, oldVolume); err != nil {
+	if rmOld && oldVolume != newVolumeName {
+		if err := RemoveVolume(ctx, client, oldVolume, ui); err != nil {
 			ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
 		} else {
 			ui.Infof("removed old volume %q", oldVolume)
@@ -357,6 +368,110 @@ func volumeOp(
 	}
 
 	return nil
+}
+
+// prepareReplacement creates and prefills a fresh replacement volume. A reused
+// retained replacement is left exactly as it is: it is never prefilled or
+// chowned over, so the files already in it stay byte for byte unchanged.
+func prepareReplacement(
+	ctx context.Context,
+	vm *Manager,
+	client msb.Client,
+	k state.Key,
+	name string,
+	info image.ImageInfo,
+	reused bool,
+	ui OpsUI,
+) error {
+	if reused {
+		return nil
+	}
+	if err := createReplacement(ctx, client, name); err != nil {
+		return err
+	}
+	if err := vm.PrefillVolume(ctx, client, k, name, info, ui); err != nil {
+		cleanupFreshReplacement(vm, client, name, ui)
+		return fmt.Errorf("prefill new volume: %w", err)
+	}
+	return nil
+}
+
+// planReplacement resolves the replacement name a volume operation uses and
+// whether it is the key's retained replacement reused (edit only). The dry-run
+// preview shares it so the preview and the real path cannot drift; the lookup
+// is read-only, returning stale records for the caller to clear only on the
+// real path. A retained volume is never reused as the replacement when it is
+// the operation's source or the recorded home: the operation creates a fresh
+// replacement instead. A transient lookup error fails closed.
+func planReplacement(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	st *state.HomeState,
+	source string,
+	reuse bool,
+	ui OpsUI,
+) (string, bool, []string, error) {
+	name := HomeVolumeName(k)
+	if !reuse || len(st.RetainedHomeVolumes) == 0 {
+		return name, false, nil, nil
+	}
+	retained, stale, err := reuseRetainedReplacement(ctx, client, st, ui)
+	if err != nil {
+		return "", false, nil, err
+	}
+	if retained == "" || retained == source || retained == st.HomeVolume ||
+		retained == st.RecoveredHomeVolume {
+		return name, false, stale, nil
+	}
+	return retained, true, stale, nil
+}
+
+// createReplacement creates the fresh replacement volume. A name another
+// volume already takes (a same-second create, or a leftover of an older
+// agents-sandbox) is the one create failure a retry cannot resolve on its
+// own, so the error names exactly how to discard the volume before the
+// operation can run again rather than reporting a bare already-exists.
+func createReplacement(ctx context.Context, client msb.Client, name string) error {
+	if _, err := client.CreateVolume(ctx, name, msb.VolumeSpec{Kind: msb.VolumeKindDir}); err == nil {
+		return nil
+	} else if !msb.IsVolumeAlreadyExists(err) {
+		return fmt.Errorf("create volume %s: %w", name, err)
+	} else {
+		return &replacementTakenError{name: name, cause: err}
+	}
+}
+
+// replacementTakenError reports that the replacement name another volume
+// already takes: the operation can never proceed against it blindly, so the
+// message names how to discard the existing volume (deliberately replace it
+// by `volume remove`, with --force where a guard refuses).
+type replacementTakenError struct {
+	name  string
+	cause error
+}
+
+func (e *replacementTakenError) Error() string {
+	return fmt.Sprintf(
+		"replacement volume %q already exists; remove it with 'agents-sandbox volume remove %s' "+
+			"(add --force when a project still owns it) and re-run the operation",
+		e.name,
+		e.name,
+	)
+}
+
+func (e *replacementTakenError) Unwrap() error {
+	return e.cause
+}
+
+// cleanupFreshReplacement removes a freshly created replacement after a
+// pre-session failure, so it is never left as an orphan. A reused retained
+// replacement is never passed here: it may already hold the only copy of the
+// files a previous failed edit moved into it.
+func cleanupFreshReplacement(vm *Manager, client msb.Client, name string, ui termio.Logger) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), options.SandboxStopTimeout)
+	defer cancel()
+	vm.cleanupVolume(cleanupCtx, client, name, ui)
 }
 
 // editVolumesInteractively resolves and start-checks the guest login shell in a
@@ -591,7 +706,8 @@ func (e *editSessionStartError) Unwrap() error {
 // transfer: the interactive attach dropped, the shell exited non-zero (it may
 // never have become interactive), or the operator did not confirm a clean exit.
 // The replacement may already hold files moved from the source, so volumeOp
-// keeps it instead of removing it and surfaces its name here.
+// keeps it, records it as the project's retained replacement, and surfaces its
+// name and release path here.
 type editSessionPreservedError struct {
 	shell  string
 	volume string
@@ -600,10 +716,10 @@ type editSessionPreservedError struct {
 
 func (e *editSessionPreservedError) Error() string {
 	return fmt.Sprintf(
-		"edit session via %s did not verify a transfer: %v; replacement home volume %q was kept with the files transferred so far; it is not recorded, so recover its files before volume prune reclaims it",
+		"edit session via %s did not verify a transfer: %v; %s",
 		e.shell,
 		e.cause,
-		e.volume,
+		retainedReplacementGuidance(e.volume),
 	)
 }
 
@@ -613,8 +729,8 @@ func (e *editSessionPreservedError) Unwrap() error {
 
 // editCommitPreservedError reports an edit session that ran but whose
 // replacement volume could not be recorded as the project's home volume. The
-// replacement may hold files moved out of the source, so it is kept for the
-// operator to recover rather than removed.
+// replacement may hold files moved out of the source, so it is kept and
+// recorded as the project's retained replacement for the operator to recover.
 type editCommitPreservedError struct {
 	volume string
 	cause  error
@@ -622,9 +738,9 @@ type editCommitPreservedError struct {
 
 func (e *editCommitPreservedError) Error() string {
 	return fmt.Sprintf(
-		"could not record the replacement home volume: %v; replacement home volume %q was kept with the files transferred during the edit session",
+		"could not record the replacement home volume: %v; %s",
 		e.cause,
-		e.volume,
+		retainedReplacementGuidance(e.volume),
 	)
 }
 
@@ -632,22 +748,39 @@ func (e *editCommitPreservedError) Unwrap() error {
 	return e.cause
 }
 
+// retainedReplacementGuidance renders the shared operator guidance of the
+// preserved-replacement errors: what the retention record means (kept, prune-
+// protected, not the project's home volume) and how to release or reuse it.
+func retainedReplacementGuidance(volume string) string {
+	return fmt.Sprintf(
+		"replacement home volume %q was kept with the files transferred so far; "+
+			"it is retained, so volume prune will not reclaim it, and it is not the project's recorded home volume; "+
+			"release it with 'agents-sandbox volume remove %s', or re-run 'agents-sandbox volume edit' to reuse it unchanged",
+		volume, volume,
+	)
+}
+
 // handleCommitFailure decides the replacement volume's fate after the final
 // state write failed. An edit session may already have moved files from the
-// source into the replacement, so edit preserves it and reports its name;
-// migrate and reset have no session, so their replacement is removed. A write
-// that installed the state despite returning an error is never cleaned up.
+// source into the replacement, so edit preserves it (recording the retention
+// the guidance names) and reports it; migrate and reset have no session, so
+// their replacement is removed. A write that installed the state despite
+// returning an error is never cleaned up: the installed state already names
+// the replacement.
 func handleCommitFailure(
 	ctx context.Context,
 	client msb.Client,
 	vm *Manager,
+	k state.Key,
 	name string,
 	commitErr error,
 	preserve bool,
 	ui termio.Logger,
 ) error {
 	if preserve && !state.WriteInstalled(commitErr) {
-		return &editCommitPreservedError{volume: name, cause: commitErr}
+		preserved := &editCommitPreservedError{volume: name, cause: commitErr}
+		markRetainedReplacement(k, name, ui)
+		return preserved
 	}
 	vm.cleanupUncommittedVolume(ctx, client, name, commitErr, ui)
 	return commitErr
