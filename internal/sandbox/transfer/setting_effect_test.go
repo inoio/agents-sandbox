@@ -50,12 +50,15 @@ var refusingRows = map[string][]string{
 		"permission",
 		"providers.*.settings.*",
 		"providers.*.models.*.settings.*",
+		"providers.*.identity",
 		"mcp.context7.environment",
 		"mcp.servers.context7.environment",
 		"mcp.github.environment",
 		"mcp.servers.github.environment",
 		"mcp.servers.*.environment",
 		"mcp.*.environment",
+		"mcp.servers.*.identity",
+		"mcp.*.identity",
 	},
 }
 

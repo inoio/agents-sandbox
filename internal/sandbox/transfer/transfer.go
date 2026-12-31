@@ -1098,7 +1098,7 @@ func (v *transferVisitor) refuse(reason TransferReason, rendered []int, offset i
 // unterminated opening of one.
 func holdsReference(text string) bool {
 	return strings.Contains(text, referenceOpenDollar) || strings.Contains(text, referenceOpenEnv) ||
-		strings.Contains(text, referenceOpenFile)
+		strings.Contains(text, referenceOpenFile) || strings.Contains(text, referenceOpenIdentity)
 }
 
 // ReferenceNames returns the env-var names every ${NAME} and {env:NAME}

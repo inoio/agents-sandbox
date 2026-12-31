@@ -682,6 +682,118 @@ func TestOpencode2IdentityEffectFollowsOnlyTheMatchingEntry(t *testing.T) {
 	require.Equal(t, EffectUndecided, identityEntryEffect(nil).kind)
 }
 
+// The identity settings opencode2 v2.7.0 adds to providers and remote MCP
+// servers name an identities entry, so they refuse like the identities table
+// itself, and the user tier may not authorize them.
+func TestOpencode2RefusesIdentitySettingsAsCredentialHelpers(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.example.com/mcp","identity":"acme"}`
+	for name, testCase := range map[string]struct {
+		document    string
+		keyPath     []string
+		userPattern string
+	}{
+		"native provider": {
+			document:    `{"providers":{"gw":{"name":"GW","identity":"acme"}}}`,
+			keyPath:     []string{"providers", "gw", "identity"},
+			userPattern: "providers.gw.**",
+		},
+		"native MCP server": {
+			document:    `{"mcp":{"servers":{"jira":` + remote + `}}}`,
+			keyPath:     []string{"mcp", "servers", "jira", "identity"},
+			userPattern: "mcp.servers.jira.**",
+		},
+		"legacy MCP server": {
+			document:    `{"mcp":{"jira":` + remote + `}}`,
+			keyPath:     []string{"mcp", "jira", "identity"},
+			userPattern: "mcp.jira.**",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			seed := opencode2Seed(t, testCase.document)
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(seed.Refusals))
+			require.Empty(t, seed.Content)
+			require.Empty(t, seed.Declarable, "the user may not authorize an identity setting")
+
+			authorized := opencode2Seed(t, testCase.document, testCase.userPattern)
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(authorized.Refusals))
+
+			parsed := parsedEffect(t, testCase.document)
+			decision := opencode2TransferPolicy().Decides(
+				testCase.keyPath, lookupMember(parsed, testCase.keyPath...),
+				&PolicyContext{Direction: TransferSeed, Document: parsed},
+			)
+			require.True(t, decision.CredentialHelper)
+		})
+	}
+}
+
+// TestOpencode2WriteBackNeverSavesAnIdentitySetting: the write-back leaves an
+// identity setting out like an identities entry, and refuses the whole save
+// when a saved pattern covers the change.
+func TestOpencode2WriteBackNeverSavesAnIdentitySetting(t *testing.T) {
+	t.Parallel()
+	const baselineServer = `{"type":"remote","url":"https://mcp.example.com/mcp","identity":"acme"}`
+
+	unchanged := writeBackOf(t,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"model":"openai/gpt-5-mini","mcp":{"servers":{"jira":`+baselineServer+`}}}`)
+	require.Empty(t, unchanged.Refusals)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.NotContains(t, savedEffect(t, unchanged), "acme")
+
+	changedServer := strings.Replace(baselineServer, `"acme"`, `"other"`, 1)
+	changed := writeBackOf(t,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+changedServer+`}}}`)
+	require.Empty(t, changed.Refusals)
+	require.Empty(t, changed.Changes)
+	require.NotEmpty(t, changed.LeftOut)
+	require.NotContains(t, savedEffect(t, changed), "other")
+
+	covered := writeBackOf(t,
+		`{"mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"mcp":{"servers":{"jira":`+changedServer+`}}}`,
+		"mcp.servers.jira.identity")
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(covered))
+
+	const baselineProvider = `{"providers":{"gw":{"name":"GW","identity":"acme"}}}`
+	providerChange := strings.Replace(baselineProvider, `"acme"`, `"other"`, 1)
+	providerCovered := writeBackOf(t, baselineProvider, providerChange)
+	require.Empty(t, providerCovered.Refusals)
+	require.Empty(t, providerCovered.Changes)
+	require.NotEmpty(t, providerCovered.LeftOut)
+	require.NotContains(t, savedEffect(t, providerCovered), "other")
+	// The whole providers table is held on write-back, so a covered identity
+	// change refuses the save through the table's own checks.
+	require.NotEmpty(t, refusalReasons(
+		writeBackOf(t, baselineProvider, providerChange, "providers.gw.**")))
+}
+
+// The identity placeholder opencode2 v2.7.0 fills into request headers is a
+// reference the transfer cannot authorize: wherever its value would otherwise
+// be taken over, a header or key holding it refuses.
+func TestOpencode2RefusesAnIdentityPlaceholderInAProviderKey(t *testing.T) {
+	t.Parallel()
+
+	requireRows(t, []opencode2Row{
+		{
+			`{"providers":{"openai":{"settings":{"apiKey":"Bearer {identity:acme}"}}}}`,
+			"providers.openai.settings.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+		{
+			`{"providers":{"openai":{"settings":{"apiKey":"{identity:acme}"}}}}`,
+			"providers.openai.settings.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+		{
+			`{"provider":{"openai":{"options":{"apiKey":"Bearer {identity:acme}"}}}}`,
+			"provider.openai.options.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+	})
+}
+
 func TestOpencode2WriteBackNeverSavesAnIdentity(t *testing.T) {
 	t.Parallel()
 	const baseline = `{"model":"openai/gpt-5","identities":{"acme":{"type":"command","name":"Acme",` +
@@ -1100,6 +1212,10 @@ func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
 		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
 		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
 		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
+		{
+			`{"mcp":{"s":{"identity":"acme"}}}`, "mcp.s.identity",
+			Decision{Disposition: Refuse, Reason: ReasonExcludedPath, CredentialHelper: true},
+		},
 		{`{"mcp":{"s":{"timeout":0}}}`, "mcp.s.timeout", outside},
 		{`{"mcp":{"s":{"timeout":1}}}`, "mcp.s.timeout", allowed},
 		{`{"mcp":{"s":{"timeout":600000}}}`, "mcp.s.timeout", allowed},
@@ -1610,6 +1726,8 @@ func TestOpencode2RefusesAnMCPHeaderItCannotHoldAsASecret(t *testing.T) {
 		"a secret-shaped plain header": mcpHeaderDocument(`{"X-Session":"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`),
 		"embedded ref":                 mcpHeaderDocument(`{"Authorization":"Bearer a-{env:X}"}`),
 		"undeclared ref":               mcpHeaderDocument(`{"Authorization":"Bearer {env:NOPE}"}`),
+		"identity ref":                 mcpHeaderDocument(`{"Authorization":"Bearer {identity:acme}"}`),
+		"bare identity ref":            mcpHeaderDocument(`{"Authorization":"{identity:acme}"}`),
 		"not a string":                 mcpHeaderDocument(`{"Authorization":1}`),
 		"headers not map":              mcpHeaderDocument(`["Authorization"]`),
 		"wildcard host":                strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP.example.com", "*", 1),
@@ -1638,6 +1756,10 @@ func TestOpencode2WriteBackAcceptsOnlyADeclaredMCPHeaderReference(t *testing.T) 
 	literal := opencode2DecideIn(t, TransferWriteBack,
 		mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), declared, path...)
 	require.Equal(t, Refuse, literal.Disposition)
+
+	identityRef := opencode2DecideIn(t, TransferWriteBack,
+		mcpHeaderDocument(`{"Authorization":"Bearer {identity:acme}"}`), declared, path...)
+	require.Equal(t, Refuse, identityRef.Disposition)
 }
 
 // A secret limited to header fields binds a reference in one of them only.
@@ -2658,6 +2780,7 @@ func TestOpencode2NativeProviderRefusals(t *testing.T) {
 			`{"providers":{"anthropic":{"package":"aisdk:@ai-sdk/openai"}}}`, ReasonValueOutsideDomain,
 		},
 		"provider headers": {`{"providers":{"openai":{"headers":{"X-Tenant":"eng"}}}}`, ReasonExcludedPath},
+		"identity":         {`{"providers":{"openai":{"identity":"acme"}}}`, ReasonExcludedPath},
 		"secret setting": {
 			`{"providers":{"amazon-bedrock":{"settings":{"secretAccessKey":"abc"}}}}`, ReasonExcludedPath,
 		},

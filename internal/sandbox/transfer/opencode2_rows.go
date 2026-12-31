@@ -223,6 +223,9 @@ var opencode2Rows = func() []policyRow {
 			rowAndBelow(
 				opencode2Policy.mcpHeaderDecision,
 				under(server, named(keyHeaders), headerKey)...).having(harmless),
+			// A server's identity entry names an `identities` entry, whose token the
+			// harness sends instead of the server's own OAuth.
+			rowAndBelow(credentialHelper, under(server, named(keyIdentity))...).leftOut(),
 		)
 	}
 	for _, reviewed := range reviewedServers {
@@ -296,6 +299,9 @@ func opencode2NativeProviderRows() []policyRow {
 		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
 			comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), under(provider, named(keyName))...).having(harmless),
+		// The provider's identity names an `identities` entry, whose token the
+		// harness sends as the provider's bearer token.
+		rowAndBelow(credentialHelper, under(provider, named(keyIdentity))...),
 		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
