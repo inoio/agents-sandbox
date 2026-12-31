@@ -1,11 +1,14 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
@@ -57,6 +60,55 @@ func TestAcquireSlugLockNeedsASlugAndName(t *testing.T) {
 	}
 	if _, err := AcquireSlugLock("proj", "", nil); err == nil {
 		t.Error("empty name: err = nil, want an error")
+	}
+}
+
+// TestAcquireSlugLockContextNeedsASlugAndName pins that the context acquire
+// refuses empty lock identities instead of opening an ambiguous lock file.
+func TestAcquireSlugLockContextNeedsASlugAndName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	for _, tc := range []struct {
+		name string
+		slug string
+		lock string
+	}{
+		{name: "empty slug", slug: "", lock: "learn-apply.lock"},
+		{name: "empty lock name", slug: "proj", lock: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release, err := AcquireSlugLockContext(context.Background(), tc.slug, tc.lock, nil)
+			if release != nil {
+				release()
+				t.Fatal("AcquireSlugLockContext returned a release for an invalid identity")
+			}
+			if err == nil {
+				t.Fatal("AcquireSlugLockContext error = nil, want a rejected identity")
+			}
+			if !strings.Contains(err.Error(), "needs a slug and a name") {
+				t.Fatalf("err = %v; want it to name the missing slug or lock name", err)
+			}
+		})
+	}
+}
+
+// TestAcquireSlugLockContextRejectsARelativeStateRoot pins that the context
+// acquire fails before touching the filesystem when the state root is not
+// absolute.
+func TestAcquireSlugLockContextRejectsARelativeStateRoot(t *testing.T) {
+	withRelativeStateRoot(t)
+	release, err := AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if release != nil {
+		release()
+		t.Fatal("AcquireSlugLockContext returned a release for a relative state root")
+	}
+	if err == nil {
+		t.Fatal("AcquireSlugLockContext error = nil, want a relative-root rejection")
+	}
+	if !strings.Contains(err.Error(), "is not absolute") {
+		t.Fatalf("err = %v; want the absolute-path rejection, not a later flock failure", err)
+	}
+	if _, statErr := os.Stat("state"); !os.IsNotExist(statErr) {
+		t.Fatalf("relative state tree was created despite the rejection (stat err = %v)", statErr)
 	}
 }
 
@@ -214,4 +266,178 @@ func TestAcquireSlugLockReportsAFailedWait(t *testing.T) {
 	if !errors.Is(err, errSlugLockBoom) {
 		t.Fatalf("err = %v; want the failed wait reported", err)
 	}
+}
+
+// holdSlugLockFile holds a slug lock file directly, standing in for another
+// process whose lock this process's registry knows nothing about.
+func holdSlugLockFile(t *testing.T, slug, name string) *os.File {
+	t.Helper()
+	path := slugLockPath(slug, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(other); err != nil {
+		_ = other.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	return other
+}
+
+// TestAcquireSlugLockContextCancelsWhileAnotherHolderHoldsTheLock pins that a
+// held lock wait ends when its context is canceled, announces the wait once,
+// and releases its registry claim so a later acquire succeeds.
+func TestAcquireSlugLockContextCancelsWhileAnotherHolderHoldsTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	other := holdSlugLockFile(t, "proj", "learn-apply.lock")
+	ctx, cancel := context.WithCancel(context.Background())
+	waits := 0
+
+	release, err := AcquireSlugLockContext(ctx, "proj", "learn-apply.lock", func() {
+		waits++
+		cancel()
+	})
+	if release != nil {
+		release()
+		t.Fatal("AcquireSlugLockContext returned a release on cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want context.Canceled", err)
+	}
+	if !strings.Contains(err.Error(), "flock slug lock") {
+		t.Fatalf("err = %v; want the flock step named", err)
+	}
+	if waits != 1 {
+		t.Fatalf("onWait calls on a held lock = %d, want 1", waits)
+	}
+
+	_ = other.Close()
+	release, err = AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if err != nil {
+		t.Fatalf("reacquire after cancellation: %v; want the canceled wait to release its claim", err)
+	}
+	release()
+}
+
+// TestAcquireSlugLockContextTimesOutWhileAnotherHolderHoldsTheLock pins that a
+// held lock wait ends at its context deadline without inventing a release.
+func TestAcquireSlugLockContextTimesOutWhileAnotherHolderHoldsTheLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	_ = holdSlugLockFile(t, "proj", "learn-apply.lock")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	release, err := AcquireSlugLockContext(ctx, "proj", "learn-apply.lock", nil)
+	if release != nil {
+		release()
+		t.Fatal("AcquireSlugLockContext returned a release on timeout")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v; want context.DeadlineExceeded", err)
+	}
+}
+
+// TestAcquireSlugLockContextDoesNotAnnounceAFreeLock pins that onWait is not
+// called when the lock is uncontended.
+func TestAcquireSlugLockContextDoesNotAnnounceAFreeLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	waits := 0
+
+	release, err := AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", func() {
+		waits++
+	})
+	if err != nil {
+		t.Fatalf("AcquireSlugLockContext on a free lock: %v", err)
+	}
+	if release == nil {
+		t.Fatal("AcquireSlugLockContext returned a nil release for an acquired lock")
+	}
+	release()
+	if waits != 0 {
+		t.Fatalf("onWait was called %d times for a free lock", waits)
+	}
+}
+
+// TestAcquireSlugLockContextAnnouncesTheWaitOnceAcrossPolls pins that onWait
+// fires only on the first contention, not again on every retry while another
+// holder still has the lock.
+func TestAcquireSlugLockContextAnnouncesTheWaitOnceAcrossPolls(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restorePoll := slugLockPoll
+	slugLockPoll = time.Millisecond
+	t.Cleanup(func() { slugLockPoll = restorePoll })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	attempts := 0
+	restoreFlock := flockSlugLockNonBlocking
+	flockSlugLockNonBlocking = func(*os.File) error {
+		attempts++
+		if attempts == 3 {
+			cancel()
+		}
+		return syscall.EWOULDBLOCK
+	}
+	t.Cleanup(func() { flockSlugLockNonBlocking = restoreFlock })
+
+	waits := 0
+	release, err := AcquireSlugLockContext(ctx, "proj", "learn-apply.lock", func() {
+		waits++
+	})
+	if release != nil {
+		release()
+		t.Fatal("AcquireSlugLockContext returned a release on cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v; want context.Canceled", err)
+	}
+	if attempts < 3 {
+		t.Fatalf("flock attempts = %d, want at least 3 to exercise repeated polling", attempts)
+	}
+	if waits != 1 {
+		t.Fatalf("onWait calls across %d contended polls = %d, want 1", attempts, waits)
+	}
+}
+
+// TestAcquireSlugLockContextRefusesAReentrantAcquire pins that the context wait
+// keeps the process-local fail-fast check instead of waiting on itself.
+func TestAcquireSlugLockContextRefusesAReentrantAcquire(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	release, err := AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if err != nil {
+		t.Fatalf("AcquireSlugLockContext: %v", err)
+	}
+	defer release()
+
+	_, err = AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if err == nil {
+		t.Fatal("reentrant AcquireSlugLockContext: err = nil, want already held")
+	}
+	if !strings.Contains(err.Error(), "already held") {
+		t.Fatalf("reentrant acquire err = %v; want it to report the lock is already held", err)
+	}
+}
+
+// TestAcquireSlugLockContextReportsAFailedWait pins that a non-contention
+// flock failure fails the acquire and releases its claim.
+func TestAcquireSlugLockContextReportsAFailedWait(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restore := flockSlugLockNonBlocking
+	flockSlugLockNonBlocking = func(*os.File) error { return errSlugLockBoom }
+
+	_, err := AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if !errors.Is(err, errSlugLockBoom) {
+		t.Fatalf("err = %v; want the flock failure wrapped", err)
+	}
+
+	flockSlugLockNonBlocking = restore
+	release, err := AcquireSlugLockContext(context.Background(), "proj", "learn-apply.lock", nil)
+	if err != nil {
+		t.Fatalf("reacquire after a failed flock: %v; want the failed attempt to release its claim", err)
+	}
+	release()
 }

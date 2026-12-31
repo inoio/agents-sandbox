@@ -32,6 +32,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -926,7 +927,7 @@ func ensureHomeForRun(
 			ctx, client, dclient, session.key, session.mounts, decision.RunInfo, skipVM, opts, ui,
 		)
 	}
-	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, session.mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, session.key, opts, session.mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1023,7 +1024,7 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui homeUI,
 ) (preparedHome, error) {
-	env, fingerprints, freshState, err := loadHomeInputs(k, opts, mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, k, opts, mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1059,9 +1060,13 @@ func ensureHomeStage(
 // loadHomeInputs loads the host env/secret files once and reports whether the
 // key's home state is absent or unreadable for this run.
 func loadHomeInputs(
-	k state.Key, opts options.RunOptions, configuredMounts mounts.Mounts, ui termio.Logger,
+	ctx context.Context,
+	k state.Key,
+	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
+	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, configuredMounts, ui)
+	env, fingerprints, err := loadEnvFingerprints(ctx, opts, configuredMounts, ui)
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
 	}
@@ -2083,16 +2088,30 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 	return hostEnvDefaults
 }
 
+// acquireSecretReadLock takes the per-slug lock the automatic secret writers
+// hold, waiting only while the launch context lasts, so the launch reads and
+// fingerprints secret files against a settled slug state. It is a seam so tests
+// can drive the lock without a filesystem.
+var acquireSecretReadLock = state.AcquireSlugLockContext
+
 // loadEnvFingerprints reads the host env and secret files once per run and
 // derives the VM-config fingerprints from that single read, so the persisted
 // fingerprints and the env/secrets baked into a newly created VM cannot
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
+	ctx context.Context,
 	opts options.RunOptions,
 	configuredMounts mounts.Mounts,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
+	release, err := acquireSecretReadLock(ctx, opts.ConfigSlug, secretbinding.LockName, func() {
+		ui.Info(secretbinding.LockWaitNotice(opts.ConfigSlug))
+	})
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, fmt.Errorf("lock env and secret files: %w", err)
+	}
+	defer release()
 	paths := configpaths.Get()
 	scopes := configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug)
 	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)
