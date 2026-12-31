@@ -1168,6 +1168,44 @@ func TestProvisionSkipsStaleCleanupWhoseParentResolvesIntoAMount(t *testing.T) {
 	}
 }
 
+// TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount pins the
+// fully-resolved-location half of the mount-skip check: a cleanup path that is
+// itself a symlink into /workspace while its parent resolves inside the home
+// sits nowhere mounted as a directory entry, so only the path's own resolved
+// location keeps the launcher from unlinking the mounted host file.
+func TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount(t *testing.T) {
+	linked := "/home/dev/.config/opencode/old.json"
+	clean := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace": {resolved: "/workspace"},
+		linked:       workspaceSymlinked(linked, linked),
+		// Dir(linked) — shared with Dir(clean) — resolves inside the home:
+		// the entry check sees nothing mounted, the path's own resolution
+		// is the only thing that does.
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"},
+		clean:                        {resolved: clean},
+		writtenHomeFilesPath:         {resolved: writtenHomeFilesPath},
+		"/tmp":                       {resolved: "/tmp"},
+	})
+
+	outcome, err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean, linked}},
+		testLogger(t),
+	)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if diff := cmp.Diff([]string{clean}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed (-want +got):\n%s", diff)
+	}
+	if !outcome.HomeProvisioned {
+		t.Errorf("HomeProvisioned = false, want true for a skipped-write-only cleanup run")
+	}
+}
+
 // TestProvisionLetsACleanupOnlyRunContinueWhenEverythingIsSymlinked pins the
 // abort limit: cleanup-only provisioning resolves into /workspace and skips
 // every path, which is not a fatal conflict because provisioning writes
