@@ -15,6 +15,25 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+func TestLaunchCommand(t *testing.T) {
+	if launchCommand(nil) {
+		t.Error("a nil command must not launch")
+	}
+	if !launchCommand(&cobra.Command{Use: naming.Prefix}) {
+		t.Errorf("the bare root command (implied run) must launch")
+	}
+	for _, name := range []string{cmdRun, cmdShell} {
+		if !launchCommand(&cobra.Command{Use: name}) {
+			t.Errorf("%s must launch", name)
+		}
+	}
+	for _, name := range []string{cmdList, cmdImage, cmdPrune, cmdDoctor, cmdBuild, cmdMigrate, cmdReset, cmdEdit} {
+		if launchCommand(&cobra.Command{Use: name}) {
+			t.Errorf("%s must not launch", name)
+		}
+	}
+}
+
 func TestCommandRefreshesImageCache(t *testing.T) {
 	if commandRefreshesImageCache(nil) {
 		t.Error("a nil command must not refresh")
