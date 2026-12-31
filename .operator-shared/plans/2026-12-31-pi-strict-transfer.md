@@ -1,14 +1,14 @@
 ---
-description: 'First-impression plan for pi strict config transfer (#1461): verified pi 1.12.0 facts, smallest useful first import, later PR cut, example screens, files/settings, programs and consent, security risks, tests/journeys, and open decisions.'
-read_if: 'Working on #1461 or pi strict transfer: first increment, settings.json, models.json, mcp.json, credentials, write-back, or pi journeys.'
+description: 'Plan for pi strict config transfer (#1461): verified pi 1.12.0 facts, settings-first PR, models.json, mcp.json, tokenizer, write-back, tests and decisions.'
+read_if: 'Working on #1461 or pi strict transfer: pi settings.json rows, models.json/mcp.json, config-value grammar, built-in provider allowlist, local endpoints, write-back, strict-pi journeys.'
 ---
 
 # Strict config transfer for pi, first impression first (#1461)
 
 Issue #1461's acceptance is a short plan and a documented typical pi config that imports and saves under the strict
-switch, covered by a journey. This plan makes the first **"Learn from my host setup"** import good on its own, then adds
-the remaining pieces as small PRs. It revises the PR cut in
-[the 2026-12-29 plan](2026-12-29-pi-strict-transfer.md); that plan's detailed later-row inventory remains the reference.
+switch, covered by a journey. This plan makes the first **"Learn from my host setup"** import good on its own, then
+adds the remaining pieces as small PRs. It supersedes the earlier pi strict-transfer plan and keeps its verified pi
+claims. PR 1 is `settings.json` only; PR 2 goes straight to `models.json` (no recognition-only interim PR).
 
 ## Basis and verification
 
@@ -17,11 +17,15 @@ Read: #1461 and linked #1356, #1458, #1459, #1227, #1405, #249, #1499;
 [home read-back](../specs/onboarding/learn-mode/home-read-back.md),
 [secret offer](../specs/onboarding/learn-mode/secret-offer.md), [onboarding](../specs/onboarding/onboarding.md),
 [per-setting selection](2026-12-26-per-setting-selection.md), and the transfer/analyser code on `main`.
+#1356 header classification landed (#1463, #1469); read-back already classifies pi's `models.json`/`mcp.json` headers.
+The transfer-side tokenizer and thin header rules remain PR 2/3, using the tokenizer but not read-back's credential
+heuristics.
 
 pi claims below were checked against the published npm packages
-`@earendil-works/pi-coding-agent@1.12.0`, `@earendil-works/pi-mcp@1.12.0`, and
-`@earendil-works/pi-ai@1.12.0` (npm `latest` was 1.12.0 on 2026-12-31). No pi binary was installed and no VM was run
-for this plan; **unverified** marks what needs a run.
+`@earendil-works/pi-coding-agent@1.12.0`, `@earendil-works/pi-mcp@1.12.0`, and `@earendil-works/pi-ai@1.12.0`
+(npm `latest` was 1.12.0 on 2026-12-31). No pi binary was installed and no VM was run for this plan; **unverified**
+marks what needs a run. Before writing any reviewed enum/range row, read `schemas/settings.schema.json` from the pinned
+`@earendil-works/pi-coding-agent@1.12.0` package rather than relying on docs.
 
 ### Verified against pi 1.12.0 source
 
@@ -54,7 +58,9 @@ for this plan; **unverified** marks what needs a run.
 - **Config-value grammar** (`dist/core/resolve-config-value.js`): a leading `!` runs the rest as a shell command;
   `$NAME` and `${NAME}` interpolate; `$$` and `$!` produce literal `$` and `!`; a bare name is a literal. Used for
   `apiKey` and headers (`docs/models.md`). `auth.json` passes `credential.env` as an env overlay for its key
-  (`auth-storage.js`).
+  (`auth-storage.js`). The launcher writes `${NAME}` through `envsecret.PlaceholderFor`; whether that placeholder
+  reaches an upstream request in a VM is **unverified**. A mixed literal/reference value with a literal token piece
+  stays refused.
 - **Project trust** (`docs/security.md`, `dist/core/project-trust.js`, `dist/core/trust-manager.js`): project
   `.pi/settings.json` and `.pi/mcp.json` load only after trust; saved decisions live in `~/.pi/agent/trust.json`;
   `defaultProjectTrust` defaults to `ask` and may be `always` or `never`; `.pi` project entries override user entries
@@ -67,10 +73,12 @@ for this plan; **unverified** marks what needs a run.
 - **First-time analytics dialog** (`dist/cli/startup-ui.js`, `first-time-setup.js`): runs only for the official package
   with `PI_EXPERIMENTAL=1`, default agent dir, and no `settings.json`. It is not triggered by a normal seeded
   `settings.json`; **unverified** in a VM.
-- **Built-in providers** are the ids in `@earendil-works/pi-ai@1.12.0` `dist/providers/all.js` (`getBuiltinProviders()`
-  and `builtinProviders()`, including `anthropic`, `openai`, `openai-codex`, `google`, `openrouter`, `azure`,
-  `amazon-bedrock`, `radius`, `opencode`, `zai`, `xiaomi` and the token-plan variants; `google-ai-ultra` is exported
-  separately because it needs its own client). This list is moving upstream; pin it with the policy version.
+- **Built-in provider allowlist** is the sorted ids returned by `getBuiltinProviders()` in
+  `@earendil-works/pi-ai@1.12.0` `dist/providers/all.js` (`anthropic`, `openai`, `openai-codex`, `google`,
+  `openrouter`, `azure`, `amazon-bedrock`, `radius`, `opencode`, `zai`, `xiaomi`, and the token-plan variants), plus
+  `google-ai-ultra` (exported separately because it needs its own client, explicitly included as built in). Pin the
+  sorted list verbatim as a constant in `pi_policy.go` and test it against the pinned source. A provider id newer than
+  the pinned pi release renders as leave-out-with-note, never refusal.
 - **Programs that pi runs from config**: `packages` (npm/git/local sources; installed/loaded at startup,
   `docs/packages.md`), foreign `extensions` (TypeScript modules inside the pi process, `docs/extensions.md`),
   `externalEditor`, `shellPath`, `shellCommandPrefix`, `npmCommand`, `selfUpdateCommand` (`docs/settings.md`),
@@ -86,16 +94,21 @@ for this plan; **unverified** marks what needs a run.
   whether `/settings` or Ctrl+S writes the expected keys).
 - Whether `${NAME}`/`$NAME` in `models.json`/`mcp.json` reaches the msb secret placeholder in the header or API key the
   provider/MCP client actually sends, including `Authorization` and `x-api-key`.
-- Whether pi rewrites `models.json` or `mcp.json` by itself beyond `/mcp`/`pi mcp add/remove`, and what reprovisioning
-  does to an in-VM edit.
+- Whether pi rewrites `models.json` or `mcp.json` by itself beyond `/mcp`/`pi mcp add/remove`; PR 5's unit handling
+  relies on this. Also what reprovisioning does to an in-VM edit.
 - Project trust in `/workspace` with default `ask` and with an imported `trust` setting.
+- The reviewed domains (enums, ranges, defaults) of grouped settings, built-in tool names, and share/external-
+  destination settings. `sessionShareDestination` stays unpreselected until a run confirms its vocabulary cannot
+  name an external publisher.
 - Any pi 1.12.0 behavior that only a live binary or VM can show.
 
 ## First impression: what the user sees
 
 The existing first-run menu is unchanged; "Learn from my host setup" is recommended when host config or instruction
 files exist. The copy-off gate (#1525) still turns `provision-host-config` off first. Login credentials are not copied;
-a user with only `~/.pi/agent/auth.json` still signs in inside the sandbox, as the docs already say.
+a user with only `~/.pi/agent/auth.json` still signs in inside the sandbox, as the docs already say. A host with only
+`~/.pi/agent/models.json` sees no host-seed offer until PR 2, because `HostFiles` enumerates provision rules and raw
+drop-in copy deliberately excludes `models.json`/`mcp.json`.
 
 For the first increment, a host `~/.pi/agent/settings.json` with preferences, a built-in-provider default model and a
 few program/security keys produces one summary, one state report, and nothing written outside the per-slug scope:
@@ -129,9 +142,9 @@ first-run setup: left out httpProxy of your host config; it is not part of the i
 first-run setup: left out what pi recorded about its own use on your host: lastChangelogVersion, radiusIntroShown, deviceId
 ```
 
-After the models and MCP PRs, the same flow adds the file's provider and MCP entries. The first impression there is that
-a model endpoint and key are usable without a plaintext key in the VM, and an unreviewed server or command is named
-instead of silently ignored:
+After the models and MCP PRs, the same flow adds the file's provider and MCP entries. The first impression there is
+that a model endpoint and key are usable without a plaintext key in the VM, and an unreviewed server or command is
+named instead of silently ignored:
 
 ```text
 Import `~/.pi/agent/settings.json`, `~/.pi/agent/models.json` and `~/.pi/agent/mcp.json` into the sandbox?
@@ -146,174 +159,217 @@ A typical config with only the reviewed settings needs a single Enter at the sum
 printed; a missing env reference gets the existing secret-offer prompt (variable, host, header, never value). A restored
 managed copy is kept and named, as for the other harnesses.
 
-The first increment registers a strict policy for pi. On `main`, an agent with a strict policy but no write-back policy
-would otherwise fall through to the heuristic after-run writer (`analyser.ManagedConfigFindings` checks
-`WriteBackPolicyFor`). The first increment must keep the strict no-heuristic rule: either reinstate the seed-only
-"Not saved" report for a policy without `WriteBackPolicy` (recommended) or implement a minimal no-save write-back
-policy. Sessions that change pi config before the save PR say the change stays in the home volume and where to set it
-instead; no heuristic copy occurs.
+PR 1 registers a strict policy for pi with no `WriteBackPolicy`. `analyser.ManagedConfigFindings` currently checks only
+`WriteBackPolicyFor`, so a policy without it would fall through to the heuristic after-run writer. PR 1 adds a new
+branch (below) that warns and returns no findings; no heuristic copy occurs and no baseline is recorded.
 
-## Files, settings, and effects
+## PR 1 implementation: `settings.json` only
 
-### First increment (PR 1): `settings.json` only
+Files and behaviour:
 
-The unit in PR 1 is `.pi/agent/settings.json`, the managed file (with `.pi/agent/auth.json` as the credential store);
-`models.json` and `mcp.json` join the unit in PRs 3 and 4. `ReadBackPaths` stays as on `main` (all four files, with
-`auth.json` a credential store). `ProvisionRules` keeps raw drop-in copy unchanged (no `models.json`, `mcp.json`,
-`auth.json`; existing extension/skill/prompt/theme rules stay as they are).
-
-Rows are one row table with effects, as in the other harnesses:
+- `internal/agent/pi.go`: add `ConfigUnit()` returning `Dir: ".pi/agent"`, `Files: []string{"settings.json"}`,
+  `Managed: "settings.json"`, `ProviderKey: "providers"`, `CredentialStores: []string{".pi/agent/auth.json"}`. Keep
+  `ConfigFileNames() == []string{"settings.json"}`, `ReadBackPaths()` (settings, models, mcp, auth), `ProvisionRules()`
+  (raw drop-in excludes `models.json`/`mcp.json`/`auth.json`) and `InstructionPaths()` (no `extensions/`).
+- `internal/sandbox/transfer/versions/versions.go`: add `"pi": "1.12.0"`.
+- `internal/sandbox/transfer/pi_policy.go`: add `piPolicy` registered in `transferPolicies` under `"pi"`, implementing
+  `TransferPolicy` and `stateDropper`: `Name() "pi"`, `HarnessVersion() versions.Reviewed["pi"]`, `FileSupported`/
+  `UnitMember` from the pi `ConfigUnit`, `SpellingPairs()` nil, `Decides` from the row table, `Compare`/`StaticSegment`
+  as the rows require, and `DropState` removing the state keys plus `$schema` from the settings document and returning
+  the dropped state paths.
+- Settings rows are one row table with effects, as in the other harnesses. State/metadata (`lastChangelogVersion`,
+  `radiusIntroShown`, `extensionChangelogVersions`, `deviceId`, `trackingId`, `$schema`) is removed by `DropState` before
+  the walk; state keys are reported in `DroppedState`.
 
 | Group | Keys | Effect / handling |
 |---|---|---|
-| State (dropped before the walk) | `lastChangelogVersion`, `radiusIntroShown`, `extensionChangelogVersions`, `deviceId`, `trackingId` | Removed and reported in the `DroppedState` line. |
-| Harmless preferences | `$schema` (pi settings schema URL only), `theme`, `quietStartup`, `tuiMode`, `fullscreenExitOutput`, `fullscreenScrollbar`, `fullscreenCopyOnSelect`, `fullscreenWheelScrollLines`, `editorPaddingX`, `outputPad`, `autocompleteMaxVisible`, `showHardwareCursor`, `hideThinkingBlock`, `collapseChangelog`, `enableSkillCommands`, `treeFilterMode`, `doubleEscapeAction`, `steeringMode`, `followUpMode`, `sessionShareDestination`, `transport`, `httpIdleTimeoutMs`, `websocketConnectTimeoutMs`, `cacheWarming`, `compaction.*`, `branchSummary.*`, `retry.*` reviewed values, `terminal.*`, `markdown.*`, `images.autoResize`, `notices.*`, `warnings.*`, `codemode.*`, `thinkingBudgets.*`, `enableAnalytics: false` | Preselected; reviewed enum/range domains; unknown words stay unreviewed (`unknownWordEffect`), wrong type refuses. |
-| Model selectors | `defaultProvider`, `defaultModel`, `enabledModels`, `defaultThinkingLevel`, `modelThinkingLevels` | Harmless. In PR 1, `defaultProvider` must be a pinned built-in pi-ai 1.12.0 id; a provider declared only in `models.json` is left out with a note until PR 3a. Model names must pass the model-name check (no token-shaped value). |
+| Harmless preferences | `theme`, `quietStartup`, `tuiMode`, `fullscreenExitOutput`, `fullscreenScrollbar`, `fullscreenCopyOnSelect`, `fullscreenWheelScrollLines`, `editorPaddingX`, `outputPad`, `autocompleteMaxVisible`, `showHardwareCursor`, `hideThinkingBlock`, `collapseChangelog`, `enableSkillCommands`, `treeFilterMode`, `doubleEscapeAction`, `steeringMode`, `followUpMode`, `transport`, `httpIdleTimeoutMs`, `websocketConnectTimeoutMs`, `cacheWarming`, `compaction.*`, `branchSummary.*`, `retry.*` reviewed values, `terminal.*`, `markdown.*`, `images.autoResize`, `notices.*`, `warnings.*`, `codemode.*`, `thinkingBudgets.*`, `enableAnalytics: false` | Preselected; reviewed enum/range/default domains verified against pinned `schemas/settings.schema.json` before writing the row; keys or values whose domain is unverified stay unreviewed, not preselected. Off-list words stay unreviewed (`unknownWordEffect`), wrong type refuses. |
+| Model selectors | `defaultProvider`, `defaultModel`, `enabledModels`, `defaultThinkingLevel`, `modelThinkingLevels` | Harmless. Every provider named by `defaultProvider`, `enabledModels` entries, `modelThinkingLevels` keys/entries, or a provider-qualified `defaultModel` must be in the pinned built-in allowlist above. A non-built-in provider (including one declared only in `models.json`) is left out with the provider named and a note until PR 2; a newer-pi id not in the pinned list is leave-out-with-note, never refusal. Model names pass the model-name check (no token-shaped value); `defaultThinkingLevel`/`modelThinkingLevels` values are verified against the schema/source before preselection; wrong type/format refuses. |
 | Restrictions | `images.blockImages: true`, `defaultProjectTrust: never`, `defaultTools` with `-name`/`!` removals, `extensions` with `-builtin:<name>`/`-<path>`/`!pattern` | Preselected with `restricts the agent`; leaving one out warns that the restriction is missing. |
 | Loosens | `defaultProjectTrust: always` (project extensions/packages load without asking), `enableAnalytics: true` | `loosens`, left out by default with reason. `defaultProjectTrust: ask` is the harmless default. |
-| Tools and extensions | `defaultTools` built-in names (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `powershell`, `codemode`, `tool_search`), `+builtin:<name>` | Harmless. Unknown tool names and foreign extension paths are unreviewed or fixed left out. |
+| Tools and extensions | `defaultTools` built-in names (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `powershell`, `codemode`, `tool_search`), `+builtin:<name>` | Harmless; verify built-in tool names against the pinned pi source before preselection. Unknown tool names and foreign extension paths are unreviewed or fixed left out. |
 | Runs a program / loads code | `packages` (each entry its own part), `extensions` foreign paths/plain entries, `externalEditor`, `shellPath`, `shellCommandPrefix`, `npmCommand`, `selfUpdateCommand` | Fixed left out/refused, never preselected or saved; PR 1 does not offer switch-on. The summary names the reason (install in the sandbox or use project config); a later optional PR can use the existing program-switch consent if needed. |
 | Refused / fixed left out | `httpProxy` (redirects provider traffic and keys, may carry proxy credentials), `apiKeys` (legacy keys migrate to `auth.json`), `sessionDir`, `skills` array, `prompts`, `themes` (host paths; instruction seed already handles standard trees) | Listed without a number under Leave out with a specific reason; `apiKeys` is never copied as plaintext. |
-| Legacy / unreviewed | `queueMode`, `websockets`, `showCacheMissNotices`, `retry.maxDelayMs`, object `skills`, any key without a row | Unreviewed: `You decide` with warning and value withheld where it may be a credential; never preselected. |
+| Legacy / unreviewed | `queueMode`, `websockets`, `showCacheMissNotices`, `retry.maxDelayMs`, object `skills`, `sessionShareDestination` (until its domain and external-publisher behaviour are verified), any key without a row | Unreviewed: `You decide` with warning and value withheld where it may be a credential; never preselected. |
 
-### Later PRs
+- `internal/sandbox/analyser/managed_config.go`: add a new branch in `ManagedConfigFindings` (not a resurrected
+  seed-only policy) for `f.StrictTransfer` when `transfer.PolicyFor(f.Agent)` exists and
+  `transfer.WriteBackPolicyFor(f.Agent)` does not. If no changed config path is a policy unit member, return no
+  findings; otherwise warn once with the exact text
+  `Did not save changed %s: the strict transfer for %s does not save changes yet. Set them in your agents-sandbox config instead.`
+  (changed member paths joined `", "`, then `f.Agent`) and return no findings. Never enter the heuristic loop. No
+  baseline is recorded because baseline capture gates on `WriteBackPolicyFor`.
+- `internal/firstrun/host.go` needs no PR 1 change: `settings.json` is already a provision rule; `models.json`/`mcp.json`
+  join strict unit discovery in PR 2/4. A models-only host therefore has no host-seed offer until PR 2.
 
-- **PR 3a — `models.json` custom provider core.** Add `.pi/agent/models.json` to the unit (managed stays
-  `settings.json`; `ProviderKey: "providers"`, credential store `.pi/agent/auth.json`). `HostFiles` must enumerate the
-  strict unit members that the drop-in `ProvisionRules` intentionally exclude (`models.json` here, `mcp.json` in
-  PR 4); a test pins that raw `provision-host-config: true` still does not copy them. Drop `$schema` from every
-  member before merging (`DropState`). Rows: provider id (plain grammar), `name`, `baseUrl`, `api`, `apiKey`,
-  `authHeader`, chat model `id`/`name`/`input`/`cost`/`contextWindow`/`maxTokens`/`reasoning`/`thinkingLevelMap`/
-  `promptCache`/`inputLimits`; `modelOverrides` only if PR 3b is included early. `baseUrl`: `https` with a plain DNS
-  name, or `http`/`https` on a loopback host or `host.microsandbox.internal`, no userinfo/query/fragment; reviewed
-  paths preselected, other paths unreviewed endpoints asked at every import with the host named (existing
-  `unreviewedEndpoint` mechanism). A literal `apiKey` becomes a host-scoped msb secret (or `${NAME}` reference with
-  the existing secret offer); local loopback/host-gateway endpoints accept only an exact reviewed dummy literal
-  (`ollama` style, plain text, no secret), never a real key or env reference. A built-in provider id with an off-host
-  `baseUrl` is refused (stored login/env credentials take precedence); suggest a new provider id. Ports other than 443
-  refuse a credential (`credential-endpoint-port`), as the runtime substitutes only on 443. `defaultProvider` and
-  `enabledModels` in `settings.json` now also accept providers imported in `models.json`; a model selector whose
-  provider is not built-in and is not imported is left out with the provider named.
-- **PR 3b — model headers and plain overrides.** Provider/model/override `headers`: only explicitly reviewed plain
-  headers pass; every other literal header is a credential binding scoped to a known `https` host on port 443 (or
-  refused); no read-back short-value heuristic. `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides`
-  admit only reviewed plain metadata; keep `compat`, routing objects (`openRouterRouting`, `vercelGatewayRouting`,
-  `chatTemplateKwargs`, `chatTemplateArgs`), `samplingParams*`, image/classifier model definitions, and per-model
-  `baseUrl` unreviewed/refused. `oauth: "radius"` is left out.
-- **PR 4 — `mcp.json` remote HTTP.** Add `.pi/agent/mcp.json` to the unit. Reviewed server fields: `type`
-  (`http`/`streamable-http`/absent), `url`, `headers`, `enabled`, `exposure`, `toolExposure`, `description`,
-  `timeout`, `protocol`; server name grammar `^[A-Za-z0-9_-]+$`. URL rules reuse PR 3a (HTTPS, no userinfo/query;
-  local/loopback forms as reviewed); HTTP header literals become header-scoped secrets
-  (e.g. `MCP_<SERVER>_TOKEN`/`_API_KEY`, `header_fields`), `${NAME}` references use the secret offer; `Cookie`,
-  `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied; unsupported header shapes refuse. A server with
-  `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or `auth.provider` is left out (the secret goes to a
-  metadata-selected or provider-credential endpoint). A plain remote server with only `url` imports; the user signs in
-  inside the sandbox, `mcp-auth.json` never travels. Stdio servers (`command`/`args`/`cwd`/`env`) are fixed left out
-  in this PR with the `runs a program` reason. `$schema` drops.
-- **PR 5 — save (`WriteBackPolicy`) for `settings.json`.** Add `WriteBackPolicy` with `UnitFiles` limited to
-  `settings.json` (changed `models.json`/`mcp.json` are reported separately as not saved, never blocking a settings
-  save). State is dropped from baseline and candidate; reviewed harmless settings and added restrictions are
-  preselected; `defaultTools` additions, a `defaultProvider` change to a provider the baseline lacks, and a removed
-  restriction need consent or refuse per the [save rules](../specs/onboarding/learn-mode/config-transfer.md);
-  `defaultProjectTrust`, `enableAnalytics`, `httpProxy`, `packages`, extensions and shell settings are never saved;
-  commands/proxies are named and left out; an unreviewed change is its own asked line, never `Save all`. Use the
-  existing save-selection writer/validator and the strict baseline lock.
+PR 1 tests and journey:
 
-Never transferred at any step: `auth.json`, `mcp-auth.json`, `trust.json`, `models-store.json`, `sessions/`, the
-`extensions/` code directory, `keybindings.json` (existing drop-in only), and `models.json`/`mcp.json` write-back.
-The instruction seed (`AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `prompts/`, `skills/`, existing
-allowlist) stays separate; the strict/instruction seed omits `extensions/` code (the opt-in raw drop-in keeps its
-current rules). pi has no hook mechanism analogous to claude-code/codex hooks (#1404 does not apply).
+- `internal/agent/config_unit_test.go`: change `TestConfigUnitOfReportsAProfileWithoutAUnit` to an agent that still
+  declares no unit; add `TestPiConfigUnitNamesItsSettingsFile` pinning the fields, `HomePaths`, `ManagedPath`,
+  `ReadBackPaths` agreement and provision coverage.
+- `internal/agent/pi_test.go`: pin `ConfigFileNames`, `ReadBackPaths`, `ProvisionRules` (drop-in still excludes
+  models/mcp/auth) and `InstructionPaths` (no `extensions/`).
+- `internal/sandbox/transfer/profile_contract_test.go`: change the no-unit panic fixture from pi to another agent;
+  add the pi analogue of `TestOpencode2PolicyAndProfileSupportTheSameFiles` pinning
+  `policy.UnitFiles() == unit.HomePaths()` and `policy.ManagedFile() == unit.ManagedPath()`.
+- `internal/sandbox/transfer/pi_policy_test.go` (new; go-cmp for structural diffs, table/fixture style, no
+  coverage/mutation-named files): `HarnessVersion() == "1.12.0"`; every settings row's effect/advice, state drop,
+  `$schema` drop, unknown/unreviewed keys, refused keys, legacy keys, model-selector built-in/custom/newer-pi cases
+  (custom left out with note, never refusal), model-name token check, and wrong types.
+- `internal/sandbox/analyser/managed_config_test.go`: pi strict seed-only branch reports changed `settings.json`
+  with the exact warning and returns no findings; unchanged config returns no warning; no heuristic copy occurs.
+- `internal/sandbox/learn/managed_baseline_test.go`: no pi baseline is recorded.
+- `internal/firstrun/host_test.go`, `seed_transfer_flow_test.go`, `seed_summary_flow_test.go`: pi settings-only
+  `HostFiles`, summary, leave-out report, dropped-state report, existing managed copy, and no offer for a models-only
+  host.
+- `internal/firstrun/testdata/documented/pi/settings.json` plus an entry in `documented_configs_flow_test.go`.
+- `cmd/agents-sandbox/cli_run_options_test.go`: first-run smoke for the pi settings seed (menu, summary, report).
+- `test/msb/journeys/strict_pi_seed.go` (registered in `table.go` and `JOURNEYS.md`): host `settings.json` with
+  reviewed settings and state/left-out keys; choose "Learn from my host setup", answer the copy gate and summary;
+  assert the per-slug pi `settings.json` holds the imported settings, state is absent, packages/httpProxy are absent,
+  and pi reaches the stub (stub `models.json` supplied through `home:` until PR 2). Add the left-out cases in PR 2/4.
+- PR 1 refreshes the stale pi row in [harness config evidence](../guides/harness-config-schema-evidence.md) and adds
+  its changelog fragment if behavior changed. It does not advertise pi strict transfer in user docs; user-facing docs
+  follow in PR 5 once the series is complete.
 
-## Programs and consent
+## Loopback and host-gateway endpoints (PR 2, reused by PR 4)
 
-No host-configured program executes before the user's explicit consent. In PR 1 the summary marks `packages` and
-foreign `extensions` as `runs a program` and leaves them out; taking them over is refused in this increment (a later
-PR could offer the existing switch-on consent with a warning). `shellPath`, `shellCommandPrefix`, `npmCommand`,
-`selfUpdateCommand` and `externalEditor` are fixed left out. In PR 4 stdio MCP servers are fixed left out; remote
-HTTP servers need no program consent, and header/env secrets are stored as scoped secrets (shown in the summary) or,
-for an undeclared env reference, created through the existing secret offer. Every `!command` in
-`models.json`/`mcp.json` is refused before parsing/transfer; `auth.json` commands
-are never read. `httpProxy` is refused because it routes model traffic and keys; it is not imported. Where a reviewed
-program is later allowed by the existing import summary, it is never preselected, never part of Accept, and the footer
-says it runs in the sandbox with access to `/workspace` and the sandbox's secrets.
+- **Owner and seam.** `pi_policy.go` owns one host-kind classifier for `providers.<id>.baseUrl` and
+  `mcpServers.<name>.url`; the shared host-shape helper may move into `endpoint_path.go`, but pi's acceptance rules
+  and decisions live in the pi policy. Today `endpoint_path.go` has no loopback/gateway classification, and
+  opencode2's `localEndpointHost` refuses credentials on local hosts; pi's rule is different and reviewed here.
+- **Host kinds.** Host grammar is ASCII letters, digits, `.`, `-` (case-insensitive); reject wildcards, trailing dots,
+  names below `.localhost`, and decimal/hex IP spellings that are not dotted-quad addresses. Classify a parsed URL as
+  `remote` (plain DNS), `vm-loopback` (`localhost`, `127.0.0.0/8`, `::1`), or `host-gateway`
+  (`host.microsandbox.internal`).
+- **Remote.** `https` with a plain DNS name; no userinfo, query, fragment or non-reviewed path shape. Reviewed API
+  paths are preselected; other paths use the existing `unreviewedEndpoint` flow (host named, asked at every import,
+  never preselected by a saved pattern, refused without a terminal). A literal `apiKey` becomes a host-scoped msb
+  secret; a `${NAME}`/`$NAME` reference uses the declaration or existing secret offer. On an explicit port other than
+  443, a literal or an undeclared reference refuses as `credential-endpoint-port` (the runtime substitutes only on
+  443).
+- **VM loopback.** `localhost`/`127.*`/`::1` points at the VM, not the host. Leave such `baseUrl`/`url` values out
+  with a note naming the VM loopback; never rewrite them to the host gateway.
+- **Host gateway.** Only an explicit `http://host.microsandbox.internal:<port>` (or `https`, no userinfo/query/
+  fragment, empty or reviewed API path) is accepted as a reviewed endpoint, with a summary note that it requires
+  `network.profile: [public, host]`. Never rewrite another host to it.
+- **Local credentials.** On the host-gateway route only an exact reviewed dummy literal is accepted as plain text:
+  `ollama`, taken from the Ollama example in pi 1.12.0 `docs/models.md` (pin the constant and source in a test; no
+  other dummy literals). Never make it an msb secret. A real key, a `$NAME`/`${NAME}` reference, `$$`/`$!` escape,
+  or a leading-`!` command on a local route refuses regardless of port. Never substitute a secret on the host gateway
+  route.
+- **`authHeader` scoping.** Pin the exact header pi uses from the pinned pi-ai source. With `authHeader: true` the key
+  is sent as `Authorization: Bearer`; an `authHeader`-carried key needs an unlimited secret declaration (no
+  `header_fields`), matching the contract's rule that a key sent in any header needs an unlimited declaration. A
+  header-scoped declaration refuses and names the headers it must cover.
+- **Safety review.** PR 2's safety review explicitly checks this surface: host classification and grammar, no rewrite,
+  dummy literal and its source, local reference refusal regardless of port, remote port-443 rule, `authHeader`
+  scoping, unreviewed endpoint handling, built-in provider off-host refusal, and rollback.
 
-## Security risks and mitigations
+## Later PRs
 
-- **Credentials in pi files**: `models.json` `apiKey`/headers, `mcp.json` headers/env/oauth secret, `auth.json` keys.
-  Mitigation: `auth.json` never copied; `!` commands refused; literal credentials become env secrets or refuse; header
-  tokens become header-scoped secrets; `apiKeys` legacy key refused; screened values and residue checks apply to
-  instructions/skills as on `main`.
-- **Endpoint redirection**: an imported `baseUrl`/`url` decides where prompts and keys go; `httpProxy` redirects
-  everything; built-in provider ids carry stored login precedence. Mitigation: reviewed endpoint rules, unreviewed
-  endpoint opt-in with host shown, off-host built-in refusal, `httpProxy` refused, no plaintext HTTP credential except
-  loopback/host gateway where no secret is substituted.
-- **Program execution**: packages/extensions load code inside pi; shell settings and MCP stdio run programs; MCP
-  `auth.provider`/`authServerMetadataUrl` can send stored credentials to an endpoint. Mitigation: left out/refused in
-  the early PRs, explicit consent only if a later PR admits a program, never saved by write-back.
-- **pi's own config mutations**: pi writes state keys, migrates legacy keys, `/mcp` changes JSON, and `/login` writes
-  `auth.json`. Mitigation: drop state before merge and baseline; leave legacy keys unreviewed; never copy login stores;
-  write-back compares the launcher-provisioned effect and reports not-saved members.
-- **Project trust**: an imported `defaultProjectTrust: always` would load `.pi` extensions/packages from the workspace
-  without asking. Mitigation: `always` loosens and is left out; `never` restricts and is taken over; `ask` is default;
-  write-back fixes trust/restriction values and refuses widening/removal.
-- **Local model servers**: host `localhost` is the VM's loopback, not the host's; `host.microsandbox.internal` needs
-  the `host` network profile. Mitigation: do not silently rewrite; leave host-loopback base URLs out with a note,
-  accept host-gateway URLs only as reviewed endpoints, allow only exact dummy literals there.
-- **Write-back (prompt-injected session)**: a session could add packages, proxy, commands, or change endpoints/keys.
-  Mitigation: fixed rows refuse changes; dangerous settings are never saved/reported; existing selection, baseline
-  lock, `WriteBackResult.CheckSaved`, refusal, no heuristic fallback.
+### PR 2 — `models.json` custom provider core and pi tokenizer
 
-## Tests and journeys
+- Share only pi's config-value tokenizer with read-back: refuse a leading `!` before parsing; unescape `$$`/`$!` when
+  storing a literal credential (refusing a mixed literal/reference value with a literal token piece); `$NAME`/
+  `${NAME}` references use declarations or the secret offer; no read-back short-value heuristic.
+- Add `.pi/agent/models.json` to the `ConfigUnit` (`Managed` stays `settings.json`; `ProviderKey: "providers"`;
+  credential store `.pi/agent/auth.json`). `HostFiles` must enumerate strict unit members the drop-in `ProvisionRules`
+  intentionally exclude (`models.json` here, `mcp.json` in PR 4); a test pins that raw `provision-host-config: true`
+  still does not copy them. `$schema` drops from every member through `DropState`. Keep explicit `ReadBackPaths` and
+  `ProvisionRules`.
+- Rows: provider id (plain grammar), `name`, `baseUrl`, `api`, `apiKey`, `authHeader`, chat model `id`/`name`/`input`/
+  `cost`/`contextWindow`/`maxTokens`/`reasoning`/`thinkingLevelMap`/`promptCache`/`inputLimits`; apply the endpoint,
+  secret, local and `authHeader` rules above. A built-in provider id with an off-host `baseUrl` is refused with or
+  without `apiKey` (stored login/env credentials take precedence); suggest a new provider id. A same-host URL keeps the
+  built-in default reviewed.
+- Cross-file checks use `UnitDocuments` for `defaultProvider`, `enabledModels`, `modelThinkingLevels` and
+  provider-qualified `defaultModel` references to providers left out of `models.json`; a provider not built in and not
+  imported leaves the selector out with the provider named. A selector naming a provider imported in `models.json` is
+  accepted.
+- Tests: tokenizer grammar for every literal/reference/escape/command form; provider and model reroute cases with and
+  without `apiKey`; `$schema` dropped; local gateway dummy literal, loopback leave-out, real key/reference refusal,
+  port-443 refusal, `authHeader` scoping; cross-file selector cases; `HostFiles` includes models.json only under strict
+  and raw provisioning does not copy it; extend `strict-pi-seed` with imported models, a `${VAR}` reference and secret
+  offer, raw-value absence, Ollama-style dummy key, and left-out cases.
 
-- **Transfer unit/policy tests** (`internal/sandbox/transfer/pi_policy_test.go` plus parser/flow tests):
-  every settings row's effect/advice, state drop, unreviewed/unknown, refused keys, model-selector built-in/custom
-  cases, `$schema` drop, legacy keys, model provider/endpoint/header/port/local cases, `!`/`$`/`${}`/`$$`/`$!`/mixed
-  values, secret offers and collisions, unit merge with no overlap and `$schema` dropped, write-back fixed/selected/
-  refused/not-saved cases, rollback and undeclared references. Use go-cmp for structural diffs and the existing
-  table/fixture style; no coverage/mutation-named test files.
-- **Config profile/unit tests** (`internal/agent/pi_test.go`, `config_unit_test.go`): `ConfigUnit` agrees with
-  `ReadBackPaths`, managed path, `ConfigFileNames`, and the pinned provision rules at each PR; PR 1 updates the test
-  that currently asserts pi declares no unit.
-- **First-run/CLI tests**: `internal/firstrun` seed flow for a pi typical config (summary, leave-out, dropped state,
-  existing managed copy); `cmd/agents-sandbox` prompt/import-summary tests for the example screens; documented config
-  fixtures under `internal/firstrun/testdata/documented/pi/` for settings, Ollama-style local provider, custom
-  endpoint with key, remote MCP, and a program/proxy config, run through `documented_configs_flow_test`.
-- **Journeys** (`test/msb/journeys`):
-  - `strict-pi-seed` (pi, `LearnMode`, `host` network) added in PR 1: host `settings.json` with reviewed settings and
-    state/left-out keys; choose "Learn from my host setup", answer the copy gate and summary; assert the per-slug
-    `pi/settings.json` holds the imported settings, state is absent, packages/httpProxy are absent, and pi reaches the
-    stub (stub `models.json` supplied through `home:` until PR 3a). PR 3a/4 extend it with imported `models.json` and
-    `mcp.json`, a `${VAR}` header/env reference and secret offer, and the assertion that neither the scope nor the VM
-    holds the raw value. Add a local Ollama-style dummy-key case and a stdio/proxy left-out case.
-  - `strict-pi-save` in PR 5: run `--learn`, change a reviewed setting (prefer pi's real `/settings` or Ctrl+S
-    `/thinking`/`/model` if the run confirms it writes `settings.json`; otherwise change the managed file in the guest
-    and say so in the journey), choose Review and save, assert the selected setting is written, an unchosen/unreviewed
-    and a changed `models.json`/`mcp.json` are not, a decline writes nothing, then reset the home volume and assert
-    the saved setting survives. Register both in `JOURNEYS.md` and the learn journey spec.
-- **Docs per PR**: add pi rows to `docs/learn-your-setup.md`, `docs/learn-mode-flows.md`, `docs/configuration/agent.md`,
-  the config-transfer and home-read-back specs, refresh the pi row in
-  [harness config evidence](../guides/harness-config-schema-evidence.md) (still says models/MCP excluded from
-  read-back), add `pi` to `versions/versions.go` ("1.12.0"), and add a `changelog.d/<PR>.<type>.md` fragment.
+### PR 3 — `models.json` headers and plain overrides
 
-## PR cut (rough sizes: S <200, M 200–500 non-test lines; each includes tests and docs)
+- Provider/model/override `headers`: only explicitly reviewed plain headers pass; every other literal header is a
+  header-scoped credential binding for a known `https` host on port 443 (otherwise refused); no read-back short-value
+  heuristic. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied.
+- `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides` admit only reviewed plain metadata; keep `compat`,
+  nested routing objects (`openRouterRouting`, `vercelGatewayRouting`, `chatTemplateKwargs`, `chatTemplateArgs`),
+  `samplingParams*`, image/classifier model definitions, per-model `baseUrl`, and `oauth: "radius"` unreviewed/refused.
+- Tests: header host/port/name cases, each override map, unknown fields, `oauth: "radius"` leave-out. Safety review.
+
+### PR 4 — `mcp.json` remote HTTP
+
+- Add `.pi/agent/mcp.json` to the `ConfigUnit` and strict `HostFiles` discovery (raw provisioning still does not copy
+  it). Reviewed server fields: `type` (`http`/`streamable-http`/absent), `url`, `headers`, `enabled`, `exposure`,
+  `toolExposure`, `description`, `timeout`, `protocol`; server name grammar `^[A-Za-z0-9_-]+$`. URL rules reuse PR 2
+  (HTTPS, no userinfo/query; host gateway/loopback forms as reviewed). HTTP header literals become header-scoped secrets
+  (`MCP_<SERVER>_TOKEN`/`_API_KEY`, `header_fields`), `${NAME}` references use the secret offer; `Cookie`,
+  `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied; unsupported header shapes refuse.
+- A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or `auth.provider` is left out (the secret goes
+  to a metadata-selected or provider-credential endpoint). A plain remote server with only `url` imports; the user
+  signs in inside the sandbox, `mcp-auth.json` never travels. Stdio servers (`command`/`args`/`cwd`/`env`) are fixed
+  left out with the `runs a program` reason. `$schema` drops. Tests: header and URL cases, stdio, excluded
+  OAuth/auth-provider servers, `HostFiles` includes mcp.json only under strict. Extend `strict-pi-seed` with one remote
+  MCP server and a left-out stdio server. Safety review.
+
+### PR 5 — `settings.json` write-back, save journey, and docs
+
+- Add `WriteBackPolicy` for pi with `UnitFiles()` returning `piConfigUnit().HomePaths()` (all unit members:
+  `settings.json`, `models.json`, `mcp.json`), matching `ConfigUnit` and pinned by
+  `TestPiPolicyAndProfileSupportTheSameFiles` in `internal/sandbox/transfer/profile_contract_test.go` (the contract is
+  `unit.HomePaths() == policy.UnitFiles()`, as for opencode2; `ReadUnit` reads `UnitFiles` only). `ManagedFile()` is
+  `settings.json`, `ProviderEntry` is `["providers", id]`, and `Dependencies`/`Consent` follow the save rules.
+- Do not exclude `models.json`/`mcp.json` from the unit: with them outside `UnitFiles`, `missingMembers` would treat a
+  changed-but-present member as deleted and warn on every save. Instead, a changed compared endpoint/key/header in
+  `models.json`/`mcp.json` refuses the save per the [config transfer spec](../specs/onboarding/learn-mode/config-transfer.md)
+  (`writeback-changed`); an uncompared change in those files is left out with the existing `withoutOtherMembers`
+  warning "Did not save %d changed setting(s) in `.pi/agent/...`: only settings in `settings.json` are saved. Set them
+  there, or in your agents-sandbox config when it provides that file." and does not block saving reviewed settings.
+- State is dropped from baseline and candidate; reviewed harmless settings and added restrictions are preselected;
+  `defaultTools` additions, a `defaultProvider` change to a provider the baseline lacks, and a removed restriction need
+  consent or refuse per the save rules; `defaultProjectTrust`, `enableAnalytics`, `httpProxy`, `packages`, extensions
+  and shell settings are never saved; commands/proxies are named and left out; an unreviewed change is its own asked
+  line, never `Save all`. Use the existing save-selection writer/validator, baseline lock and
+  `WriteBackResult.CheckSaved`.
+- Tests: save rules, state, fixed command/proxy/trust, unknown settings, unit contract with all three files, present
+  `models.json`/`mcp.json` not treated as missing, uncompared change in `models.json`/`mcp.json` warns without blocking
+  a settings save, changed endpoint/key refuses the save, state/baseline member handling, rollback.
+- `strict-pi-save` journey in `test/msb/journeys`: run `--learn`, change a reviewed setting (prefer pi's real
+  `/settings` or Ctrl+S `/thinking`/`/model` if a run confirms it writes `settings.json`; otherwise change the managed
+  file in the guest and say so), choose Review and save, assert the selected setting is written, an unchosen/unreviewed
+  setting and an uncompared changed `models.json`/`mcp.json` are not saved, a decline writes nothing, then reset the
+  home volume and assert the saved setting survives.
+- Docs in this final PR: update `docs/learn-your-setup.md`, `docs/learn-mode-flows.md`,
+  `docs/configuration/agent.md`, the config-transfer and home-read-back specs where behavior changed, the harness
+  evidence guide, and add the changelog fragment for the completed feature. No user-facing docs advertise pi strict
+  transfer before this PR.
+
+## PR cut and sizes
+
+Rough sizes: S < 200, M 200–500 non-test lines; each includes tests and its docs/changelog.
 
 | PR | Content | Size / risk |
 |---|---|---|
-| 1 | `settings.json` strict unit + row table + state drop + built-in provider selector allowlist; register `pi`; seed-only "Not saved" reporting with no heuristic fallback; `strict-pi-seed` (settings-only) and typical fixtures. | M, low (no credential path) |
-| 2 | Shared pi config-value tokenizer with read-back (only the grammar, not read-back heuristics); refuse leading `!`; `$$`/`$!` unescape-or-refuse; tests. | S–M, medium |
-| 3a | `models.json` custom provider core + model-selector cross-file checks + literal key secret / reference offer / local dummy literal / endpoint+port rules; `HostFiles` strict unit discovery without drop-in copy; extend journey. | M, safety review |
-| 3b | `models.json` reviewed header tables and plain override maps; keep compat/routing/sampling/image/classifier/per-model URL/oauth radius out. | M, safety review |
-| 4 | `mcp.json` remote HTTP servers, header credentials + secret offer, OAuth/metadata/auth-provider servers and stdio left out; extend journey. | M, safety review |
-| 5 | `settings.json` write-back/save selection, state drop, fixed security/commands, report changed `models.json`/`mcp.json` as not saved; `strict-pi-save`. | M, safety review |
+| 1 | `settings.json` strict unit, row table, state/`$schema` drop, built-in provider allowlist, `versions.Reviewed["pi"]`, no-heuristic analyser branch, `strict-pi-seed` settings-only journey, fixtures. | M, low (no credential path) |
+| 2 | `models.json` custom provider core + pi config-value tokenizer, endpoints/ports/local dummy literal, `HostFiles` strict discovery, cross-file selectors, extend journey. | M, safety review |
+| 3 | `models.json` reviewed header tables and plain override maps; keep compat/routing/sampling/image/classifier/per-model URL/oauth radius out. | M, safety review |
+| 4 | `mcp.json` remote HTTP servers, header credentials + secret offer, OAuth/metadata/auth-provider and stdio left out; extend journey. | M, safety review |
+| 5 | `settings.json` write-back/save selection with all unit members, `strict-pi-save`, user docs and final changelog. | M, safety review |
 
-PR 1+3a+4+5 deliver the issue's typical seed and save journey; PR 3b is separable and can land after 3a if the
-documented typical fixture has no headers/overrides. No separate large docs PR: each PR updates its docs and
-changelog.
+PRs 1+2+4+5 deliver the issue's typical seed and save journey; PR 3 is separable and can land after PR 2 if the
+documented typical fixture has no headers/overrides. No separate large docs PR: PR 5 completes the docs once the
+series is complete.
 
 ## What to leave out
 
-- `auth.json`, `mcp-auth.json`, `trust.json`, `models-store.json`, `sessions/`, `extensions/` code, `keybindings.json`.
+- `auth.json`, `mcp-auth.json`, `trust.json`, `models-store.json`, `sessions/`, `extensions/` code, `keybindings.json`
+  (existing drop-in only).
 - Login transfer or login placeholder rewriting; pi sign-ins stay in the sandbox and exposed-key handling stays as it
   is on `main`.
 - Host-configured code on import: `packages`, foreign extension paths, shell settings, `externalEditor`, stdio MCP
@@ -325,41 +381,39 @@ changelog.
 - Network profile translation for pi (pi has no reviewed host allow/deny setting; `httpProxy` is refused); no rewrite
   of host loopback endpoints; no host file edits.
 
-## Open decisions for the maintainer (with recommendation)
+## Decisions
 
-1. **First increment cut.** Settings-only first vs settings+models together.
-   **Recommend settings-only (PR 1):** no credential path, small, proves the menu → summary → report → journey; custom
-   provider users are covered by PR 3a next. A user whose only host config is `models.json` will not see the host-seed
-   offer until PR 3a because `HostFiles` only knows unit files; state that in PR 1 docs if we keep this cut.
-2. **Model selectors in PR 1.** Built-in-only with a pinned pi-ai provider list (recommended) vs accept any plain
-   provider name vs leave selectors out entirely. **Recommend the pinned built-in list and leave out custom-provider
-   names with a clear note until PR 3a**; this prevents a broken default provider in the first import without
-   importing credentials.
-3. **No-heuristic fallback while pi has no write-back.** Reinstate the seed-only "Not saved" report in the analyser
-   for any strict policy without `WriteBackPolicy` (recommended) vs implement a minimal no-save `WriteBackPolicy` in
-   PR 1 vs accept heuristic write-back until PR 5. **Recommend the seed-only report**; accepting the heuristic would
-   copy an unreviewed pi config back after a session under the strict switch.
-4. **Host loopback endpoints.** Silently rewrite `localhost` to `host.microsandbox.internal` vs leave out/ask vs
-   import literally. **Recommend no rewrite; leave host-loopback `baseUrl`/`url` out with a note that VM localhost is
-   the VM and host gateway needs `network.profile: [public, host]`**, while accepting an explicit
-   `http://host.microsandbox.internal:<port>` only as a reviewed/opt-in endpoint. Never substitute secrets on the host
-   gateway route.
-5. **Local dummy keys.** **Recommend exact reviewed literals only** (pi's documented `ollama` example, extended only
-   with a source reference) for loopback/host-gateway endpoints, copied as plain text; real keys and `$NAME`/`${NAME}`
-   references on local endpoints refuse.
-6. **Built-in provider `baseUrl`.** **Recommend refuse any off-host `baseUrl` on a built-in id** (stored login/env
-   credentials take precedence over a configured key), with a suggestion to use a new provider id; a same-host URL
-   keeps the built-in default reviewed. This leaves regional docs examples such as `us.openrouter.ai` to a custom id
-   until a later review.
-7. **Programs on import.** **Recommend fixed left out/refused for `packages`, foreign `extensions`, shell settings,
-   `externalEditor`, and stdio MCP in this plan**; users add them inside the sandbox or in project config. If the team
-   wants the #1458 program-switch consent here, add it as its own later PR with a Dockerfile/program-missing check,
-   not in PR 1.
-8. **MCP OAuth/server shape.** **Recommend import plain remote HTTP servers (url plus reviewed fields), leave out any
-   server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, `auth.provider`, or stdio command**, and let the
-   user sign in inside the sandbox; `mcp-auth.json` never travels.
-9. **Save consent for model/provider changes.** **Recommend saving harmless preferences and added restrictions
-   preselected; ask individually when `defaultProvider` changes to a provider the baseline lacks, when a new model
-   target/provider is introduced, or when an unreviewed setting is chosen; refuse removal of a restriction and changes
-   to `defaultProjectTrust`/`enableAnalytics` that widen.** Keep `models.json`/`mcp.json` changes reported as not
-   saved until a later write-back PR.
+1. **First increment cut.** Settings-only first; the next file PR is `models.json` directly (no recognition-only
+   interim PR). A models.json-only host gets no host-seed offer until PR 2; no user docs advertise pi strict transfer
+   before PR 5.
+2. **Model selectors in PR 1.** Pinned built-in allowlist = `getBuiltinProviders()` at pi-ai 1.12.0 plus
+   `google-ai-ultra`; the same built-in/custom rule applies to `defaultProvider`, `enabledModels`,
+   `modelThinkingLevels` and provider-qualified `defaultModel`. A non-built-in/unpinned provider is left out with a
+   note until PR 2; newer-pi ids are leave-out-with-note, never refusal. Pin `versions.Reviewed["pi"] = "1.12.0"` in
+   PR 1 and keep `devtool reviewed-releases` in the policy maintenance checklist.
+3. **No-heuristic fallback until write-back.** New branch in `analyser.ManagedConfigFindings` (not a reinstated
+   seed-only policy): strict switch, existing policy and no `WriteBackPolicy` → warn with the exact PR 1 text and
+   return no findings; no baseline recorded.
+4. **Loopback and host gateway.** No rewrite; VM loopback left out with a note; explicit host gateway accepted only as
+   a reviewed endpoint; exact local dummy literal `ollama` only, never a secret; local references refuse regardless of
+   port; `authHeader` keys need an unlimited declaration.
+5. **Built-in provider `baseUrl`.** Refuse any off-host `baseUrl` on a built-in id, suggesting a new provider id; a
+   same-host URL keeps the built-in default reviewed.
+6. **Programs on import.** Fixed left out/refused for `packages`, foreign `extensions`, shell settings,
+   `externalEditor`, and stdio MCP; users add them inside the sandbox or in project config. The #1458 program-switch
+   consent, if wanted, is its own later PR with a Dockerfile/program-missing check.
+7. **MCP OAuth/server shape.** Import plain remote HTTP servers; leave out `oauth.clientSecret`,
+   `oauth.authServerMetadataUrl`, `auth.provider`, and stdio command; `mcp-auth.json` never travels.
+8. **Write-back unit.** Keep all unit members in `WriteBackPolicy.UnitFiles()` per the `ConfigUnit` contract; saving
+   writes only `settings.json`. Compared changes in `models.json`/`mcp.json` refuse the save; uncompared changes get
+   the existing "only settings in `settings.json` are saved" warning without blocking reviewed settings.
+9. **Save consent shape.** Save harmless preferences and added restrictions preselected; ask individually when
+   `defaultProvider` changes to a provider the baseline lacks, when a new model target/provider is introduced, or when
+   an unreviewed setting is chosen; refuse removal of a restriction and widening `defaultProjectTrust`/`enableAnalytics`.
+10. **Order.** pi follows the strict-default flip (#1227), as the readiness plan says.
+
+## Open decision
+
+- If the team wants a bespoke report for changed `models.json`/`mcp.json` instead of keeping them in the unit, that
+  needs a spec amendment and baseline-member semantics (`MissingMember` vs present-but-not-saved); the recommended cut
+  is decision 8.
