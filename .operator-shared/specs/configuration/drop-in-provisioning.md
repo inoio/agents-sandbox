@@ -71,7 +71,10 @@ the launch like the mount conflict (`ErrPathResolution`, provisioning paths coul
 instead of the `provision failed (continuing)` warning), and provisioning wrote nothing: nothing is provisioned, but
 the boot hooks would still run whatever scripts already sit in the home, so the launch may not continue with writes
 the check could not see. Failures of the writes after a successful resolution keep the `provision failed
-(continuing)` warning. The helper-capability preflight runs before the home-file plan, and
+(continuing)` warning. Provision marks a failure's outcome `RefusedBeforeWrite` when the failure came from that
+pre-write phase — the helper preflight, the home-file plan, the resolution, the mount validation — and not from the
+writes themselves, so the strict write-back guard keeps a learning session's baseline over the home instead of
+retiring it. The helper-capability preflight runs before the home-file plan, and
 the plan and resolution run before every provisioning write or removal: loaded configs always hand
 provisioning a merged main config to reconcile, and the written-home-files record is a write of the pass this start
 has none yet, so both passes with a record and passes without one resolve and judge the paths their writes use. The

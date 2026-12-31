@@ -40,6 +40,13 @@ type ProvisionOutcome struct {
 	// UnappliedHomeFiles are the home files, by VM path, changed or removed on
 	// the host since the VM started, which it does not hold as the host has them.
 	UnappliedHomeFiles []string
+	// RefusedBeforeWrite reports that Provision failed before its first write
+	// or removal — its helper preflight, home-file plan, path resolution, or
+	// mount validation refused — so Provision itself touched nothing and the
+	// home config holds what the last provisioning left. Only a failure from
+	// that phase sets it; a success and any failure from the writes
+	// themselves leave it false.
+	RefusedBeforeWrite bool
 }
 
 // Provision reconciles the agent's main config with the launcher's content
@@ -52,7 +59,10 @@ type ProvisionOutcome struct {
 // (ErrMountConflict, which the setup treats as fatal), wherever the
 // surrounding symlink points; a cleanup path that resolves into one is
 // skipped, and a failed resolution stops the writes like a mount conflict
-// (ErrPathResolution).
+// (ErrPathResolution). A failure of that phase, the guest helper preflight
+// included, marks the outcome RefusedBeforeWrite: provisioning did not touch
+// the VM, unlike a failure of the writes themselves, which a caller with a
+// baseline over the home must retire.
 // Provision writes each home file once per VM start, except a keep-login target holding a
 // renewing login. Later attaches plan none of them and name the home files
 // changed on the host instead (ForgetWrittenHomeFiles), so what the VM since
@@ -93,31 +103,19 @@ func runProvision(
 			ctx, sb, fs, cf, outcome, paths, homeFileRecord, reconciled, unappliedHomeFiles, retErr,
 		)
 	}()
-	// A pre-helper VM cannot apply modes or ownership, so stop before removing
-	// or writing files rather than leaving partially provisioned config behind.
 	// The store exists from here on: provisioning reads the config and the
 	// written-home-files record through it.
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
-	if err := guesthelper.Require(ctx, sb); err != nil {
-		return err
+	// Everything checksBeforeFirstWrite does runs before the first write or
+	// removal, so a failure from it refused the provisioning: the outcome
+	// marks it, and a caller with a baseline over the home keeps instead of
+	// retiring it.
+	planned, resolved, refuseErr := checksBeforeFirstWrite(ctx, sb, cf, store.read)
+	if refuseErr != nil {
+		outcome.RefusedBeforeWrite = true
+		return refuseErr
 	}
-	// Plan the home files before the resolution and validation, from read-only
-	// record and keep-login checks: the mount validation judges exactly the
-	// writes this run makes, so a record of the VM start that already holds the
-	// home files plans none and an attach keeps what the VM since made of them.
-	// The record goes to finishProvision, which stores it after a successful run.
-	planned := planHomeFiles(store.read, cf)
-	homeFileRecord = planned.record
-	// Resolve every provisioning path once, before the first write or removal,
-	// so symlinks in the home volume are judged against the mounts before the
-	// launcher touches a file.
-	resolved, resolutionErr := resolveProvisioningPaths(ctx, sb, cf)
-	if resolutionErr != nil {
-		return resolutionErr
-	}
-	if err := validateResolvedMountWrites(cf, resolved, planned); err != nil {
-		return err
-	}
+	homeFileRecord = planned.record // the record goes to finishProvision, which stores it after a successful run
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
@@ -147,6 +145,32 @@ func runProvision(
 	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults)
 	paths = append(paths, written...)
 	return err
+}
+
+// checksBeforeFirstWrite runs everything Provision does before its first write
+// or removal: the guest helper preflight — a pre-helper VM cannot apply modes
+// or ownership, so provisioning stops rather than leaving partially provisioned
+// config behind — the home-file plan, which settles the writes this run makes
+// from read-only record and keep-login checks, the one-shot path resolution
+// that lets symlinks in the home volume be judged against the mounts, and the
+// mount validation of the planned writes. Any failure leaves the VM untouched,
+// which the caller needs because a baseline over the home survives it while a
+// failure of the writes retires it.
+func checksBeforeFirstWrite(
+	ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, read func(string) ([]byte, bool),
+) (plannedHomeFiles, map[string]pathResolution, error) {
+	if err := guesthelper.Require(ctx, sb); err != nil {
+		return plannedHomeFiles{}, nil, err
+	}
+	planned := planHomeFiles(read, cf)
+	resolved, err := resolveProvisioningPaths(ctx, sb, cf)
+	if err != nil {
+		return plannedHomeFiles{}, nil, err
+	}
+	if err := validateResolvedMountWrites(cf, resolved, planned); err != nil {
+		return plannedHomeFiles{}, nil, err
+	}
+	return planned, resolved, nil
 }
 
 // finishProvision completes a provisioning run: it chowns every written path,

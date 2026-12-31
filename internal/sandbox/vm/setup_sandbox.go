@@ -646,12 +646,12 @@ func provisionSandbox(
 					"project VM lacks the guest helper; recreate the VM to adopt the current runner image: %w",
 					provErr,
 				)
-				// gomutants:disable-next-line RETURN_ZERO reason="the helper preflight fails before provisioning writes anything, so the outcome is the zero value"
+				// gomutants:disable-next-line RETURN_ZERO reason="the helper preflight fails before provisioning writes anything; only the refusal flag the guard's keep reads differs from zero"
 				return provOutcome
 			}
 			if refusesProvisioning(provErr) {
 				fatalErr = provErr
-				// gomutants:disable-next-line RETURN_ZERO reason="these failures abort before provisioning writes anything, so the outcome is the zero value"
+				// gomutants:disable-next-line RETURN_ZERO reason="these failures abort before provisioning writes anything; only the refusal flag the guard's keep reads differs from zero"
 				return provOutcome
 			}
 			if bootScoped {
@@ -659,7 +659,7 @@ func provisionSandbox(
 					"provision failed: %w; the boot hooks did not run; the next run retries the boot setup (or run `agents-sandbox stop` and start again to run them)",
 					provErr,
 				)
-				// gomutants:disable-next-line RETURN_ZERO reason="a boot-scoped run has forgotten its written-home-files record, so a failed provisioning leaves only the zero outcome fields"
+				// gomutants:disable-next-line RETURN_ZERO reason="a boot-scoped run has forgotten its written-home-files record; only the refusal flag the guard's keep reads differs from zero"
 				return provOutcome
 			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)

@@ -105,6 +105,9 @@ func TestProvisionRequiresGuestHelperBeforeMutatingState(t *testing.T) {
 			outcome,
 		)
 	}
+	if !outcome.RefusedBeforeWrite {
+		t.Error("RefusedBeforeWrite = false, want the helper preflight marked as before the first write")
+	}
 }
 
 func TestProvisionNoSnippetsSkipsOpenCode(t *testing.T) {
@@ -957,6 +960,9 @@ func TestProvisionAbortsBeforeAnyWorkOnASymlinkedHomeFile(t *testing.T) {
 	}
 	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil || outcome.UnappliedHomeFiles != nil {
 		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
+	}
+	if !outcome.RefusedBeforeWrite {
+		t.Error("RefusedBeforeWrite = false, want the conflict marked as before the first write")
 	}
 }
 
