@@ -14,6 +14,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
+// newHookScripts builds the claude-code hooks a seed screens and copies, with
+// no question about an unsure secret find.
+func newHookScripts(hostHome, targetDir string, scopes []configpaths.ConfigScope) *hookScripts {
+	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes)
+}
+
 func scriptsHome(t *testing.T, files map[string]string) string {
 	t.Helper()
 	home := t.TempDir()

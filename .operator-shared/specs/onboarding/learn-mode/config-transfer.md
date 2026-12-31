@@ -701,7 +701,19 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   has a shell, `python3` or `node` shebang. A script holding a [screened value](#screened-values) or the value of a
   credential the unit's settings classified is
   refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses
-  the unit. The default image has no node, so hooks that run a script by `node` (name or
+  the unit.
+  The shell screen classifies its finds (`transfer.ScriptSecretOf`). Certain
+   finds — a known token shape, a literal under a secret-named name, a webhook URL, and a `${…:+…}` operand find that is
+   the assignment form or follows a secret-named assignment on the same statement
+   (`PASSWORD="${TOKEN:+on}<literal>"`) — keep hook and script out without a question. Unsure finds — a key-like word behind a
+   secret-named `${VAR:+…}` without such an assignment (`echo "${TOKEN:+$TOKEN}"; sha256sum README.md`), and any
+   command-substitution fallback of a key-like variable, quoted or nested alike and always asking without reading its body
+   (`${API_TOKEN:-$(cat secrets-v2/token)}`) — make the hooks question name them: "`check.sh` line 3 may contain a secret. Copy it anyway?" (default no; the line is shown only on
+   request), with the note that the value can go into `.agents-sandbox/env.secret.yaml` and be read as `$NAME`, the sandbox then holding a placeholder that only the
+   allowed hosts' requests substitute, so a script that needs the value itself, to sign say, does not work with it. A no answer, or a question that fails, leaves every hook
+   that calls the script out and names that line in the left-out report. The answers are recorded: the seed revalidates under the lock, and a script without an answer stays out.
+   `--yes` and a run without a terminal cannot ask, and keep yesterday's screening whole. A status line's script and a skill's files screen without a question, and keep
+   yesterday's screen there too. The default image has no node, so hooks that run a script by `node` (name or
   shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
   selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
   first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and

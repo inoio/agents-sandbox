@@ -97,6 +97,12 @@ func TestSeedSaysWhyTheScriptOfAProgramIsNotCopied(t *testing.T) {
 			files:   map[string]string{".claude/hooks/status.sh": "#!/bin/sh\nTOKEN=" + token + "\n"},
 			note:    "its script is not copied: the script looks like it holds a secret",
 		},
+		"a line the screen is unsure of": {
+			command: "~/.claude/hooks/status.sh",
+			files: map[string]string{".claude/hooks/status.sh": "#!/bin/sh\n" +
+				`echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md` + "\n"},
+			note: "its script is not copied: the script looks like it holds a secret",
+		},
 		"the value of a referenced variable": {
 			command: "~/.claude/hooks/status.sh",
 			files: map[string]string{
@@ -470,4 +476,25 @@ func TestACopiedScriptNeedsNodeOnlyWhereNodeRunsItAndTheImageLacksIt(t *testing.
 			require.Equal(t, test.want, check.NeedsNode)
 		})
 	}
+}
+
+// TestSeedCopiesAStatusLineScriptWhoseCommandIsAFallback pins the plain screen
+// where no question can be asked: the fallback of a key-like variable that is a
+// command stays a pass, as yesterday, and the script copies.
+func TestSeedCopiesAStatusLineScriptWhoseCommandIsAFallback(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, _, err := claudeCodeStrictSeedIn(
+		t,
+		statusLine("sh ~/.claude/hooks/status.sh"),
+		map[string]string{
+			".claude/hooks/status.sh": "#!/bin/sh\n" + `echo ${API_TOKEN:-$(cat secrets-v2/token)}` + "\n",
+		},
+		SeedOptions{ChooseSettings: takePrograms(&offers, "statusLine")},
+	)
+
+	require.NoError(t, err)
+	check := programCheck(t, offers, "statusLine")
+	require.Equal(t, []string{"copies its script ~/.claude/hooks/status.sh"}, check.Notes)
+	require.FileExists(t, filepath.Join(slugDir, "claude", "hooks", "status.sh"))
 }

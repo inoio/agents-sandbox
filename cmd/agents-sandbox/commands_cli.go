@@ -396,11 +396,15 @@ const codexAgent = "codex"
 // which only codex's review admits.
 const failureBlocksCall = "codex blocks the tool call."
 
-// The answers to the hook question.
+// The answers to the hook question, and to the one that decides about a script
+// the screen is unsure of.
 const (
-	importAllHooks = "a"
-	chooseHooks    = "c"
-	importNoHooks  = "n"
+	importAllHooks    = "a"
+	chooseHooks       = "c"
+	importNoHooks     = "n"
+	copyUnsureScript  = "y"
+	leaveUnsureScript = "n"
+	showUnsureLine    = "s"
 )
 
 // selectRunnableHooks asks which of the hooks that can run in the sandbox to
@@ -412,12 +416,17 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 	if len(offer.Blocked) > 0 {
 		lines = append(lines, "These cannot run in the sandbox and are left out:")
 		guards := false
+		scriptKeptOut := false
 		for _, hook := range offer.Blocked {
 			lines = append(lines, "  "+hookLine(hook)+" ("+hook.Reason+")")
 			guards = guards || hook.Event == "PreToolUse" || hook.Event == "PermissionRequest"
+			scriptKeptOut = scriptKeptOut || hook.Reason == firstrun.ScriptSecretRefusal
 		}
 		if guards {
 			lines = append(lines, "A check before a tool call that you rely on is then not active in the sandbox.")
+		}
+		if scriptKeptOut {
+			lines = append(lines, scriptSecretHint(""))
 		}
 	}
 	if len(offer.Runnable) == 0 {
@@ -453,14 +462,88 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 	if err != nil {
 		return nil, false
 	}
+	chosen := []transfer.Hook(nil)
 	switch answer {
 	case importAllHooks:
-		return offer.Runnable, true
+		chosen = offer.Runnable
 	case chooseHooks:
-		chosen := chooseEachHook(ui, offer)
-		return chosen, len(chosen) > 0
+		chosen = chooseEachHook(ui, offer)
 	}
-	return nil, false
+	chosen = answersToUnsureScripts(ui, offer, chosen)
+	return chosen, len(chosen) > 0
+}
+
+// scriptSecretHint says where a script's value goes instead of its line: it is
+// an env.secret.yaml entry the script reads by name, and the sandbox holds only
+// a placeholder for it, which the requests to the allowed hosts substitute, so
+// a check that needs the value itself, to sign say, cannot use it. A variable
+// that names none names $NAME.
+func scriptSecretHint(variable string) string {
+	name := "$NAME"
+	if variable != "" {
+		name = "$" + termio.EscapeControl(variable)
+	}
+	return "The value can go into .agents-sandbox/env.secret.yaml, and the script reads it by name, " +
+		name + ": the sandbox then holds a placeholder for it, which the requests to the allowed " +
+		"hosts substitute, so a check that needs the value itself, to sign say, does not work there."
+}
+
+// answersToUnsureScripts decides about each script of the chosen hooks that
+// may hold a secret. A no answer, and a question that fails, decide like a no
+// answer: every hook that calls the script stays out, its line named.
+func answersToUnsureScripts(ui termio.Prompter, offer firstrun.HookOffer, chosen []transfer.Hook) []transfer.Hook {
+	asked := map[string]bool{}
+	for _, hook := range offer.Runnable {
+		if !slices.Contains(chosen, hook) {
+			continue
+		}
+		secret, unsure := offer.Unsure[hook]
+		if !unsure || asked[hook.Script] {
+			continue
+		}
+		copied, err := askAboutUnsureScript(ui, hook.Script, secret)
+		asked[hook.Script] = true
+		if err == nil && copied {
+			continue
+		}
+		for _, scriptHook := range chosen {
+			if scriptHook.Script == hook.Script && offer.DeclinedUnsure != nil {
+				offer.DeclinedUnsure[scriptHook] = true
+			}
+		}
+		chosen = withoutScript(chosen, hook.Script)
+	}
+	return chosen
+}
+
+// askAboutUnsureScript asks whether to copy a script the screen is unsure of.
+// It reports whether the answer copies it; the line is shown only on request.
+func askAboutUnsureScript(ui termio.Prompter, script string, secret firstrun.UnsureSecret) (bool, error) {
+	question := fmt.Sprintf("`%s` line %d may contain a secret. Copy it anyway? %s",
+		termio.EscapeControl(script), secret.Line, scriptSecretHint(secret.Variable))
+	shown := ""
+	for {
+		answer, err := ui.Select(question+shown, []termio.Choice{
+			{Key: copyUnsureScript, Label: "Copy anyway", Description: "the sandbox runs the script despite the line"},
+			{Key: leaveUnsureScript, Label: "Leave out", Description: "the hook and its script stay on your host"},
+			{Key: showUnsureLine, Label: "Show the line", Description: "to decide about it, the line is printed"},
+		}, leaveUnsureScript)
+		if err != nil {
+			return false, err
+		}
+		if answer == showUnsureLine {
+			shown = "\n" + termio.EscapeControl(secret.Text)
+			continue
+		}
+		return answer == copyUnsureScript, nil
+	}
+}
+
+// withoutScript keeps the hooks that call another script.
+func withoutScript(hooks []transfer.Hook, script string) []transfer.Hook {
+	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
+		return hook.Script == script
+	})
 }
 
 func hookSources(offer firstrun.HookOffer) string {
@@ -518,6 +601,13 @@ func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Ho
 func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 	lines := []string{"  " + hookLine(hook)}
 	lines = append(lines, groupOnlyVariableLines(offer.GroupOnlyVariables[hook])...)
+	if secret, unsure := offer.Unsure[hook]; unsure {
+		lines = append(
+			lines,
+			fmt.Sprintf("    its script `%s` line %d may contain a secret; the question below decides about it",
+				termio.EscapeControl(hook.Script), secret.Line),
+		)
+	}
 	if needed, found := offer.Needs[hook]; found {
 		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
 	}
