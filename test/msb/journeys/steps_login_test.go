@@ -27,8 +27,9 @@ func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tb := &recordingTB{}
 	c := &Context{
-		TB: t, Agent: piAgentName, Harness: Harnesses[piAgentName],
+		TB: tb, Agent: piAgentName, Harness: Harnesses[piAgentName],
 		Login: &LoginLink{Callback: callback, State: "state"},
 	}
 	if err := StepBrowserReturnsToCallback().Run(c); err != nil {
@@ -36,6 +37,44 @@ func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
 	}
 	if c.Callback.Status != http.StatusOK || c.Callback.Body != "callback accepted" {
 		t.Fatalf("callback = %+v, want the provider's accepted response", c.Callback)
+	}
+	want := `the forwarder answered 200 (text/plain; charset=utf-8): "callback accepted"`
+	if diff := cmp.Diff([]string{want}, tb.logs); diff != "" {
+		t.Errorf("logs mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestStepBrowserReturnsToCallbackReportsAnUnreadableAnswer pins that a
+// callback whose answer cannot be read fails the step with the read error:
+// the step must not keep the nil answer as the journey's callback. The
+// hijacked response declares more body than it sends, so the answer read
+// fails at once and the error path runs without the dial retry budget.
+func TestStepBrowserReturnsToCallbackReportsAnUnreadableAnswer(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		conn, _, err := writer.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack the callback connection: %v", err)
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nshort"))
+		_ = conn.Close()
+	}))
+	t.Cleanup(server.Close)
+	callback, err := url.Parse(server.URL + "/auth/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{
+		TB: t, Agent: piAgentName, Harness: Harnesses[piAgentName],
+		Login: &LoginLink{Callback: callback, State: "state"},
+	}
+	err = StepBrowserReturnsToCallback().Run(c)
+	if err == nil || !strings.Contains(err.Error(), "read the callback answer") {
+		t.Fatalf("error = %v, want the unreadable callback answer named", err)
+	}
+	if c.Callback != nil {
+		t.Errorf("callback = %+v, want none for a failed answer", c.Callback)
 	}
 }
 

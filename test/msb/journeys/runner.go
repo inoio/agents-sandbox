@@ -79,6 +79,7 @@ func scheduleJourneyCells(journeys []Journey) []journeyCell {
 		}
 	}
 	lastProject := map[string]int{}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="-1 and -2 are both negative sentinels; the only read is the >= 0 check, and only a cell index is ever stored"
 	lastCallback := -1
 	for index := range cells {
 		if previous, ok := lastProject[cells[index].project]; ok {
@@ -112,8 +113,8 @@ func journeyProjectKey(journey Journey, harness string) string {
 }
 
 func providerConfigInVM(harness string) bool {
-	adapter, ok := Harnesses[harness]
-	return ok && adapter.Learn != nil && adapter.Learn.ProviderConfigInVM
+	adapter := Harnesses[harness]
+	return adapter.Learn != nil && adapter.Learn.ProviderConfigInVM
 }
 
 // journeyUsesHostCallback reports whether a journey's cells use fixed host
@@ -150,6 +151,7 @@ func runScheduledCells(cells []journeyCell, concurrency int, start func(journeyC
 	for completed < len(cells) {
 		for index := range cells {
 			if running >= concurrency {
+				// gomutants:disable-next-line INVERT_LOOP_CTRL reason="the scan cannot start a cell while running >= concurrency, so continuing it changes no state; the break only ends a scan that would find nothing"
 				break
 			}
 			if started[index] || !predecessorsFinished(cells[index]) {

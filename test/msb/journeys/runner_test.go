@@ -254,6 +254,95 @@ func TestScheduleJourneyCellsMarksTheLoginAndMCPCallbackJourneys(t *testing.T) {
 	}
 }
 
+// TestScheduleJourneyCellsKeepsTheCallbackLinkOffPlainCells pins that only
+// cells which themselves use the fixed host callback ports wait for the last
+// callback cell: a later plain cell on another project runs independently.
+func TestScheduleJourneyCellsKeepsTheCallbackLinkOffPlainCells(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "plain", Harnesses: []string{hermesAgentName}},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int(nil), cells[1].predecessors); diff != "" {
+		t.Errorf("plain cell predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestScheduleJourneyCellsLinksACallbackCellToTheFirstCell pins that the
+// callback link also reaches a cell whose predecessor is the very first cell:
+// the comparison must not exclude index 0.
+func TestScheduleJourneyCellsLinksACallbackCellToTheFirstCell(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "mcp", Harnesses: []string{hermesAgentName}, SerialHarnesses: true},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int{0}, cells[1].predecessors); diff != "" {
+		t.Errorf("callback cell predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestScheduleJourneyCellsDoesNotRepeatACallbackPredecessor pins the dedup:
+// when a cell's project predecessor is already the last callback cell, the
+// callback link is not appended a second time.
+func TestScheduleJourneyCellsDoesNotRepeatACallbackPredecessor(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login-a", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "login-b", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int{0}, cells[1].predecessors); diff != "" {
+		t.Errorf("predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestJourneyProjectKeySkipsStepsWithoutALabel pins that a step without a
+// project label never selects a project: the key comes from the first labeled
+// step, not the unlabeled step's empty label.
+func TestJourneyProjectKeySkipsStepsWithoutALabel(t *testing.T) {
+	t.Parallel()
+	journey := Journey{Steps: []Step{{Name: "unlabeled"}, StepOwnProject("custom")}}
+	if got := journeyProjectKey(journey, codexAgentName); got != "codex-custom" {
+		t.Errorf("project key = %q, want %q", got, "codex-custom")
+	}
+}
+
+// TestJourneyProjectKeySkipsAProviderConfigStepElsewhere pins that a
+// provider-config project step selects nothing for a harness that does not
+// keep its provider config in the VM: the search continues to the next step.
+func TestJourneyProjectKeySkipsAProviderConfigStepElsewhere(t *testing.T) {
+	t.Parallel()
+	journey := Journey{Steps: []Step{StepOwnProjectForProviderConfig("prov"), StepOwnProject("later")}}
+	if got := journeyProjectKey(journey, opencode2AgentName); got != "opencode2-later" {
+		t.Errorf("project key = %q, want %q", got, "opencode2-later")
+	}
+}
+
+// TestProviderConfigInVMNeedsLearnFacts pins that only a harness whose learn
+// facts keep the provider config in the VM reports true: a harness without
+// learn facts, and one the adapter table does not know, report false instead
+// of dereferencing the missing facts.
+func TestProviderConfigInVMNeedsLearnFacts(t *testing.T) {
+	t.Parallel()
+	if !providerConfigInVM(codexAgentName) {
+		t.Error("codex keeps its provider config in the VM but reports false")
+	}
+	for _, harness := range []string{hermesAgentName, "no-such-harness"} {
+		if providerConfigInVM(harness) {
+			t.Errorf("%s reports the provider config in the VM without learn facts", harness)
+		}
+	}
+}
+
 // TestRunScheduledCellsWaitsForPredecessorsWithoutHoldingASlot pins that a
 // cell waiting for a predecessor has not acquired a VM slot: the predecessor
 // can therefore always get its slot and finish.

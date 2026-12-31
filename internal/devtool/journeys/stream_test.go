@@ -140,6 +140,26 @@ func TestParsePrefersTheLoggedCellDuration(t *testing.T) {
 	}
 }
 
+// TestCellElapsedUsesTheLastUsableOutputLine pins the backward scan: only
+// output events supply the duration, a line without the marker or one that
+// does not parse is skipped, and the verdict's elapsed time is the fallback
+// when nothing parses.
+func TestCellElapsedUsesTheLastUsableOutputLine(t *testing.T) {
+	t.Parallel()
+	elapsed := 5.0
+	verdict := event{Action: actionPass, Elapsed: &elapsed}
+	events := []event{
+		{Action: actionOutput, Output: "    runner.go:12: journey cell duration: 3s\n"},
+		{Action: actionOutput, Output: "    runner.go:13: journey cell duration: bogus\n"},
+		{Action: actionOutput, Output: "    runner.go:14: an ordinary line\n"},
+		{Action: actionPass, Output: "    runner.go:15: journey cell duration: 99s\n"},
+	}
+	got := cellElapsed(events, verdict)
+	if got == nil || *got != 3 {
+		t.Errorf("cellElapsed = %v, want 3s from the last output line that parses", got)
+	}
+}
+
 func TestParseReadError(t *testing.T) {
 	t.Parallel()
 	_, err := Parse(&failingReader{})
