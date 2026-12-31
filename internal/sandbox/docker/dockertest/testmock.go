@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
@@ -110,8 +111,9 @@ func newErrorDockerClient(mockErrs mockErrors) *MockDockerClient {
 }
 
 // MockDockerClient is the zero implementation of docker.Client.
-// All methods succeed with nil/empty returns. Use newErrorDockerClient
-// to override specific methods with errors.
+// All methods succeed with nil/empty returns except ReadImageFile, which
+// reports a missing file so a zero mock models an image with no manifest. Use
+// newErrorDockerClient to override specific methods with errors.
 type MockDockerClient struct {
 	DialHijackFn    func(ctx context.Context, url, protocol string, meta map[string][]string) (net.Conn, error)
 	ImageBuildFn    func(ctx context.Context, r io.Reader, options client.ImageBuildOptions) (client.ImageBuildResult, error)
@@ -213,7 +215,7 @@ func (m *MockDockerClient) ReadImageFile(
 	if m.ReadImageFileFn != nil {
 		return m.ReadImageFileFn(ctx, imageRef, filePath)
 	}
-	return nil, nil
+	return nil, cerrdefs.ErrNotFound.WithMessage("image file not found")
 }
 
 func (m *MockDockerClient) Ping(

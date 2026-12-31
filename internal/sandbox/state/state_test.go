@@ -75,6 +75,51 @@ func TestRecordedEmptyEntriesSurviveStateRoundTrip(t *testing.T) {
 	}
 }
 
+// TestHomeManifestSurvivesStateRoundTrip pins that HomeState.HomeManifest
+// persists verbatim across a state write and read, and that an empty manifest
+// is omitted from the YAML document.
+func TestHomeManifestSurvivesStateRoundTrip(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	k := Key{Slug: "manifestproj-aBc1234D", Agent: "opencode"}
+	manifest := `{"v":1,"e":[{"p":"config/app.conf","k":"file","m":420,"s":12,"t":42,"d":"` +
+		strings.Repeat("a", 64) + `"}]}`
+	if err := writeState(k, HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:abc",
+		HomeManifest: manifest,
+	}); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+
+	st, err := ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if st.HomeManifest != manifest {
+		t.Errorf("HomeManifest = %q, want %q", st.HomeManifest, manifest)
+	}
+	data, err := os.ReadFile(stateFile(k))
+	if err != nil {
+		t.Fatalf("read state file: %v", err)
+	}
+	if !strings.Contains(string(data), "home_manifest:") {
+		t.Errorf("state file omits home_manifest:\n%s", data)
+	}
+
+	emptyKey := Key{Slug: "emptymanifestproj-aBc1234D", Agent: "opencode"}
+	if err := writeState(emptyKey, HomeState{HomeVolume: "vol", ImageDigest: "sha256:abc"}); err != nil {
+		t.Fatalf("writeState empty: %v", err)
+	}
+	emptyData, err := os.ReadFile(stateFile(emptyKey))
+	if err != nil {
+		t.Fatalf("read empty state file: %v", err)
+	}
+	if strings.Contains(string(emptyData), "home_manifest") {
+		t.Errorf("empty HomeManifest was not omitted:\n%s", emptyData)
+	}
+}
+
 func TestStateFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 

@@ -1170,6 +1170,7 @@ func TestResolveReconfigDecisionHomePromptDeferredWhenRebuildDeferred(t *testing
 
 func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
 
 	mock := reconfigMockClient()
 	msbtest.WithMsbMock(t, mock)

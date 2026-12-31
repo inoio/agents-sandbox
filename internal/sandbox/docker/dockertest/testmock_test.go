@@ -148,7 +148,7 @@ func TestInstallFailFastGetPanicsWithAPointerToWithDockerMock(t *testing.T) {
 }
 
 // TestMockDockerClientReadImageFile verifies the mock forwards ReadImageFile to
-// the configured function and returns nil data when the function is unset.
+// the configured function and reports a missing file when the function is unset.
 func TestMockDockerClientReadImageFile(t *testing.T) {
 	ctx := context.Background()
 	const imageRef = "agents-sandbox/example:latest"
@@ -177,10 +177,10 @@ func TestMockDockerClientReadImageFile(t *testing.T) {
 		}
 	})
 
-	t.Run("nil fn returns empty result", func(t *testing.T) {
+	t.Run("nil fn reports not found", func(t *testing.T) {
 		got, err := (&MockDockerClient{}).ReadImageFile(ctx, imageRef, filePath)
-		if err != nil {
-			t.Fatalf("ReadImageFile() error = %v", err)
+		if !docker.IsNotFound(err) {
+			t.Fatalf("ReadImageFile() error = %v, want not found", err)
 		}
 		if got != nil {
 			t.Errorf("ReadImageFile() data = %q, want nil", got)

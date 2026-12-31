@@ -116,8 +116,11 @@ type PendingLiveModifyState struct {
 //
 //exhaustruct:ignore
 type HomeState struct {
-	HomeVolume      string       `yaml:"home_volume"`
-	ImageDigest     string       `yaml:"image_digest"`
+	HomeVolume  string `yaml:"home_volume"`
+	ImageDigest string `yaml:"image_digest"`
+	// HomeManifest is the canonical manifest JSON of the image's /home/dev
+	// contents the volume was last synced with; empty for a pre-manifest state.
+	HomeManifest    string       `yaml:"home_manifest,omitempty"`
 	AgentVersion    string       `yaml:"agent_version,omitempty"`
 	AgentSource     string       `yaml:"agent_source,omitempty"`
 	DockerSource    string       `yaml:"docker_source,omitempty"`

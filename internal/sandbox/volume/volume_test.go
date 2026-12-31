@@ -165,7 +165,7 @@ func TestCopyVolume_LoadImageFails(t *testing.T) {
 	}
 }
 
-func TestApplyHomeAction_KeepRecordImageFails_Warns(t *testing.T) {
+func TestApplyHomeAction_KeepStateReadError_ReturnsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	slug := "corrupt-keep"
@@ -188,20 +188,17 @@ func TestApplyHomeAction_KeepRecordImageFails_Warns(t *testing.T) {
 		false,
 		ui,
 	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected state read error, got nil")
 	}
-	if vol != "old-vol" {
-		t.Errorf("volume = %q, want old-vol", vol)
+	if !strings.Contains(err.Error(), "read home state") {
+		t.Errorf("unexpected error: %v", err)
 	}
-	var warned bool
-	for _, c := range ui.WarnCalls {
-		if strings.Contains(c, "failed to record image digest") {
-			warned = true
-		}
+	if vol != "" {
+		t.Errorf("volume = %q, want empty on error", vol)
 	}
-	if !warned {
-		t.Errorf("expected record-image warning, got: %v", ui.WarnCalls)
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("expected no sandboxes on state read error, got %v", mock.CreatedSandboxes)
 	}
 }
 

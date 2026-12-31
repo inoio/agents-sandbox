@@ -1,0 +1,145 @@
+package volume
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
+)
+
+// syncHomeManifestOnKeep merges the image's current home manifest into the
+// existing volume when it differs from the recorded one, then records the new
+// digest and manifest. State is only written after the merge succeeds; a
+// missing image manifest records the digest alone, and a missing state is a
+// no-op. Under skipVM nothing is read or written.
+func (vm *Manager) syncHomeManifestOnKeep(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	oldVolume string,
+	info image.ImageInfo,
+	skipVM bool,
+	ui OpsUI,
+) error {
+	if skipVM {
+		return nil
+	}
+	st, err := state.ReadState(k)
+	if err != nil {
+		if errors.Is(err, state.ErrStateNotFound) {
+			return vm.RecordHomeImage(k, info.Digest, ui)
+		}
+		return fmt.Errorf("read home state: %w", err)
+	}
+	imageRef := info.Digest
+	if imageRef == "" {
+		imageRef = info.DockerTag
+	}
+	theirs, err := image.ReadHomeManifest(ctx, vm.dclient, imageRef)
+	if err != nil {
+		if errors.Is(err, image.ErrNoHomeManifest) {
+			return vm.RecordHomeImage(k, info.Digest, ui)
+		}
+		return err
+	}
+	encodedTheirs, err := theirs.Encode()
+	if err != nil {
+		return err
+	}
+	manifest := string(encodedTheirs)
+	if st.HomeManifest == manifest {
+		return vm.recordHomeImageAndManifest(k, info.Digest, manifest, ui)
+	}
+	var base *homemanifest.Manifest
+	if st.HomeManifest != "" {
+		parsedBase, parseErr := homemanifest.Parse([]byte(st.HomeManifest))
+		if parseErr != nil {
+			return fmt.Errorf("recorded home manifest: %w", parseErr)
+		}
+		base = &parsedBase
+	}
+	result, err := vm.mergeHomeVolume(ctx, client, k, oldVolume, info, base, theirs, ui)
+	if err != nil {
+		return err
+	}
+	for _, conflict := range result.Conflicts {
+		ui.Infof("home file changed in both the image and the volume; kept your version: %s", conflict)
+	}
+	if base == nil && result.Kept > 0 {
+		ui.Infof("merged the image's home into the volume; kept %d existing paths", result.Kept)
+	}
+	return vm.recordHomeImageAndManifest(k, info.Digest, manifest, ui)
+}
+
+func (vm *Manager) mergeHomeVolume(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	oldVolume string,
+	info image.ImageInfo,
+	base *homemanifest.Manifest,
+	theirs homemanifest.Manifest,
+	ui OpsUI,
+) (homemanifest.MergeResult, error) {
+	request, err := json.Marshal(homemanifest.MergeRequest{Base: base, Theirs: theirs})
+	if err != nil {
+		return homemanifest.MergeResult{}, fmt.Errorf("encode home merge request: %w", err)
+	}
+	var result homemanifest.MergeResult
+	err = withThrowawaySandbox(ctx, vm.dclient, client, k, info, throwawaySandbox{
+		purpose: "home merge",
+		mounts: map[string]msb.MountConfig{
+			homeMount: msb.Mount.Named(oldVolume, msb.MountOptions{}),
+		},
+		spinnerLabel: "",
+	}, ui, func(sb msb.Sandbox, _ termio.Spinner) error {
+		out, execErr := sb.Exec(
+			ctx,
+			guest.HelperPath,
+			[]string{"home-merge", homeMount},
+			msb.ExecRequest{StdinBytes: request},
+		)
+		if execErr != nil {
+			return fmt.Errorf("run home merge: %w", execErr)
+		}
+		if !out.Success() {
+			return fmt.Errorf("home merge failed (exit %d): %s", out.ExitCode(), out.Stderr())
+		}
+		if unmarshalErr := json.Unmarshal([]byte(out.Stdout()), &result); unmarshalErr != nil {
+			return fmt.Errorf("parse home merge result: %w", unmarshalErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return homemanifest.MergeResult{}, err
+	}
+	return result, nil
+}
+
+// recordHomeImageAndManifest updates the stored image digest and home manifest
+// for a project, preserving every other state field. Missing state is a no-op.
+func (vm *Manager) recordHomeImageAndManifest(
+	k state.Key,
+	digest, manifest string,
+	ui termio.Logger,
+) error {
+	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.ImageDigest = digest
+		cur.HomeManifest = manifest
+		return true, nil
+	}); err != nil {
+		ui.Warnf("failed to update state file: %v", err)
+		return err
+	}
+	return nil
+}
