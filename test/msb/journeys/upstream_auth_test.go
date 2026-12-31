@@ -357,7 +357,6 @@ func TestImportedCredentialAbsenceCheckDoesNotWriteCredentialToShellHistory(t *t
 }
 
 func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
-	t.Parallel()
 	command, err := hostCredentialAbsenceCommand([]string{"host-key-value"})
 	if err != nil {
 		t.Fatal(err)

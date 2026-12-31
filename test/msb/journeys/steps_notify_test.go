@@ -305,7 +305,6 @@ func TestStepEndTurnFailuresNeedsTheStub(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
-	shortStepBudget(t)
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done\n"
@@ -317,8 +316,9 @@ func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", 150*time.Millisecond).Run(c); err == nil {
-		t.Error("a dialog that never settles: got no error")
+	if err := stepAnswerQuestion("Journeys question?", 2*scaled(dialogSettle)).Run(c); err == nil ||
+		!strings.Contains(err.Error(), "did not settle") {
+		t.Errorf("a dialog that never settles: error = %v, want did not settle", err)
 	}
 }
 
@@ -328,8 +328,7 @@ func TestAnimatedDialogSettleDefaultsToTwoSeconds(t *testing.T) {
 	}
 }
 
-func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
-	shortStepBudget(t)
+func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
 	settle := animatedDialogSettle
 	t.Cleanup(func() { animatedDialogSettle = settle })
 	animatedDialogSettle = 50 * time.Millisecond
@@ -346,8 +345,11 @@ func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
+	if err := c.Session.WaitForMarker("Journeys question?", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
-	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+	if err := pressEnterOnDialog(c, c.Session, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(started); waited < animatedDialogSettle {

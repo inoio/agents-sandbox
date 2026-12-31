@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // TestRunCombinedOutputRetriesTextFileBusy pins the non-PTY retry: another
@@ -23,18 +22,19 @@ func TestRunCombinedOutputRetriesTextFileBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		time.Sleep(20 * time.Millisecond) //testenv:allow the write handle stays open for the first exec attempt
-		_ = writer.Close()
-	}()
+	t.Cleanup(func() { _ = writer.Close() })
 	attempts := 0
+	var closeErr error
 	output, err := RunCombinedOutput(func() *exec.Cmd {
 		attempts++
+		if attempts == 2 && closeErr == nil {
+			closeErr = writer.Close()
+		}
 		return exec.CommandContext(t.Context(), script)
 	})
-	<-closed
+	if closeErr != nil {
+		t.Fatalf("close write handle before retry: %v", closeErr)
+	}
 	if err != nil {
 		t.Fatalf("RunCombinedOutput with a transient write handle: %v", err)
 	}
@@ -52,7 +52,8 @@ func TestRunCombinedOutputDoesNotRetryAnExitError(t *testing.T) {
 	attempts := 0
 	output, err := RunCombinedOutput(func() *exec.Cmd {
 		attempts++
-		return exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf failed; exit 7") //testenv:allow probes a real command that exits non-zero
+		//testenv:allow the shell intentionally supplies command output and a nonzero exit status
+		return exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf failed; exit 7")
 	})
 	if err == nil {
 		t.Fatal("RunCombinedOutput = nil error, want the command's exit error")

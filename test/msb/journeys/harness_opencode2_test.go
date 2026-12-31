@@ -43,7 +43,6 @@ func TestOpencode2BrowserLoginSelectsTheOAuthMethod(t *testing.T) {
 // TestOpencode2OnLoadedServerWaitsForTheConfig pins that the command runs only
 // once the server lists plugins for the working directory, and on that server.
 func TestOpencode2OnLoadedServerWaitsForTheConfig(t *testing.T) {
-	t.Parallel()
 	calls, dir := runOpencode2OnLoadedServer(t, `
 if [ "$(grep -c '^curl' "$LOG")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"data":[{"id":"a"}]}'; fi`)
 	ask := "curl -sS -m 5 -u opencode:secret -G --data-urlencode location[directory]=" + dir +
@@ -58,7 +57,6 @@ if [ "$(grep -c '^curl' "$LOG")" -lt 3 ]; then echo '{"data":[]}'; else echo '{"
 // ends 30 s in, however long the server holds each request, and that the
 // command runs then.
 func TestOpencode2OnLoadedServerBoundsTheWaitOnAStalledServer(t *testing.T) {
-	t.Parallel()
 	calls, _ := runOpencode2OnLoadedServer(t, `echo $(($(cat "$CLOCK") + $3)) > "$CLOCK"; exit 28`)
 	var limits []string
 	lines := strings.Split(strings.TrimSpace(calls), "\n")

@@ -27,7 +27,9 @@ func applyHostTimeoutFactor() {
 func TestApplyHostTimeoutFactorPinsProductionTimeouts(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "3")
 	applyHostTimeoutFactor()
-	if got := os.Getenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR"); got != "1" { //testenv:allow asserts the host timeout factor reset
+	if got := os.Getenv(
+		"AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR",
+	); got != "1" { //testenv:allow asserts the host timeout factor reset
 		t.Errorf("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR = %q, want %q", got, "1")
 	}
 }
