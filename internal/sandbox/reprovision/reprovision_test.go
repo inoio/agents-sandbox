@@ -3,6 +3,7 @@ package reprovision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -768,5 +769,61 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	}
 	if !slices.Equal(fs.Removed, []string{second}) {
 		t.Errorf("removed = %v, want the path after the failed one removed", fs.Removed)
+	}
+}
+
+// resolutionSandbox answers the provisioning path-resolution exec with the
+// given resolutions: each requested path receives its "<resolved>\x00<symlink>"
+// fields, NUL-delimited like the resolution answer. Other execs succeed like a
+// healthy VM's, so the writes a clean resolution performs keep the mock's
+// behavior.
+func resolutionSandbox(fs msb.SandboxFS, resolutions map[string]pathResolution) *msbtest.MockSandboxExecutor {
+	return &msbtest.MockSandboxExecutor{
+		FSFn: func() msb.SandboxFS { return fs },
+		ExecFn: func(_ context.Context, command string, args []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+			if !resolutionExec(command, args) {
+				return msbtest.NewTestResult(true, 0, "", "", nil), nil
+			}
+			var pairs [][2]string
+			for _, path := range msbtest.PathResolutionPaths(command, args) {
+				resolution, ok := resolutions[path]
+				if !ok {
+					return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+				}
+				pairs = append(pairs, [2]string{resolution.resolved, resolution.symlink})
+			}
+			return msbtest.NewTestResult(true, 0, resolutionReply(pairs...), "", nil), nil
+		},
+	}
+}
+
+// TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount pins the
+// fully-resolved-location half of the mount-skip check: a cleanup path that is
+// itself a symlink into /workspace while its parent resolves inside the home
+// sits nowhere mounted as a directory entry, so only the path's own resolved
+// location keeps the launcher from unlinking the mounted host file.
+func TestProvisionSkipsStaleCleanupWhoseOwnResolutionLeadsIntoAMount(t *testing.T) {
+	linked := "/home/dev/.config/opencode/old.json"
+	clean := "/home/dev/.config/opencode/stale.json"
+	fs := newProvisionTestFS(map[string][]byte{clean: []byte("old")})
+	sb := resolutionSandbox(fs, map[string]pathResolution{
+		"/workspace":                 {resolved: "/workspace"},
+		"/home/dev":                  {resolved: "/home/dev"},
+		"/home/dev/.config":          {resolved: "/home/dev/.config"},
+		"/home/dev/.config/opencode": {resolved: "/home/dev/.config/opencode"},
+		linked:                       {resolved: "/workspace/.config/opencode/old.json", symlink: linked},
+		clean:                        {resolved: clean},
+	})
+
+	if err := Provision(
+		context.Background(),
+		sb,
+		&ConfigFiles{Remove: []string{clean, linked}},
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if !slices.Equal(fs.Removed, []string{clean}) {
+		t.Errorf("removed = %v, want only the path outside the mount", fs.Removed)
 	}
 }
