@@ -69,6 +69,32 @@ func TestStepResetHomeVolumeRunsInTheJourneyProject(t *testing.T) {
 	}
 }
 
+func TestStepResetHomeVolumeReportsFailure(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	project := filepath.Join(root, "project")
+	if err := driver.PrepareHome(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 'reset failed' >&2\nexit 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	context := &Context{
+		TB: t, Root: root, Home: home, Binary: binary, Agent: opencode2AgentName, Project: project,
+	}
+
+	err := StepResetHomeVolume().Run(context)
+	if err == nil || !strings.Contains(err.Error(), "reset the journey home") ||
+		!strings.Contains(err.Error(), "reset failed") {
+		t.Fatalf("StepResetHomeVolume error = %v, want the reset failure with output", err)
+	}
+}
+
 func TestStepPlantOldHomeSentinelCreatesAndVerifiesFile(t *testing.T) {
 	t.Parallel()
 	var command string

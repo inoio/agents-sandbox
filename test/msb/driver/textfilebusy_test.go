@@ -1,10 +1,13 @@
 package driver
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // TestRunCombinedOutputRetriesTextFileBusy pins the non-PTY retry: another
@@ -63,5 +66,28 @@ func TestRunCombinedOutputDoesNotRetryAnExitError(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("attempts = %d, want 1 without an ETXTBSY", attempts)
+	}
+}
+
+func TestTextFileBusyRetryDefaults(t *testing.T) {
+	if textFileBusyRetryWindow != time.Second {
+		t.Fatalf("textFileBusyRetryWindow = %s, want 1s", textFileBusyRetryWindow)
+	}
+	if textFileBusyRetryDelay != 2*time.Millisecond {
+		t.Fatalf("textFileBusyRetryDelay = %s, want 2ms", textFileBusyRetryDelay)
+	}
+}
+
+func TestRetryTextFileBusyGivesUpAfterItsWindow(t *testing.T) {
+	attempts := 0
+	err := retryTextFileBusy(func() error {
+		attempts++
+		if attempts > 700 {
+			return nil
+		}
+		return &os.PathError{Op: "fork/exec", Path: "launcher", Err: syscall.ETXTBSY}
+	})
+	if !errors.Is(err, syscall.ETXTBSY) {
+		t.Fatalf("retryTextFileBusy() = %v after %d attempts, want the ETXTBSY deadline error", err, attempts)
 	}
 }

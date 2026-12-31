@@ -37,7 +37,7 @@ func retryTextFileBusy(attempt func() error) error {
 	deadline := time.Now().Add(textFileBusyRetryWindow)
 	for {
 		err := attempt()
-		if err == nil || !errors.Is(err, syscall.ETXTBSY) || !time.Now().Before(deadline) {
+		if !errors.Is(err, syscall.ETXTBSY) || !time.Now().Before(deadline) {
 			return err
 		}
 		time.Sleep(textFileBusyRetryDelay) //testenv:allow waiting out a transient ETXTBSY from a concurrent fork
