@@ -230,6 +230,22 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 	require.Equal(t, []transfer.Hook{byName, byShebang}, needing)
 }
 
+func TestHookScriptsRefuseAnUnsureScriptOnlyUntilAnsweredOrApproved(t *testing.T) {
+	home := scriptsHome(t, map[string]string{"check.sh": unsureHookScript})
+	scripts := newRunHookScripts(hookcheck.ClaudeCode, home, t.TempDir(), nil, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
+	})
+	call := hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}
+
+	require.Empty(t, scripts.check(call), "the question is not answered yet, so the script is offered")
+
+	scripts.answered = true
+	require.Equal(t, ScriptSecretRefusal, scripts.check(call), "an answered script without a yes stays out")
+
+	scripts.approveUnsure("check.sh")
+	require.Empty(t, scripts.check(call), "an approved script copies")
+}
+
 func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {
 	home := scriptsHome(t, map[string]string{
 		"reads.py": "token=os.environ['X']\n", "holds.py": "password = \"hunter2\"\n", "reads.sh": "token=abc\n",

@@ -83,6 +83,7 @@ func codeFind(text string) (SecretCertainty, string) {
 		holdsWebhook(string(withoutReferences)) {
 		return SecretCertain, ""
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="SecretNothing is the zero value of SecretCertainty"
 	return SecretNothing, ""
 }
 
@@ -95,31 +96,33 @@ func shellFind(text string) (SecretCertainty, string) {
 		holdsExpansionSecret(text) || holdsWebhook(text) {
 		return SecretCertain, ""
 	}
-	certain, unsure, variable := false, false, ""
+	unsure, variable := false, ""
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
 	for _, match := range secretAlternate.FindAllStringSubmatchIndex(text, -1) {
 		if !alternateOperandHoldsToken(text[match[2]:match[3]]) {
 			continue
 		}
-		matched := text[match[0]:match[1]]
+		matchStart := match[0]
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="HasPrefix and alternateVariable read the same from the prefix up to the operand"
+		matched := text[matchStart:match[1]]
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the whole match lies on one line, so its end finds the same line start"
+		lineStart := lineStartAt(text, match[0])
 		if !strings.HasPrefix(matched, "${") ||
-			secretAssignmentBefore.MatchString(text[lineStartAt(text, match[0]):match[0]]) {
-			certain = true
-			continue
+			secretAssignmentBefore.MatchString(text[lineStart:match[0]]) {
+			return SecretCertain, ""
 		}
 		if !unsure {
 			variable = alternateVariable(matched)
 		}
 		unsure = true
 	}
-	switch {
-	case certain:
-		return SecretCertain, ""
-	case unsure:
+	if unsure {
 		return SecretUnsure, variable
 	}
 	if match := secretFallback.FindStringSubmatch(text); match != nil {
 		return SecretUnsure, match[1]
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="SecretNothing is the zero value of SecretCertainty"
 	return SecretNothing, ""
 }
 

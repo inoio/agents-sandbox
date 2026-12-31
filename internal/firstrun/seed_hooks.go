@@ -245,14 +245,8 @@ func credentialValues(admitted []admittedTransfer) []string {
 func unsureOfHooks(scripts *hookScripts, hooks []transfer.Hook) map[transfer.Hook]UnsureSecret {
 	var unsure map[transfer.Hook]UnsureSecret
 	for _, hook := range hooks {
-		call, isScript := scripts.agent.Script(hook.Command)
-		if !isScript {
-			continue
-		}
+		call, _ := scripts.agent.Script(hook.Command)
 		script := scripts.load(call.Path)
-		if script.problem != "" {
-			continue
-		}
 		secret := transfer.ScriptSecretOf(script.content, call.Shell(script.content))
 		if secret.Certainty != transfer.SecretUnsure {
 			continue

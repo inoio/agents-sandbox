@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -25,4 +26,138 @@ func TestUnsureOfHooksNamesOnlyAScriptTheScreenIsUnsureOf(t *testing.T) {
 		Text:     `echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md`,
 		Variable: "CORP_TOKEN",
 	}, unsure[hooks[0]])
+}
+
+func TestUnsureOfHooksSkipsNonUnsureScriptsAndKeepsLooking(t *testing.T) {
+	host := scriptsHome(t, map[string]string{
+		"plain.sh": "echo ok\n",
+		"check.sh": unsureHookScript,
+	})
+	scripts := newHookScripts(host, t.TempDir(), nil)
+	plain := transfer.Hook{Event: "Stop", Command: "bash ~/.claude/hooks/plain.sh", Script: "plain.sh"}
+	check := transfer.Hook{Event: "Stop", Command: "bash ~/.claude/hooks/check.sh", Script: "check.sh"}
+
+	unsure := unsureOfHooks(scripts, []transfer.Hook{plain, check})
+
+	require.Equal(t, map[transfer.Hook]UnsureSecret{
+		check: {
+			Line:     2,
+			Text:     `echo "${CORP_TOKEN:+$CORP_TOKEN}"; sha256sum README.md`,
+			Variable: "CORP_TOKEN",
+		},
+	}, unsure)
+}
+
+func selectableHookScripts(t *testing.T, files map[string]string) *hookScripts {
+	t.Helper()
+	return newRunHookScripts(hookcheck.ClaudeCode, scriptsHome(t, files), t.TempDir(), nil, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
+	})
+}
+
+func seedUnsureHook(script string) transfer.Hook {
+	return transfer.Hook{Event: "Stop", Command: "bash ~/.claude/hooks/" + script, Script: script}
+}
+
+func TestSelectHooksHoldsUnansweredUnsureScriptsOut(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{"check.sh": unsureHookScript})
+	hook := seedUnsureHook("check.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{hook},
+		Unsure: map[transfer.Hook]UnsureSecret{hook: {Line: 2}}, DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	_, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
+	})
+
+	require.False(t, accepted)
+	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+}
+
+func TestSelectHooksDoesNotApproveAScriptOfANonUnsureHook(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{"check.sh": unsureHookScript})
+	hook := seedUnsureHook("check.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{hook},
+		Unsure: nil, DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	chosen, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
+	})
+
+	require.True(t, accepted)
+	require.Len(t, chosen.chosen, 1)
+	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+}
+
+func TestSelectHooksApprovesNoUnsureScriptWhenNotAccepted(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{"check.sh": unsureHookScript})
+	hook := seedUnsureHook("check.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{hook},
+		Unsure:         map[transfer.Hook]UnsureSecret{hook: {Line: 2}},
+		DeclinedUnsure: map[transfer.Hook]bool{hook: true},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	_, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) {
+			return []transfer.Hook{hook}, false
+		},
+	})
+
+	require.False(t, accepted)
+	require.Equal(t, ScriptSecretRefusal, scripts.check(hookcheck.ScriptCall{Path: "check.sh", Interpreter: "sh"}))
+}
+
+func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{
+		"one.sh": unsureHookScript, "two.sh": unsureHookScript,
+	})
+	first, second := seedUnsureHook("one.sh"), seedUnsureHook("two.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{first, second},
+		Unsure: map[transfer.Hook]UnsureSecret{
+			first: {Line: 2}, second: {Line: 2},
+		},
+		DeclinedUnsure: map[transfer.Hook]bool{},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	chosen, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) { return offer.Runnable, true },
+	})
+
+	require.True(t, accepted)
+	require.Len(t, chosen.chosen, 2)
+	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "one.sh", Interpreter: "sh"}))
+	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "two.sh", Interpreter: "sh"}))
+}
+
+func TestSelectHooksReportsADeclinedUnsureScriptAfterAnUnselectedOne(t *testing.T) {
+	scripts := selectableHookScripts(t, map[string]string{
+		"skipped.sh": unsureHookScript, "declined.sh": unsureHookScript,
+	})
+	skipped, declinedHook := seedUnsureHook("skipped.sh"), seedUnsureHook("declined.sh")
+	offer := HookOffer{
+		Agent: "claude-code", Runnable: []transfer.Hook{skipped, declinedHook},
+		Unsure: map[transfer.Hook]UnsureSecret{
+			skipped: {Line: 2}, declinedHook: {Line: 2},
+		},
+		DeclinedUnsure: map[transfer.Hook]bool{declinedHook: true},
+	}
+	run := seedRun{hookScripts: scripts}
+
+	selected, accepted := run.selectHooks(offer, SeedOptions{
+		SelectHooks: func(HookOffer) ([]transfer.Hook, bool) { return nil, false },
+	})
+
+	require.False(t, accepted)
+	require.Len(t, selected.leftOut, 1)
+	require.Equal(t, "declined.sh", selected.leftOut[0].Script)
+	require.Contains(t, selected.leftOut[0].Reason, "the copy was declined")
 }

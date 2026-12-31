@@ -177,6 +177,48 @@ func TestScriptSecretOfShellClassifiesTheFindings(t *testing.T) {
 			want:       ScriptSecret{Certainty: SecretCertain, Line: 2, Text: "", Variable: ""},
 			wantLeaked: true,
 		},
+		{
+			name:       "a vendor token shape in a command is certain",
+			content:    `echo ghp_abcdefghijklmnopqrstuvwxyz0123`,
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a long word of letters alone as an alternate operand is no token",
+			content:    `echo "${API_TOKEN:+abcdefghij}"`,
+			want:       ScriptSecret{Certainty: SecretNothing, Line: 0, Text: "", Variable: ""},
+			wantLeaked: false,
+		},
+		{
+			name:       "a long word of digits alone as an alternate operand is no token",
+			content:    `echo "${API_TOKEN:+12345678}"`,
+			want:       ScriptSecret{Certainty: SecretNothing, Line: 0, Text: "", Variable: ""},
+			wantLeaked: false,
+		},
+		{
+			name:       "a reference whose name holds a digit as an alternate operand is no token",
+			content:    `echo "${API_TOKEN:+$API_TOKEN1}"`,
+			want:       ScriptSecret{Certainty: SecretNothing, Line: 0, Text: "", Variable: ""},
+			wantLeaked: false,
+		},
+		{
+			name:       "an alternate in a secret-named assignment before a semicolon is certain",
+			content:    `export PASSWORD=${X} ${TOKEN:+abc123def456}; echo done`,
+			want:       ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+			wantLeaked: true,
+		},
+		{
+			name:       "a secret-named assignment on an earlier line does not make a later alternate certain",
+			content:    "export PASSWORD=${X}\necho ${TOKEN:+abc123def456}",
+			want:       ScriptSecret{Certainty: SecretUnsure, Line: 2, Text: `echo ${TOKEN:+abc123def456}`, Variable: "TOKEN"},
+			wantLeaked: true,
+		},
+		{
+			name:       "an alternate on a later line is read after a reference-only alternate",
+			content:    "echo \"${API_TOKEN:+$API_TOKEN}\"\necho \"${OTHER_TOKEN:+abc123def456}\"",
+			want:       ScriptSecret{Certainty: SecretUnsure, Line: 2, Text: `echo "${OTHER_TOKEN:+abc123def456}"`, Variable: "OTHER_TOKEN"},
+			wantLeaked: true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,6 +251,21 @@ func TestScriptSecretOfCodeAppliesTheCodeRules(t *testing.T) {
 			name:    "a secret-named key of a name or lookup is no find, as today",
 			content: "token = os.environ.get('TOKEN')",
 			want:    ScriptSecret{Certainty: SecretNothing, Line: 0, Text: "", Variable: ""},
+		},
+		{
+			name:    "a vendor token shape in a quoted string is certain",
+			content: `const value = "ghp_abcdefghijklmnopqrstuvwxyz0123"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+		},
+		{
+			name:    "a quoted literal under a secret name is certain even when it is not token-shaped",
+			content: `password="x"`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
+		},
+		{
+			name:    "a webhook URL is certain",
+			content: `curl https://hooks.slack.com/services/T00/B00/ZZZZ`,
+			want:    ScriptSecret{Certainty: SecretCertain, Line: 1, Text: "", Variable: ""},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -501,9 +501,9 @@ func answersToUnsureScripts(ui termio.Prompter, offer firstrun.HookOffer, chosen
 		if !unsure || asked[hook.Script] {
 			continue
 		}
-		copied, err := askAboutUnsureScript(ui, hook.Script, secret)
+		copied := askAboutUnsureScript(ui, hook.Script, secret)
 		asked[hook.Script] = true
-		if err == nil && copied {
+		if copied {
 			continue
 		}
 		for _, scriptHook := range chosen {
@@ -517,8 +517,9 @@ func answersToUnsureScripts(ui termio.Prompter, offer firstrun.HookOffer, chosen
 }
 
 // askAboutUnsureScript asks whether to copy a script the screen is unsure of.
-// It reports whether the answer copies it; the line is shown only on request.
-func askAboutUnsureScript(ui termio.Prompter, script string, secret firstrun.UnsureSecret) (bool, error) {
+// It reports whether the answer copies it; a failed question copies nothing,
+// and the line is shown only on request.
+func askAboutUnsureScript(ui termio.Prompter, script string, secret firstrun.UnsureSecret) bool {
 	question := fmt.Sprintf("`%s` line %d may contain a secret. Copy it anyway? %s",
 		termio.EscapeControl(script), secret.Line, scriptSecretHint(secret.Variable))
 	shown := ""
@@ -529,13 +530,13 @@ func askAboutUnsureScript(ui termio.Prompter, script string, secret firstrun.Uns
 			{Key: showUnsureLine, Label: "Show the line", Description: "to decide about it, the line is printed"},
 		}, leaveUnsureScript)
 		if err != nil {
-			return false, err
+			return false
 		}
 		if answer == showUnsureLine {
 			shown = "\n" + termio.EscapeControl(secret.Text)
 			continue
 		}
-		return answer == copyUnsureScript, nil
+		return answer == copyUnsureScript
 	}
 }
 
