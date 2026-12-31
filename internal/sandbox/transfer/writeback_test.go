@@ -1442,6 +1442,14 @@ func TestLeftOutPartsWithoutOfferedKeepsOnlyChangedUnreviewedPartsUnderParent(t 
 			},
 			want: [][]string{{"foo"}},
 		},
+		"two parts naming one path": {
+			baseline: `{}`, original: `{"foo":{"a":1}}`, parent: []string{"foo"},
+			parts: []partCase{
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+				{paths: [][]string{{"foo"}}, unreviewed: true},
+			},
+			want: [][]string{{"foo"}},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
