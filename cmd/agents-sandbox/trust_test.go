@@ -533,6 +533,80 @@ func TestGateApprovesGroupLauncherConfigAndReapprovesOnChange(t *testing.T) {
 	}
 }
 
+// TestGateApprovesGroupAgentConfigAndReapprovesOnChange pins that a group's
+// agent config tree takes part in group approval: an interactive applying gate
+// records it, a change is refused without a terminal, and an interactive
+// re-approval records the new projection.
+func TestGateApprovesGroupAgentConfigAndReapprovesOnChange(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	t.Cleanup(projectguard.Install(nil, nil))
+	writeAgentConfig := func(content string) {
+		t.Helper()
+		dir := filepath.Join(groupConfig, "opencode2")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "opencode-model.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAgentConfig(`{"model":"x"}` + "\n")
+	f.ui.IsInteractiveResult = true
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "a", nil }
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	recorded := groupApprovalRecorded(t, groupConfig)
+	if !recorded || !slices.Contains(groupDirsInEffect(), groupConfig) {
+		t.Fatalf("approved group not recorded or in effect: recorded %v, dirs %v",
+			recorded, groupDirsInEffect())
+	}
+	firstProjection := mustGroupProjection(t, groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	if err != nil || !found {
+		t.Fatalf("load group approval: found %v, err %v", found, err)
+	}
+	if !projecttrust.Evaluate(firstProjection, firstApproval).Approved {
+		t.Error("recorded approval does not match the agent config projection")
+	}
+
+	writeAgentConfig(`{"model":"other"}` + "\n")
+	secondProjection := mustGroupProjection(t, groupConfig)
+	if projecttrust.Evaluate(secondProjection, firstApproval).Approved {
+		t.Fatal("the changed agent config matched the earlier approval")
+	}
+	f.ui.IsInteractiveResult = false
+	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
+		t.Fatalf("gate after agent config change without terminal = %v, want ErrGroupApprovalRequired", err)
+	}
+	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+		t.Fatal(err)
+	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
+		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
+	}
+
+	f.ui.IsInteractiveResult = true
+	prompted := false
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		prompted = true
+		return "a", nil
+	}
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("re-approval gate: %v", err)
+	}
+	if !prompted {
+		t.Error("re-approval did not prompt")
+	}
+	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	if err != nil || !found {
+		t.Fatalf("load new group approval: found %v, err %v", found, err)
+	}
+	if !projecttrust.Evaluate(secondProjection, newApproval).Approved {
+		t.Error("re-approval did not record the new projection")
+	}
+}
+
 func TestGateRefusesUnapprovedGroupWithoutTerminal(t *testing.T) {
 	f, groupConfig := newGroupGateFixture(t)
 

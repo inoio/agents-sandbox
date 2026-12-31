@@ -285,7 +285,9 @@ func provisionHostConfigEnabled(c *cobra.Command) bool {
 }
 
 // printConfigAgent renders the merged config, mirror files, and drop-in host
-// files that provisioning would copy into the VM.
+// files that provisioning would copy into the VM. Each user dir is labelled
+// group or user from the parallel Source.UserDirKinds entry, defaulting to user
+// when kinds are absent.
 func printConfigAgent(
 	ui outputLoggerUI,
 	a agent.Agent,
@@ -307,8 +309,8 @@ func printConfigAgent(
 	}
 	ui.Outf("agent: %s", a.Name())
 	ui.Outf("config dirs (%s):", sourceKind)
-	for _, dir := range userDirs {
-		ui.Outf("  user: %s", describeConfigDir(dir))
+	for i, dir := range userDirs {
+		ui.Outf("  %s: %s", configDirLabel(source.UserDirKinds, i), describeConfigDir(dir))
 	}
 	ui.Outf("  project: %s", describeConfigDir(projectDir))
 	if len(sources) == 0 {
@@ -346,6 +348,15 @@ func printConfigAgent(
 		}
 		ui.Outf("  %-9s %s  ->  %s", status, hf.HostPath, hf.VMPath)
 	}
+}
+
+// configDirLabel returns the provenance label for a user dir, defaulting to
+// user when the parallel kinds list is absent or short.
+func configDirLabel(kinds []configpaths.ScopeKind, index int) string {
+	if index < len(kinds) && kinds[index] == configpaths.ScopeGroup {
+		return "group"
+	}
+	return "user"
 }
 
 // resolveConfigAgentName resolves the agent name for the config agent command:
