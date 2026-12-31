@@ -103,4 +103,22 @@ func TestHasCheckoutChild(t *testing.T) {
 			t.Error("HasCheckoutChild() = true, want false with no checkout child")
 		}
 	})
+	t.Run("broken symlink and file entries are skipped", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(root, "broken")); err != nil {
+			t.Fatal(err)
+		}
+		if HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = true, want false for file and broken symlink")
+		}
+	})
+	t.Run("unreadable directory", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing")
+		if HasCheckoutChild(missing) {
+			t.Error("HasCheckoutChild(missing) = true, want false")
+		}
+	})
 }

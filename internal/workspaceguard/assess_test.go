@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func envFrom(m map[string]string) func(string) string {
@@ -215,6 +216,13 @@ func TestAssessHomeLookupErrorStillChecksOtherPaths(t *testing.T) {
 	if !hasFinding(got, sock, "SSH agent") {
 		t.Errorf("home-error env findings = %+v, want socket finding", got.Findings)
 	}
+	probe := t.TempDir()
+	got = Assess(git.Identity{BindRoot: probe}, paths, envFrom(map[string]string{}))
+	for _, finding := range got.Findings {
+		if finding.Reason == "home directory" || finding.Reason == "credential directory" {
+			t.Errorf("home-error findings = %+v, want no home-derived entry", got.Findings)
+		}
+	}
 }
 
 func TestAssessCheckoutParentHeuristic(t *testing.T) {
@@ -261,5 +269,134 @@ func TestAssessOutsideWorktreeSharedGitDir(t *testing.T) {
 	got = Assess(git.Identity{BindRoot: worktree, OutsideWorktree: true, SharedGitDir: sensitive}, paths, env)
 	if !hasFinding(got, sensitive, "outside-worktree shared git dir") {
 		t.Errorf("sensitive shared git dir findings = %+v, want prefixed finding", got.Findings)
+	}
+}
+
+func TestAssessNilEnv(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Assess(git.Identity{BindRoot: home}, paths, nil)
+	if !hasFinding(got, home, "home directory") {
+		t.Errorf("nil-env findings = %+v, want home finding", got.Findings)
+	}
+}
+
+func TestAssessEmptyBindRoot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	if got := Assess(git.Identity{}, paths, envFrom(map[string]string{})); got.Sensitive() {
+		t.Errorf("empty bind root findings = %+v, want none", got.Findings)
+	}
+	if got := resolvePath(""); got != "" {
+		t.Errorf("resolvePath(\"\") = %q, want empty", got)
+	}
+}
+
+func TestMatchesUnknownRelationIsNotSensitive(t *testing.T) {
+	if matches(protectedSource{path: "/x", relation: Relation(99)}, "/x") {
+		t.Error("matches with unknown relation = true, want false")
+	}
+}
+
+func TestAssessRelativeEnvPaths(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	project := t.TempDir()
+	t.Chdir(project)
+	got := Assess(git.Identity{BindRoot: project}, paths, envFrom(map[string]string{
+		"SSH_AUTH_SOCK": "ssh.sock",
+		"KUBECONFIG":    "kube/config",
+		"DOCKER_CONFIG": "docker-config",
+	}))
+	for _, want := range []string{
+		filepath.Join(project, "ssh.sock"),
+		filepath.Join(project, "kube", "config"),
+		filepath.Join(project, "docker-config"),
+	} {
+		found := false
+		for _, finding := range got.Findings {
+			if finding.Path == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("relative env findings = %+v, want path %s", got.Findings, want)
+		}
+	}
+}
+
+func TestAssessDarwinLibrary(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	library := filepath.Join(home, "Library")
+	orig := goos
+	t.Cleanup(func() { goos = orig })
+	goos = "linux"
+	if got := Assess(git.Identity{BindRoot: library}, paths, envFrom(map[string]string{})); got.Sensitive() {
+		t.Errorf("linux Library findings = %+v, want none", got.Findings)
+	}
+	goos = "darwin"
+	if got := Assess(
+		git.Identity{BindRoot: library},
+		paths,
+		envFrom(map[string]string{}),
+	); !hasFinding(
+		got,
+		library,
+		"macOS Library",
+	) {
+		t.Errorf("darwin Library findings = %+v, want macOS Library finding", got.Findings)
+	}
+}
+
+func TestAssessWithoutHomeDoesNotFlagRelativeLauncherDirs(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	for _, name := range []string{
+		"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+	} {
+		testutil.UnsetEnv(t, name)
+	}
+	paths := configpaths.Get()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Assess(git.Identity{BindRoot: cwd, CheckoutRoot: cwd}, paths, envFrom(map[string]string{}))
+	if got.Sensitive() {
+		t.Fatalf("HOME-unset project findings = %+v, want none (relative launcher dirs must be skipped)", got.Findings)
+	}
+	sock := filepath.Join(cwd, "agent.sock")
+	got = Assess(
+		git.Identity{BindRoot: cwd, CheckoutRoot: cwd},
+		paths,
+		envFrom(map[string]string{"SSH_AUTH_SOCK": sock}),
+	)
+	if !hasFinding(got, sock, "SSH agent") {
+		t.Errorf("HOME-unset env findings = %+v, want SSH socket finding", got.Findings)
+	}
+}
+
+func TestResolvePathWithoutWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvePath("relative"); got != "relative" {
+		t.Errorf("resolvePath without cwd = %q, want relative", got)
+	}
+}
+
+func TestWithinRejectsRelativeMix(t *testing.T) {
+	if within("relative", "/abs") {
+		t.Error("within(relative, /abs) = true, want false")
 	}
 }

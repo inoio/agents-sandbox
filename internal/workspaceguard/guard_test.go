@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
@@ -32,6 +33,41 @@ func TestEnsureNoFindingsDoesNothing(t *testing.T) {
 	}
 	if len(ui.InfoCalls) != 0 || len(ui.WarnCalls) != 0 || len(ui.ConfirmCalls) != 0 {
 		t.Errorf("unexpected output: info=%v warn=%v confirm=%v", ui.InfoCalls, ui.WarnCalls, ui.ConfirmCalls)
+	}
+}
+
+func TestEnsureReportsSharedGitDir(t *testing.T) {
+	ui := &termiotest.Mock{}
+	assessment := sampleAssessment()
+	assessment.SharedGitDir = "/srv/repo/.git"
+	if err := Ensure(assessment, PolicyAllow, true, ui, nil); err != nil {
+		t.Fatalf("Ensure preview: %v", err)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "/srv/repo/.git") {
+		t.Errorf("warn calls = %v, want shared git dir", ui.WarnCalls)
+	}
+}
+
+func TestEnsureInteractiveSelectErrorWraps(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "", errors.New("stdin closed")
+	}
+	err := Ensure(sampleAssessment(), PolicyAsk, false, ui, nil)
+	if err == nil || !strings.Contains(err.Error(), "stdin closed") {
+		t.Fatalf("Ensure error = %v, want wrapped select error", err)
+	}
+}
+
+func TestEnsureAcceptWithoutRemember(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "y", nil }
+	ui.ConfirmFn = func(string) bool {
+		t.Fatal("should not offer remember when remember is nil")
+		return false
+	}
+	if err := Ensure(sampleAssessment(), PolicyAsk, false, ui, nil); err != nil {
+		t.Fatalf("Ensure: %v", err)
 	}
 }
 
@@ -194,15 +230,14 @@ func TestParsePolicy(t *testing.T) {
 
 func TestRememberRefusesProjectOwnedKey(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_WORKSPACE_ON_SENSITIVE_BIND")
 	paths := configpaths.Get()
 	if err := os.MkdirAll(paths.ProjectConfigDir(), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(
-		filepath.Join(paths.ProjectConfigDir(), "config.yaml"),
-		[]byte("workspace:\n  on-sensitive-bind: deny\n"),
-		0o600,
-	); err != nil {
+	projectConfigFile := filepath.Join(paths.ProjectConfigDir(), "config.yaml")
+	original := []byte("workspace:\n  on-sensitive-bind: deny\n")
+	if err := os.WriteFile(projectConfigFile, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Remember(paths, "myslug", "checkslug", "allow")
@@ -214,10 +249,34 @@ func TestRememberRefusesProjectOwnedKey(t *testing.T) {
 			t.Errorf("error %q missing %q", err, part)
 		}
 	}
+	after, readErr := os.ReadFile(projectConfigFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(after) != string(original) {
+		t.Errorf("project config changed to %q, want unchanged %q", after, original)
+	}
+}
+
+func TestRememberRefusesInvalidAnswer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if _, err := Remember(configpaths.Get(), "myslug", "checkslug", "bogus"); err == nil {
+		t.Fatal("Remember invalid answer succeeded, want error")
+	}
+}
+
+func TestRememberRefusesOverridingEnvironmentVariable(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_WORKSPACE_ON_SENSITIVE_BIND", "ask")
+	_, err := Remember(configpaths.Get(), "myslug", "checkslug", "allow")
+	if err == nil || !strings.Contains(err.Error(), "AGENTS_SANDBOX_WORKSPACE_ON_SENSITIVE_BIND") {
+		t.Errorf("Remember = %v, want the environment variable named", err)
+	}
 }
 
 func TestRememberWritesUserSlugConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_WORKSPACE_ON_SENSITIVE_BIND")
 	paths := configpaths.Get()
 	dir, err := Remember(paths, "myslug", "checkslug", "allow")
 	if err != nil {

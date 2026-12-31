@@ -91,6 +91,9 @@ func TestConfigWorkspaceOnSensitiveBindFromEnvAndFile(t *testing.T) {
 	if got := r.Config().Workspace.OnSensitiveBind; got != "deny" {
 		t.Errorf("Workspace.OnSensitiveBind = %q, want deny from env", got)
 	}
+	if got := r.WorkspaceOnSensitiveBind(); got != "deny" {
+		t.Errorf("WorkspaceOnSensitiveBind() = %q, want deny from env", got)
+	}
 }
 
 func TestResolverWorkspaceOnSensitiveBindDefaultsToAsk(t *testing.T) {

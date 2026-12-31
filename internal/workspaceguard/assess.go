@@ -90,7 +90,7 @@ func Assess(identity git.Identity, paths configpaths.ConfigPaths, env func(strin
 }
 
 func matches(source protectedSource, bindRoot string) bool {
-	if bindRoot == "" || source.path == "" {
+	if bindRoot == "" {
 		return false
 	}
 	switch source.relation {
@@ -100,9 +100,8 @@ func matches(source protectedSource, bindRoot string) bool {
 		return within(source.path, bindRoot) || within(bindRoot, source.path)
 	case SensitiveFile:
 		return within(bindRoot, source.path)
-	default:
-		return false
 	}
+	return false
 }
 
 type addProtectedSource func(path, reason string, relation Relation)
@@ -155,13 +154,24 @@ func addLauncherDirectories(
 	dataDir := paths.UserDataDir()
 	stateDir := paths.UserStateDir()
 	cacheDir := paths.UserCacheDir()
-	add(configDir, "launcher config directory", SensitiveDirectory)
-	add(dataDir, "launcher data directory", SensitiveDirectory)
-	add(stateDir, "launcher state directory", SensitiveDirectory)
-	add(cacheDir, "launcher cache directory", SensitiveDirectory)
-	add(filepath.Join(dataDir, "msb"), "microsandbox runtime home", SensitiveDirectory)
+	addAbsolute := func(dir, reason string) {
+		if !filepath.IsAbs(dir) {
+			// Without HOME, xdgBaseDir yields relative fallbacks under the CWD;
+			// protecting those would mark every project inside that CWD.
+			return
+		}
+		add(dir, reason, SensitiveDirectory)
+	}
+	addAbsolute(configDir, "launcher config directory")
+	addAbsolute(dataDir, "launcher data directory")
+	addAbsolute(stateDir, "launcher state directory")
+	addAbsolute(cacheDir, "launcher cache directory")
+	addAbsolute(filepath.Join(dataDir, "msb"), "microsandbox runtime home")
 	addXDGBase := func(dir, reason string) {
 		base := filepath.Dir(dir)
+		if !filepath.IsAbs(base) {
+			return
+		}
 		if homeErr == nil && within(base, home) {
 			// A base that contains home is itself covered by the home rule; adding
 			// it would reject every project under home.
@@ -230,18 +240,11 @@ func resolvePath(path string) string {
 	current := abs
 	var suffix []string
 	for {
-		parent := filepath.Dir(current)
-		if parent == current {
-			return filepath.Clean(abs)
-		}
 		suffix = append(suffix, filepath.Base(current))
-		current = parent
-		resolved, err := filepath.EvalSymlinks(current)
-		if err != nil {
-			continue
+		current = filepath.Dir(current)
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			return filepath.Join(append([]string{resolved}, reverse(suffix)...)...)
 		}
-		parts := append([]string{resolved}, reverse(suffix)...)
-		return filepath.Join(parts...)
 	}
 }
 

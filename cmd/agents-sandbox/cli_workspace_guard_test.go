@@ -56,6 +56,7 @@ func workspaceGuardFixture(
 ) (configpaths.ConfigPaths, func() error) {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	paths := configpaths.Get()
 	home, err := paths.UserHomeDir()
 	if err != nil {
@@ -123,19 +124,103 @@ func TestWorkspaceGuardDryRunWarnsWithoutPrompt(t *testing.T) {
 	}
 }
 
+// assumeYesAwareUI models the real terminal's IsInteractive: assume-yes clears
+// it, so a test that passes --yes/yes:true must observe a non-interactive UI.
+type assumeYesAwareUI struct {
+	*termiotest.Mock
+}
+
+func (u assumeYesAwareUI) IsInteractive() bool {
+	return u.Mock.IsInteractive() && !u.Mock.AssumeYes()
+}
+
 func TestWorkspaceGuardYesDoesNotApprove(t *testing.T) {
-	ui := &termiotest.Mock{}
-	_, run := workspaceGuardFixture(t, ui, cmdRun, "--yes")
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		configYes bool
+	}{
+		{name: "--yes flag", args: []string{cmdRun, "--yes"}},
+		{name: "yes: true config", args: []string{cmdRun}, configYes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := assumeYesAwareUI{Mock: &termiotest.Mock{IsInteractiveResult: true}}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("assume-yes must not reach the prompt")
+				return "", nil
+			}
+			paths, run := workspaceGuardFixture(t, ui, tc.args...)
+			if tc.configYes {
+				if err := os.MkdirAll(paths.UserConfigDir(), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(
+					filepath.Join(paths.UserConfigDir(), "config.yaml"),
+					[]byte("workspace:\n  on-sensitive-bind: ask\nyes: true\n"),
+					0o600,
+				); err != nil {
+					t.Fatal(err)
+				}
+			}
+			origPrepare := prepareMSBRuntime
+			prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+				t.Fatal("runtime preparation reached after assume-yes refusal")
+				return nil
+			}
+			t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+			err := run()
+			if !errors.Is(err, workspaceguard.ErrConfirmationRequired) {
+				t.Fatalf("preflight error = %v, want ErrConfirmationRequired", err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceGuardConfiguredDenyRefuses(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("configured deny must not prompt")
+		return "", nil
+	}
+	paths, run := workspaceGuardFixture(t, ui, cmdRun)
+	if err := os.MkdirAll(paths.UserConfigDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(paths.UserConfigDir(), "config.yaml"),
+		[]byte("workspace:\n  on-sensitive-bind: deny\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
 	origPrepare := prepareMSBRuntime
 	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
-		t.Fatal("runtime preparation reached after --yes refusal")
+		t.Fatal("runtime preparation reached after deny")
 		return nil
 	}
 	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
 
 	err := run()
-	if !errors.Is(err, workspaceguard.ErrConfirmationRequired) {
-		t.Fatalf("preflight error = %v, want ErrConfirmationRequired", err)
+	if err == nil || !strings.Contains(err.Error(), launcherconfig.KeyWorkspaceOnSensitiveBind) {
+		t.Fatalf("preflight error = %v, want deny error naming key", err)
+	}
+}
+
+func TestWorkspaceGuardInteractiveDeclineCancels(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "n", nil }
+	_, run := workspaceGuardFixture(t, ui, cmdRun)
+	origPrepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("runtime preparation reached after decline")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = origPrepare })
+
+	err := run()
+	if !errors.Is(err, workspaceguard.ErrDeclined) || !errors.Is(err, termio.ErrCancelled) {
+		t.Fatalf("preflight error = %v, want ErrDeclined wrapping ErrCancelled", err)
 	}
 }
 
