@@ -49,7 +49,10 @@ Mounts are the exception: they are read live from the persisted config JSON (`sp
   as the `public` default; `Fingerprint` sorts its lines, so profile and list order do not matter. Profile composition and
   its fingerprint-stability rule are in `specs/network-and-secrets/network-profiles.md`.
 
-The host env and secret files are read once per run (`envsecret.LoadEnvAndSecrets`, in `PrepareSandbox`) and the one
+The host env and secret files are read once per run (`envsecret.LoadEnvAndSecrets`, in `PrepareSandbox`) while the
+per-slug `learn-apply.lock` is held (`prepare.loadEnvFingerprints` acquires it around the load and fingerprint
+derivation, failing closed if it cannot, and releases it before image or VM work); it is not acquired inside
+`envsecret.LoadEnvAndSecrets`, whose other callers already hold it. The one
 `envsecret.EnvSecrets` value is threaded to the fingerprint seed, `resolveReconfigDecision`, and VM creation. The
 persisted `EnvState`/`SecretState` hashes and the host env and secrets baked into a newly created VM therefore come from
 the same read and cannot disagree. The image's Dockerfile `ENV`, which `buildProjectVMEnv` merges on top of that host env
