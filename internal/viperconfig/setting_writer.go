@@ -254,16 +254,7 @@ func WriteSettingAt(dir string, keyPath []string, value any) error {
 // resolved target aliases a project group config file is refused, so a symlink
 // in a writable layer cannot make automation rewrite a shared group config.
 func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string, value any) error {
-	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
-	keyPath := strings.Split(key, ".")
-	mode := configKeyMatch
-	switch {
-	case ok && literal && owner != dir:
-		keyPath = []string{key}
-	case ok && !literal:
-		mode = nestedConfigKeyMatch
-	}
-	edit, err := prepareSetting(dir, keyPath, value, mode)
+	edit, err := prepareSettingForTarget(paths, slug, dir, key, value)
 	if err != nil {
 		return err
 	}
@@ -273,13 +264,44 @@ func WriteSettingForTarget(paths configpaths.ConfigPaths, slug, dir, key string,
 	return commitSetting(edit)
 }
 
-// SettingWriteIsNested reports whether WriteSettingForTarget writes key as a
-// nested mapping rather than a literal dotted entry for paths and slug. A nested
-// write leaves an inert literal dotted null entry in the target file untouched,
-// so a recorded launcher config approval must keep that null entry.
-func SettingWriteIsNested(paths configpaths.ConfigPaths, slug, key string) bool {
-	_, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
-	return ok && !literal
+// prepareSettingForTarget prepares the edit WriteSettingForTarget commits for
+// key=value in dir, choosing the literal or nested key shape from the layer that
+// currently owns key.
+func prepareSettingForTarget(
+	paths configpaths.ConfigPaths,
+	slug, dir, key string,
+	value any,
+) (settingEdit, error) {
+	owner, literal, ok := LayerSettingOwnerInfo(paths, slug, key)
+	keyPath := strings.Split(key, ".")
+	mode := configKeyMatch
+	switch {
+	case ok && literal && owner != dir:
+		keyPath = []string{key}
+	case ok && !literal:
+		mode = nestedConfigKeyMatch
+	}
+	return prepareSetting(dir, keyPath, value, mode)
+}
+
+// SettingWriteLeavesNull reports whether applying the pending
+// WriteSettingForTarget edit for key=value in dir leaves an explicit null at
+// key's path in the resulting config file, such as an inert literal dotted null
+// beside a nested value. Callers updating a recorded launcher config approval
+// use it to decide whether to keep the key's null entry.
+func SettingWriteLeavesNull(
+	paths configpaths.ConfigPaths,
+	slug, dir, key string,
+	value any,
+) (bool, error) {
+	edit, err := prepareSettingForTarget(paths, slug, dir, key, value)
+	if err != nil {
+		return false, err
+	}
+	// The edit was produced by this package's own writer, so its bytes decode;
+	// an unreadable result would fail the subsequent write and load anyway.
+	parsed, _ := ParseLayerSettings(edit.path, edit.data)
+	return slices.Contains(parsed.NullPaths, strings.ToLower(key)), nil
 }
 
 // rejectGroupConfigWriteTarget refuses an automatic config write whose resolved

@@ -971,21 +971,69 @@ func TestWriteSettingForTargetReplacesLiteralPlaceholderForLiteralWinner(t *test
 	}
 }
 
-// TestSettingWriteIsNested pins that a nested winner is reported as nested
-// while a literal owner and an unowned key are not.
-func TestSettingWriteIsNested(t *testing.T) {
+// TestSettingWriteLeavesNull pins that the pending-write probe reports a
+// retained explicit null only when the edit leaves one in the resulting file.
+func TestSettingWriteLeavesNull(t *testing.T) {
+	for _, tc := range []struct {
+		name, groupConfig, targetConfig string
+		want                            bool
+	}{
+		{
+			name:         "nested write leaves literal dotted null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "network.profile: null\n",
+			want:         true,
+		},
+		{
+			name:         "nested write replaces nested null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "network:\n  profile: null\n",
+			want:         false,
+		},
+		{
+			name:         "plain nested write has no null",
+			groupConfig:  "network:\n  profile: public\n",
+			targetConfig: "memory: 4G\n",
+			want:         false,
+		},
+		{
+			name:         "literal write leaves nested null",
+			groupConfig:  "network.profile: public\n",
+			targetConfig: "network:\n  profile: null\n",
+			want:         true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, _ := withGroupLauncherConfig(t)
+			testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_PROFILE")
+			cp := configpaths.Get()
+			testutil.WriteFile(t, groupDir, "config.yaml", tc.groupConfig)
+			targetDir := cp.UserSlugConfigDir(settingSlug)
+			if err := os.MkdirAll(targetDir, 0o750); err != nil {
+				t.Fatalf("MkdirAll(%q): %v", targetDir, err)
+			}
+			testutil.WriteFile(t, targetDir, "config.yaml", tc.targetConfig)
+
+			got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+			if err != nil {
+				t.Fatalf("SettingWriteLeavesNull: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("SettingWriteLeavesNull = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSettingWriteLeavesNullReportsPrepareError pins that an uneditable target
+// config format returns the prepare error.
+func TestSettingWriteLeavesNullReportsPrepareError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow:\n  enabled: false\n")
-	if !SettingWriteIsNested(cp, settingSlug, "memory-autogrow.enabled") {
-		t.Error("nested owner: SettingWriteIsNested = false, want true")
-	}
-	testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", "memory-autogrow.enabled: false\n")
-	if SettingWriteIsNested(cp, settingSlug, "memory-autogrow.enabled") {
-		t.Error("literal owner: SettingWriteIsNested = true, want false")
-	}
-	if SettingWriteIsNested(cp, settingSlug, "unset-key") {
-		t.Error("unowned key: SettingWriteIsNested = true, want false")
+	targetDir := cp.UserSlugConfigDir(settingSlug)
+	testutil.WriteFile(t, targetDir, "config.json5", "{memory: '4G'}\n")
+	if _, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none"); err == nil {
+		t.Fatal("SettingWriteLeavesNull accepted a non-YAML target config")
 	}
 }
 

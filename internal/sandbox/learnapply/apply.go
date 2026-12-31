@@ -1859,7 +1859,16 @@ func executeProjectSecret(plan plannedWrite, opts ApplyOptions) error {
 // project trust gate: the approval is extended before the write, and restored
 // when the write fails, so the launcher's own change never needs re-approval.
 func executeProjectSetting(dir string, setting *analyser.ConfigKeyWrite, opts ApplyOptions) error {
-	keepLiteralNull := !setting.Remove && viperconfig.SettingWriteIsNested(opts.Paths, opts.Slug, setting.Key)
+	keepLiteralNull := false
+	if !setting.Remove {
+		leavesNull, probeErr := viperconfig.SettingWriteLeavesNull(
+			opts.Paths, opts.Slug, dir, setting.Key, setting.Value,
+		)
+		if probeErr != nil {
+			return probeErr
+		}
+		keepLiteralNull = leavesNull
+	}
 	restore, err := projecttrust.ApproveSettingWrite(opts.CheckoutSlug, setting.Key, setting.Value, keepLiteralNull)
 	if err != nil {
 		return err

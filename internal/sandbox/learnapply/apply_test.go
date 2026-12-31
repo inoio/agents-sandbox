@@ -2349,6 +2349,43 @@ func TestApplyProjectWriteBesideLiteralNullKeepsTheApproval(t *testing.T) {
 	}
 }
 
+// TestApplyProjectWriteReplacingNestedNullKeepsTheApproval pins that replacing
+// a nested explicit null does not leave a stale null entry in the recorded
+// approval.
+func TestApplyProjectWriteReplacingNestedNullKeepsTheApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "network.profile")
+	cp := configpaths.Get()
+	testutil.WriteFile(
+		t,
+		cp.ProjectConfigDir(),
+		"config.yaml",
+		"network:\n  profile: null\n  egress-allow:\n    - api.example\n",
+	)
+	approveProjectLayer(t, cp)
+
+	ui, _ := interactiveUI()
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+		},
+	}
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
+	})
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+	if !projectLayerApproved(t, cp) {
+		t.Error("a project-scope write replacing a nested null left the project config needing approval")
+	}
+	written := readFile(t, filepath.Join(cp.ProjectConfigDir(), "config.yaml"))
+	if strings.Contains(written, "profile: null") || !strings.Contains(written, "profile: none") {
+		t.Errorf("project config = %q, want nested null replaced by none", written)
+	}
+}
+
 // secretFindingFor builds a one-write finding proposing a static secret with a
 // derivable host.
 func secretFindingFor(envVar string) analyser.Finding {
