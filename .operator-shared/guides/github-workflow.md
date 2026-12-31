@@ -121,8 +121,9 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
 
 1. Wait for the seven required checks: `lint`, `test`, `race`, `deadcode`, `changelog`, `hermetic`, and
    `integration (docker build)`. On a harness-sensitive change (an agent profile, the launcher run path, the runner
-   image, the SDK adapter, the harness suites, or the module pin) the `msb / msb (nested)` check is required too; on
-   any other change that workflow's gate skips it and the skipped check counts as satisfied.
+   image, the SDK adapter, the harness suites, or the module pin) the `msb (smoke) / msb (nested)` and
+   `msb (journeys) / msb (nested)` checks are required too; on any other change that workflow's gate skips them and the
+   skipped checks count as satisfied.
 2. Enqueue it once they pass, through the REST async merge pinned to the head SHA (it fails until
    the required checks pass), or the maintainer's "Merge when ready" button:
 
@@ -153,8 +154,8 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    `--stack` and `--native-stack`.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` and `hermetic` are skipped on the queue ref (a skipped required
-   check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite is skipped there
-   for the same reason.
+   check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite jobs are skipped
+   there for the same reason.
 
 **Stacked PRs** land bottom-up, one at a time: `scripts/devtool.sh enqueue-pr --stack <bottom> … <top>` retargets
 each PR whose base is the previous PR's branch onto `main` once that one merged, enqueues it, and waits
@@ -241,7 +242,7 @@ to every pending member:
 
 - It watches each pending member's required checks from the bottom up and stops on the first failure.
   The queue re-runs the members on the ref it builds and skips `integration`, `hermetic` and the `msb`
-  suite there, so these watches are the only place those pass.
+  suite jobs there, so these watches are the only place those pass.
 - It pins each watched head, re-reads every member's head before the request, and re-reads every
   member's `reviewDecision`: a member pushed or blocked while the other members' checks ran would
   otherwise land unwatched, since GitHub gates the request on the top PR alone.

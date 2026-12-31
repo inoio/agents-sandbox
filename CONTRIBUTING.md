@@ -160,8 +160,9 @@ This project defaults to **test-driven development**:
   exercises the BuildKit path nor uses the cache, and it stays a tested engine without adding the build to every PR.
 - The `msb`-tagged suites (`make test-msb`, `make test-msb-journeys`) start real microsandbox VMs, so they need a KVM
   host. `make compile-all` compiles them on every PR. A GitHub-hosted job
-  (`.github/workflows/msb-suite.yml`, on x64 Linux only) runs them in two tiers: a nightly, manually dispatched
-  best-effort acceptance run (`.github/workflows/msb.yml`), and a pull-request run (`.github/workflows/msb-pr.yml`)
+  (`.github/workflows/msb-suite.yml`, on x64 Linux only, as parallel smoke and journeys jobs) runs them in two tiers:
+  a nightly, manually dispatched best-effort acceptance run (`.github/workflows/msb.yml`), and a pull-request run
+  (`.github/workflows/msb-pr.yml`)
   gated on the `harness` classification: it runs the suite only when a change can affect a harness start (an agent
   profile, the launcher run path, the runner image, the SDK adapter, the suite, or the module pin), and it is a required
   check on those changes. The development VM is itself a nested-virt sandbox that opens `/dev/kvm`, so when the host supports nested

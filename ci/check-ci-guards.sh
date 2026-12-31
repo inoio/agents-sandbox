@@ -936,13 +936,17 @@ top_level_on_block() {
 # only writer of the suite's BuildKit cache ref (`:msb-buildcache`), so it raises
 # `packages: write` and must stay off the pull_request event, or a PR would run
 # behind the write token; it must also keep a schedule or a manual trigger.
-# `msb-pr.yml` is the path-scoped PR signal: it must keep its pull_request
-# trigger, gate the suite on the classifier's `harness` output, and skip the
-# suite on a merge_group while still declaring the trigger so the required check
-# reports. It must hold no write scope — it calls the suite with
-# `cache-write: false`. `msb-suite.yml` must declare no permissions
-# block, because a called workflow can only reduce the caller's grants, so one
-# there would either strip the nightly's export or grant it to the PR caller.
+# Both callers fan the two suites out as a `smoke`/`journeys` matrix with
+# `fail-fast: false`, so one suite's failure does not cancel the other. Only the
+# nightly's smoke entry writes the cache (`matrix.suite == 'smoke'`), keeping
+# exactly one writer. `msb-pr.yml` is the path-scoped PR signal: it must keep
+# its pull_request trigger, gate the suite on the classifier's `harness` output,
+# and skip the suite on a merge_group while still declaring the trigger so the
+# required check reports. It must hold no write scope — it calls the suite with
+# `cache-write: false`. `msb-suite.yml` must declare no permissions block,
+# because a called workflow can only reduce the caller's grants, so one there
+# would either strip the nightly's export or grant it to the PR caller; its
+# logs artifact name includes the suite so parallel jobs do not collide.
 # Checkouts without a file are not checked.
 MSB_YML="$ROOT/.github/workflows/msb.yml"
 MSB_PR_YML="$ROOT/.github/workflows/msb-pr.yml"
@@ -961,8 +965,10 @@ if [[ -f "$MSB_YML" ]]; then
     || report "msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
   block_matches "$msb_yml" '^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$' \
     || report "msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)"
-  block_matches "$msb_yml" '^[[:space:]]*cache-write:[[:space:]]*true[[:space:]]*$' \
-    || report "msb.yml: no longer exports the msb build cache (cache-write: true is missing)"
+  contains_trimmed_line "$MSB_YML" 'fail-fast: false' \
+    || report "msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
+  contains_trimmed_line "$MSB_YML" "cache-write: \${{ matrix.suite == 'smoke' }}" \
+    || report "msb.yml: does not export the msb build cache from exactly one suite (cache-write: \${{ matrix.suite == 'smoke' }} is missing)"
 fi
 if [[ -f "$MSB_PR_YML" ]]; then
   msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
@@ -990,6 +996,8 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if [[ "$msb_pr_job_if" != *"github.event_name != 'merge_group'"* ]]; then
     report "msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)"
   fi
+  contains_trimmed_line "$MSB_PR_YML" 'fail-fast: false' \
+    || report "msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
   if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
     || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then
     report "msb-pr.yml: grants a write scope (the write token must not reach PR code)"
@@ -1005,6 +1013,9 @@ if [[ -f "$MSB_SUITE_YML" ]]; then
   fi
   if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then
     report "msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)"
+  fi
+  if ! block_matches_fixed "$(<"$MSB_SUITE_YML")" "name: msb-logs-\${{ inputs.suite }}"; then
+    report "msb-suite.yml: the suite logs artifact name does not include the suite (parallel jobs would collide)"
   fi
 fi
 
