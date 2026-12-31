@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -245,6 +246,46 @@ func TestConfigHomeEmptyManifest(t *testing.T) {
 	}
 	if strings.Contains(joined, "No home configuration found.") {
 		t.Errorf("found misleading not-found message for an existing empty home config:\n%s", joined)
+	}
+}
+
+func TestConfigHomeShowsGroupMappings(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n  .group-target.txt: group-target.txt\n")
+	approveGroupConfigs(t)
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdHome}, ui); err != nil {
+		t.Fatalf("config home: %v", err)
+	}
+
+	want := fmt.Sprintf("%s  <-  %s", "/home/dev/.group-target.txt", filepath.Join(outerConfigDir, "group-target.txt"))
+	if !slices.Contains(ui.OutCalls, want) {
+		t.Errorf("config home output = %q, want %q", ui.OutCalls, want)
+	}
+}
+
+func TestConfigHomeOmitsUnapprovedGroup(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n  .group-target.txt: group-target.txt\n")
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdHome}, ui); err != nil {
+		t.Fatalf("config home: %v", err)
+	}
+
+	joined := strings.Join(ui.OutCalls, "\n")
+	if strings.Contains(joined, "/home/dev/.group-target.txt") ||
+		strings.Contains(joined, filepath.Join(outerConfigDir, "group-target.txt")) {
+		t.Errorf("config home printed the unapproved group mapping:\n%s", joined)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, outerConfigDir) || !strings.Contains(warnings, "not approved yet") {
+		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
 	}
 }
 
@@ -899,6 +940,81 @@ func TestConfigProvisionOmitsUnapprovedGroupAgentConfig(t *testing.T) {
 	warnings := strings.Join(ui.WarnCalls, "\n")
 	if !strings.Contains(warnings, outerConfigDir) || !strings.Contains(warnings, "not approved yet") {
 		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
+	}
+}
+
+func TestConfigProvisionMaterializesApprovedGroupHomeFile(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	groupConfigPath := filepath.Join(outerConfigDir, "config.yaml")
+	groupSourcePath := filepath.Join(outerConfigDir, "group-target.txt")
+	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n  .group-target.txt: group-target.txt\n")
+	approveGroupConfigs(t)
+	configBefore, err := os.ReadFile(groupConfigPath)
+	require.NoError(t, err)
+	sourceBefore, err := os.ReadFile(groupSourcePath)
+	require.NoError(t, err)
+	target := t.TempDir()
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdProvision, "--" + flagTarget, target}, ui); err != nil {
+		t.Fatalf("config provision: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(target, ".group-target.txt"))
+	if err != nil {
+		t.Fatalf("read materialized group home file: %v", err)
+	}
+	if string(got) != "group-home\n" {
+		t.Errorf("materialized group home file = %q, want %q", got, "group-home\n")
+	}
+	configAfter, err := os.ReadFile(groupConfigPath)
+	require.NoError(t, err)
+	if !bytes.Equal(configBefore, configAfter) {
+		t.Errorf("group config bytes changed: before %q after %q", configBefore, configAfter)
+	}
+	sourceAfter, err := os.ReadFile(groupSourcePath)
+	require.NoError(t, err)
+	if !bytes.Equal(sourceBefore, sourceAfter) {
+		t.Errorf("group source bytes changed: before %q after %q", sourceBefore, sourceAfter)
+	}
+}
+
+func TestConfigProvisionOmitsUnapprovedGroupHomeFile(t *testing.T) {
+	outerConfigDir, _ := configPathsGroupFixture(t)
+	groupConfigPath := filepath.Join(outerConfigDir, "config.yaml")
+	groupSourcePath := filepath.Join(outerConfigDir, "group-target.txt")
+	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n  .group-target.txt: group-target.txt\n")
+	configBefore, err := os.ReadFile(groupConfigPath)
+	require.NoError(t, err)
+	sourceBefore, err := os.ReadFile(groupSourcePath)
+	require.NoError(t, err)
+	target := t.TempDir()
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{cmdConfig, cmdProvision, "--" + flagTarget, target}, ui); err != nil {
+		t.Fatalf("config provision: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(target, ".group-target.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unapproved group home file stat error = %v, want not exist", err)
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, outerConfigDir) || !strings.Contains(warnings, "not approved yet") {
+		t.Errorf("WarnCalls = %q, want the unapproved group named", ui.WarnCalls)
+	}
+	configAfter, err := os.ReadFile(groupConfigPath)
+	require.NoError(t, err)
+	if !bytes.Equal(configBefore, configAfter) {
+		t.Errorf("group config bytes changed: before %q after %q", configBefore, configAfter)
+	}
+	sourceAfter, err := os.ReadFile(groupSourcePath)
+	require.NoError(t, err)
+	if !bytes.Equal(sourceBefore, sourceAfter) {
+		t.Errorf("group source bytes changed: before %q after %q", sourceBefore, sourceAfter)
 	}
 }
 

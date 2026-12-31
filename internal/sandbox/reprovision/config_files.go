@@ -363,13 +363,11 @@ func LoadConfigFiles(
 // explicit host and VM home directories: the merged agent config, the home
 // files (from the home: key of the config files), and the default drop-in copy of the
 // agent's host config (per its provision rules, unless host config provisioning
-// is disabled). The merged agent config is read from every config scope in
-// precedence order (generic user, project groups outer to inner, per-slug user
-// when configSlug is set, then project), with later scopes overriding earlier
-// ones. Home files and hooks remain group-free in this slice: they are read from
-// the group-free config scopes (generic user, per-slug user when configSlug is
-// set, then project). It warns about any home source that does not exist on the
-// host and about malformed provision rules. Home files and the merged config
+// is disabled). The merged agent config, home files, and hooks are read from
+// every config scope in precedence order (generic user, project groups outer to
+// inner, per-slug user when configSlug is set, then project), with later scopes
+// overriding earlier ones. It warns about any home source that does not exist on
+// the host and about malformed provision rules. Home files and the merged config
 // override provisioned defaults for the same VM path. The agent's merged-config
 // path is reserved: a home target colliding with it is rejected.
 func LoadConfigFilesForHost(
@@ -385,7 +383,7 @@ func LoadConfigFilesForHost(
 	if err != nil {
 		return nil, err
 	}
-	scopeDirs := cp.ScopeDirs(cp.ConfigScopes(paths, configSlug))
+	scopeDirs := cp.ScopeDirs(scopes)
 	subject := resolveConfigSubject(a, vmHome)
 	merged, err := subject.buildMergedConfig(src, nil)
 	if err != nil {

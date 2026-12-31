@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -533,14 +534,14 @@ func TestLoadConfigFilesFallbackWarningLabelsGroupSource(t *testing.T) {
 	}
 }
 
-// TestLoadConfigFilesKeepsGroupHomeAndHooksGroupFree pins the transitional
-// split: group agent snippets merge, but group home: declarations and hooks are
-// not read until the home-provisioning slice.
-func TestLoadConfigFilesKeepsGroupHomeAndHooksGroupFree(t *testing.T) {
+// TestLoadConfigFilesIncludesGroupHomeAndHooks pins that a group scope's home:
+// entries, relative sources, and hooks are provisioned alongside its agent
+// config, with declarations naming the group's config file.
+func TestLoadConfigFilesIncludesGroupHomeAndHooks(t *testing.T) {
 	outerConfigDir, _, _ := withNestedGroupAgentConfigs(t)
 	a, _ := agent.Lookup("opencode2")
 	testutil.WriteFile(t, outerConfigDir, "group-target.txt", "group-home\n")
-	testutil.WriteFile(t, outerConfigDir, "group-hook.sh", "#!/bin/sh\n")
+	testutil.WriteFile(t, outerConfigDir, "group-hook.sh", "#!/bin/sh\necho group\n")
 	testutil.WriteFile(t, outerConfigDir, "config.yaml",
 		"home:\n"+
 			"  .group-target.txt: group-target.txt\n"+
@@ -561,16 +562,134 @@ func TestLoadConfigFilesKeepsGroupHomeAndHooksGroupFree(t *testing.T) {
 	if !cf.HasSnippets || !strings.Contains(string(cf.Merged), `"model": "group"`) {
 		t.Errorf("HasSnippets=%v Merged=%q, want the group agent snippet merged", cf.HasSnippets, cf.Merged)
 	}
-	if _, ok := cf.HomeFiles[filepath.Join(VMHomeDir, ".group-target.txt")]; ok {
-		t.Errorf("HomeFiles = %v, want no group home entry", cf.HomeFiles)
+	target := filepath.Join(VMHomeDir, ".group-target.txt")
+	if got := string(cf.HomeFiles[target]); got != "group-home\n" {
+		t.Errorf("HomeFiles[%q] = %q, want %q", target, got, "group-home\n")
 	}
-	if len(cf.Hooks) != 0 {
-		t.Errorf("Hooks = %+v, want no group hook", cf.Hooks)
+	groupConfigFile := filepath.Join(outerConfigDir, "config.yaml")
+	if got := cf.HomeDeclarations[target].ConfigFile; got != groupConfigFile {
+		t.Errorf("HomeDeclarations[%q].ConfigFile = %q, want %q", target, got, groupConfigFile)
 	}
-	for _, declaration := range cf.HomeDeclarations {
-		if strings.HasPrefix(declaration.ConfigFile, outerConfigDir) {
-			t.Errorf("HomeDeclarations = %+v, want no group home source", cf.HomeDeclarations)
+	hookTarget := filepath.Join(VMHomeDir, ".group-hook.sh")
+	if len(cf.Hooks) != 1 {
+		t.Fatalf("Hooks = %+v, want one group hook", cf.Hooks)
+	}
+	hook := cf.Hooks[0]
+	if hook.Target != hookTarget || hook.Source != filepath.Join(outerConfigDir, "group-hook.sh") ||
+		hook.Phase != homeconfig.HookPhaseStartup || !hook.HasShebang {
+		t.Errorf(
+			"Hooks[0] = %+v, want target %q source %q startup phase with shebang",
+			hook,
+			hookTarget,
+			filepath.Join(outerConfigDir, "group-hook.sh"),
+		)
+	}
+}
+
+// TestLoadConfigFilesMergesGroupHomeAndHooksInPrecedenceOrder pins that home
+// files and hooks obey generic user < groups outer to inner < per-slug < project
+// precedence, with relative sources resolving against the declaring group dir
+// and group-only targets retained.
+func TestLoadConfigFilesMergesGroupHomeAndHooksInPrecedenceOrder(t *testing.T) {
+	outerConfigDir, innerConfigDir, _ := withNestedGroupAgentConfigs(t)
+	cp := configpaths.Get()
+	a, _ := agent.Lookup("opencode2")
+	generic := cp.UserConfigDir()
+	perSlug := cp.UserSlugConfigDir("widget-bbb")
+	projectConfigDir := cp.ProjectConfigDir()
+	vmHome := t.TempDir()
+	scopes := []struct {
+		name  string
+		dir   string
+		phase homeconfig.HookPhase
+	}{
+		{"generic", generic, homeconfig.HookPhaseStartup},
+		{"outer", outerConfigDir, homeconfig.HookPhaseDocker},
+		{"inner", innerConfigDir, homeconfig.HookPhaseReady},
+		{"per-slug", perSlug, homeconfig.HookPhaseStartup},
+		{"project", projectConfigDir, homeconfig.HookPhaseDocker},
+	}
+	var cf *ConfigFiles
+	for _, scope := range scopes {
+		if err := os.MkdirAll(scope.dir, 0o755); err != nil {
+			t.Fatal(err)
 		}
+		testutil.WriteFile(t, scope.dir, "target-source", scope.name+"\n")
+		testutil.WriteFile(t, scope.dir, "hook-source", "#!/bin/sh\necho "+scope.name+"\n")
+		config := "home:\n" +
+			"  .toolrc: target-source\n" +
+			"  .hook.sh:\n" +
+			"    source: hook-source\n" +
+			"    hook: " + string(scope.phase) + "\n"
+		if scope.name == "outer" {
+			testutil.WriteFile(t, scope.dir, "outer-only-source", "outer-only\n")
+			config += "  .outer-only: outer-only-source\n"
+		}
+		if scope.name == "inner" {
+			testutil.WriteFile(t, scope.dir, "inner-only-source", "inner-only\n")
+			config += "  .inner-only: inner-only-source\n"
+		}
+		testutil.WriteFile(t, scope.dir, "config.yaml", config)
+
+		ui := termiotest.NewTestMock(t)
+		var err error
+		cf, err = LoadConfigFilesForHost(agent.Resolve(a), "widget-bbb", t.TempDir(), vmHome, &ui, true)
+		if err != nil {
+			t.Fatalf("LoadConfigFilesForHost after %s: %v", scope.name, err)
+		}
+		toolrc := filepath.Join(vmHome, ".toolrc")
+		if got, want := string(cf.HomeFiles[toolrc]), scope.name+"\n"; got != want {
+			t.Errorf("HomeFiles[.toolrc] after %s = %q, want %q", scope.name, got, want)
+		}
+		hookTarget := filepath.Join(vmHome, ".hook.sh")
+		if len(cf.Hooks) != 1 {
+			t.Fatalf("Hooks after %s = %+v, want one", scope.name, cf.Hooks)
+		}
+		wantHookSource := filepath.Join(scope.dir, "hook-source")
+		hook := cf.Hooks[0]
+		if hook.Target != hookTarget || hook.Source != wantHookSource || hook.Phase != scope.phase {
+			t.Errorf(
+				"hook after %s = %+v, want target %q source %q phase %q",
+				scope.name,
+				hook,
+				hookTarget,
+				wantHookSource,
+				scope.phase,
+			)
+		}
+	}
+	outerOnly := filepath.Join(vmHome, ".outer-only")
+	if got, want := string(cf.HomeFiles[outerOnly]), "outer-only\n"; got != want {
+		t.Errorf("HomeFiles[.outer-only] = %q, want %q", got, want)
+	}
+	innerOnly := filepath.Join(vmHome, ".inner-only")
+	if got, want := string(cf.HomeFiles[innerOnly]), "inner-only\n"; got != want {
+		t.Errorf("HomeFiles[.inner-only] = %q, want %q", got, want)
+	}
+}
+
+// TestLoadConfigFilesReportsMissingGroupHomeSource pins that a missing relative
+// source declared by a group config warns with the existing missing-source
+// text and omits the VM target.
+func TestLoadConfigFilesReportsMissingGroupHomeSource(t *testing.T) {
+	outerConfigDir, _, _ := withNestedGroupAgentConfigs(t)
+	a, _ := agent.Lookup("opencode2")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n  .group-missing: missing-source.txt\n")
+
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", t.TempDir(), VMHomeDir, &ui, true)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+	target := filepath.Join(VMHomeDir, ".group-missing")
+	if _, ok := cf.HomeFiles[target]; ok {
+		t.Errorf("HomeFiles = %v, want no entry for the missing group source", cf.HomeFiles)
+	}
+	missingSource := filepath.Join(outerConfigDir, "missing-source.txt")
+	wantWarn := fmt.Sprintf("home source %q does not exist on the host; skipping", missingSource)
+	if !slices.Contains(ui.WarnCalls, wantWarn) {
+		t.Errorf("WarnCalls = %v, want %q", ui.WarnCalls, wantWarn)
 	}
 }
 
