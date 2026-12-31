@@ -657,6 +657,7 @@ func TestPrepareSandboxWaitsForTheInFlightSecretWriterAndReadsTheSettledState(t 
 // write, home change, or VM mutation, and performs no unlocked read.
 func TestPrepareSandboxFailsBeforeStateOrVMMutationWhenTheSecretReadLockFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	withMockAgentLatestVersion(t, "1.5.0")
 	installOpencode2ReleaseImageMock(t)
 
 	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
