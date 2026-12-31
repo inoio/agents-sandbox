@@ -1039,6 +1039,77 @@ func TestGuardLayersRejectsAnEmptyGroupReplacedBetweenProjectionAndInstall(t *te
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }
 
+func TestGuardLayersVerifiesGroupLauncherConfigRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		file   string
+		before string
+		after  string
+	}{
+		{"yaml", "config.yaml", "memory: 8G\n", "memory: 4G\n"},
+		{"json5", "config.json5", "{memory: \"8G\"}\n", "{memory: \"4G\"}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+			writeGroupFile(t, groupDir, tc.file, tc.before)
+			projection, err := ComputeGroup(groupDir)
+			require.NoError(t, err)
+			t.Cleanup(projectguard.Install(nil, nil))
+			GuardLayers(GroupGuardLayer(groupDir, projection))
+
+			path := filepath.Join(groupDir, tc.file)
+			_, err = projectguard.ReadFile(path, os.ReadFile)
+			require.NoError(t, err)
+
+			require.NoError(t, os.WriteFile(path, []byte(tc.after), 0o600))
+			_, err = projectguard.ReadFile(path, os.ReadFile)
+			require.ErrorIs(t, err, projectguard.ErrNotApproved)
+		})
+	}
+}
+
+func TestGuardLayersRefusesGroupLauncherConfigAddedAfterApproval(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	configPath := filepath.Join(groupDir, "config.yaml")
+	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	_, err = projectguard.ReadFile(configPath, os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestGuardLayersRefusesRemovedGroupLauncherConfig(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	configPath := filepath.Join(groupDir, "config.yaml")
+	require.NoError(t, os.Remove(configPath))
+	err = projectguard.Missing(configPath)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestGuardLayersKeepsUnrelatedSharedGroupFileReadable(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	writeGroupFile(t, groupDir, "unrelated.txt", "not a group input\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	data, err := projectguard.ReadFile(filepath.Join(groupDir, "unrelated.txt"), os.ReadFile)
+	require.NoError(t, err)
+	require.Equal(t, "not a group input\n", string(data))
+}
+
 // TestGuardLayersKeepsAGroupInputSymlinkedToADirectoryExactFileScoped pins the
 // exact-file scoping of group inputs: an env file that links to a dotfiles
 // directory must guard only that one path, not the whole target directory, so

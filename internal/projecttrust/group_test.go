@@ -21,8 +21,8 @@ func writeGroupFile(t *testing.T, groupDir, name, content string) {
 }
 
 // TestComputeGroupProjectsOnlyConsumedInputs pins that the group projection
-// covers env, env.secret, and env.secret.yaml, never secret values, and ignores
-// config files the slice does not consume yet.
+// covers the launcher config, env, env.secret, and env.secret.yaml, never
+// secret values, and ignores files the slice does not consume.
 func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP_ENV=group-value\n")
@@ -34,14 +34,25 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 		"GROUP_SECRET:\n  value: super-secret-value\n  host: api.example\n",
 	)
 	writeGroupFile(t, groupDir, configpaths.DockerFileName, "FROM scratch\n")
-	writeGroupFile(t, groupDir, "config.yaml", "memory: 8G\n")
+	writeGroupFile(
+		t,
+		groupDir,
+		"config.yaml",
+		"memory: 8G\nhome:\n  .profile: {source: dotfiles/profile, hook: startup}\n",
+	)
 	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, "opencode2"), 0o750))
 
 	projection, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	require.NotEmpty(t, projection.Inputs)
 	for _, input := range projection.Inputs {
-		require.Contains(t, []InputKind{KindEnv, KindSecrets}, input.Kind)
+		require.Contains(t, []InputKind{KindLauncherConfig, KindEnv, KindSecrets}, input.Kind)
+		if input.Kind == KindLauncherConfig {
+			require.Equal(t, filepath.Join(groupDir, "config.yaml"), input.Path)
+			require.Contains(t, input.Entries, `memory: "8G"`)
+			require.Contains(t, input.Entries, `home..profile.source: "dotfiles/profile"`)
+			require.Contains(t, input.Entries, `home..profile.hook: "startup"`)
+		}
 	}
 	var lines []string
 	for _, input := range projection.Inputs {
@@ -50,8 +61,18 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	rendered := strings.Join(lines, "\n")
 	require.Contains(t, rendered, "GROUP_ENV=group-value")
 	require.Contains(t, rendered, "GROUP_SECRET")
+	require.Contains(t, rendered, `memory: "8G"`)
 	require.NotContains(t, rendered, "super-secret-value")
 	require.NotContains(t, rendered, "legacy-secret")
+	require.NotContains(t, rendered, "FROM scratch")
+}
+
+func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "memory: [unclosed\n")
+
+	_, err := ComputeGroup(groupDir)
+	require.Error(t, err)
 }
 
 func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
