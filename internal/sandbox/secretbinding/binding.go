@@ -27,6 +27,12 @@ import (
 // takes, so cooperating launchers on one remote decide and write in turn.
 const LockName = "learn-apply.lock"
 
+// LockWaitNotice is the line a writer prints before it waits for LockName,
+// which another launcher may hold across an open review prompt.
+func LockWaitNotice(slug string) string {
+	return "Waiting for another agents-sandbox run to finish saving to the " + slug + " config…"
+}
+
 // Outcome is what a transfer may do with a proposed binding.
 type Outcome int
 

@@ -1300,6 +1300,14 @@ func executeManagedConfig(plan plannedWrite) error {
 	return atomicwrite.WriteFileMode(filepath.Join(plan.dir, managed.Name), managed.Content, 0o644)
 }
 
+// writeSecretSpec and removeSecretSpec install changes to a scope's
+// env.secret.yaml. They are seams so a test can simulate a competing edit
+// landing between planning and execution.
+var (
+	writeSecretSpec  = envsecret.WriteSecretSpec
+	removeSecretSpec = envsecret.RemoveSecretSpec
+)
+
 // executeSecret writes or removes one static secret of a planned write.
 func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 	secret := plan.write.Secret
@@ -1307,9 +1315,9 @@ func executeSecret(plan plannedWrite, opts ApplyOptions) error {
 		return executeProjectSecret(plan, opts)
 	}
 	if secret.Remove {
-		return envsecret.RemoveSecretSpec(plan.dir, secret.EnvVar)
+		return removeSecretSpec(plan.dir, secret.EnvVar)
 	}
-	return envsecret.WriteSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
+	return writeSecretSpec(plan.dir, secret.EnvVar, secretSpec(plan))
 }
 
 // placeholderFor is the guest-visible placeholder a declared secret resolves to:
@@ -1351,7 +1359,7 @@ func executeProjectSecret(plan plannedWrite, opts ApplyOptions) error {
 	if err != nil {
 		return err
 	}
-	if writeErr := envsecret.RemoveSecretSpec(plan.dir, envVar); writeErr != nil {
+	if writeErr := removeSecretSpec(plan.dir, envVar); writeErr != nil {
 		restore()
 		return writeErr
 	}

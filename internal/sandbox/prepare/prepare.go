@@ -29,6 +29,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -600,7 +601,7 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (preparedHome, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	env, fingerprints, err := loadEnvFingerprints(ctx, opts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1089,15 +1090,29 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 	return hostEnvDefaults
 }
 
+// acquireSecretReadLock takes the per-slug lock the automatic secret writers
+// hold, waiting only while the launch context lasts, so the launch reads and
+// fingerprints secret files against a settled slug state. It is a seam so tests
+// can drive the lock without a filesystem.
+var acquireSecretReadLock = state.AcquireSlugLockContext
+
 // loadEnvFingerprints reads the host env and secret files once per run and
 // derives the VM-config fingerprints from that single read, so the persisted
 // fingerprints and the env/secrets baked into a newly created VM cannot
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
+	ctx context.Context,
 	opts options.RunOptions,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
+	release, err := acquireSecretReadLock(ctx, opts.ConfigSlug, secretbinding.LockName, func() {
+		ui.Info(secretbinding.LockWaitNotice(opts.ConfigSlug))
+	})
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, fmt.Errorf("lock env and secret files: %w", err)
+	}
+	defer release()
 	scopes := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
 	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)
 	if err != nil {
