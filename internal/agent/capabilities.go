@@ -177,6 +177,16 @@ type ProvisionRetirer interface {
 	RetiredProvisionPaths() []string
 }
 
+// HostOnlyConfigFilesProvider is the optional capability of a profile with a
+// config-file family member the harness does not read, so no transfer copies,
+// imports, or reports it. Its host values are still credentials, so the seed's
+// secret screen reads it beside the unit's files and no copied instruction file
+// or hook script may carry one.
+type HostOnlyConfigFilesProvider interface {
+	// HostOnlyConfigFiles are the member base names in the unit's directory.
+	HostOnlyConfigFiles() []string
+}
+
 // StateDefault names keys the launcher sets in one of the agent's own state
 // files when they are missing, merged into whatever the agent keeps there.
 type StateDefault struct {
@@ -259,6 +269,12 @@ func AsAttachRunner(a Agent) (AttachRunner, bool) { p, ok := a.(AttachRunner); r
 
 // AsProvisioner returns the agent's Provisioner, if it implements one.
 func AsProvisioner(a Agent) (Provisioner, bool) { p, ok := a.(Provisioner); return p, ok }
+
+// AsHostOnlyConfigFilesProvider returns the agent's HostOnlyConfigFilesProvider, if it implements one.
+func AsHostOnlyConfigFilesProvider(a Agent) (HostOnlyConfigFilesProvider, bool) {
+	p, ok := a.(HostOnlyConfigFilesProvider)
+	return p, ok
+}
 
 // ConfigDirAliaser declares alternate launcher config-dir names this agent used
 // before its current ConfigDirName. They are fallback candidates only: the

@@ -332,7 +332,7 @@ var pinnedRows = map[string][]string{
 		"features.view_image|sleep_tool|unified_exec|shell_snapshot|multi_agent|goals|fast_mode|ultrafast_mode|image_generation|mentions_v2|prevent_idle_sleep|enable_request_compression|unbounded_connection_retries|default_mode_request_user_input: left out",
 		"approval_policy: saved, held",
 		"sandbox_mode: saved, held",
-		"model_providers: fixed",
+		"model_providers: saved",
 		"model_providers.*: fixed",
 		"model_providers.*.name: fixed",
 		"model_providers.*.base_url: fixed, endpoint",

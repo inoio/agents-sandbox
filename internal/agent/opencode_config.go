@@ -32,21 +32,16 @@ func (opencodeConfig) VMConfigPath(home string) string {
 	return filepath.Join(home, filepath.FromSlash(opencodeConfigUnit.ManagedPath()))
 }
 
-// opencodeUncopiedConfig is the lowest-precedence config file, which the
-// transfer reads but never copies.
-const (
-	opencodeUncopiedConfig = "config.json"
-	opencodeManagedConfig  = "opencode.jsonc"
-)
+const opencodeManagedConfig = "opencode.jsonc"
 
 // opencodeConfigUnit is the config opencode2 reads from its global config
-// directory, lowest precedence first. The transfer never copies config.json,
-// and the launcher merges its config into opencode.jsonc.
+// directory, in load order. opencode2 (v2.6.6) reads only opencode.json and
+// opencode.jsonc; its v1 name config.json stays a config-file family name (see
+// ConfigFileNames) but is not a unit file the transfer checks.
 var opencodeConfigUnit = ConfigUnit{
-	Dir:      ".config/opencode",
-	Files:    []string{opencodeUncopiedConfig, "opencode.json", opencodeManagedConfig},
-	Uncopied: []string{opencodeUncopiedConfig},
-	Managed:  opencodeManagedConfig,
+	Dir:     ".config/opencode",
+	Files:   []string{"opencode.json", opencodeManagedConfig},
+	Managed: opencodeManagedConfig,
 
 	ProviderKey:      "provider",
 	CredentialStores: []string{".local/share/opencode/auth.json"},
@@ -56,17 +51,32 @@ var opencodeConfigUnit = ConfigUnit{
 	Retired: []string{"service.json"},
 }
 
-// ConfigFileNames are the config files opencode2 reads from its global
-// config directory (config.json < opencode.json < opencode.jsonc), plus the
-// opencode.* variants it may gain support for. The merged config is written to
-// the last-loaded filename so it wins over the others.
+// ConfigFileNames are the config-file family names of opencode2's global
+// config directory: the files it reads (opencode.json < opencode.jsonc), the
+// opencode.* variants it may gain support for, and config.json. config.json,
+// the v1 name opencode2 no longer reads, stays in the family so it is never
+// mirrored into the VM (ProvisionRules keeps a host copy out) and a stale VM
+// copy that an earlier launcher wrote is still removed on every run; the merged
+// config keeps winning over the whole family.
 func (opencodeConfig) ConfigFileNames() []string {
-	return append(slices.Clone(opencodeConfigUnit.Files), "opencode.json5", "opencode.yaml", "opencode.yml")
+	names := append(slices.Clone(opencodeConfigUnit.Files), "opencode.json5", "opencode.yaml", "opencode.yml")
+	return append([]string{"config.json"}, names...)
 }
 
 func (opencodeConfig) ProvisionRules() []ProvisionRule {
-	return opencodeConfigUnit.ProvisionRules("!node_modules/", "!package*.json", "!.gitignore")
+	// A host config.json is never copied: opencode2 does not read it, so a copy
+	// would shadow nothing and only reach the agent's config directory.
+	return opencodeConfigUnit.ProvisionRules(
+		"!node_modules/", "!package*.json", "!.gitignore", "!/config.json",
+	)
 }
+
+// HostOnlyConfigFiles names the config-file family member whose host copy stays
+// on the host: the v1 config.json the unit no longer reads, so no transfer
+// copies, imports, or reports it while the seed's secret screen still reads it,
+// because no copied instruction file or hook script may carry one of its
+// values.
+func (opencodeConfig) HostOnlyConfigFiles() []string { return []string{"config.json"} }
 
 // RetiredProvisionPaths names the unit's retired files.
 func (opencodeConfig) RetiredProvisionPaths() []string { return opencodeConfigUnit.RetiredPaths() }

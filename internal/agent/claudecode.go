@@ -56,7 +56,6 @@ func (claudeCodeProfile) ConfigFileNames() []string { return []string{settingsFi
 var claudeCodeConfigUnit = ConfigUnit{
 	Dir:              ".claude",
 	Files:            []string{settingsFileName},
-	Uncopied:         nil,
 	Managed:          settingsFileName,
 	ProviderKey:      "",
 	CredentialStores: []string{".claude/.credentials.json"},

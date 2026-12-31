@@ -61,6 +61,11 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	if err = previewSecrets(paths, opts); err != nil {
 		return Preview{}, err
 	}
+	if len(opts.Mounts) > 0 {
+		if _, err = loadConfigFilesForMountCheck(opts.ResolvedAgent, opts, opts.Mounts, ui); err != nil {
+			return Preview{}, err
+		}
+	}
 	dclient := docker.Get()
 	client := msb.Get()
 	k := state.Key{Slug: identity.CheckoutSlug, Agent: a.Name()}

@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the host→VM drop-in copy''s file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob''s nested files) - used by the first-run host probe and seed, and what switching the copy off does with an existing home volume.'
-read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the new-home-volume question at a start with `provision-host-config` off, or a config-named file inside a skill tree seeding over the agent''s real config.'
+description: 'Contract for the host→VM drop-in copy''s file scope - which provision-rule selections are launcher-managed single config-format files and which are user content (the instruction files and the skills/commands/agents/prompts/extensions/themes/workflows trees, and a broad "**" glob''s nested files) - used by the first-run host probe and seed, the copy-off gate a learning start passes, and what switching the copy off does with an existing home volume.'
+read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`, `ConfigFiles.Remove`/`volume.OfferHomeWithoutHostCopy`/`HostCopySettledVolume`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, `learningRequiresHostCopyOff`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing the copy-off ask a learning start shows while the copy is on, the new-home-volume question at a start with `provision-host-config` off, or a config-named file inside a skill tree seeding over the agent''s real config.'
 ---
 
 # Drop-in provisioning file scope
@@ -29,7 +29,26 @@ launcher-managed config file cannot be told from the user-authored trees by shap
 where the launcher's config and credential files live. A file the glob also selects deeper than the top level — a skill's `config.json`,
 a theme, a plugin — is never a managed file.
 
+## Writes into configured bind mounts
+
+A configured bind mount's guest target is off-limits to provisioning writes. Before any VM or state work, the run
+rejects a `home:` entry, a drop-in file beside the main config, a mirror file, or a state default at or beneath a
+configured bind mount, with one error naming the config file that declares the mount, the mount's guest target and host
+source, and every conflicting entry or file (a `home:` entry with its key and declaring config file; a drop-in or
+mirror file with its host source path). The fix is to mount a subdirectory or remove the conflict. A mount with nothing
+to write beneath it stays valid. `config provision --target` ignores mounts and is unaffected. Stale cleanup and
+main-config reconciliation keep skipping mounted paths without error (`main-config-ownership.md`).
+
 ## Switching the copy off
+
+Learning requires this switch off first: while `provision-host-config` still resolves on, every learning
+start — `run --learn`, a first-run-menu learning choice, or a run continuing a recorded session — asks once to
+write `provision-host-config: false` to the per-slug user config (`learningRequiresHostCopyOff` in
+`cmd/agents-sandbox`), before its learning choice applies anything; the ask's full contract — the layers the
+write cannot override, non-interactive handling, the surfaces without the gate — is the learn-mode hub
+([the copy-off gate](../onboarding/learn-mode.md#the-copy-off-gate)). A yes turns that run into a run with
+the switch off, so it then goes through this section's volume question like every other run with the switch
+off; the ask itself settles no home volume.
 
 With `provision-host-config` off, setup does not wipe an existing home volume. It still reconciles the main config
 (`main-config-ownership.md`) and removes other files in its config-file family (`ConfigFiles.Remove`), except that cleanup

@@ -121,8 +121,11 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 // writeBackParts returns the policy's setting parts for a save. OpenCode 2's
 // MCP configuration is one save part, even though import reviews each server;
 // codex's security settings are one save part, since they change each other's
-// meaning.
-func writeBackParts(policy WriteBackPolicy, document *configdecode.TransferDocument) []settingPart {
+// meaning; a new provider is grouped with the model that uses it.
+func writeBackParts(
+	policy WriteBackPolicy, document *configdecode.TransferDocument,
+	baseline EffectFingerprint, current *configdecode.TransferDocument,
+) []settingPart {
 	tabled, ok := policy.(tabledPolicy)
 	if !ok {
 		return nil
@@ -132,10 +135,133 @@ func writeBackParts(policy WriteBackPolicy, document *configdecode.TransferDocum
 	case opencode2PolicyName:
 		return groupOpenCode2MCP(parts, document)
 	case codexPolicyName:
-		return groupCodexSecurityParts(parts)
+		return groupCodexNewProviderParts(groupCodexSecurityParts(parts), document, baseline, current)
+	case claudeCodePolicyName:
+		return groupClaudeNewProviderParts(parts, document, baseline, current)
 	default:
 		return parts
 	}
+}
+
+// groupNewProviderParts returns parts with primary replaced by merged and every
+// consumed part left out.
+func groupNewProviderParts(
+	parts []settingPart, primary int, merged settingPart, consumed map[int]bool,
+) []settingPart {
+	merged.savedTogether = true
+	// gomutants:disable-next-line ARITHMETIC_BASE,INVERT_NEGATIVES,INTEGER_INCREMENT reason="only the capacity hint of the result slice changes"
+	grouped := make([]settingPart, 0, len(parts)-len(consumed))
+	for index, part := range parts {
+		if consumed[index] {
+			continue
+		}
+		if index == primary {
+			part = merged
+		}
+		grouped = append(grouped, part)
+	}
+	return grouped
+}
+
+// groupClaudeNewProviderParts puts a new claude-code provider's endpoint, key
+// and model into one save part, saved together.
+func groupClaudeNewProviderParts(
+	parts []settingPart, document *configdecode.TransferDocument,
+	baseline EffectFingerprint, current *configdecode.TransferDocument,
+) []settingPart {
+	if !claudeProviderIsNew(baseline, current) || !claudeProviderCredentialPresent(document) {
+		return parts
+	}
+	provider := -1 // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="any negative index means there is no provider part yet"
+	model := -1    // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="any negative index means there is no model part yet"
+	for index, part := range parts {
+		if claudeProviderPart(part) {
+			provider = index
+		}
+		if len(part.paths) == 1 && slices.Equal(part.paths[0], []string{keyModel}) {
+			model = index
+		}
+	}
+	if provider < 0 {
+		return parts
+	}
+	merged := parts[provider] //nolint:gosec // provider is an index from range parts, checked against -1
+	consumed := map[int]bool{}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a part cannot be both the provider part and the model part, so model != provider holds whenever model >= 0"
+	if model >= 0 && model != provider {
+		mergeSettingPart(&merged, parts[model]) //nolint:gosec // model is an index from range parts, checked against 0
+		consumed[model] = true
+	}
+	return groupNewProviderParts(parts, provider, merged, consumed)
+}
+
+func claudeProviderPart(part settingPart) bool {
+	for _, path := range part.paths {
+		if len(path) == 2 && path[0] == keyEnv &&
+			slices.Contains([]string{keyAnthropicAPIKey, keyAnthropicAuthToken, keyAnthropicBaseURL}, path[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// groupCodexNewProviderParts puts a new codex provider's entry, the
+// model_provider that uses it and its model into one save part, saved together.
+func groupCodexNewProviderParts(
+	parts []settingPart, document *configdecode.TransferDocument,
+	baseline EffectFingerprint, current *configdecode.TransferDocument,
+) []settingPart {
+	primary := codexNewProviderPrimary(parts, document, baseline, current)
+	if primary < 0 {
+		return parts
+	}
+	merged, consumed := codexMergedProviderPart(parts, primary)
+	return groupNewProviderParts(parts, primary, merged, consumed)
+}
+
+func codexNewProviderPrimary(
+	parts []settingPart, document *configdecode.TransferDocument,
+	baseline EffectFingerprint, current *configdecode.TransferDocument,
+) int {
+	providerKey := codexConfigUnit().ProviderKey
+	selected := ""
+	if configured := lookupMember(document, "model_provider"); configured != nil &&
+		configured.Kind == configdecode.TransferString {
+		selected = configured.Scalar
+	}
+	primary := -1
+	for index, part := range parts {
+		if len(part.paths) != 1 || len(part.paths[0]) != 2 || part.paths[0][0] != providerKey ||
+			!codexProviderIsNew(baseline, current, part.paths[0][1]) {
+			continue
+		}
+		parts[index].savedTogether = true
+		if part.paths[0][1] == selected {
+			primary = index
+		}
+	}
+	return primary
+}
+
+func codexMergedProviderPart(parts []settingPart, primary int) (settingPart, map[int]bool) {
+	consumed := map[int]bool{}
+	merged := parts[primary]
+	for index, candidate := range parts {
+		if !codexModelUsingProvider(candidate) {
+			continue
+		}
+		mergeSettingPart(&merged, candidate)
+		consumed[index] = true
+	}
+	return merged, consumed
+}
+
+func codexModelUsingProvider(part settingPart) bool {
+	if len(part.paths[0]) != 1 {
+		return false
+	}
+	name := part.paths[0][0]
+	return name == "model_provider" || name == keyModel || name == "review_model"
 }
 
 func mergeSettingPart(target *settingPart, addition settingPart) {

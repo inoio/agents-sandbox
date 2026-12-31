@@ -75,6 +75,8 @@ var upgradeJourney = Journey{
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		// The learned network policy keeps only the hosts the session reached.

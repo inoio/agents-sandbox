@@ -3,7 +3,6 @@ package agent_test
 import (
 	"path"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,22 +23,19 @@ func TestOpencode2ConfigUnitNamesTheFilesItReadsTogether(t *testing.T) {
 	t.Parallel()
 	_, unit := opencode2ConfigUnit(t)
 
+	// opencode2 reads only opencode.json and opencode.jsonc; config.json is the
+	// v1 name it no longer reads, so it is outside the unit while staying a
+	// config-file family name.
 	require.Equal(t, ".config/opencode", unit.Dir)
-	require.Equal(t, []string{"config.json", "opencode.json", "opencode.jsonc"}, unit.Files)
-	require.Equal(t, []string{"config.json"}, unit.Uncopied)
+	require.Equal(t, []string{"opencode.json", "opencode.jsonc"}, unit.Files)
 	require.Equal(t, "opencode.jsonc", unit.Managed)
 	require.Equal(t, "provider", unit.ProviderKey)
 	require.Equal(t, []string{".local/share/opencode/auth.json"}, unit.CredentialStores)
 	require.Equal(t, []string{".config/opencode/service.json"}, unit.RetiredPaths())
 	require.Equal(t, []string{".config/opencode/*", ".local/share/opencode/auth.json"}, unit.ReadBackPaths())
-	require.Equal(t, []string{
-		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
-	}, unit.HomePaths())
+	require.Equal(t, []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, unit.HomePaths())
 	require.Equal(t, ".config/opencode/opencode.jsonc", unit.ManagedPath())
-	require.True(t, unit.Copies("opencode.json"))
-	require.False(t, unit.Copies("config.json"))
-	require.False(t, unit.Copies("opencode.yaml"))
-	require.True(t, unit.Reads("config.json"))
+	require.False(t, unit.Reads("config.json"))
 	require.False(t, unit.Reads("opencode.yaml"))
 }
 
@@ -55,7 +51,6 @@ func TestConfigUnitAgreesWithTheProfile(t *testing.T) {
 
 	require.Equal(t, filepath.Join("/home/dev", unit.ManagedPath()), merger.VMConfigPath("/home/dev"))
 	require.Contains(t, unit.Files, unit.Managed)
-	require.False(t, slices.Contains(unit.Uncopied, unit.Managed), "the managed file is copied")
 	for _, home := range unit.HomePaths() {
 		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
 		require.True(t, provisionCovers(profile, home), "provisioning covers %s", home)
@@ -145,7 +140,5 @@ func TestClaudeCodeConfigUnitNamesItsSettingsFile(t *testing.T) {
 	require.True(t, declared)
 	require.Equal(t, []string{".claude/settings.json"}, unit.HomePaths())
 	require.Equal(t, ".claude/settings.json", unit.ManagedPath())
-	require.True(t, unit.Copies("settings.json"))
-	require.False(t, unit.Copies("settings.local.json"))
 	require.Equal(t, []string{".claude/.credentials.json"}, unit.CredentialStores)
 }

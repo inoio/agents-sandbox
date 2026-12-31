@@ -1,21 +1,5 @@
 package journeys
 
-// attributionHostConfig builds the journey's host agent config from the context
-// (Harness.Learn.HostConfig). Where it holds the provider (opencode2), it is the
-// OpenAI-compatible provider the stub serves, so the credential has a
-// config-entry source; elsewhere the credential's source is the stub's
-// provisioned provider file.
-//
-// The builder reads the stub's runtime address, so the stub must be seeded before
-// this step.
-func attributionHostConfig(c *Context) (map[string]string, error) {
-	learn, err := learnFacts(c)
-	if err != nil {
-		return nil, err
-	}
-	return learn.HostConfig(c.Stub.Addr()), nil
-}
-
 // attributionScope is what the attribution journey asserts the run wrote to the
 // per-slug user scope. The host alone proves nothing: the config entry must name
 // the stub's host for the agent to reach it, so the fallback yields the same one.
@@ -35,6 +19,15 @@ var attributionScope = ScopeWant{
 // carries the header it was sent in. That observed hosts replace the entry's is
 // the analyser's unit tests' to prove; here both name the stub.
 //
+// The provider config the harness reads is the stub's own: opencode2, pi and
+// oh-my-pi take it from the stub's `home:` file, and codex's reserved config
+// file is staged inside the VM by StepSeedProviderInVM, ahead of CaptureBaseline,
+// as for the UC1-style journeys. The gate has switched the raw host-config copy
+// off before the session, so the host's own config is not what the harness reads:
+// the provider file the session read is the launcher's own provisioning, and
+// #1550's secret host gate trusts an endpoint the launcher provisioned without
+// asking, so opencode2's save names no host question.
+//
 // It runs under hostNetwork, which admits the stub, so the stub is a used
 // destination and the analyser locks egress to it. It has its own project for the
 // reason proxyObservationJourney names. Before the exit prompt is answered it
@@ -44,8 +37,7 @@ var attributionScope = ScopeWant{
 // gone.
 //
 // `--learn` skips the first-run menu (firstRunMenu returns early when --learn is
-// set), so firstrun.SeedFromHost does not run; the seeded host config reaches the
-// VM only because the seed step's launcher config sets provision-host-config: true.
+// set), so firstrun.SeedFromHost does not run.
 var attributionJourney = Journey{
 	Name:      "attribution-observed-pair",
 	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
@@ -57,9 +49,11 @@ var attributionJourney = Journey{
 		And(StepSeedProxiedStub()),
 		And(StepEnableLearnMode()),
 		And(StepEnableStrictConfigTransfer()),
-		And(StepSeedHostConfig(attributionHostConfig)),
+		And(StepSeedProviderInVM()),
 		And(StepSeedStubSecret()),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(observedPrompt)),
@@ -69,7 +63,7 @@ var attributionJourney = Journey{
 		Then(StepAssertCredentialAttributed()),
 		When(StepRemoveStubSecret()),
 		When(StepChooseExitAnsweringSecretHostQuestion(exitSaveAllKey)),
-		Then(OnlyOn(opencode2AgentName, StepAssertSecretHostQuestionShown())),
+		Then(OnlyOn(opencode2AgentName, StepAssertNoSecretHostQuestionShown())),
 		And(StepAssertScopeWritten(attributionScope)),
 		And(StepAssertNetworkNotWidened(runNetworkPolicy)),
 		And(StepAssertNetworkLockedToStub()),

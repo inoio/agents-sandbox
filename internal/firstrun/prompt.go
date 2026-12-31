@@ -64,7 +64,8 @@ func Prompt(ui PromptUI, f Facts) (Outcome, bool) {
 	if f.reopenSetup {
 		question = reopenSetupContext + "\n"
 		if f.rawProvisioning {
-			question += "Raw host provisioning is already enabled. The learning choices keep it on. " +
+			question += "Raw host provisioning is already enabled. A learning choice asks first whether to " +
+				"switch it off for this checkout; a no keeps learning off. " +
 				"To turn it off for this run, choose Configure it myself and answer no to copying host config.\n"
 		}
 		question += f.importConflictNotice()

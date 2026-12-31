@@ -97,7 +97,7 @@ func (codexPolicy) HarnessVersion() string { return codexReviewedVersion }
 
 // FileSupported admits the file the profile's unit says the transfer copies.
 func (codexPolicy) FileSupported(filePath string) bool {
-	return codexConfigUnit().Copies(path.Base(filePath))
+	return codexConfigUnit().Reads(path.Base(filePath))
 }
 
 // UnitMember admits the same file: codex merges no other into it.
@@ -230,8 +230,49 @@ func codexModelProviderConsent(
 		lookupMember(ctx.Document, codexConfigUnit().ProviderKey, provider) == nil {
 		return Consent{}, false
 	}
+	if codexProviderInCurrent(ctx, provider) {
+		return Consent{}, false
+	}
 	return Consent{
 		Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
+	}, true
+}
+
+// codexProviderIsNew reports whether provider is absent from both the baseline
+// and the current launch config.
+func codexProviderIsNew(
+	baseline EffectFingerprint, current *configdecode.TransferDocument, provider string,
+) bool {
+	entry := []string{codexConfigUnit().ProviderKey, provider}
+	return !baseline.Holds(entry) && lookupMember(current, entry...) == nil
+}
+
+func codexProviderInCurrent(ctx *PolicyContext, provider string) bool {
+	if ctx == nil {
+		return false
+	}
+	return lookupMember(ctx.Current, codexConfigUnit().ProviderKey, provider) != nil
+}
+
+// codexNewProviderConsent is the consent a new provider's entry or key needs.
+func codexNewProviderConsent(
+	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if ctx == nil || ctx.Document == nil || (len(keyPath) != 2 && len(keyPath) != 3) ||
+		keyPath[0] != codexConfigUnit().ProviderKey ||
+		!codexProviderIsNew(ctx.Baseline, ctx.Current, keyPath[1]) {
+		return Consent{}, false
+	}
+	kind := ConsentProvider
+	if len(keyPath) == 3 {
+		kind = ConsentAPIKey
+	}
+	host := ""
+	if binding, ok := codexKeyBinding(ctx.Document, keyPath[:2]); ok {
+		host = binding.Host
+	}
+	return Consent{
+		Kind: kind, Provider: keyPath[1], Host: host, EnvVar: "", Integration: "",
 	}, true
 }
 
@@ -251,7 +292,8 @@ var codexRows = func() []policyRow {
 				[]string{"model_provider"}, []string{codexConfigUnit().ProviderKey},
 			).
 			consenting(codexModelProviderConsent).having(harmless),
-		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
+		row(pathRow(codexModelProviderDecision), named("model_provider")).
+			consenting(codexModelProviderConsent).having(harmless),
 		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).saved().
 			having(harmless),
@@ -293,8 +335,9 @@ var codexRows = func() []policyRow {
 				codexFullAccess:   harmless,
 			}, undecided),
 
-		row(objectRow, providers).having(harmless),
-		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
+		row(objectRow, providers).saved().having(harmless),
+		row(pathRow(codexProviderDecision), providers, id).
+			consenting(codexNewProviderConsent).having(harmless).asOnePart(),
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
 		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
 			comparingEndpoint().havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
@@ -303,8 +346,10 @@ var codexRows = func() []policyRow {
 		// login, or the key outside an HTTPS request.
 		row(pathRow(falseOnly), providers, id, named("requires_openai_auth", "supports_websockets")).having(harmless),
 		row(numberRow(0, maxCodexProviderNumber, true), providers, id, named(codexProviderNumbers...)).having(harmless),
-		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)).having(harmless),
-		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).having(harmless),
+		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)).
+			consenting(codexNewProviderConsent).having(harmless),
+		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).
+			consenting(codexNewProviderConsent).having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), providers, id, named(
 			"http_headers", keyCodexEnvHTTPHeaders, "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
 		// They redirect the user's OpenAI login.
@@ -575,7 +620,9 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 		// The sandbox substitutes no secret for a local host, and a variable
 		// name cannot start with a digit.
 		return refuse(ReasonCredentialUnclassified)
-	case seedsForUninterceptedPort(ctx, append(slices.Clone(provider), keyCodexBaseURL)...):
+	case refusesUninterceptedPortCredential(
+		ctx, keyPath, node, append(slices.Clone(provider), keyCodexBaseURL)...,
+	):
 		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.RenamedTo = keyCodexEnvKey
@@ -603,7 +650,8 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		conflict := refuse(ReasonCredentialConflict)
 		conflict.Meaning = headerLimitMeaning(binding.HeaderFields())
 		return conflict
-	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
+	case !declared && ctx.Direction == TransferSeed &&
+		uninterceptedPortEndpoint(ctx.Document, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
 		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.EnvVar = name

@@ -108,8 +108,9 @@ func writeBackSettingLines(
 	return settings
 }
 
-// narrowWriteBackPart keeps part's paths, nodes, and effects that a change covers;
-// its caller offers only a part that holds a change.
+// narrowWriteBackPart keeps part's paths, nodes, and effects that a change covers,
+// and each node's branches that lead to a change; its caller offers only a part
+// that holds a change.
 func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
 	var narrowed settingPart
 	for index, path := range part.paths {
@@ -117,11 +118,34 @@ func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
 			continue
 		}
 		narrowed.paths = append(narrowed.paths, path)
-		narrowed.nodes = append(narrowed.nodes, part.nodes[index])
+		narrowed.nodes = append(narrowed.nodes, narrowWriteBackNode(part.nodes[index], path, changes))
 		narrowed.effects = append(narrowed.effects, part.effects[index])
 	}
 	narrowed.effect = strongestEffect(narrowed.effects)
 	return narrowed
+}
+
+// narrowWriteBackNode keeps the object branches that lead to a change; a value
+// at a changed path is kept whole.
+func narrowWriteBackNode(
+	node *configdecode.TransferValue, keyPath []string, changes [][]string,
+) *configdecode.TransferValue {
+	if slices.ContainsFunc(changes, func(change []string) bool { return slices.Equal(change, keyPath) }) {
+		return node
+	}
+	narrowed := *node
+	narrowed.Members = nil
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(keyPath), member.Key)
+		if !slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(change, memberPath) }) {
+			continue
+		}
+		narrowed.Members = append(narrowed.Members, configdecode.TransferMember{
+			Key: member.Key, KeyOffset: member.KeyOffset,
+			Value: narrowWriteBackNode(member.Value, memberPath, changes),
+		})
+	}
+	return &narrowed
 }
 
 // describe fills in what the summary shows of setting. A refused setting shows

@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -168,6 +169,178 @@ base_url = "https://api.example/v1"
 	}
 	if strings.Contains(findings[0].Writes[0].Text, token) || strings.Contains(findings[0].Evidence.Summary, token) {
 		t.Error("the secret proposal exposed the token value")
+	}
+}
+
+func TestObservationLeavesANewCodexProviderTokenToTheWriteBackBesideADeclaredEnvKey(t *testing.T) {
+	const (
+		configPath = ".codex/config.toml"
+		token      = "opaque-gateway-value-without-a-shape"
+		baseline   = `model = "gpt-5"
+model_provider = "other"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+`
+		candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	)
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(strictSlug), "OTHER_KEY",
+		envsecret.SecretSpec{
+			Value: "other-value", Hosts: []string{"llm.other.example"}, HeaderFields: []string{"authorization"},
+		}))
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: configPath, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, candidate)
+	readBackState, err := readback.Read(home, "codex", readback.Manifest{})
+	require.NoError(t, err)
+	require.Len(t, readBackState.Static, 1)
+
+	findings := ObservationFindings(SessionFacts{
+		Paths: paths, Slug: strictSlug, Agent: "codex", StrictTransfer: true,
+		Home: home, Baseline: fingerprint, ReadBack: readBackState,
+	})
+
+	require.Empty(t, findings, "the new provider's token is written with its grouped provider choice")
+}
+
+func TestObservationKeepsANewCodexProviderTokenWhenAnotherChangeRefusesTheSave(t *testing.T) {
+	const (
+		configPath = ".codex/config.toml"
+		token      = "opaque-gateway-value-without-a-shape"
+		baseline   = `model = "gpt-5"
+model_provider = "other"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+`
+		candidate = `model = "gpt-5.6"
+model_provider = "corp"
+
+[model_providers.other]
+base_url = "https://llm.other.example/v1"
+env_key = "OTHER_KEY"
+wire_api = "responses"
+
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+experimental_bearer_token = "` + token + `"
+`
+	)
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(strictSlug), "OTHER_KEY",
+		envsecret.SecretSpec{
+			Value: "other-value", Hosts: []string{"llm.other.example"}, HeaderFields: []string{"authorization"},
+		}))
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: configPath, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, candidate)
+	readBackState, err := readback.Read(home, "codex", readback.Manifest{})
+	require.NoError(t, err)
+	require.Len(t, readBackState.Static, 1)
+
+	findings := ObservationFindings(SessionFacts{
+		Paths: paths, Slug: strictSlug, Agent: "codex", StrictTransfer: true,
+		Home: home, Baseline: fingerprint, ReadBack: readBackState,
+	})
+
+	require.Len(t, findings, 1, "a refused unit leaves the Codex token to the independent secret proposal")
+	secret := findings[0].Writes[0].Secret()
+	require.NotNil(t, secret)
+	require.Equal(t, "CORP_API_KEY", secret.EnvVar)
+	require.Contains(t, findings[0].Writes[0].Text, `env_key = "CORP_API_KEY"`)
+}
+
+func TestObservationLeavesANewClaudeCodeProviderKeyToTheWriteBack(t *testing.T) {
+	const (
+		configPath = ".claude/settings.json"
+		secret     = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+		baseline   = `{"model":"sonnet"}`
+	)
+	credential := func(envVar string) readback.Credential {
+		return readback.Credential{
+			Kind: readback.CredentialStatic, Source: configPath, Provider: "anthropic", EnvVar: envVar,
+			Value: secret, Hosts: []string{"llm.example.com"}, Path: []string{"env", envVar},
+		}
+	}
+	for name, tc := range map[string]struct {
+		candidate string
+		refused   bool
+		static    []readback.Credential
+	}{
+		"accepted unit": {
+			candidate: `{"model":"opus","env":{"ANTHROPIC_API_KEY":"` + secret + `",` +
+				`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			static: []readback.Credential{credential("ANTHROPIC_API_KEY")},
+		},
+		"refused unit": {
+			candidate: `{"model":"opus","env":{"ANTHROPIC_API_KEY":"` + secret + `",` +
+				`"ANTHROPIC_AUTH_TOKEN":"` + secret + `",` +
+				`"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			refused: true,
+			static: []readback.Credential{
+				credential("ANTHROPIC_API_KEY"),
+				credential("ANTHROPIC_AUTH_TOKEN"),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			policy, ok := transfer.WriteBackPolicyFor("claude-code")
+			require.True(t, ok)
+			baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+				Path: configPath, Content: []byte(baseline),
+			}})
+			require.Nil(t, refusal)
+			fingerprint, err := transfer.FingerprintEffect(policy, baselineEffect)
+			require.NoError(t, err)
+			home := t.TempDir()
+			writeManagedConfig(t, home, configPath, tc.candidate)
+			files, refusal := transfer.ReadUnit(home, policy)
+			require.Nil(t, refusal)
+			writeBack := transfer.WriteBack(transfer.WriteBackRequest{
+				Policy: policy, Baseline: fingerprint, Files: files,
+			})
+			require.Equal(t, tc.refused, len(writeBack.Refusals) > 0)
+
+			findings := ObservationFindings(SessionFacts{
+				Paths: paths, Slug: strictSlug, Agent: "claude-code", StrictTransfer: true,
+				Home: home, Baseline: fingerprint, ReadBack: readback.ReadBack{Static: tc.static},
+			})
+
+			require.Empty(t, findings, "claude-code has no native indirection fallback for the key")
+		})
 	}
 }
 

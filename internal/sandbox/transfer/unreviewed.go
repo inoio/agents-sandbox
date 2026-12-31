@@ -56,7 +56,7 @@ func (req WriteBackRequest) saving(managed []byte, result WriteBackResult, chang
 	maps.Copy(headers, req.HeaderScopes)
 	maps.Copy(literal, req.LiteralPlaceholders)
 	for _, credential := range result.Credentials {
-		if !slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(credential.Path, change) }) {
+		if !result.selectsCredential(credential.Path, changes) {
 			continue
 		}
 		literal[credential.EnvVar] = true

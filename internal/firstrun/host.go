@@ -155,8 +155,7 @@ func strictTransferPolicy(agentName string, strictTransfer bool) (transfer.Trans
 
 // transferUnitMember reports whether a host file belongs to the transfer unit
 // of an agent seeding through the strict transfer. The unit installs whole or
-// not at all, so every member reaches the seed, including one the merge never
-// reads (opencode2's config.json) or one over the read cap.
+// not at all, so every member reaches the seed, including one over the read cap.
 func transferUnitMember(agentName, relativePath string, strictTransfer bool) bool {
 	policy, strict := strictTransferPolicy(agentName, strictTransfer)
 	return strict && policy.UnitMember(relativePath)

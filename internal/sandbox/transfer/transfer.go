@@ -153,6 +153,14 @@ type PolicyContext struct {
 	LiteralPlaceholders map[string]bool
 	// UnitDocuments are the other documents the harness merges with Document.
 	UnitDocuments []*configdecode.TransferDocument
+	// Baseline is the recorded start effect, when a write-back asks whether a
+	// provider is new.
+	//exhaustruct:optional
+	Baseline EffectFingerprint
+	// Current is the current launch config, when a write-back asks whether a
+	// provider is new.
+	//exhaustruct:optional
+	Current *configdecode.TransferDocument
 }
 
 // CompareMode is how the write-back compares a path with the baseline.
@@ -328,6 +336,10 @@ type TransferRequest struct {
 	// setting, which leaves what the walk refuses in any case.
 	//exhaustruct:optional
 	authorizeAll bool
+	// Baseline is the recorded start effect, when a write-back asks whether a
+	// credential is unchanged.
+	//exhaustruct:optional
+	Baseline EffectFingerprint
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -426,6 +438,8 @@ type TransferResult struct {
 	stored []HeaderSecret
 	// storedValues are those credentials themselves, of any length.
 	storedValues []string
+	// renamedPaths pairs each member a credential renamed with its new path.
+	renamedPaths [][2][]string
 }
 
 // MissingSecret is a secret a reference needs and nothing declares:
@@ -517,6 +531,14 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Credentials = credentials
+	for _, static := range walk.statics {
+		if static.binding.RenamedTo == "" {
+			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="codex is the only policy that renames, and every static it accepts renames, so breaking here never skips a later rename"
+			continue
+		}
+		renamed := append(slices.Clone(static.path[:len(static.path)-1]), static.binding.RenamedTo)
+		result.renamedPaths = append(result.renamedPaths, [2][]string{slices.Clone(static.path), renamed})
+	}
 	result.removedCredentials = walk.removedCredentials
 	result.References = walk.references
 	// Encode fails only for a tree no parser produces, and the walk parsed this
@@ -597,6 +619,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 			HeaderScopes:        req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
+			Baseline:            req.Baseline,
 		},
 		walk:               &walk,
 		assumeAuthorized:   req.authorizeAll,

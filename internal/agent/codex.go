@@ -79,7 +79,6 @@ func (codexProfile) VMConfigPath(home string) string {
 var codexConfigUnit = ConfigUnit{
 	Dir:              ".codex",
 	Files:            []string{codexConfigFileName},
-	Uncopied:         nil,
 	Managed:          codexConfigFileName,
 	ProviderKey:      "model_providers",
 	CredentialStores: []string{".codex/auth.json"},

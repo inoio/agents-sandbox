@@ -32,6 +32,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -478,6 +479,25 @@ type sessionIdentity struct {
 	// mounts are the configured mounts plus the shared git dir bind an outside
 	// worktree needs, computed once and passed explicitly to later stages.
 	mounts mounts.Mounts
+	// configFiles is the provisioning config loaded by resolve-identity when a
+	// configured bind mount exists, so a write conflict aborts before any state
+	// or VM work and does not reload the config later.
+	configFiles *reprovision.ConfigFiles
+}
+
+// loadConfigFilesForMountCheck loads the provisioning config and rejects writes
+// under a configured bind mount before any state or VM work.
+func loadConfigFilesForMountCheck(
+	a agent.Resolved, opts options.RunOptions, configured mounts.Mounts, ui termio.Logger,
+) (*reprovision.ConfigFiles, error) {
+	configFiles, err := reprovision.LoadConfigFiles(a, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
+	if err != nil {
+		return nil, err
+	}
+	if err := reprovision.ValidateMountWrites(configFiles, configured); err != nil {
+		return nil, err
+	}
+	return configFiles, nil
 }
 
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
@@ -501,14 +521,22 @@ func resolveIdentityStage(
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
 	}
-	return sessionIdentity{
-		cwd:      cwd,
-		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
-		agent:    opts.ResolvedAgent,
-		identity: identity,
-		key:      key,
-		mounts:   withSharedGitDirMount(opts.Mounts, identity, ui),
-	}, nil
+	session := sessionIdentity{
+		cwd:         cwd,
+		guestCWD:    guestWorkspacePath(identity.BindRoot, cwd),
+		agent:       opts.ResolvedAgent,
+		identity:    identity,
+		key:         key,
+		mounts:      withSharedGitDirMount(opts.Mounts, identity, ui),
+		configFiles: nil,
+	}
+	if len(opts.Mounts) > 0 {
+		session.configFiles, err = loadConfigFilesForMountCheck(session.agent, opts, opts.Mounts, ui)
+		if err != nil {
+			return sessionIdentity{}, err
+		}
+	}
+	return session, nil
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
@@ -899,7 +927,7 @@ func ensureHomeForRun(
 			ctx, client, dclient, session.key, session.mounts, decision.RunInfo, skipVM, opts, ui,
 		)
 	}
-	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, session.mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, session.key, opts, session.mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -996,7 +1024,7 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui homeUI,
 ) (preparedHome, error) {
-	env, fingerprints, freshState, err := loadHomeInputs(k, opts, mounts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(ctx, k, opts, mounts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
@@ -1032,9 +1060,13 @@ func ensureHomeStage(
 // loadHomeInputs loads the host env/secret files once and reports whether the
 // key's home state is absent or unreadable for this run.
 func loadHomeInputs(
-	k state.Key, opts options.RunOptions, configuredMounts mounts.Mounts, ui termio.Logger,
+	ctx context.Context,
+	k state.Key,
+	opts options.RunOptions,
+	configuredMounts mounts.Mounts,
+	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, configuredMounts, ui)
+	env, fingerprints, err := loadEnvFingerprints(ctx, opts, configuredMounts, ui)
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
 	}
@@ -1129,9 +1161,13 @@ func assessReconfig(
 	if err := validateNetworkWithSecrets(paths, opts, home.env.Secrets); err != nil {
 		return reconfigAssessment{}, err
 	}
-	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
-	if err != nil {
-		return reconfigAssessment{}, err
+	configFiles := session.configFiles
+	if configFiles == nil {
+		var err error
+		configFiles, err = reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
+		if err != nil {
+			return reconfigAssessment{}, err
+		}
 	}
 	bindMountTargets := mounts.MountTargets(session.mounts)
 	configFiles.BindMountTargets = bindMountTargets
@@ -1670,6 +1706,7 @@ func sandboxSetupFor(
 		DaemonReadyTimeout: opts.DaemonReadyTimeout,
 		Seams: vm.SetupSeams{
 			ProjectVMLock:   opts.Seams.ProjectVMLock,
+			BootSetupLock:   opts.Seams.BootSetupLock,
 			HookInteractive: opts.Seams.HookInteractive,
 			DaemonHealth:    opts.Seams.DaemonHealth,
 		},
@@ -2051,16 +2088,30 @@ func hostEnvDefaultsFor(seams options.Seams) func(scopes []configpaths.ConfigSco
 	return hostEnvDefaults
 }
 
+// acquireSecretReadLock takes the per-slug lock the automatic secret writers
+// hold, waiting only while the launch context lasts, so the launch reads and
+// fingerprints secret files against a settled slug state. It is a seam so tests
+// can drive the lock without a filesystem.
+var acquireSecretReadLock = state.AcquireSlugLockContext
+
 // loadEnvFingerprints reads the host env and secret files once per run and
 // derives the VM-config fingerprints from that single read, so the persisted
 // fingerprints and the env/secrets baked into a newly created VM cannot
 // disagree. The host-derived environment defaults are merged under the
 // configured values, so a configured value wins.
 func loadEnvFingerprints(
+	ctx context.Context,
 	opts options.RunOptions,
 	configuredMounts mounts.Mounts,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
+	release, err := acquireSecretReadLock(ctx, opts.ConfigSlug, secretbinding.LockName, func() {
+		ui.Info(secretbinding.LockWaitNotice(opts.ConfigSlug))
+	})
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, fmt.Errorf("lock env and secret files: %w", err)
+	}
+	defer release()
 	paths := configpaths.Get()
 	scopes := configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug)
 	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)

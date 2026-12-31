@@ -66,11 +66,13 @@ sequenceDiagram
     participant V as Home volume<br/>and agent
     end
     H->>L: Read and check
+    opt The host copy was on
+        L->>You: Switch the host copy off?
+    end
     L->>You: What do you want to take over?
     You->>L: Your choice
     L->>C: Settings, instructions, skills, keys
-    opt Host copy was switched on (plan, issue 1525)
-        L->>You: Switch the host copy off? (plan, issue 1525)
+    opt The home volume may hold an earlier copy
         L->>You: Start with a new home volume?
     end
     C->>V: Start: config and instructions
@@ -78,9 +80,10 @@ sequenceDiagram
     Note over You,V: Continues like way B from "You work"
 ```
 
-Not built yet:
-
-- Offer to switch the host copy off after an import (planned): [#1525](https://github.com/inoio/agents-sandbox/issues/1525)
+Learning needs the raw host copy off: while `provision-host-config` still resolves on, a learning start asks once to
+switch it off for this checkout. A yes writes `provision-host-config: false` to the per-repository config, a no keeps
+learning off, and a copy the project config or `AGENTS_SANDBOX_PROVISION_HOST_CONFIG` sets leaves learning off
+without a question.
 
 A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
 The old home volume may still hold host credentials, which is why a new one is offered.
@@ -116,6 +119,9 @@ sequenceDiagram
     box Sandbox
     participant V as Home volume<br/>and agent
     end
+    opt The host copy was on
+        L->>You: Switch the host copy off?
+    end
     C->>V: Start (often with little config)
     You->>V: You work: sign in, change settings
     V->>L: Network requests, recorded by a proxy if it starts
@@ -135,8 +141,8 @@ sequenceDiagram
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
-For Codex, secrets, network rules, plain settings such as the model, and the reviewed sandbox, approval and web search
-settings are saved today.
+For Claude Code and Codex, a new provider is saved with its key, endpoint and model. For Codex, secrets, network rules,
+plain settings such as the model, and the reviewed sandbox, approval and web search settings are saved today.
 
 ### What a session saves
 
@@ -152,10 +158,9 @@ flowchart TD
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
 
-Not built yet, all part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
+Not built yet, part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
 
 - Settings that are not reviewed, offered one by one
-- Saving a new provider with its key for Claude Code and Codex
 
 opencode2's reviewed MCP
 servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in

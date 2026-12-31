@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -46,6 +48,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -684,6 +687,232 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxWaitsForTheInFlightSecretWriterAndReadsTheSettledState
+// pins that a launch waits for a writer holding the slug lock and reads only
+// the state the writer settles on: a rolled-back seed addition never reaches
+// the VM or the persisted fingerprint, and a committed addition does.
+func TestPrepareSandboxWaitsForTheInFlightSecretWriterAndReadsTheSettledState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before string
+		after  string
+		want   string
+	}{
+		{
+			name:   "rolled back addition",
+			before: "TOKEN:\n  value: rolled-back\n  host: api.example.com\n",
+			after:  "TOKEN:\n  value: pre-seed\n  host: api.example.com\n",
+			want:   "pre-seed",
+		},
+		{
+			name:   "committed addition",
+			before: "TOKEN:\n  value: pre-seed\n  host: api.example.com\n",
+			after:  "TOKEN:\n  value: committed\n  host: api.example.com\n",
+			want:   "committed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			slug := "widget-abc"
+			testutil.WriteFile(
+				t,
+				configpaths.Get().UserSlugConfigDir(slug),
+				configpaths.EnvSecretFileName+".yaml",
+				tc.before,
+			)
+
+			withMockAgentLatestVersion(t, "1.5.0")
+			installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+			key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+			mock := newCreatedProjectVMMock(key)
+			msbtest.WithMsbMock(t, mock)
+			seedPrepareHomeState(t, key, "1.5.0")
+
+			released := false
+			restore := acquireSecretReadLock
+			t.Cleanup(func() { acquireSecretReadLock = restore })
+			acquireSecretReadLock = func(_ context.Context, gotSlug, name string, onWait func()) (func(), error) {
+				require.Equal(t, slug, gotSlug)
+				require.Equal(t, secretbinding.LockName, name)
+				onWait()
+				testutil.WriteFile(
+					t,
+					configpaths.Get().UserSlugConfigDir(slug),
+					configpaths.EnvSecretFileName+".yaml",
+					tc.after,
+				)
+				return func() { released = true }, nil
+			}
+
+			ui := termiotest.NewTestMock(t)
+			sess, err := PrepareSandbox(
+				context.Background(),
+				sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: slug}),
+				false,
+				&ui,
+			)
+			require.NoError(t, err)
+			defer sess.Cleanup()
+
+			require.Contains(t, ui.InfoCalls, secretbinding.LockWaitNotice(slug))
+			require.True(t, released, "the secret read lock was released")
+			require.Len(t, mock.CreatedSandboxCalls, 1)
+			spec := mock.CreatedSandboxCalls[0].Spec
+			require.Len(t, spec.Secrets, 1)
+			require.Equal(t, "TOKEN", spec.Secrets[0].EnvVar)
+			require.Equal(t, tc.want, spec.Secrets[0].Value)
+
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t,
+				state.BuildSecretState(spec.Secrets).Hash, persisted.SecretState.Hash,
+				"the persisted fingerprint matches the settled secret",
+			)
+		})
+	}
+}
+
+// TestPrepareSandboxFailsBeforeStateOrVMMutationWhenTheSecretReadLockFails
+// pins that a lock acquisition failure aborts the launch before any state
+// write, home change, or VM mutation, and performs no unlocked read.
+func TestPrepareSandboxFailsBeforeStateOrVMMutationWhenTheSecretReadLockFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+
+	lockErr := errors.New("secret read lock unavailable")
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
+		return nil, lockErr
+	}
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: "widget-abc"}),
+		false,
+		&ui,
+	)
+	require.ErrorIs(t, err, lockErr)
+	require.Nil(t, sess)
+	require.False(t, statePresent(t, key), "the launch persisted state despite the lock failure")
+	require.Empty(t, mock.CreatedSandboxCalls, "the launch created a VM despite the lock failure")
+}
+
+// waitNoticeUI signals when the secret read lock wait notice reaches the UI.
+type waitNoticeUI struct {
+	*termiotest.Mock
+
+	notice string
+	waited chan struct{}
+	once   sync.Once
+}
+
+func (u *waitNoticeUI) Info(msg string) {
+	u.Mock.Info(msg)
+	if msg == u.notice {
+		u.once.Do(func() { close(u.waited) })
+	}
+}
+
+// TestPrepareSandboxCancelsWhileWaitingForTheSecretReadLockWithoutMutatingState
+// pins that a launch blocked on the secret read lock stops when its context is
+// canceled, before any state write or VM mutation.
+func TestPrepareSandboxCancelsWhileWaitingForTheSecretReadLockWithoutMutatingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	slug := "widget-abc"
+	lockPath := filepath.Join(
+		configpaths.Get().UserStateDir(), "locks", slug, secretbinding.LockName,
+	)
+	require.NoError(t, os.MkdirAll(filepath.Dir(lockPath), 0o700))
+	holder, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Close() })
+	require.NoError(t, hostlock.Exclusive(holder))
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mockUI := termiotest.NewTestMock(t)
+	ui := &waitNoticeUI{
+		Mock:   &mockUI,
+		notice: secretbinding.LockWaitNotice(slug),
+		waited: make(chan struct{}),
+	}
+	runOptions := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: slug})
+	type prepareResult struct {
+		session *Session
+		err     error
+	}
+	done := make(chan prepareResult, 1)
+	go func() {
+		session, err := PrepareSandbox(ctx, runOptions, false, ui)
+		done <- prepareResult{session: session, err: err}
+	}()
+
+	select {
+	case <-ui.waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PrepareSandbox did not report the secret read lock wait")
+	}
+	cancel()
+
+	var result prepareResult
+	select {
+	case result = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PrepareSandbox did not return after its context was canceled")
+	}
+	require.ErrorIs(t, result.err, context.Canceled)
+	require.Nil(t, result.session)
+	require.Equal(t, []string{secretbinding.LockWaitNotice(slug)}, mockUI.InfoCalls)
+	require.False(t, statePresent(t, key), "the launch persisted state despite the lock cancellation")
+	require.Empty(t, mock.CreatedSandboxCalls, "the launch created a VM despite the lock cancellation")
+}
+
+// TestPrepareSandboxAcquiresTheSecretReadLockAfterASeedReleasesIt pins that the
+// seed and the launch take the same per-slug lock sequentially: a seed that
+// held and released the lock does not leave the launch with a non-reentrant
+// lock error.
+func TestPrepareSandboxAcquiresTheSecretReadLockAfterASeedReleasesIt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	msbtest.WithMsbMock(t, mock)
+	seedPrepareHomeState(t, key, "1.5.0")
+
+	seedRelease, err := state.AcquireSlugLock(slug, secretbinding.LockName, nil)
+	require.NoError(t, err)
+	seedRelease()
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: slug}),
+		false,
+		&ui,
+	)
+	require.NoError(t, err)
+	defer sess.Cleanup()
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+}
+
 // TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues pins that a
 // host-derived default fills only the keys the configured env leaves absent,
 // and that the fingerprint records the merged env.
@@ -698,7 +927,12 @@ func TestLoadEnvFingerprintsAppliesHostDefaultsUnderEnvFileValues(t *testing.T) 
 	t.Cleanup(func() { hostEnvDefaults = orig })
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{}, nil, &ui)
+	env, fingerprints, err := loadEnvFingerprints(
+		context.Background(),
+		options.RunOptions{ConfigSlug: testConfigSlug},
+		nil,
+		&ui,
+	)
 	require.NoError(t, err)
 
 	if env.Vars["TZ"] != "From/File" {
@@ -723,7 +957,7 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	_, err := ensureHomeStage(
 		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode2"}, nil,
-		image.ImageInfo{}, true, options.RunOptions{}, &ui,
+		image.ImageInfo{}, true, options.RunOptions{ConfigSlug: testConfigSlug}, &ui,
 	)
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
@@ -749,7 +983,7 @@ func TestLoadEnvFingerprintsPassesConfigScopesToHostDefaults(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	_, _, err := loadEnvFingerprints(opts, opts.Mounts, &ui)
+	_, _, err := loadEnvFingerprints(context.Background(), opts, opts.Mounts, &ui)
 	require.NoError(t, err)
 
 	want := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
@@ -1132,6 +1366,98 @@ func TestPrepareSandboxLeavesAgentConfigInConfiguredBindMountUntouched(t *testin
 	}
 }
 
+// TestPrepareSandboxRefusesProvisioningWriteUnderBindMount pins that a home
+// entry at or beneath a configured bind mount aborts at resolve-identity,
+// before any state is written or VM is stopped, recreated, or created.
+func TestPrepareSandboxRefusesProvisioningWriteUnderBindMount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	stubPrepareSandboxImage(t)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	seedPrepareHomeState(t, key, "1.5.0")
+	beforeState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState before: %v", err)
+	}
+
+	mountSource := t.TempDir()
+	homeSource := filepath.Join(mountSource, "settings.xml")
+	testutil.WritePath(t, homeSource, "<settings/>")
+	configFile := filepath.Join(configpaths.Get().UserConfigDir(), "config.yaml")
+	testutil.WritePath(t, configFile, ""+
+		"mounts:\n"+
+		"  /home/dev/.m2: "+mountSource+"\n"+
+		"home:\n"+
+		"  .m2/settings.xml: "+homeSource+"\n")
+	resolver, err := viperconfig.NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	resolvedMounts, err := mounts.ResolveBindMounts(resolver.Config().Mounts)
+	if err != nil {
+		t.Fatalf("ResolveBindMounts: %v", err)
+	}
+
+	connectSandbox := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: newPrepareTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: connectSandbox,
+	}
+	mock := preparedImageMsbMock()
+	mock.SetGotSandbox(handle)
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: resolvedMounts}),
+		false,
+		&ui,
+	)
+	if sess != nil {
+		t.Fatalf("PrepareSandbox returned a session, want nil on invalid configuration")
+	}
+	if err == nil {
+		t.Fatal("PrepareSandbox succeeded, want a mount-write conflict error")
+	}
+	for _, want := range []string{
+		configFile,
+		"/home/dev/.m2",
+		mountSource,
+		`.m2/settings.xml`,
+		"Mount a subdirectory instead",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("PrepareSandbox error = %v, want it to name %q", err, want)
+		}
+	}
+	if len(mock.CreatedSandboxCalls) != 0 {
+		t.Errorf("created %d sandbox(es), want 0", len(mock.CreatedSandboxCalls))
+	}
+	if handle.DidStop || handle.DidRmv || handle.Destroyed || len(handle.ModifiedOptions) != 0 {
+		t.Errorf(
+			"the existing VM was touched: stop=%v remove=%v destroy=%v modify=%d",
+			handle.DidStop, handle.DidRmv, handle.Destroyed, len(handle.ModifiedOptions),
+		)
+	}
+	afterState, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState after: %v", err)
+	}
+	if diff := cmp.Diff(beforeState, afterState); diff != "" {
+		t.Errorf("state changed on a refused configuration (-before +after):\n%s", diff)
+	}
+}
+
 // TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation pins that
 // fresh-VM fingerprints are written and a stale pending live-modify record is
 // cleared while the exclusive project lock is still held, before ensure-vm
@@ -1304,9 +1630,9 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	opts := options.RunOptions{Agent: "opencode2", TmpSize: "2G"}
+	opts := options.RunOptions{Agent: "opencode2", TmpSize: "2G", ConfigSlug: testConfigSlug}
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(opts, opts.Mounts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(context.Background(), opts, opts.Mounts, &seedUI)
 	require.NoError(t, err)
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
@@ -2426,9 +2752,14 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 	testutil.WriteFile(t, scopes[1].Dir, configpaths.EnvSecretFileName, "OTHER=value@project.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, generic, err := loadEnvFingerprints(options.RunOptions{}, nil, &ui)
+	_, generic, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: "widget-aaa"}, nil, &ui)
 	require.NoError(t, err)
-	_, withSlug, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-bbb"}, nil, &ui)
+	_, withSlug, err := loadEnvFingerprints(
+		context.Background(),
+		options.RunOptions{ConfigSlug: "widget-bbb"},
+		nil,
+		&ui,
+	)
 	require.NoError(t, err)
 
 	if diff := cmp.Diff(withSlug.Env, generic.Env); diff != "" {
@@ -2657,8 +2988,9 @@ func seedRunnerImageHomeState(
 	baseOpts options.RunOptions,
 ) {
 	t.Helper()
+	baseOpts = resolvedRunOptions(t, baseOpts)
 	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(baseOpts, baseOpts.Mounts, &seedUI)
+	_, fingerprints, err := loadEnvFingerprints(context.Background(), baseOpts, baseOpts.Mounts, &seedUI)
 	require.NoError(t, err)
 	if err := seedHomeState(key, state.HomeState{
 		HomeVolume:   homeVol,
@@ -5317,8 +5649,11 @@ func TestPrepareSandboxPolicyNowDoesNotOfferRemember(t *testing.T) {
 // does.
 func liveFlowFingerprints(t *testing.T, opts options.RunOptions) state.Fingerprints {
 	t.Helper()
+	if opts.ConfigSlug == "" {
+		opts.ConfigSlug = testConfigSlug
+	}
 	ui := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(opts, opts.Mounts, &ui)
+	_, fingerprints, err := loadEnvFingerprints(context.Background(), opts, opts.Mounts, &ui)
 	if err != nil {
 		t.Fatalf("loadEnvFingerprints: %v", err)
 	}

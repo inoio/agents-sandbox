@@ -4,10 +4,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // writeBackOf compares a session's opencode.jsonc candidate against the
@@ -162,6 +164,51 @@ func TestWriteBackSettingsExcludeSecretsOutsideWrittenChanges(t *testing.T) {
 	require.Empty(t, settings[0].Secrets, "an unchanged key is not stored with the model change")
 }
 
+func TestNarrowSettingsToChangesKeepsASettingWithoutARenderedLine(t *testing.T) {
+	t.Parallel()
+	setting := ImportSetting{Name: "original", Paths: [][]string{{"a"}}}
+	narrowed := narrowSettingsToChanges(
+		[]ImportSetting{setting}, []ImportSetting{{Name: "other", Paths: [][]string{{"b"}}}})
+	if diff := cmp.Diff([]ImportSetting{setting}, narrowed); diff != "" {
+		t.Fatalf("narrowed settings (-want +got):\n%s", diff)
+	}
+}
+
+func TestNarrowSettingsToChangesKeepsSelectionPathsAndLaterSettings(t *testing.T) {
+	t.Parallel()
+	unmatched := ImportSetting{Name: "unmatched", Paths: [][]string{{"x"}}}
+	matched := ImportSetting{Name: "original", Paths: [][]string{{"a", "b"}, {"a", "c"}}}
+	rendered := ImportSetting{Name: "narrowed", Paths: [][]string{{"a", "b"}}}
+	want := []ImportSetting{
+		unmatched,
+		{Name: "narrowed", Paths: matched.Paths},
+	}
+
+	narrowed := narrowSettingsToChanges([]ImportSetting{unmatched, matched}, []ImportSetting{rendered})
+
+	if diff := cmp.Diff(want, narrowed); diff != "" {
+		t.Fatalf("narrowed settings (-want +got):\n%s", diff)
+	}
+}
+
+func TestWriteBackSettingsForShowsOnlyTheLeavesOfTheChanges(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"p":{"name":"P","options":{"baseURL":"https://llm.example.com/v1"}}}}`)
+	require.Empty(t, result.Refusals)
+
+	settings := result.SettingsFor([][]string{{"provider", "p", "options", "baseURL"}})
+
+	require.Len(t, settings, 1)
+	if diff := cmp.Diff(`{"options": {"baseURL": "https://llm.example.com/v1"}}`, settings[0].Value); diff != "" {
+		t.Fatalf("shown value (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([][]string{{"provider", "p"}}, settings[0].Paths); diff != "" {
+		t.Fatalf("part paths (-want +got):\n%s", diff)
+	}
+	require.Equal(t, "provider.p", settings[0].Name)
+}
+
 func TestWriteBackSettingsListOnlyChangedParts(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t,
@@ -182,7 +229,7 @@ func TestWriteBackSettingsListOnlyChangedPathsOfAJointPart(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(candidate), 1<<20)
 	require.NoError(t, err)
 	files := []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}}
-	parts := writeBackParts(policy, document)
+	parts := writeBackParts(policy, document, nil, nil)
 
 	apiKey := writeBackSettingLines(policy, document, UnitWalk{}, files, parts,
 		[][]string{{"env", "ANTHROPIC_API_KEY"}})
@@ -602,6 +649,16 @@ func TestWriteBackAsksConsentForANewProviderAndItsKey(t *testing.T) {
 	require.Len(t, result.Credentials, 1)
 	require.Equal(t, "ANTHROPIC_API_KEY", result.Credentials[0].EnvVar)
 	require.NotContains(t, effectAt(t, result, "provider"), "sk-ant-abc123def456")
+}
+
+func TestWriteBackRefusesANewLiteralKeyForAnEndpointOnAnotherPort(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"p":{"options":{"baseURL":"https://llm.example.com:8443/v1",`+
+			`"apiKey":"sk-literal-abc123def456"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, refusalReasons(result))
+	require.Empty(t, result.Changes)
 }
 
 func TestWriteBackAsksConsentForAModelTargetingAProviderOutsideTheBaseline(t *testing.T) {
@@ -1101,4 +1158,100 @@ func TestWholePartsHoldsBackAPartThatLostAChange(t *testing.T) {
 	require.Equal(t,
 		PartSplit{Kept: [][]string{model}, Held: [][]string{search}, Missing: [][]string{sandbox}},
 		result.WholeParts([][]string{model, search}))
+}
+
+func TestChangedMembersSavedTogetherCollectsEachChangedMemberOfASavedPart(t *testing.T) {
+	t.Parallel()
+	parts := []settingPart{
+		{paths: [][]string{{"unsaved"}}},
+		{savedTogether: true, paths: [][]string{{"group"}}},
+		{savedTogether: true, paths: [][]string{{"empty"}}},
+	}
+	changed := [][]string{{"unsaved"}, {"group", "a"}, {"group", "a"}, {"other"}}
+
+	require.Equal(t, [][][]string{{{"group", "a"}}}, changedMembersSavedTogether(parts, changed))
+}
+
+func TestRenameChangePathsAndRenamedPath(t *testing.T) {
+	t.Parallel()
+	renames := [][2][]string{{{"a", "b"}, {"a", "e"}}}
+	changes := [][]string{{"a", "b"}, {"d"}}
+
+	require.Equal(t, [][]string{{"a", "e"}, {"d"}}, renameChangePaths(renames, changes))
+	require.Equal(t, [][]string{{"a", "e", "c"}}, renameChangePaths(renames, [][]string{{"a", "b", "c"}}))
+	require.Equal(t, [][]string{{"d"}}, renameChangePaths(nil, [][]string{{"d"}}))
+	require.Nil(t, renameChangePaths(renames, nil))
+	require.Equal(t, []string{"a", "e", "c"}, renamedPath(renames, []string{"a", "b", "c"}))
+	require.Equal(t, []string{"d"}, renamedPath(renames, []string{"d"}))
+	long := [][2][]string{{{"a", "b", "c"}, {"x"}}}
+	require.Equal(t, []string{"x", "d"}, renamedPath(long, []string{"a", "b", "c", "d"}))
+}
+
+func TestCandidateChangePathsMapsEachEffectPathToItsCandidatePath(t *testing.T) {
+	t.Parallel()
+	renames := [][2][]string{
+		{{"candidate", "path"}, {"effect"}},
+		{{"other"}, {"effect", "nested"}},
+	}
+	changes := [][]string{
+		{"effect", "nested", "leaf"},
+		{"z"},
+	}
+	want := [][]string{
+		{"candidate", "path", "nested", "leaf"},
+		{"z"},
+	}
+
+	if diff := cmp.Diff(want, candidateChangePaths(renames, changes)); diff != "" {
+		t.Fatalf("candidate changes (-want +got):\n%s", diff)
+	}
+}
+
+func TestWriteBackRefusalNumbersAnUnnamedKeyFromOne(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"provider":{"bad id":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.NotEmpty(t, result.Refusals)
+	require.Equal(t, []string{"provider", "<key 1>"}, result.Refusals[0].Refusal.Location)
+}
+
+func TestSettingsForMatchesCandidatePathAndRenamedEffectPath(t *testing.T) {
+	t.Parallel()
+	secret := HeaderSecret{Path: []string{"a", "b"}, Host: "h"}
+	result := WriteBackResult{
+		Settings: []ImportSetting{{Paths: [][]string{{"a", "b"}}, Secrets: []HeaderSecret{secret}}},
+		renames:  [][2][]string{{{"a", "b"}, {"a", "e"}}},
+	}
+
+	require.Len(t, result.SettingsFor([][]string{{"a", "e"}}), 1)
+	require.Len(t, result.SettingsFor([][]string{{"a", "b"}}), 1)
+	settings := result.SettingsFor([][]string{{"a", "e"}})
+	require.Equal(t, []HeaderSecret{secret}, settings[0].Secrets)
+	require.Empty(t, result.SettingsFor([][]string{{"a", "other"}}))
+}
+
+func TestConsentsForMatchesCandidatePathAndRenamedEffectPath(t *testing.T) {
+	t.Parallel()
+	consent := Consent{Kind: ConsentAPIKey, Provider: "corp", Host: "h"}
+	result := WriteBackResult{
+		consentPaths: []consentAt{{path: []string{"a", "b"}, consent: consent}},
+		renames:      [][2][]string{{{"a", "b"}, {"a", "e"}}},
+	}
+
+	require.Equal(t, []Consent{consent}, result.ConsentsFor([][]string{{"a", "e"}}))
+	require.Equal(t, []Consent{consent}, result.ConsentsFor([][]string{{"a", "b"}}))
+	require.Empty(t, result.ConsentsFor([][]string{{"x"}}))
+}
+
+func TestWrittenCredentialsAndReferencesFilterByChanges(t *testing.T) {
+	t.Parallel()
+	result := WriteBackResult{
+		Credentials: []readback.Credential{{Path: []string{"a", "token"}}},
+		References:  []CredentialReference{{Path: []string{"b", "ref"}}},
+		renames:     [][2][]string{{{"a", "token"}, {"a", "env_key"}}},
+	}
+	require.Len(t, result.WrittenCredentials([][]string{{"a", "env_key"}}), 1)
+	require.Empty(t, result.WrittenCredentials([][]string{{"other"}}))
+	require.Len(t, result.WrittenReferences([][]string{{"b", "ref"}}), 1)
+	require.Empty(t, result.WrittenReferences([][]string{{"other"}}))
 }

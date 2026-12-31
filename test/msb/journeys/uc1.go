@@ -52,6 +52,8 @@ var uc1Journey = Journey{
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnByUsing)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnByUsing)),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(uc1Prompt)),

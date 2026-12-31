@@ -64,8 +64,8 @@ document: member and element order survive, but comments and the original format
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
 after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
-`opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
-as skipped. Any other `opencode*` file is reported and not copied.
+`opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
+on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 
 A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
 `package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
@@ -288,7 +288,7 @@ can be imported in the [summary](#settings-that-run-a-program).
 
 With `provision-host-config: true`, your host's `settings.json` reaches the sandbox unchanged, hooks and any secrets in
 it included, whatever you chose, unless agents-sandbox provides a `settings.json` of its own. A refused import writes
-none. The import warns you when this applies.
+none.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
@@ -358,8 +358,11 @@ them on, because they change each other's meaning. For the same reason, if agent
 security settings, it saves none of them and names them. It names and leaves out size limits and other reviewed `features`. A
 removed setting is not removed from your managed config.
 
-Every other reviewed setting is fixed. If the session changes or removes `model_provider`, a `model_providers` entry,
-or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
+A new provider — a `model_providers` entry whose id is absent from the start config and the current config snippets —
+is asked as one choice with its `model_provider` and model; a literal token becomes the secret its `env_key` names,
+limited to `authorization`, and requires port 443 as on import.
+Every other reviewed setting is fixed. If the session changes or removes an existing `model_provider`, `model_providers`
+entry, or another fixed setting, agents-sandbox saves nothing from that session. Removing `sandbox_mode`, `approval_policy` or
 `web_search` refuses the whole save too, and so does replacing a reviewed value with `approval_policy = "never"`.
 `approval_policy = "never"` stays unreviewed: an added value is named and left out, and `approval_policy = "untrusted"` or
 a non-string `approval_policy`, such as a `granular` table, refuses the save. The `profile` selector and the full
@@ -377,6 +380,7 @@ per-slug user config for this repository; it never writes a project or group con
 file inside the sandbox, learn mode still proposes to store it as a secret; name it with `env_key` in your own
 `config.toml`, in place of the token.
 
+A new provider's model also needs its `model_provider`; the choice covers both in one line, saved whole or not at all.
 If `provision-host-config: true` copies your host `~/.codex/config.toml` into the sandbox and no agents-sandbox config
 for Codex exists yet, learn mode does not save a new one because it would replace the copied file. In that case, import
 the host config with `agents-sandbox run --agent codex --setup`, then set `provision-host-config: false`.
@@ -505,8 +509,9 @@ host models.dev records, else the reviewed default host of providers such as `an
 provider's own host; a gateway, also under a listed provider id such as `openai`, gets an unlimited secret. A region- or
 account-bound provider such as `azure` needs a `baseURL`. A credential for a remote `https` endpoint on a port other
 than 443, such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox
-inserts secrets only on port 443, so the credential would never authenticate. A reference to a secret you already
-declared is still copied. A literal key for an `https://host.microsandbox.internal`
+inserts secrets only on port 443, so the credential would never authenticate. Write-back also refuses a new or changed
+literal credential on such a port; only one unchanged from the baseline does not block another change. A reference to a
+secret you already declared is still copied. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
 `NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`
@@ -578,7 +583,8 @@ host agent config can bring the menu back.
 ## Reopen the setup menu
 
 To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
-interactive terminal. To select a specific agent, add `--agent <name>`.
+interactive terminal. To select a specific agent, add `--agent <name>`. `--yes` cannot be combined with `--setup`:
+setup asks questions that `--yes` does not answer.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
 Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
@@ -597,9 +603,13 @@ nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 
 The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
-review after the session. Both learning choices keep your existing
-`provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
-for this run; answering no disables raw provisioning for this run even if you enabled it in your config.
+review after the session. While `provision-host-config` is on, both learning choices ask first to switch it off for
+this checkout, because learning derives its own config: a yes sets `provision-host-config: false` in the
+per-repository config, and a no keeps learning off. A copy the project config or
+`AGENTS_SANDBOX_PROVISION_HOST_CONFIG` sets is refused there without asking, since a written config value cannot
+override either: run `agents-sandbox config harden`, or unset the variable, to switch it off. **Configure it
+myself** asks whether to copy raw host config into the sandbox for this run; answering no disables raw
+provisioning for this run even if you enabled it in your config.
 
 A host import writes to the user config shared by all clones of the same repository. Setup checks the config layers
 visible from the checkout where you run it. If the import creates the primary `opencode2/` directory, another clone
@@ -757,9 +767,11 @@ so every clone of it shares the same settings. It proposes:
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
   what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so their selection lines
-  start under **Leave out** until you switch them on; a rule added to `ask` or `deny` and the `plan` mode need no choice. Nothing is saved if the
-  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table, including
-  a base URL whose path import leaves for you to choose.
+  start under **Leave out** until you switch them on; a rule added to `ask` or `deny` and the `plan` mode need no choice. A new provider — no API
+  key, auth token or base URL in the start config or the current config snippets — is asked as one choice with its
+  endpoint, key and model, and saves the key as a secret limited to its header. Nothing is saved if the session removed a rule from `ask` or `deny`, changed
+  the API key, auth token or base URL when one was already configured (including a base URL whose path import leaves for
+  you to choose), or set both an API key and an auth token.
 
   A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
   started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or

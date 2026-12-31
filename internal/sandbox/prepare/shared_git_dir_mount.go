@@ -48,6 +48,11 @@ func withSharedGitDirMount(configured mounts.Mounts, identity git.Identity, ui t
 	if withGitDir == nil {
 		withGitDir = mounts.Mounts{}
 	}
-	withGitDir[target] = mounts.BindMount{Source: identity.SharedGitDir, Readonly: false}
+	withGitDir[target] = mounts.BindMount{
+		Source:           identity.SharedGitDir,
+		Readonly:         false,
+		ConfiguredSource: "",
+		ConfigFile:       "",
+	}
 	return withGitDir
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -1000,6 +1001,41 @@ func TestStepAssertSecretHostQuestionShown(t *testing.T) {
 	}
 }
 
+// TestStepAssertNoSecretHostQuestionShown pins the copy-off save's negative
+// side: a launcher that trusts its own provisioned endpoint (#1525's copy-off
+// route) saves the learned secret without the #1550 host question, and a
+// partly read question is not yet an ask.
+func TestStepAssertNoSecretHostQuestionShown(t *testing.T) {
+	silent := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf 'agents-sandbox learned: 1 services reached, 1 keys used.'; exit 0")
+	if _, err := silent.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	silent.DrainOutput(time.Second)
+	if err := StepAssertNoSecretHostQuestionShown().Run(stubHostContext(t, silent)); err != nil {
+		t.Errorf("a save without a question: %v", err)
+	}
+	asked := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf '"+secretHostQuestionLine(stubHost)+"'; exit 0")
+	if _, err := asked.WaitExit(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	asked.DrainOutput(time.Second)
+	if err := StepAssertNoSecretHostQuestionShown().Run(stubHostContext(t, asked)); err == nil ||
+		!strings.Contains(err.Error(), "asked a secret host question") {
+		t.Errorf("an asked save: err = %v, want the asked-question failure", err)
+	}
+	partial := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+		"printf '%s' '"+strings.TrimSuffix(secretHostQuestionLine(stubHost), "[y/N]: ")+"'; exit 0")
+	if err := StepAssertNoSecretHostQuestionShown().Run(stubHostContext(t, partial)); err != nil {
+		t.Errorf("a partly read question judged as an ask: %v", err)
+	}
+	if err := StepAssertNoSecretHostQuestionShown().Run(&Context{TB: t}); err == nil ||
+		!strings.Contains(err.Error(), "no session") {
+		t.Errorf("without a session: err = %v, want the missing-session error", err)
+	}
+}
+
 func TestStepChooseExitAnsweringSecretHostQuestion(t *testing.T) {
 	script := `read choice && [ "$choice" = s ] || exit 3; ` +
 		`printf '` + secretHostQuestionLine(stubHost) + `'; ` +
@@ -1277,5 +1313,242 @@ func TestSecretHostQuestionIsJudgedOnlyWhenCompleteAndByTheExactHost(t *testing.
 	other := secretHostQuestionLine("stub.example.evil")
 	if err := requireSecretHostQuestionNamesStubHost(other, "stub.example"); err == nil {
 		t.Error("a host that only starts with the stub host was accepted")
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferDeclinesAskedOffer pins the answering step's
+// happy path: the launcher asks (the run switched the raw host-config copy
+// off), the step answers no so the volume the previous launch of the shared
+// project created is kept, and it only returns after the launcher reports the
+// volume settled.
+func TestStepAnswerHomeVolumeOfferDeclinesAskedOffer(t *testing.T) {
+	script := "echo 'provision-host-config is off, but home volume \"vol-real\" may hold a copy of " +
+		"your host config from before, credentials included.'; " +
+		"echo 'Start with a new home volume? A stopped project VM, if present, will be removed with anything installed in it. [y/N]: '; " +
+		"read choice && [ \"$choice\" = n ] || exit 7; " +
+		"echo 'Keeping home volume \"vol-real\". starts a new one later.'; sleep 4; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	step := StepAnswerHomeVolumeOffer()
+	if err := step.Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if step.Name != "the user declines a new home volume, if the launcher offers one" {
+		t.Errorf("step name = %q, want the declining step's name", step.Name)
+	}
+	code, err := ses.WaitExit(6 * time.Second)
+	if err != nil || code != 0 {
+		t.Fatalf("child exited %d (%v), want 0 (the n answer refused or the settle marker never showed)", code, err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferDoesNothingWhenNotAsked pins that a launch whose
+// launcher shows the readiness marker before any offer is left alone: the step
+// races the question against the progress signals, so a question that arrives
+// after a progress signal wins is never the step's to answer — the launcher's
+// later stage prints its own prompt and never took the step's input.
+func TestStepAnswerHomeVolumeOfferDoesNothingWhenNotAsked(t *testing.T) {
+	script := "echo '📁 /workspace something the editor drew'; read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if ses.HasExited() {
+		t.Fatalf("child exited although the step raced the readiness marker and wrote nothing")
+	}
+}
+
+// shortStepBudget scales the journeys step budgets in the caller's test
+// environment down: the step's launcher is a shell child whose markers are
+// immediate, so a failing wait must surface in seconds instead of the scaled
+// TuiReadyTimeout's minutes, which belong to real VM launches.
+func shortStepBudget(t *testing.T) {
+	t.Helper()
+	// The factor is the suite's own budget seam; driver.SmokeTimeoutFactor reads it.
+	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.02")
+}
+
+// TestStepAnswerHomeVolumeOfferRacesTheTUIWhenMarkerless pins the no-marker
+// shape (opencode2 and pi's specs name no readiness marker and take over the
+// screen): the step treats the launcher's drawn TUI as the launcher's progress
+// past the offer window, so a launch that never asks is answered by no one. The
+// script draws the sequence with printf's octal escape: the CI runner's sh is
+// dash, whose printf prints a \xHH escape literally.
+func TestStepAnswerHomeVolumeOfferRacesTheTUIWhenMarkerless(t *testing.T) {
+	shortStepBudget(t)
+	script := "printf 'launcher output\\n\\033[?1049h tui\\n'; read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if code, err := ses.WaitExit(500 * time.Millisecond); err == nil || code != 0 {
+		t.Fatalf("child exited %d (%v). the step must have let the read it never answered block", code, err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferWaitsForTheDrawnTUIWhenMarkerless pins the
+// no-marker shape against a launch whose TUI takes a moment: the step waits
+// until the launcher drew its screen, so a launcher whose first poll showed
+// neither the offer nor the TUI was never answered for.
+func TestStepAnswerHomeVolumeOfferWaitsForTheDrawnTUIWhenMarkerless(t *testing.T) {
+	shortStepBudget(t)
+	script := "sleep 0.3; printf 'launcher output\\n\\033[?1049h drawn tui\\n'; read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if !strings.Contains(driver.StripANSI(ses.Output()), "drawn tui") {
+		t.Fatalf("the step returned before the launcher's drawn TUI:\n%s", driver.StripANSI(ses.Output()))
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion pins that the step
+// keeps polling past an output that shows neither the question nor progress:
+// the child withholds both for a moment, and the step only answers once the
+// question arrives.
+func TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion(t *testing.T) {
+	script := "sleep 0.3; echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; " +
+		"echo 'Keeping home volume \"vol-real\".'; sleep 3; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	code, err := ses.WaitExit(6 * time.Second)
+	if err != nil || code != 0 {
+		t.Fatalf("child exited %d (%v). the step must answer after the deferred question", code, err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferSurfacesAWriteFailure pins the answering step's
+// own write failure: a closed session refuses the write, and the step names the
+// failed answer with its cause rather than falling through to a wait the
+// launcher cannot answer.
+func TestStepAnswerHomeVolumeOfferSurfacesAWriteFailure(t *testing.T) {
+	script := "echo 'Start with a new home volume? [y/N]: '; sleep 10"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(driver.StripANSI(ses.Output()), "Start with a new home volume?") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond) //testenv:allow the write-failure unit waits for a live PTY child's output
+	}
+	ses.Close()
+	err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}})
+	if err == nil || !strings.Contains(err.Error(), "answer the new-home-volume question") {
+		t.Fatalf("err = %v, want the answered-question failure", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatalf("err = %v, want the write failure as its cause", err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferReportsANoSettleLauncher pins the settle wait's
+// failure: the launcher took the answer and left before the settle notice, so
+// the step reports the ask rather than promising a kept volume it cannot see.
+func TestStepAnswerHomeVolumeOfferReportsANoSettleLauncher(t *testing.T) {
+	script := "echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err == nil ||
+		!strings.Contains(err.Error(), "Keeping home volume") {
+		t.Fatalf("err = %v, want the settle-marker failure", err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferRacesTheTUIPastADelayedReadinessMarker pins the
+// marker-set shape against a launcher that draws its full-screen TUI first: a
+// spec with a readiness marker keeps waiting for it, so the step returns only
+// after the marker the launcher printed behind its TUI, never at the TUI.
+func TestStepAnswerHomeVolumeOfferRacesTheTUIPastADelayedReadinessMarker(t *testing.T) {
+	shortStepBudget(t)
+	script := "printf 'launcher output\\n\\033[?1049h tui\\n'; sleep 0.3; echo '📁 /workspace something the editor drew'; " +
+		"read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	spec := driver.Spec{ReadyMarker: "📁 /workspace"}
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: spec}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	output := driver.StripANSI(ses.Output())
+	if !strings.Contains(output, "📁 /workspace") {
+		t.Fatalf("the step returned before the readiness marker it races:\n%s", output)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog pins the harness-dialog
+// shape between the offer and the ready marker: claude-code launched with an
+// imported env key asks about the key before its splash, so the step treats the
+// dialog as the launch's own progress instead of waiting the budget out, and
+// answers nothing that belongs to the approval step after it.
+func TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog(t *testing.T) {
+	shortStepBudget(t)
+	script := "echo 'Detected a custom API key in your environment'; read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	c := &Context{
+		TB:      t,
+		Session: ses,
+		Agent:   claudeCodeAgentName,
+		Harness: Harnesses[claudeCodeAgentName],
+		Spec:    driver.Spec{ReadyMarker: "Claude Code"},
+	}
+	if err := StepAnswerHomeVolumeOffer().Run(c); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if ses.HasExited() {
+		t.Fatalf("child exited although the step raced the env-key dialog and wrote nothing")
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferRacesTheSetupScreenMarker pins the setup-screen
+// marker in the race: a harness with a first-start setup screen must leave the
+// step at that screen (the launcher reached its setup), never at the offer
+// question a launcher that later asks would print — the offer precedes the
+// setup screen, so a winner at the screen's marker proves the volume was
+// settled rather than asked.
+func TestStepAnswerHomeVolumeOfferRacesTheSetupScreenMarker(t *testing.T) {
+	script := "echo 'Ctrl+C exit setup'; sleep 0.3; echo 'Start with a new home volume? [y/N]: '; read marker; exit 5"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	c := &Context{
+		TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "ready"},
+		Harness: Harness{Drive: Driving{Setup: &SetupScreen{Marker: "Ctrl+C exit setup", ExitKeys: []byte{9}}}},
+	}
+	if err := StepAnswerHomeVolumeOffer().Run(c); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	if strings.Contains(driver.StripANSI(ses.Output()), newHomeVolumeQuestion) {
+		t.Fatalf("the step raced past the setup screen to the offer question:\n%s", driver.StripANSI(ses.Output()))
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferReportsAnEarlyExitAfterTheTUI pins that a
+// launcher that draws its screen and leaves is reported as an exit: the drawn
+// TUI is progress only while the launcher is alive, and the exit's own error
+// names it.
+func TestStepAnswerHomeVolumeOfferReportsAnEarlyExitAfterTheTUI(t *testing.T) {
+	shortStepBudget(t)
+	script := "printf 'launcher output\\n\\033[?1049h drawn tui\\n'; exit 4"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	// A drawn TUI counts as progress while the launcher runs, so the exit must
+	// be observed before the step looks.
+	require.Eventually(t, ses.HasExited, 10*time.Second, time.Millisecond)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err == nil ||
+		!strings.Contains(err.Error(), "exited before") {
+		t.Fatalf("err = %v, want the exited-before-any-progress failure", err)
+	}
+}
+
+// TestStepAnswerHomeVolumeOfferReportsAnExitedLauncher pins the failure when the
+// launcher leaves before any race marker appears: the step's wait reports the
+// exit rather than answering a question that no longer exists.
+func TestStepAnswerHomeVolumeOfferReportsAnExitedLauncher(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "exit 0")
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{ReadyMarker: "📁 /workspace"}}); err == nil ||
+		!strings.Contains(err.Error(), "exited before") {
+		t.Fatalf("err = %v, want the exited-before-any-marker failure", err)
+	}
+}
+
+func TestStepAnswerHomeVolumeOfferNeedsASession(t *testing.T) {
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t}); err == nil ||
+		!strings.Contains(err.Error(), "no session") {
+		t.Fatalf("StepAnswerHomeVolumeOffer without a session = %v, want the missing-session error", err)
 	}
 }

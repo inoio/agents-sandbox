@@ -23,6 +23,8 @@ Scenario: uc1-learn-by-using
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-by-using
   When the user chooses learn-by-using in the first-run menu
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -58,7 +60,9 @@ Scenario: uc4-learn-from-host
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   And the user accepts what a strict import asks, if the harness has one, except on codex
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -95,6 +99,8 @@ Scenario: strict-upgrade-from-default-copy
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -141,6 +147,8 @@ Scenario: config-learn-replay
   And the strict config transfer is on
   And the provider is configured inside the VM
   And the user runs `agents-sandbox run --learn`
+  And the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   And the harness TUI comes up
   And the user quits the harness and the learn exit prompt appears
@@ -176,8 +184,10 @@ Scenario: later-config-learn
   And the experimental learn gate is on
   And the strict config transfer is on
   And the provider is configured inside the VM
-  And the per-slug scope is recorded before the run
   When the user runs `agents-sandbox run --learn`
+  And the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
+  And the per-slug scope is recorded before the learning write
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user quits the harness and the learn exit prompt appears
@@ -232,9 +242,11 @@ Scenario: attribution-observed-pair
   And the stub provider is provisioned into the VM on a route through the learn proxy
   And the experimental learn gate is on
   And the strict config transfer is on
-  And the host holds the harness's own config
+  And the provider is configured inside the VM
   And the host configures the harness's key as a secret for the stub
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -247,7 +259,7 @@ Scenario: attribution-observed-pair
   When the host removes the secret declaration the session started with
   When the user answers the exit prompt with Save all, accepting the secret host question if asked
   # check
-  Then the secret host question named the stub host, only on opencode2
+  Then the copy-off save asks no secret host question, only on opencode2
   # check
   And the per-slug scope holds the learned credential
   # check
@@ -273,6 +285,8 @@ Scenario: strict-config-write-back
   And the strict config transfer is on
   And the launcher merges the agent's config snippets
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user turns compaction off and adds an asked provider
@@ -311,6 +325,7 @@ Scenario: strict-config-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   # check
   Then the seed offers the secret by variable, host and header, never by value
   When the user lets the seed create the secret
@@ -319,6 +334,7 @@ Scenario: strict-config-seed
   When the user leaves the plugin out
   # check
   Then the user accepts the import summary, which names mcp.servers.context7, mcp.servers.github, Leave out:, your formatters do not run in the sandbox
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   # check
@@ -351,6 +367,7 @@ Scenario: strict-claude-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   # check
   Then the seed offers only the hook that can run in the sandbox
   When the user imports all hooks but one, asked one by one
@@ -360,6 +377,7 @@ Scenario: strict-claude-seed
   When the user switches on statusLine in the import summary
   # check
   Then the user accepts the import summary, which names model, ANTHROPIC_API_KEY, stored as a secret for api.anthropic.com, copies its script ~/.claude/hooks/journeys-status.sh
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -446,8 +464,10 @@ Scenario: strict-claude-subscription-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   # check
   Then the user accepts the import summary, which names model
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   # check
@@ -522,6 +542,8 @@ Scenario: strict-claude-save
   And the strict config transfer is on
   And the launcher is configured with the harness's stub settings
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user runs /model claude-opus-5-5
@@ -560,6 +582,8 @@ Scenario: review-and-save
   And the launcher is configured with the harness's stub settings
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user runs /model claude-opus-5-5
@@ -600,6 +624,7 @@ Scenario: strict-codex-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   # check
   Then the seed offers the hooks of both codex files
   When the user imports all hooks but one, asked one by one
@@ -611,6 +636,7 @@ Scenario: strict-codex-seed
   When the user takes over an endpoint the question warns about
   And the user takes over an endpoint the question warns about
   And codex asks to review the hooks, and the user trusts them
+  And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   # check
   And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
@@ -678,6 +704,8 @@ Scenario: strict-codex-save
   And the strict config transfer is on
   And the launcher is configured with the harness's stub settings
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the stub answers the next turn by running "sed -i '1i model_verbosity = \"high\"' ~/.codex/config.toml"
@@ -697,6 +725,44 @@ Scenario: strict-codex-save
   Then the harness TUI comes up
   # check
   And the VM's new home has no old-home sentinel and holds Codex's saved plain setting
+  When the user quits the harness and the launcher exits 0
+```
+
+## strict-new-provider
+
+Runs on: claude-code, codex
+
+Network profile: `host`
+
+Not yet:
+
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves a new provider with its key and model for claude-code and codex; the other harnesses have no reviewed write-back policy (#1459)
+
+```gherkin
+Scenario: strict-new-provider
+  Given the journey runs on a project of its own (strictnewprovider)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the session configures a new provider with its key and model
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt and saves the new provider selection
+  # check
+  Then the per-slug config holds the new provider, its key and its model
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved new provider config
   When the user quits the harness and the launcher exits 0
 ```
 
@@ -721,7 +787,9 @@ Scenario: imported-key-upstream
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
   And the user accepts what the import asks
+  And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   # check
   And the imported secret is limited to the provider's host and headers
@@ -743,6 +811,37 @@ Scenario: imported-key-upstream
   And the provider's host receives the turn with the real key in its header
   # check
   And the VM home and environment hold no copy of the imported host credential
+```
+
+## learning-gate-keeps-the-copy-on
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the declined #1525 copy-off question is harness-independent: one answer proves the refusal, and the learning journeys drive a learning run (#1525)
+
+```gherkin
+Scenario: learning-gate-keeps-the-copy-on
+  Given the journey runs on a project of its own (gateno)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  When the user runs `agents-sandbox run --learn`
+  When the user declines switching the raw host-config copy off for learning
+  Then the harness TUI comes up
+  When the user quits the harness and the launcher exits 0
+  # check
+  Then the declined question wrote nothing to the per-slug scope
+  When the user runs `agents-sandbox config learn`
+  # check
+  Then config learn reports no learning session to review
+  When the user runs `agents-sandbox run --learn`
+  When the user declines switching the raw host-config copy off for learning
+  Then the harness TUI comes up
+  When the user quits the harness and the launcher exits 0
+  # check
+  Then the declined question wrote nothing to the per-slug scope
 ```
 
 ## core-session
@@ -880,6 +979,8 @@ Scenario: proxy-observes-the-stub
   And the stub provider is provisioned into the VM on a route through the learn proxy
   And the experimental learn gate is on
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
   Then the stub provider served the turn
@@ -907,6 +1008,8 @@ Scenario: learn-exposed-login-key
   And the strict config transfer is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
@@ -941,6 +1044,8 @@ Scenario: learn-login-key-env-route
   And the strict config transfer is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
+  When the user switches the raw host-config copy off for learning
+  And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all

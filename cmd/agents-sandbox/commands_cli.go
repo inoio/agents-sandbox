@@ -73,9 +73,11 @@ type loggerPrompterUI interface {
 	termio.Prompter
 }
 
-// interactiveUI is the role set a flow needs when it only checks whether the
-// terminal can answer prompts.
+// interactiveUI is the role set a flow needs when it checks whether the
+// terminal can answer prompts. HasTerminal tells a missing terminal apart from
+// --yes, which clears IsInteractive but not the terminal.
 type interactiveUI interface {
+	HasTerminal() bool
 	IsInteractive() bool
 }
 
@@ -135,6 +137,9 @@ func runSetupMenu(
 		if opts.Setup {
 			return learn.SetupReservation{}, errors.New("setup ended without a choice")
 		}
+		return learn.SetupReservation{}, nil
+	}
+	if outcome.Learn && !learningRequiresHostCopyOff(ui, opts, slug, key.Agent) {
 		return learn.SetupReservation{}, nil
 	}
 	// A "no" to the host config stands even if the menu cannot finish.
@@ -235,8 +240,6 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
 	}
-	warnUnchangedHostConfig(ui, facts.Agent, facts.Slug, hostHome,
-		opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
 }
 
 // reportLeftOutSettings names what of the host config the user left out.
@@ -789,6 +792,9 @@ func validateExplicitSetup(cmd *cobra.Command, ui interactiveUI, checkoutSlug st
 	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
 		return errors.New("--setup requires a run that attaches to the agent")
 	case !ui.IsInteractive():
+		if ui.HasTerminal() {
+			return errors.New("--setup cannot be combined with --yes: setup asks questions that --yes does not answer")
+		}
 		return errors.New("--setup requires an interactive terminal")
 	}
 	profile, err := resolveAgentFlag(cmd)
@@ -829,6 +835,14 @@ func offerRunLearning(
 ) (context.Context, learn.SetupReservation) {
 	explicitLearn := opts.Learn
 	continueUnfinishedLearning(ctx, ui, opts, mode)
+	// Learning on this run requires the raw host-config copy off: the gate asks
+	// while the resolved setting is on, and a refusal keeps learning off and
+	// returns before the menu, which would otherwise re-offer a learning
+	// choice and re-ask the question.
+	if opts.Learn && !mode.SkipsVM() && !opts.ServeOnly &&
+		!learningRequiresHostCopyOff(ui, opts, opts.ConfigSlug, opts.Agent) {
+		return ctx, learn.SetupReservation{}
+	}
 	continuing := opts.Learn && !explicitLearn
 	reservation := offerFirstRunMenu(ui, opts, mode)
 	if opts.Learn && !explicitLearn {

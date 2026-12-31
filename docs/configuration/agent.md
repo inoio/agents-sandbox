@@ -139,6 +139,11 @@ agents-sandbox provisions a single agent config into the VM. No embedded provide
 Instead, the agent config is assembled from **snippet files** that match the agent's snippet pattern, collected from the
 agent config directories (generic user, per-slug user, project), and written to the agent's VM config path:
 
+> **Warning:** never put an API key or token into a snippet, or any other file in these config directories: everything
+> there is copied into the VM as plain text — snippets merged, and the [verbatim mirror](#verbatim-config-directory-mirror)
+> verbatim. Declare the key as a secret on the host and reference it in the snippet (for example `{env:NAME}` for
+> opencode2, `api_key_env` for kimi-code); see [Secrets]({% link configuration/secrets.md %}).
+
 - **opencode2** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`) in the
   `opencode2/` launcher config dirs (or the legacy `opencode/` fallback) and merge to
   `/home/dev/.config/opencode/opencode.jsonc`.
@@ -185,9 +190,10 @@ that no snippet could be merged.
 Run `agents-sandbox config agent` to print the merged config that would be provisioned into the VM.
 
 > **Note:** the merged config is written to the agent's VM config path (for opencode2, `opencode.jsonc`, the last file
-> opencode2 loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
+> opencode2 loads: `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
 > files of the config-file family (for opencode2: `config.json`, `opencode.json`, …) are removed from the VM so a stale
-> copy of any of them cannot shadow it. Cleanup skips a main config or sibling covered by a configured bind mount,
+> copy of any of them cannot shadow it. config.json is the v1 name opencode2 does not read any more; it stays a family
+> name only so the launcher keeps cleaning it up and never mirrors or imports a host copy. Cleanup skips a main config or sibling covered by a configured bind mount,
 > since the mounted path may refer to a host file.
 
 ### Settings the agent writes itself
@@ -219,7 +225,9 @@ Two families of files are *not* mirrored:
 - Files matching the agent's snippet pattern (`opencode*.json*`, `settings*.json*`, `config*.toml`, …) are **deep-merged** (see [Config
   snippet merge](#config-snippet-merge)), never mirrored.
 - The agent's config-file family (for opencode2: `config.json`, `opencode.json`, `opencode.jsonc`, …) is **reserved for
-  the merged output** and never mirrored, so a mirror copy cannot shadow the merged snippet config.
+  the merged output** and never mirrored, so a mirror copy cannot shadow the merged snippet config. config.json is the
+  v1 name opencode2 no longer reads; it stays in the family so a host copy is never mirrored and a stale VM copy is
+  still removed.
 
 Precedence when the same VM path is reachable from multiple sources:
 
@@ -244,9 +252,10 @@ setting and derives a managed config from a real session without copying the hos
 
 The drop-in copy is scoped to the agent's settings and, for opencode2, its credential file. Runtime state is not copied:
 
-- **opencode2** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
-  `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
-  the VM unless a configured bind mount covers it, or a `home:` entry or the config-dir mirror provides it) plus
+- **opencode2** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, the top-level `config.json`,
+  which is the v1 name opencode2 no longer reads, and `service.json`, which holds the password of an
+  `opencode serve --service` on the host; every run tries to remove a stale copy of both from the VM unless a configured
+  bind mount covers it or a `home:` entry provides it, and the config-dir mirror can provide `service.json` only) plus
   `~/.local/share/opencode/auth.json`.
   `node_modules/` is not copied because packages built on your machine do not run reliably in the Linux VM. When
   `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run` warns that plugins importing them will
@@ -312,13 +321,15 @@ To turn the drop-in copy on (config **and** credentials), set `provision-host-co
 provision-host-config: true
 ```
 
-With it on, the whole host-config copy runs (for opencode2: `~/.config/opencode/**` and `auth.json`), while the snippet
+With it on, the whole host-config copy runs (for opencode2: the drop-in `~/.config/opencode/**` copy and `auth.json`),
+while the snippet
 merge and `home:` mappings keep working. Leaving it off — the default — skips that copy entirely, so only the snippet
 merge and `home:` mappings apply.
 
 ### Switching the drop-in copy off again
 
-Turning provisioning off does not wipe an existing home volume. On each setup, the main config is reconciled unless it or
+Turning provisioning off does not wipe an existing home volume. The credentials copied in while provisioning was on stay
+in it: rotate them, or replace the volume. On each setup, the main config is reconciled unless it or
 its recorded base is covered by a configured bind mount. Other files in its config-file family are removed unless they are
 covered by a configured bind mount or targeted by your explicit `home:` mappings. Copied files outside that family may
 remain because the launcher keeps no inventory of the full host copy. Instead, `run` and `shell` offer a new home volume when the recorded one may hold a copy.

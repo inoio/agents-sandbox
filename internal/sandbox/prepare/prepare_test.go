@@ -41,6 +41,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -107,7 +108,12 @@ func TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets(t *testing.T) {
 	)
 
 	ui := termiotest.NewTestMock(t)
-	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
+	env, fingerprints, err := loadEnvFingerprints(
+		context.Background(),
+		options.RunOptions{ConfigSlug: "widget-abc"},
+		nil,
+		&ui,
+	)
 	require.NoError(t, err)
 
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
@@ -146,7 +152,7 @@ func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testin
 	t.Cleanup(restore)
 
 	ui := termiotest.NewTestMock(t)
-	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
+	env, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, nil, &ui)
 	require.NoError(t, err)
 	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
 	require.NotContains(t, env.Vars, "PROJECT_ONLY")
@@ -156,6 +162,119 @@ func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testin
 	}
 	require.Contains(t, names, "GROUP_SECRET")
 	require.NotContains(t, names, "PROJECT_SECRET")
+}
+
+// TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive pins that
+// the launch read takes the per-slug lock the automatic secret writers hold,
+// keeps it through the env/secret load and fingerprint derivation, and releases
+// it before returning.
+func TestLoadEnvFingerprintsHoldsTheSecretReadLockAroundReadAndDerive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	testutil.WriteFile(
+		t,
+		configpaths.Get().UserSlugConfigDir(slug),
+		configpaths.EnvSecretFileName+".yaml",
+		"TOKEN:\n  value: token-value\n  host: api.example.com\n",
+	)
+	var locked []string
+	held := false
+	released := false
+	derivedWhileHeld := false
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, slug, name string, _ func()) (func(), error) {
+		locked = append(locked, slug+"/"+name)
+		held = true
+		return func() {
+			held = false
+			released = true
+		}, nil
+	}
+
+	opts := options.RunOptions{
+		ConfigSlug: slug,
+		Seams: options.Seams{
+			HostEnvDefaults: func([]configpaths.ConfigScope) map[string]string {
+				derivedWhileHeld = held
+				return nil
+			},
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	env, fingerprints, err := loadEnvFingerprints(context.Background(), opts, nil, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{slug + "/" + secretbinding.LockName}, locked)
+	require.True(t, derivedWhileHeld, "the env/secret read and fingerprint derivation ran under the lock")
+	require.True(t, released, "the lock was released after deriving the fingerprints")
+	require.False(t, held)
+	require.Equal(t, state.BuildSecretState(env.Secrets).Hash, fingerprints.Secret.Hash)
+}
+
+// TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock pins that the
+// launch read shows the shared wait notice through its UI when another
+// launcher holds the slug lock.
+func TestLoadEnvFingerprintsSaysWhyItWaitsForTheSecretReadLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, _, _ string, onWait func()) (func(), error) {
+		onWait()
+		return func() {}, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{secretbinding.LockWaitNotice(slug)}, ui.InfoCalls)
+}
+
+// TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure pins that a
+// secret load failure still releases the lock it acquired.
+func TestLoadEnvFingerprintsReleasesTheSecretReadLockOnALoadFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	secretFile := filepath.Join(
+		configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+	)
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+	released := 0
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
+		return func() { released++ }, nil
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.ErrorContains(t, err, secretFile)
+	require.Equal(t, 1, released, "the lock was released after the failed load")
+}
+
+// TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails pins that
+// a lock acquisition failure fails the read instead of falling back to an
+// unlocked read of the secret files.
+func TestLoadEnvFingerprintsFailsBeforeReadingWhenTheSecretReadLockFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	secretFile := filepath.Join(
+		configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
+	)
+	testutil.WritePath(t, secretFile, "API_KEY: [\n")
+	lockErr := errors.New("lock unavailable")
+	restore := acquireSecretReadLock
+	t.Cleanup(func() { acquireSecretReadLock = restore })
+	acquireSecretReadLock = func(_ context.Context, _, _ string, _ func()) (func(), error) {
+		return nil, lockErr
+	}
+
+	ui := termiotest.NewTestMock(t)
+	_, _, err := loadEnvFingerprints(context.Background(), options.RunOptions{ConfigSlug: slug}, nil, &ui)
+	require.ErrorIs(t, err, lockErr)
+	require.NotContains(t, err.Error(), secretFile, "the secret file was read after the lock failure")
 }
 
 // TestPrepareSandboxValidatesGroupSecretFiles pins the run-side preflight:
@@ -2273,6 +2392,84 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	}
 }
 
+// bootSetupLockMapsContextKey and its sentinel mark the context the maps test
+// passes to the BootSetupLock seam; the seam reads the sentinel, so the test
+// recognizes the forwarded context without holding it.
+type bootSetupLockMapsContextKey struct{}
+
+const bootSetupLockMapsContextSentinel = "maps setup"
+
+// bootSetupLockMapsRecord records what the maps-test BootSetupLock seam was
+// invoked with and what it returned.
+type bootSetupLockMapsRecord struct {
+	calls        int
+	contextValue any
+	key          options.ProjectVMKey
+	wait         func()
+	released     bool
+	lockErr      error
+}
+
+func (record *bootSetupLockMapsRecord) release() { record.released = true }
+
+// bootSetupLockMapsSeam supplies a BootSetupLock seam that records its inputs
+// and returns a fixed release function and error, so the test can check the
+// context, key, wait callback, release function, and error are forwarded.
+func bootSetupLockMapsSeam() (func(context.Context, options.ProjectVMKey, func()) (func(), error), *bootSetupLockMapsRecord) {
+	record := &bootSetupLockMapsRecord{lockErr: errors.New("boot setup lock boom")}
+	return func(ctx context.Context, key options.ProjectVMKey, onWait func()) (func(), error) {
+		record.calls++
+		record.contextValue = ctx.Value(bootSetupLockMapsContextKey{})
+		record.key = key
+		record.wait = onWait
+		return record.release, record.lockErr
+	}, record
+}
+
+// assertBootSetupLockSeamForwarded invokes the mapped BootSetupLock seam once
+// and checks it got the context, key, and wait callback the test passed and
+// returned the injected release function and error.
+func assertBootSetupLockSeamForwarded(
+	t *testing.T,
+	seam func(context.Context, options.ProjectVMKey, func()) (func(), error),
+	seen *bootSetupLockMapsRecord,
+	key options.ProjectVMKey,
+) {
+	t.Helper()
+	if seam == nil {
+		t.Fatal("BootSetupLock seam not mapped")
+	}
+	waitInvoked := false
+	lockContext := context.WithValue(
+		context.Background(), bootSetupLockMapsContextKey{}, bootSetupLockMapsContextSentinel,
+	)
+	mappedRelease, mappedErr := seam(lockContext, key, func() { waitInvoked = true })
+	if seen.calls != 1 {
+		t.Fatalf("BootSetupLock seam invoked %d times, want 1", seen.calls)
+	}
+	if seen.contextValue != bootSetupLockMapsContextSentinel {
+		t.Error("BootSetupLock seam did not get the context the test passed")
+	}
+	if seen.key != key {
+		t.Errorf("BootSetupLock seam did not get the key the test passed: %+v", seen.key)
+	}
+	if seen.wait == nil {
+		t.Error("BootSetupLock seam did not get the wait callback the test passed")
+	} else {
+		seen.wait()
+		if !waitInvoked {
+			t.Error("BootSetupLock seam stored a different wait callback than the test passed")
+		}
+	}
+	if !errors.Is(mappedErr, seen.lockErr) {
+		t.Errorf("BootSetupLock seam error = %v, want %v", mappedErr, seen.lockErr)
+	}
+	mappedRelease()
+	if !seen.released {
+		t.Error("BootSetupLock seam returned a release function other than the injected one")
+	}
+}
+
 func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	sb := &msbtest.MockSandbox{Name_: "vm"}
@@ -2287,6 +2484,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		healthCalls++
 		return "ok", 0, nil
 	}
+	bootLockSeam, bootLockSeen := bootSetupLockMapsSeam()
 	opts := options.RunOptions{
 		ServeOnly:          true,
 		Worktree:           options.WorktreeSpec{Name: "wt", Base: "main"},
@@ -2294,6 +2492,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		DaemonReadyTimeout: 11 * time.Second,
 		Seams: options.Seams{
 			ProjectVMLock:   func(k options.ProjectVMKey) (func(), error) { return func() {}, nil },
+			BootSetupLock:   bootLockSeam,
 			HookInteractive: func() bool { return true },
 			DaemonHealth:    health,
 		},
@@ -2334,6 +2533,9 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		t.Fatalf("ProjectVMLock seam: %v", err)
 	}
 	release()
+	assertBootSetupLockSeamForwarded(
+		t, setup.Seams.BootSetupLock, bootLockSeen, options.ProjectVMKey{Slug: "proj", Agent: "opencode2"},
+	)
 	if setup.Seams.DaemonHealth == nil {
 		t.Fatal("DaemonHealth seam not mapped")
 	}
@@ -4112,7 +4314,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), nil, nil,
 			sessionIdentity{key: state.Key{Slug: "slug", Agent: "opencode2"}},
 			&imageDecision{}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !strings.Contains(err.Error(), secretFile) {
 			t.Fatalf("ensureHomeForRun error = %v, want one naming %s", err, secretFile)
@@ -4137,7 +4339,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "plan home volume") {
 			t.Fatalf("ensureHomeForRun error = %v, want wrapped plan home volume error %v", err, cause)
@@ -4167,7 +4369,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err != nil {
 			t.Fatalf("ensureHomeForRun: %v", err)
@@ -4201,7 +4403,7 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			context.Background(), client, docker.Get(),
 			sessionIdentity{key: key},
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
-			options.RunOptions{Seams: noopMigration}, &ui,
+			options.RunOptions{ConfigSlug: testConfigSlug, Seams: noopMigration}, &ui,
 		)
 		if err == nil || !strings.Contains(err.Error(), "volume setup failed") ||
 			!strings.Contains(err.Error(), "home volume changed concurrently") {
@@ -4396,7 +4598,7 @@ func TestEnsureHomeForRunPersistsAgentVersionWithoutOfferedMark(t *testing.T) {
 		sessionIdentity{key: key},
 		&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target", AgentVersion: "2.0.0"}},
 		false,
-		options.RunOptions{Seams: options.Seams{
+		options.RunOptions{ConfigSlug: testConfigSlug, Seams: options.Seams{
 			RuntimeHomeMigrationOffer: func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return nil },
 		}},
 		&ui,
@@ -4492,8 +4694,9 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
 			state.Key{Slug: "missing", Agent: "opencode2"},
-			options.RunOptions{},
+			options.RunOptions{ConfigSlug: testConfigSlug},
 			nil,
 			&ui,
 		)
@@ -4512,7 +4715,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || !fresh {
 			t.Errorf("loadHomeInputs(unparsable) = (fresh %v, err %v), want (true, nil)", fresh, err)
 		}
@@ -4524,7 +4733,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(existing) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4536,7 +4751,13 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		_, _, fresh, err := loadHomeInputs(k, options.RunOptions{}, nil, &ui)
+		_, _, fresh, err := loadHomeInputs(
+			context.Background(),
+			k,
+			options.RunOptions{ConfigSlug: testConfigSlug},
+			nil,
+			&ui,
+		)
 		if err != nil || fresh {
 			t.Errorf("loadHomeInputs(unreadable) = (fresh %v, err %v), want (false, nil)", fresh, err)
 		}
@@ -4547,7 +4768,8 @@ func TestLoadHomeInputsFreshStateClassification(t *testing.T) {
 		testutil.WritePath(t, secretFile, "API_KEY: [\n")
 		ui := termiotest.NewTestMock(t)
 		_, _, fresh, err := loadHomeInputs(
-			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{}, nil, &ui,
+			context.Background(),
+			state.Key{Slug: "envfail", Agent: "opencode2"}, options.RunOptions{ConfigSlug: testConfigSlug}, nil, &ui,
 		)
 		if err == nil {
 			t.Fatal("loadHomeInputs error = nil, want secret load failure")
@@ -5149,5 +5371,41 @@ func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testin
 	}
 	if len(ui.VerboseCalls) == 0 {
 		t.Error("VerboseCalls empty, want Using image log")
+	}
+}
+
+// TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError pins that a
+// malformed home manifest still fails through the early mount check rather than
+// being swallowed.
+func TestLoadConfigFilesForMountCheckPropagatesAConfigLoadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), "config.yaml",
+		"home:\n  .tool/x:\n    source: 123\n")
+
+	_, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "source must be a string") {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v, want the home manifest failure", err)
+	}
+}
+
+func TestLoadConfigFilesForMountCheckReturnsLoadedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	cf, err := loadConfigFilesForMountCheck(
+		opencodeResolved(t),
+		options.RunOptions{Agent: "opencode2"},
+		mounts.Mounts{"/home/dev/.x": {Source: "/host/x"}},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("loadConfigFilesForMountCheck error = %v", err)
+	}
+	if cf == nil {
+		t.Fatal("loadConfigFilesForMountCheck = nil, want the loaded config")
 	}
 }
