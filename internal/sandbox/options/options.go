@@ -34,6 +34,13 @@ type DockerSetting struct {
 	Warnings []string
 }
 
+// AssessedWorkspaceBind is the /workspace bind root and outside-worktree
+// shared git dir the preflight assessed under workspace.on-sensitive-bind.
+type AssessedWorkspaceBind struct {
+	BindRoot     string
+	SharedGitDir string
+}
+
 // RunOptions controls sandbox lifecycle and configuration.
 type RunOptions struct {
 	Worktree WorktreeSpec
@@ -57,8 +64,14 @@ type RunOptions struct {
 	// scope. It is resolved at the CLI boundary from project identity and carried
 	// on the resolved config; it is not a config key or a CLI flag, mirroring
 	// ResolvedAgent.
-	ConfigSlug  string
-	IdleTimeout time.Duration
+	ConfigSlug string
+	// WorkspaceBind, when non-nil, is the preflight's sensitive-bind assessment.
+	// prepare re-resolves the identity and refuses a bind root or shared git dir
+	// that moved after preflight (for example a .git change during runtime
+	// preparation), so an unassessed path is never mounted. It is resolved at the
+	// CLI boundary and never set from config or flags.
+	WorkspaceBind *AssessedWorkspaceBind
+	IdleTimeout   time.Duration
 	// MaxLifetime bounds a project VM's uptime since its last start; zero
 	// means unlimited. It is a create-time option, not compared against a live
 	// VM by reconfig.

@@ -19,6 +19,11 @@ aliases. Other commands are untouched.
 Because the key is read after the project-config trust gate, an unapproved project layer contributes no `allow` and
 asks for its own approval first.
 
+The preflight assessment's bind root and outside-worktree shared git dir are carried into preparation. When the
+resolve-identity stage re-resolves the checkout after runtime preparation, a bind root or shared git dir that differs
+from the assessed value is refused before any VM is created, so a `.git` edit during startup cannot mount an unassessed
+host path.
+
 ## Config key
 
 `workspace.on-sensitive-bind` accepts `ask` (default), `allow`, or `deny`; it is env-settable as

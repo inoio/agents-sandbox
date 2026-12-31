@@ -95,14 +95,3 @@ func TestConfigWorkspaceOnSensitiveBindFromEnvAndFile(t *testing.T) {
 		t.Errorf("WorkspaceOnSensitiveBind() = %q, want deny from env", got)
 	}
 }
-
-func TestResolverWorkspaceOnSensitiveBindDefaultsToAsk(t *testing.T) {
-	var nilResolver *Resolver
-	if got := nilResolver.WorkspaceOnSensitiveBind(); got != "ask" {
-		t.Errorf("nil resolver WorkspaceOnSensitiveBind() = %q, want ask", got)
-	}
-	var empty Resolver
-	if got := empty.WorkspaceOnSensitiveBind(); got != "ask" {
-		t.Errorf("empty resolver WorkspaceOnSensitiveBind() = %q, want ask", got)
-	}
-}

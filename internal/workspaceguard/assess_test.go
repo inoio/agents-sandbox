@@ -46,7 +46,15 @@ func TestAssessHomeAndBroadRoots(t *testing.T) {
 	if got := Assess(git.Identity{BindRoot: parent}, paths, env); !hasFinding(got, home, "home directory") {
 		t.Errorf("home parent bind findings = %+v, want home directory finding", got.Findings)
 	}
-	if got := Assess(git.Identity{BindRoot: "/"}, paths, env); !hasFinding(got, "/", "filesystem root") {
+	if got := Assess(
+		git.Identity{BindRoot: "/", CheckoutRoot: "/"},
+		paths,
+		env,
+	); !hasFinding(
+		got,
+		"/",
+		"filesystem root",
+	) {
 		t.Errorf("root bind findings = %+v, want filesystem root finding", got.Findings)
 	}
 	tempRoot := t.TempDir()
@@ -398,5 +406,91 @@ func TestResolvePathWithoutWorkingDirectory(t *testing.T) {
 func TestWithinRejectsRelativeMix(t *testing.T) {
 	if within("relative", "/abs") {
 		t.Error("within(relative, /abs) = true, want false")
+	}
+}
+
+func TestAssessXDGBaseSymlinkToHomeAncestorIsSkipped(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	for _, dir := range []string{home, filepath.Join(root, "project")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xdgLink := filepath.Join(root, "xdg-link")
+	if err := os.Symlink(root, xdgLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgLink)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	project := filepath.Join(root, "project")
+	got := Assess(
+		git.Identity{BindRoot: project, CheckoutRoot: project},
+		configpaths.Get(),
+		envFrom(map[string]string{}),
+	)
+	if got.Sensitive() {
+		t.Errorf("project beside home findings = %+v, want none (symlinked XDG base contains home)", got.Findings)
+	}
+}
+
+func TestAssessDanglingSymlinkCredentialPathResolvesTarget(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	base := t.TempDir()
+	bind := filepath.Join(base, "workspace")
+	if err := os.MkdirAll(bind, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(bind, "missing-dir", "creds.json")
+	linkDir := filepath.Join(base, "links")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "creds.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got := Assess(
+		git.Identity{BindRoot: bind, CheckoutRoot: bind},
+		paths,
+		envFrom(map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": link}),
+	)
+	if !hasFinding(got, target, "Google") {
+		t.Errorf("dangling symlink findings = %+v, want resolved target %s", got.Findings, target)
+	}
+}
+
+func TestWithinComparesExistingComponentsByFilesystemIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(base, "Upper")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "upper")
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !within(realDir, filepath.Join(alias, "missing", "file")) {
+		t.Error("within(realdir, alias/missing/file) = false, want true by filesystem identity")
+	}
+	if !within(alias, realDir) {
+		t.Error("within(alias, realdir) = false, want true by filesystem identity")
+	}
+	if within(filepath.Join(base, "Missing"), filepath.Join(base, "missing", "child")) {
+		t.Error("within(Missing, missing/child) = true, want lexically distinct unresolved paths rejected")
+	}
+	if !within(filepath.Join(base, "Missing"), filepath.Join(base, "Missing", "child")) {
+		t.Error("within(Missing, Missing/child) = false, want lexical descendant match")
 	}
 }

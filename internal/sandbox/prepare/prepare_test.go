@@ -1384,6 +1384,59 @@ func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
+// TestResolveIdentityStageRefusesAssessedWorkspaceBindChange pins the
+// preflight guard: a bind root re-resolved after preflight must match the root
+// the sensitive-bind policy assessed, or preparation stops before any VM work.
+func TestResolveIdentityStageRefusesAssessedWorkspaceBindChange(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := resolvedRunOptions(t, options.RunOptions{
+		Agent:         "opencode2",
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: identity.BindRoot, SharedGitDir: identity.SharedGitDir},
+	})
+	if _, err := resolveIdentityStage(context.Background(), opts, &termiotest.Mock{}); err != nil {
+		t.Fatalf("resolveIdentityStage with matching assessment: %v", err)
+	}
+	opts.WorkspaceBind = &options.AssessedWorkspaceBind{
+		BindRoot: filepath.Join(dir, "moved"),
+	}
+	_, err = resolveIdentityStage(context.Background(), opts, &termiotest.Mock{})
+	if err == nil {
+		t.Fatal("resolveIdentityStage succeeded after the bind root moved, want refusal")
+	}
+	if !strings.Contains(err.Error(), viperconfig.KeyWorkspaceOnSensitiveBind) {
+		t.Errorf("error %q does not name %s", err, viperconfig.KeyWorkspaceOnSensitiveBind)
+	}
+}
+
+// TestCheckAssessedWorkspaceBind covers the outside-worktree shared git dir
+// comparison and the bypass when no preflight assessment is carried.
+func TestCheckAssessedWorkspaceBind(t *testing.T) {
+	identity := git.Identity{BindRoot: "/work", SharedGitDir: "/shared/.git"}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{}, identity); err != nil {
+		t.Fatalf("unassessed options refused: %v", err)
+	}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work", SharedGitDir: "/shared/.git"},
+	}, identity); err != nil {
+		t.Fatalf("matching assessment refused: %v", err)
+	}
+	err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work", SharedGitDir: "/other/.git"},
+	}, identity)
+	if err == nil || !strings.Contains(err.Error(), "/other/.git") {
+		t.Errorf("shared git dir change error = %v, want refusal naming assessed shared git dir", err)
+	}
+}
+
 // TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
 // no longer folds the retired updater.yaml: the file's bytes stay as written and
 // no legacy cadence reaches the root state. A pinned version short-circuits the

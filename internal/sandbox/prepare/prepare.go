@@ -38,6 +38,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // Session is a prepared, ready-to-attach sandbox: the VM, its name, and the
@@ -517,6 +518,9 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	if guardErr := checkAssessedWorkspaceBind(opts, identity); guardErr != nil {
+		return sessionIdentity{}, guardErr
+	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
@@ -537,6 +541,29 @@ func resolveIdentityStage(
 		}
 	}
 	return session, nil
+}
+
+// checkAssessedWorkspaceBind refuses a re-resolved workspace bind whose bind
+// root or outside-worktree shared git dir differs from what the CLI preflight
+// assessed under workspace.on-sensitive-bind, so a .git edit during runtime
+// preparation cannot mount an unassessed host path.
+func checkAssessedWorkspaceBind(opts options.RunOptions, identity git.Identity) error {
+	assessed := opts.WorkspaceBind
+	if assessed == nil {
+		return nil
+	}
+	if identity.BindRoot == assessed.BindRoot && identity.SharedGitDir == assessed.SharedGitDir {
+		return nil
+	}
+	return fmt.Errorf(
+		"workspace bind changed during startup (%s was assessed for /workspace <- %s and shared git dir %s, "+
+			"but it now resolves to %s and %s); refusing to mount an unassessed host path, rerun the command",
+		viperconfig.KeyWorkspaceOnSensitiveBind,
+		termio.EscapeControl(assessed.BindRoot),
+		termio.EscapeControl(assessed.SharedGitDir),
+		termio.EscapeControl(identity.BindRoot),
+		termio.EscapeControl(identity.SharedGitDir),
+	)
 }
 
 // versionDecision is what resolve-version hands to the later stages: the

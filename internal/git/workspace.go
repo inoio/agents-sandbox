@@ -57,12 +57,19 @@ func isNamedBareGitDir(dir string) bool {
 // that is a checkout (a .git entry) or a bare git dir. It inspects one level
 // only and never recurses.
 func HasCheckoutChild(dir string) bool {
-	entries, err := os.ReadDir(dir)
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false
 	}
 	for _, entry := range entries {
-		child := filepath.Join(dir, entry.Name())
+		child, resolveErr := filepath.EvalSymlinks(filepath.Join(root, entry.Name()))
+		if resolveErr != nil || !within(root, child) {
+			continue
+		}
 		info, statErr := os.Stat(child)
 		if statErr != nil || !info.IsDir() {
 			continue

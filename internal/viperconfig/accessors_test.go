@@ -57,3 +57,16 @@ func TestResolverConfigCloneCopiesDockerAndComposeSources(t *testing.T) {
 		t.Errorf("mutating Config() compose sources changed the resolver (-want +got):\n%s", diff)
 	}
 }
+
+// TestResolverWorkspaceOnSensitiveBindDefaultsToAsk pins the accessor's nil and
+// zero-resolver fallback to ask.
+func TestResolverWorkspaceOnSensitiveBindDefaultsToAsk(t *testing.T) {
+	var nilResolver *Resolver
+	if got := nilResolver.WorkspaceOnSensitiveBind(); got != "ask" {
+		t.Errorf("nil resolver WorkspaceOnSensitiveBind() = %q, want ask", got)
+	}
+	var empty Resolver
+	if got := empty.WorkspaceOnSensitiveBind(); got != "ask" {
+		t.Errorf("empty resolver WorkspaceOnSensitiveBind() = %q, want ask", got)
+	}
+}

@@ -121,4 +121,30 @@ func TestHasCheckoutChild(t *testing.T) {
 			t.Error("HasCheckoutChild(missing) = true, want false")
 		}
 	})
+	t.Run("symlink to external checkout is ignored", func(t *testing.T) {
+		root := mustResolvePath(t, t.TempDir())
+		external := mustResolvePath(t, t.TempDir())
+		if err := os.MkdirAll(filepath.Join(external, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, filepath.Join(root, "external-link")); err != nil {
+			t.Fatal(err)
+		}
+		if HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = true, want false for symlink to checkout outside dir")
+		}
+	})
+	t.Run("symlink to checkout inside dir is detected", func(t *testing.T) {
+		root := mustResolvePath(t, t.TempDir())
+		target := filepath.Join(root, "nested", "repo")
+		if err := os.MkdirAll(filepath.Join(target, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, "repo-link")); err != nil {
+			t.Fatal(err)
+		}
+		if !HasCheckoutChild(root) {
+			t.Error("HasCheckoutChild() = false, want true for symlink to checkout inside dir")
+		}
+	})
 }

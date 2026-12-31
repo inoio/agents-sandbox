@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	msbruntime "github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -244,6 +245,28 @@ func commandBindsWorkspace(cmd *cobra.Command) bool {
 // assessWorkspaceBind is the preflight's assessment seam.
 var assessWorkspaceBind = workspaceguard.Assess
 
+// workspaceBindKey is the context key carrying the preflight's sensitive-bind
+// assessment to the run/shell command so prepare can recheck the resolved bind
+// root and shared git dir before creating a VM.
+type workspaceBindKey struct{}
+
+// workspaceBindFromContext returns the preflight's assessed bind roots, or nil
+// when the preflight did not assess this command or the command does not bind
+// /workspace.
+func workspaceBindFromContext(ctx context.Context) *options.AssessedWorkspaceBind {
+	if ctx == nil {
+		return nil
+	}
+	assessment, ok := ctx.Value(workspaceBindKey{}).(workspaceguard.Assessment)
+	if !ok {
+		return nil
+	}
+	return &options.AssessedWorkspaceBind{
+		BindRoot:     assessment.BindRoot,
+		SharedGitDir: assessment.SharedGitDir,
+	}
+}
+
 // ensureWorkspaceBind applies the configured sensitive-bind policy before any
 // run or shell side effect. Previews warn only and never prompt.
 func ensureWorkspaceBind(
@@ -264,13 +287,17 @@ func ensureWorkspaceBind(
 			return workspaceguard.Remember(paths, effectiveConfigSlug(identity), identity.CheckoutSlug, answer)
 		}
 	}
-	return workspaceguard.Ensure(
+	if err := workspaceguard.Ensure(
 		assessment,
 		workspaceguard.ParsePolicy(r.WorkspaceOnSensitiveBind()),
 		preview,
 		ui,
 		remember,
-	)
+	); err != nil {
+		return err
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), workspaceBindKey{}, assessment))
+	return nil
 }
 
 var prepareMSBRuntime = msbruntime.PrepareRuntime

@@ -36,8 +36,12 @@ func TestMain(m *testing.M) {
 	// The mock config tree places the project root beside the mocked user dirs
 	// and home, so the real preflight assessment would treat every test project
 	// as exposing them. CLI guard tests install workspaceguard.Assess explicitly.
-	assessWorkspaceBind = func(git.Identity, configpaths.ConfigPaths, func(string) string) workspaceguard.Assessment {
-		return workspaceguard.Assessment{}
+	assessWorkspaceBind = func(identity git.Identity, _ configpaths.ConfigPaths, _ func(string) string) workspaceguard.Assessment {
+		assessment := workspaceguard.Assessment{BindRoot: identity.BindRoot}
+		if identity.OutsideWorktree && identity.SharedGitDir != "" {
+			assessment.SharedGitDir = identity.SharedGitDir
+		}
+		return assessment
 	}
 	mocks.InitFailFastMocks(m)
 }

@@ -2,6 +2,7 @@ package workspaceguard
 
 import (
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -172,6 +173,7 @@ func addLauncherDirectories(
 		if !filepath.IsAbs(base) {
 			return
 		}
+		base = resolvePath(base)
 		if homeErr == nil && within(base, home) {
 			// A base that contains home is itself covered by the home rule; adding
 			// it would reject every project under home.
@@ -223,9 +225,9 @@ func addSensitiveFiles(add addProtectedSource, env func(string) string) {
 	add(env("GIT_CONFIG_GLOBAL"), "git config", SensitiveFile)
 }
 
-// resolvePath makes path absolute and resolves symlinks, falling back to the
-// longest existing prefix so a nonexistent candidate still compares by its
-// physical parent.
+// resolvePath makes path absolute and resolves symlinks, retaining missing
+// target components so a dangling symlink still compares by the path it points
+// at and a nonexistent candidate still compares by its physical parent.
 func resolvePath(path string) string {
 	if path == "" {
 		return ""
@@ -234,33 +236,77 @@ func resolvePath(path string) string {
 	if err != nil {
 		return filepath.Clean(path)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved
-	}
-	current := abs
-	var suffix []string
-	for {
-		suffix = append(suffix, filepath.Base(current))
-		current = filepath.Dir(current)
-		if resolved, err := filepath.EvalSymlinks(current); err == nil {
-			return filepath.Join(append([]string{resolved}, reverse(suffix)...)...)
+	volume := filepath.VolumeName(abs)
+	resolved := volume + string(filepath.Separator)
+	pending := splitPath(abs[len(volume):])
+	symlinks := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
 		}
+		candidate := filepath.Join(resolved, part)
+		info, lstatErr := os.Lstat(candidate)
+		if lstatErr != nil {
+			return filepath.Join(append([]string{candidate}, pending...)...)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = candidate
+			continue
+		}
+		symlinks++
+		target, readErr := os.Readlink(candidate)
+		if symlinks > 255 || readErr != nil || target == "" {
+			return filepath.Join(append([]string{candidate}, pending...)...)
+		}
+		if filepath.IsAbs(target) {
+			resolved = volume + string(filepath.Separator)
+			target = target[len(filepath.VolumeName(target)):]
+		}
+		pending = append(splitPath(target), pending...)
 	}
+	return filepath.Clean(resolved)
 }
 
-func reverse(items []string) []string {
-	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
-		items[i], items[j] = items[j], items[i]
-	}
-	return items
+func splitPath(path string) []string {
+	return strings.FieldsFunc(path, func(r rune) bool {
+		return r == rune(filepath.Separator)
+	})
 }
 
-// within reports whether child is parent or under it.
+// within reports whether child is parent or under it. Existing components
+// compare by filesystem identity so a case-insensitive volume matches .SSH to
+// .ssh; unresolved components compare lexically.
 func within(parent, child string) bool {
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
+	if !filepath.IsAbs(parent) || !filepath.IsAbs(child) {
 		return false
 	}
-	return rel == "." ||
-		(rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+	parentParts := splitPath(filepath.Clean(parent))
+	childParts := splitPath(filepath.Clean(child))
+	for i, parentPart := range parentParts {
+		if i >= len(childParts) {
+			return false
+		}
+		if parentPart == childParts[i] {
+			continue
+		}
+		parentInfo, parentErr := os.Stat(prefixPath(parentParts[:i+1]))
+		childInfo, childErr := os.Stat(prefixPath(childParts[:i+1]))
+		if parentErr != nil || childErr != nil || !os.SameFile(parentInfo, childInfo) {
+			return false
+		}
+	}
+	return true
+}
+
+func prefixPath(parts []string) string {
+	all := make([]string, 0, len(parts)+1)
+	all = append(all, string(filepath.Separator))
+	all = append(all, parts...)
+	return filepath.Join(all...)
 }

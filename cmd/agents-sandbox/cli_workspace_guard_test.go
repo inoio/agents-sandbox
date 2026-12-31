@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 	"github.com/inoio/agents-sandbox/internal/workspaceguard"
 )
@@ -49,6 +50,45 @@ func TestCommandBindsWorkspaceNamesRunAndShellCommands(t *testing.T) {
 	}
 }
 
+// workspaceGuardAssessedEnv lists every environment variable workspaceguard
+// reads through protectedSources, excluding the config paths the fixture mocks.
+var workspaceGuardAssessedEnv = []string{
+	"TMPDIR",
+	"XDG_RUNTIME_DIR",
+	"GNUPGHOME",
+	"DOCKER_CONFIG",
+	"AZURE_CONFIG_DIR",
+	"SSH_AUTH_SOCK",
+	"DOCKER_HOST",
+	"KUBECONFIG",
+	"AWS_SHARED_CREDENTIALS_FILE",
+	"AWS_CONFIG_FILE",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+	"GIT_CONFIG_GLOBAL",
+}
+
+// isolateWorkspaceGuardEnv clears every host variable the sensitive-bind
+// assessment reads, so preflight never inspects the developer's real sockets,
+// configs, or credential paths.
+func isolateWorkspaceGuardEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range workspaceGuardAssessedEnv {
+		testutil.UnsetEnv(t, name)
+	}
+}
+
+func TestWorkspaceGuardFixtureClearsHostAssessmentEnv(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "host.sock"))
+	workspaceGuardFixture(t, &termiotest.Mock{}, cmdRun)
+	for _, name := range workspaceGuardAssessedEnv {
+		//testenv:allow asserts the fixture cleared the host variable
+		if _, ok := os.LookupEnv(name); ok {
+			t.Errorf("%s is still set after workspaceGuardFixture", name)
+		}
+	}
+}
+
 // workspaceGuardFixture installs mock paths, a fake identity rooted at home,
 // and a runtime-preparation seam that fails if reached. Callers stub the
 // seams they expect to pass through (prepareMSBRuntime, applyPreviewHome).
@@ -60,6 +100,7 @@ func workspaceGuardFixture(
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	isolateLauncherEnv(t)
+	isolateWorkspaceGuardEnv(t)
 	paths := configpaths.Get()
 	home, err := paths.UserHomeDir()
 	if err != nil {
