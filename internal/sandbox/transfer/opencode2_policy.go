@@ -207,7 +207,7 @@ const opencode2PolicyName = "opencode2"
 // copies (opencode.json and opencode.jsonc); every other opencode*.json* name,
 // config.json included, is outside.
 func (opencode2Policy) FileSupported(filePath string) bool {
-	return opencode2ConfigUnit().Copies(path.Base(filePath))
+	return opencode2ConfigUnit().Reads(path.Base(filePath))
 }
 
 // UnitMember admits every file the profile's unit names: the files opencode2

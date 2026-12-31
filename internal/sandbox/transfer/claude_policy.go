@@ -116,7 +116,7 @@ func (claudeCodePolicy) HarnessVersion() string { return claudeCodeReviewedVersi
 
 // FileSupported admits the files the profile's unit says the transfer copies.
 func (claudeCodePolicy) FileSupported(filePath string) bool {
-	return claudeCodeConfigUnit().Copies(path.Base(filePath))
+	return claudeCodeConfigUnit().Reads(path.Base(filePath))
 }
 
 // UnitMember admits every file claude-code reads from its config directory.
