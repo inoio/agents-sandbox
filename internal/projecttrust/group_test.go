@@ -152,6 +152,36 @@ func TestGroupApprovalBindsExplicitNullLauncherSettings(t *testing.T) {
 	}
 }
 
+// TestGroupApprovalBindsResolvedLeafBesideAncestorAndLiteralNull pins that an
+// explicit null ancestor and a deeper literal null do not wipe the resolved
+// leaf from the group projection: the projection keeps both the resolved value
+// and the null, and changing the nested value still changes the digest and
+// requires re-approval.
+func TestGroupApprovalBindsResolvedLeafBesideAncestorAndLiteralNull(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	const before = "agents: null\nagents.pi:\n  network:\n    profile: none\nagents.pi.network.profile: null\n"
+	const after = "agents: null\nagents.pi:\n  network:\n    profile: public\nagents.pi.network.profile: null\n"
+	writeGroupFile(t, groupDir, "config.yaml", before)
+
+	initial, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	approval := toApproval(initial)
+	require.True(t, Evaluate(initial, approval).Approved)
+	entries := launcherConfigEntries(initial)
+	require.Contains(t, entries, `agents.pi.network.profile: "none"`)
+	require.Contains(t, entries, "agents.pi.network.profile: null")
+	require.Contains(t, entries, "agents: null")
+
+	writeGroupFile(t, groupDir, "config.yaml", after)
+	changed, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.NotEqual(t, initial.Digest(), changed.Digest())
+	require.False(t, Evaluate(changed, approval).Approved)
+	changedEntries := launcherConfigEntries(changed)
+	require.Contains(t, changedEntries, `agents.pi.network.profile: "public"`)
+	require.Contains(t, changedEntries, "agents.pi.network.profile: null")
+}
+
 // TestGroupApprovalBindsLiteralNullThatClearsLowerLiteralKey pins the full
 // two-layer scenario: the generic layer's literal dotted key wins when the
 // group only has a nested value, while the group's literal null clears it so

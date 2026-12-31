@@ -1,7 +1,6 @@
 package viperconfig
 
 import (
-	"cmp"
 	"fmt"
 	"os"
 	"slices"
@@ -283,143 +282,81 @@ func NewResolverWithConfig(cfg Config) *Resolver {
 	return &Resolver{cfg: cfg, slug: ""}
 }
 
+// LayerSettings is one launcher config file parsed on its own: the resolved
+// values the resolver sees, the explicit null leaf paths, and the keys written
+// with a literal dot in their spelling.
+type LayerSettings struct {
+	Values      map[string]any
+	NullPaths   []string
+	LiteralKeys []string
+}
+
 // ParseLayerSettings parses the launcher config file data read from path like
-// a merged layer, and returns the settings it sets (keys normalized, nested
-// maps kept, explicit nulls preserved as nil). The values come from the same
-// unmarked merge the resolver sees, so a literal dotted null does not hide the
-// nested value the resolver resolves. An explicit null with no effective value
-// is added at its path; one that conflicts with an effective value or an
-// occupied ancestor is kept as a separate literal dotted entry so its clearing
-// effect on lower layers stays in the projection.
-func ParseLayerSettings(path string, data []byte) (map[string]any, error) {
+// a merged layer and reports its resolved values, its explicit null paths, and
+// its literal dotted key paths. The values come from the same unmarked merge
+// the resolver sees, so a literal dotted key does not hide the nested value the
+// resolver resolves. Explicit nulls and literal dotted keys are collected from
+// the decoded document and kept apart from the resolved values, so neither can
+// overwrite the other in the projection.
+func ParseLayerSettings(path string, data []byte) (LayerSettings, error) {
 	values, err := configdecode.DecodeData(path, "launcher config", data)
 	if err != nil {
-		return nil, err
+		return LayerSettings{}, err
 	}
-	nullPaths := nullSettingPaths(values)
 	v := viper.New()
 	// MergeConfigMap never fails; merging normalizes the keys as a layer would.
-	// AllSettings drops nil values, which is the resolver's own view: a null
-	// literal key is skipped in favour of a nested value beneath it.
 	_ = v.MergeConfigMap(values)
-	settings := v.AllSettings()
-	for _, nullPath := range nullPaths {
-		if _, ok := settingAtPath(settings, nullPath); ok {
-			addClearingNullSetting(settings, nullPath)
-			continue
-		}
-		if !addNullSetting(settings, nullPath) {
-			settings[strings.Join(nullPath, ".")] = nil
-		}
-	}
-	return settings, nil
+	nullPaths, literalKeys := collectLayerSettingPaths(values)
+	return LayerSettings{
+		Values:      v.AllSettings(),
+		NullPaths:   sortedUniqueStrings(nullPaths),
+		LiteralKeys: sortedUniqueStrings(literalKeys),
+	}, nil
 }
 
-// nullSettingPaths collects the dotted key paths of explicit null leaves in
-// decoded config values. Keys split on dots the way viper's key delimiter does,
-// so a literal dotted key and a nested mapping produce the same path. Paths are
-// sorted shallow before deep, then lexically, so conflicting ancestor and
-// descendant nulls produce one projection shape regardless of map iteration.
-func nullSettingPaths(values map[string]any) [][]string {
-	var paths [][]string
-	collectNullSettingPaths(values, nil, &paths)
-	slices.SortFunc(paths, func(a, b []string) int {
-		if diff := cmp.Compare(len(a), len(b)); diff != 0 {
-			return diff
-		}
-		return cmp.Compare(strings.Join(a, "."), strings.Join(b, "."))
-	})
-	return paths
+// collectLayerSettingPaths walks decoded config values collecting the dotted
+// paths of explicit null leaves and of keys whose raw spelling contains a dot.
+func collectLayerSettingPaths(values map[string]any) ([]string, []string) {
+	var nullPaths, literalKeys []string
+	collectLayerSettingPathsAt("", values, &nullPaths, &literalKeys)
+	return nullPaths, literalKeys
 }
 
-func collectNullSettingPaths(values map[string]any, prefix []string, paths *[][]string) {
+func collectLayerSettingPathsAt(
+	prefix string,
+	values map[string]any,
+	nullPaths, literalKeys *[]string,
+) {
 	for key, value := range values {
-		segments := make([]string, 0, len(prefix)+1)
-		segments = append(segments, prefix...)
-		segments = append(segments, strings.Split(strings.ToLower(key), ".")...)
+		normalized := strings.ToLower(key)
+		path := normalized
+		if prefix != "" {
+			path = prefix + "." + normalized
+		}
+		if strings.Contains(normalized, ".") {
+			*literalKeys = append(*literalKeys, path)
+		}
 		switch typed := value.(type) {
 		case nil:
-			*paths = append(*paths, segments)
+			*nullPaths = append(*nullPaths, path)
 		case map[string]any:
-			collectNullSettingPaths(typed, segments, paths)
+			collectLayerSettingPathsAt(path, typed, nullPaths, literalKeys)
 		case map[any]any:
 			converted := make(map[string]any, len(typed))
 			for childKey, child := range typed {
 				converted[fmt.Sprint(childKey)] = child
 			}
-			collectNullSettingPaths(converted, segments, paths)
+			collectLayerSettingPathsAt(path, converted, nullPaths, literalKeys)
 		}
 	}
 }
 
-// settingAtPath returns the effective value at path in the merged settings map
-// and whether a non-nil value exists there.
-func settingAtPath(settings map[string]any, path []string) (any, bool) {
-	var current any = settings
-	for _, segment := range path {
-		mapping, ok := current.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		value, exists := mapping[segment]
-		if !exists {
-			return nil, false
-		}
-		current = value
+func sortedUniqueStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
 	}
-	return current, current != nil
-}
-
-// addClearingNullSetting records an explicit null beside an effective value at
-// the same path as root literal dotted key(s), so both contributions show in
-// the projection entries. A single-segment path can conflict with a root
-// mapping only through literal descendant keys, so that mapping is flattened to
-// free the root key for the null.
-func addClearingNullSetting(settings map[string]any, path []string) {
-	key := strings.Join(path, ".")
-	if mapping, ok := settings[key].(map[string]any); ok {
-		delete(settings, key)
-		flattenSettingMapping(settings, key, mapping)
-	}
-	settings[key] = nil
-}
-
-// flattenSettingMapping writes mapping's leaves into settings under literal
-// dotted keys prefixed with prefix.
-func flattenSettingMapping(settings map[string]any, prefix string, mapping map[string]any) {
-	for key, value := range mapping {
-		path := prefix + "." + key
-		if nested, ok := value.(map[string]any); ok {
-			flattenSettingMapping(settings, path, nested)
-			continue
-		}
-		settings[path] = value
-	}
-}
-
-// addNullSetting records nil at path in settings, creating intermediate
-// mappings where no existing value occupies the path. It reports false when an
-// occupied ancestor or leaf prevents nesting the null, so the caller can keep
-// it as a literal dotted entry instead.
-func addNullSetting(settings map[string]any, path []string) bool {
-	current := settings
-	for _, segment := range path[:len(path)-1] {
-		next, ok := current[segment].(map[string]any)
-		if !ok {
-			if _, exists := current[segment]; exists {
-				return false
-			}
-			next = map[string]any{}
-			current[segment] = next
-		}
-		current = next
-	}
-	last := path[len(path)-1]
-	if existing, exists := current[last]; exists {
-		return existing == nil
-	}
-	current[last] = nil
-	return true
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 // recordMountLayerSources records the config file that supplied each mount

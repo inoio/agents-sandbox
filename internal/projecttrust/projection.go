@@ -533,11 +533,15 @@ func contentLines(data []byte) []string {
 	return lines
 }
 
-// settingEntries flattens the launcher config settings into sorted
-// "key.path: <JSON value>" entries.
-func settingEntries(settings map[string]any) []string {
+// settingEntries renders a launcher config layer as sorted "key.path: <JSON
+// value>" entries for its resolved values, plus one "key.path: null" entry per
+// explicit null path beside them.
+func settingEntries(settings viperconfig.LayerSettings) []string {
 	var entries []string
-	appendSettingEntries("", settings, &entries)
+	appendSettingEntries("", settings.Values, &entries)
+	for _, nullPath := range settings.NullPaths {
+		entries = append(entries, nullPath+": null")
+	}
 	slices.Sort(entries)
 	return entries
 }

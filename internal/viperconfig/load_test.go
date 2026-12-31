@@ -643,7 +643,9 @@ func TestHomeKeyFromPerSlugConfig(t *testing.T) {
 // are parsed on their own, in any supported format, so a caller can tell what
 // that layer sets independently of the merged view.
 func TestParseLayerSettingsReadsOneLayerAlone(t *testing.T) {
-	want := map[string]any{"memory": "8G", "network": map[string]any{"profile": "public"}}
+	want := LayerSettings{
+		Values: map[string]any{"memory": "8G", "network": map[string]any{"profile": "public"}},
+	}
 	for ext, data := range map[string]string{
 		".yaml":  "memory: 8G\nnetwork:\n  profile: public\n",
 		".json5": "{memory: '8G', network: {profile: 'public'}}",
@@ -659,17 +661,13 @@ func TestParseLayerSettingsReadsOneLayerAlone(t *testing.T) {
 }
 
 // TestParseLayerSettingsPreservesExplicitNulls pins that one layer's explicit
-// null leaves stay in the projection with viper's key normalization, because a
-// higher layer's null clears a lower layer's value during the merge even though
-// AllSettings drops nil values.
+// null leaves are reported as separate paths with viper's key normalization,
+// because a higher layer's null clears a lower layer's value during the merge
+// even though AllSettings drops nil values.
 func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
-	want := map[string]any{
-		"memory":   nil,
-		"tmp-size": nil,
-		"network": map[string]any{
-			"profile": "public",
-			"extra":   nil,
-		},
+	want := LayerSettings{
+		Values:    map[string]any{"network": map[string]any{"profile": "public"}},
+		NullPaths: []string{"memory", "network.extra", "tmp-size"},
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "Memory: null\nTmp-Size: null\nNetwork:\n  Profile: public\n  Extra: null\n",
@@ -689,14 +687,14 @@ func TestParseLayerSettingsPreservesExplicitNulls(t *testing.T) {
 
 // TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull pins that a
 // literal dotted null does not hide the nested value the resolver sees, and
-// that both the nested value and the literal null's clearing effect stay in the
-// projection: viper's unmarked merge skips the nil literal and resolves the
-// nested profile, while the null is recorded separately beside it.
+// that both the nested value and the literal null's clearing effect are
+// reported: viper's unmarked merge skips the nil literal and resolves the
+// nested profile, while the null path stays separate beside it.
 func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
-	want := map[string]any{
-		"network":         map[string]any{"profile": "none"},
-		"network.profile": nil,
-		"other":           nil,
+	want := LayerSettings{
+		Values:      map[string]any{"network": map[string]any{"profile": "none"}},
+		NullPaths:   []string{"network.profile", "other"},
+		LiteralKeys: []string{"network.profile"},
 	}
 	for ext, data := range map[string]string{
 		".yaml":  "network.profile: null\nnetwork:\n  profile: none\nother: null\n",
@@ -714,12 +712,56 @@ func TestParseLayerSettingsUsesTheResolvedValueOverALiteralNull(t *testing.T) {
 	}
 }
 
-// TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping pins the
-// single-segment conflict shape: an explicit null at a root key over a mapping
-// from literal descendant keys records both contributions deterministically.
+// TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull pins
+// that an explicit null ancestor and a deeper literal null do not overwrite a
+// resolved leaf: the resolved values, null paths, and literal key shapes are
+// reported independently.
+func TestParseLayerSettingsReportsResolvedLeafBesideAncestorAndLiteralNull(t *testing.T) {
+	data := []byte("agents: null\nagents.pi:\n  network:\n    profile: none\nagents.pi.network.profile: null\n")
+	want := LayerSettings{
+		Values: map[string]any{
+			"agents": map[string]any{
+				"pi": map[string]any{
+					"network": map[string]any{"profile": "none"},
+				},
+			},
+		},
+		NullPaths:   []string{"agents", "agents.pi.network.profile"},
+		LiteralKeys: []string{"agents.pi", "agents.pi.network.profile"},
+	}
+	settings, err := ParseLayerSettings("config.yaml", data)
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+
+	changed, err := ParseLayerSettings(
+		"config.yaml",
+		[]byte("agents: null\nagents.pi:\n  network:\n    profile: public\nagents.pi.network.profile: null\n"),
+	)
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	if diff := cmp.Diff(settings.NullPaths, changed.NullPaths); diff != "" {
+		t.Errorf("NullPaths changed with the resolved value (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(settings.Values, changed.Values); diff == "" {
+		t.Error("Values kept the old resolved profile")
+	}
+}
+
+// TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping pins that an
+// explicit null at a root key beside a nested value from a literal descendant
+// key keeps both the resolved value and the null path.
 func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T) {
 	data := []byte("a: null\na.b.c: none\n")
-	want := map[string]any{"a": nil, "a.b.c": "none"}
+	want := LayerSettings{
+		Values:      map[string]any{"a": map[string]any{"b": map[string]any{"c": "none"}}},
+		NullPaths:   []string{"a"},
+		LiteralKeys: []string{"a.b.c"},
+	}
 	for call := range 20 {
 		settings, err := ParseLayerSettings("config.yaml", data)
 		if err != nil {
@@ -732,12 +774,14 @@ func TestParseLayerSettingsProjectsClearingNullOverFlattenedMapping(t *testing.T
 }
 
 // TestParseLayerSettingsProjectsConflictingNullsDeterministically pins that
-// ancestor and descendant explicit nulls yield one projection shape on every
-// call: the ancestor null is nested and the deeper null is retained as a literal
-// dotted entry rather than dropped.
+// ancestor and descendant explicit nulls yield one result on every call.
 func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.T) {
 	data := []byte("a: null\na.b: null\n")
-	want := map[string]any{"a": nil, "a.b": nil}
+	want := LayerSettings{
+		Values:      map[string]any{},
+		NullPaths:   []string{"a", "a.b"},
+		LiteralKeys: []string{"a.b"},
+	}
 	for call := range 200 {
 		settings, err := ParseLayerSettings("config.yaml", data)
 		if err != nil {
@@ -750,27 +794,34 @@ func TestParseLayerSettingsProjectsConflictingNullsDeterministically(t *testing.
 }
 
 // TestParseLayerSettingsKeepsDuplicateNullPathOnce pins that a null reached
-// both through a nested mapping and a literal dotted key projects once.
+// both through a nested mapping and a literal dotted key reports once.
 func TestParseLayerSettingsKeepsDuplicateNullPathOnce(t *testing.T) {
 	settings, err := ParseLayerSettings("config.yaml", []byte("a:\n  b: null\na.b: null\n"))
 	if err != nil {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
-	want := map[string]any{"a": map[string]any{"b": nil}}
+	want := LayerSettings{
+		Values:      map[string]any{},
+		NullPaths:   []string{"a.b"},
+		LiteralKeys: []string{"a.b"},
+	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 	}
 }
 
 // TestParseLayerSettingsRetainsNullUnderScalarAncestor pins that a deeper
-// explicit null that cannot be nested under a scalar ancestor stays in the
-// projection as a literal dotted entry.
+// explicit null under a scalar ancestor reports its null path beside the scalar.
 func TestParseLayerSettingsRetainsNullUnderScalarAncestor(t *testing.T) {
 	settings, err := ParseLayerSettings("config.yaml", []byte("a: 5\na.b: null\n"))
 	if err != nil {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
-	want := map[string]any{"a": 5, "a.b": nil}
+	want := LayerSettings{
+		Values:      map[string]any{"a": 5},
+		NullPaths:   []string{"a.b"},
+		LiteralKeys: []string{"a.b"},
+	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 	}
@@ -785,8 +836,49 @@ func TestParseLayerSettingsHandlesNullsUnderNonStringKeyMappings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
-	want := map[string]any{
-		"memory-autogrow": map[string]any{"1": nil, "max": nil},
+	want := LayerSettings{
+		Values:    map[string]any{},
+		NullPaths: []string{"memory-autogrow.1", "memory-autogrow.max"},
+	}
+	if diff := cmp.Diff(want, settings); diff != "" {
+		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
+	}
+}
+
+// TestCollectLayerSettingPathsConvertsMapAnyAny pins that a nested mapping
+// decoded with non-string keys still contributes its null leaves and literal
+// dotted keys with stringified path segments.
+func TestCollectLayerSettingPathsConvertsMapAnyAny(t *testing.T) {
+	nullPaths, literalKeys := collectLayerSettingPaths(map[string]any{
+		"Outer": map[any]any{
+			1: map[any]any{"Inner.Null": nil},
+		},
+	})
+	want := []string{"outer.1.inner.null"}
+	if diff := cmp.Diff(want, nullPaths); diff != "" {
+		t.Errorf("nullPaths = %q, want %q (-want +got):\n%s", nullPaths, want, diff)
+	}
+	if diff := cmp.Diff(want, literalKeys); diff != "" {
+		t.Errorf("literalKeys = %q, want %q (-want +got):\n%s", literalKeys, want, diff)
+	}
+}
+
+// TestParseLayerSettingsReportsLiteralDottedKeysAtDepth pins that a literal
+// dotted key under a mapping contributes its full dotted path.
+func TestParseLayerSettingsReportsLiteralDottedKeysAtDepth(t *testing.T) {
+	data := []byte("Memory-Autogrow:\n  Enabled: true\n  autogrow.max: 4G\n")
+	settings, err := ParseLayerSettings("config.yaml", data)
+	if err != nil {
+		t.Fatalf("ParseLayerSettings: %v", err)
+	}
+	want := LayerSettings{
+		Values: map[string]any{
+			"memory-autogrow": map[string]any{
+				"enabled":  true,
+				"autogrow": map[string]any{"max": "4G"},
+			},
+		},
+		LiteralKeys: []string{"memory-autogrow.autogrow.max"},
 	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
@@ -794,15 +886,17 @@ func TestParseLayerSettingsHandlesNullsUnderNonStringKeyMappings(t *testing.T) {
 }
 
 // TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath pins that an
-// explicit null under a mapping with no effective leaf still projects its
-// intermediate mapping.
+// explicit null under a null-only mapping reports its null path.
 func TestParseLayerSettingsCreatesMappingForANullOnlyNestedPath(t *testing.T) {
 	data := []byte("a:\n  b: null\n")
 	settings, err := ParseLayerSettings("config.yaml", data)
 	if err != nil {
 		t.Fatalf("ParseLayerSettings: %v", err)
 	}
-	want := map[string]any{"a": map[string]any{"b": nil}}
+	want := LayerSettings{
+		Values:    map[string]any{},
+		NullPaths: []string{"a.b"},
+	}
 	if diff := cmp.Diff(want, settings); diff != "" {
 		t.Errorf("settings = %#v, want %#v (-want +got):\n%s", settings, want, diff)
 	}
