@@ -93,14 +93,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 	}
 	run.conflicted = conflictedSeedEnvVars(prepared)
 	admitted, unbound := run.admit(prepared)
-	migrated := 0
-	for _, file := range admitted {
-		if seeded, err := run.installHostFile(file); err != nil {
-			unseedable = append(unseedable, file.hostPath)
-		} else {
-			migrated += seeded
-		}
-	}
+	outcome, failed := run.installAdmitted(admitted)
+	unseedable = append(unseedable, failed...)
 	instructions := seedInstructions(profile, hostHome, targetDir)
 	skips := seedSkips{
 		unseedable:              append(unseedable, instructions.unseedable...),
@@ -111,7 +105,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		escapingLinks:           instructions.escapingLinks,
 		overCapInstructions:     instructions.overCap,
 	}
-	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
+	skips.addInstall(outcome)
+	result := SeedResult{Secrets: outcome.migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
 	return result, skips.err()
 }
 
@@ -215,6 +210,14 @@ type seedSkips struct {
 	scriptedSkills          []string
 	escapingLinks           []string
 	overCapInstructions     int
+}
+
+// addInstall records what an install left behind.
+func (s *seedSkips) addInstall(outcome installOutcome) {
+	s.changedSecretFile = outcome.changedSecretFile
+	s.secretWriteConflict = outcome.secretWriteConflict
+	s.removedSecretFile = outcome.removedSecretFile
+	s.writtenSecrets = outcome.writtenSecrets
 }
 
 // err names what the seed left uncopied: the host files it could not sanitize,
@@ -347,19 +350,79 @@ func (run seedRun) managedCopy(candidate seedCandidate) string {
 	return filepath.Join(run.targetDir, filepath.Base(candidate.hostPath))
 }
 
+// installOutcome is what installing the admitted files did: the secrets it
+// migrated and what a failure left behind.
+type installOutcome struct {
+	migrated int
+	// changedSecretFile is the secret file a failed install left as it is,
+	// because someone else changed it.
+	changedSecretFile string
+	// secretWriteConflict is true when changedSecretFile was left because a
+	// secret write conflicted with another writer's edit.
+	secretWriteConflict bool
+	// removedSecretFile is the secret file someone else removed, which a
+	// rollback did not restore.
+	removedSecretFile string
+	// writtenSecrets names the secrets the install wrote and did not undo.
+	writtenSecrets []string
+}
+
+// secretFile is the per-slug env.secret.yaml the seed writes.
+func (run seedRun) secretFile() string {
+	return filepath.Join(run.scopeDir, configpaths.EnvSecretFileName+".yaml")
+}
+
+// installAdmitted installs each admitted file and returns what the installs
+// left and the host files they could not install. A secret-file conflict stops
+// the installs and leaves the competing edit untouched, reporting the remaining
+// host files as unseedable too.
+func (run seedRun) installAdmitted(admitted []admittedFile) (installOutcome, []string) {
+	var outcome installOutcome
+	var failed []string
+	for index, file := range admitted {
+		installed, err := run.installHostFile(file)
+		outcome.migrated += installed.migrated
+		outcome.writtenSecrets = append(outcome.writtenSecrets, installed.writtenSecrets...)
+		if installed.changedSecretFile != "" {
+			outcome.changedSecretFile = installed.changedSecretFile
+			outcome.secretWriteConflict = installed.secretWriteConflict
+		}
+		if err == nil {
+			continue
+		}
+		failed = append(failed, file.hostPath)
+		if errors.Is(err, envsecret.ErrSecretFileChanged) {
+			for _, remaining := range admitted[index+1:] {
+				failed = append(failed, remaining.hostPath)
+			}
+			break
+		}
+	}
+	return outcome, failed
+}
+
 // installHostFile writes an admitted file's new secrets, then its managed copy,
-// and returns the number of static secrets it migrated. A secret left by a
-// failed copy write activates nothing: admit found no reference to its name.
-func (run seedRun) installHostFile(file admittedFile) (int, error) {
-	if err := writeSeedSecrets(run.scopeDir, file.newBindings); err != nil {
-		return 0, err
+// and returns what the install left. A secret left by a failed copy write
+// activates nothing: admit found no reference to its name. On a conflict no
+// managed copy is written and the competing edit stays as it is.
+func (run seedRun) installHostFile(file admittedFile) (installOutcome, error) {
+	var outcome installOutcome
+	written, err := writeSeedSecrets(run.scopeDir, file.newBindings)
+	outcome.writtenSecrets = written
+	if err != nil {
+		if errors.Is(err, envsecret.ErrSecretFileChanged) {
+			outcome.changedSecretFile = run.secretFile()
+			outcome.secretWriteConflict = true
+		}
+		return outcome, err
 	}
 	if err := atomicwrite.WriteFileMode(
 		run.managedCopy(file.seedCandidate), []byte(file.placeholdered), managedConfigMode,
 	); err != nil {
-		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
+		return outcome, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
-	return len(file.credentials), nil
+	outcome.migrated = len(file.credentials)
+	return outcome, nil
 }
 
 // nativeEnvIndirectionKey returns the config key the agent's harness reads an
@@ -430,14 +493,25 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 	}
 }
 
-// writeSeedSecrets writes each static credential to the per-slug secret file.
-func writeSeedSecrets(dir string, credentials []readback.Credential) error {
+// writeTransferSecret writes one new seed secret to the per-slug secret file.
+// It is a seam so a test can fail it or make a competing edit land after the
+// file was admitted.
+var writeTransferSecret = writeSeedSecret
+
+// writeSeedSecrets writes each static credential to the per-slug secret file,
+// returning the names it installed before any failure.
+func writeSeedSecrets(dir string, credentials []readback.Credential) ([]string, error) {
+	var written []string
 	for _, credential := range credentials {
-		if _, err := writeSeedSecret(dir, credential); err != nil {
-			return err
+		_, err := writeTransferSecret(dir, credential)
+		if err == nil || errors.Is(err, atomicwrite.ErrInstalled) {
+			written = append(written, credential.EnvVar)
+		}
+		if err != nil {
+			return written, err
 		}
 	}
-	return nil
+	return written, nil
 }
 
 // writeSeedSecret writes a static credential to the per-slug secret file
