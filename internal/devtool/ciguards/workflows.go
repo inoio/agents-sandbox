@@ -1,0 +1,657 @@
+package ciguards
+
+import (
+	"context"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/git"
+)
+
+func declaredEvents(ciContent string) []string {
+	var events []string
+	inOn := false
+	for _, raw := range splitLines(ciContent) {
+		line := commentTailPattern.ReplaceAllString(raw, "")
+		if onLinePattern.MatchString(line) {
+			inOn = true
+			continue
+		}
+		if inOn && topLevelNonSpacePattern.MatchString(line) {
+			inOn = false
+		}
+		if !inOn {
+			continue
+		}
+		if match := onEventPattern.FindStringSubmatch(line); match != nil {
+			events = append(events, match[1])
+		}
+	}
+	return sortedUnique(events)
+}
+
+func usedEvents(ciContent string) []string {
+	var events []string
+	for _, line := range splitLines(ciContent) {
+		for _, match := range eventComparisonPattern.FindAllStringSubmatch(line, -1) {
+			events = append(events, match[1])
+		}
+	}
+	return sortedUnique(events)
+}
+
+func (c *checker) checkEventConditions(ciContent string) {
+	declared := declaredEvents(ciContent)
+	for _, event := range usedEvents(ciContent) {
+		if !containsLine(declared, event) {
+			c.reportf(
+				"ci.yml: github.event_name is compared to '%s', which is not declared in on:",
+				event,
+			)
+		}
+	}
+}
+
+func typesBlock(ciContent string) string {
+	var output []string
+	inPullRequest := false
+	inTypes := false
+	typesIndent := 0
+	for _, raw := range splitLines(ciContent) {
+		line := commentTailPattern.ReplaceAllString(raw, "")
+		if pullRequestLinePattern.MatchString(line) {
+			inPullRequest = true
+			continue
+		}
+		if inPullRequest && twoSpaceNonSpacePattern.MatchString(line) {
+			if inTypes {
+				return joinLines(output)
+			}
+			inPullRequest = false
+			continue
+		}
+		if inPullRequest && strings.Contains(line, "types:") {
+			typesIndent = strings.Index(line, "types:")
+			output = append(output, line)
+			inTypes = true
+			continue
+		}
+		if !inTypes {
+			continue
+		}
+		first := firstNonSpaceIndex(line)
+		if first < 0 || first <= typesIndent {
+			return joinLines(output)
+		}
+		if typesBlockItemPattern.MatchString(line) {
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
+}
+
+func (c *checker) checkPullRequestTypes(ciContent string) {
+	block := typesBlock(ciContent)
+	declared := declaredEvents(ciContent)
+	if block != "" {
+		for _, defaultType := range []string{"opened", "synchronize", "reopened"} {
+			pattern := regexp.MustCompile(`(^|[^a-z_])` + defaultType + `([^a-z_]|$)`)
+			if !blockMatches(block, pattern) {
+				c.reportf(
+					"ci.yml: on.pull_request.types omits the default type '%s' (declaring types: replaces the default set)",
+					defaultType,
+				)
+			}
+		}
+		if !blockMatches(block, regexp.MustCompile(`(^|[^a-z_])labeled([^a-z_]|$)`)) {
+			c.report("ci.yml: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job")
+		}
+		return
+	}
+	if containsLine(declared, "pull_request") {
+		c.report(
+			"ci.yml: on.pull_request declares no types: list (the default types return and 'labeled' is absent, so the podman opt-in can never fire)",
+		)
+	}
+}
+
+var codeGatedJobs = []string{"lint", "test", "race", "deadcode"}
+
+func (c *checker) checkFastPath(
+	ctx context.Context,
+	runner git.Runner,
+	ci workflowJobs,
+) {
+	changesBlock := ci.block("changes")
+	changelogBlock := ci.block("changelog")
+
+	c.hasToken(changesBlock, "ci/event-base.sh",
+		"ci.yml: 'changes' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	c.hasToken(changelogBlock, "ci/event-base.sh",
+		"ci.yml: 'changelog' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	c.checkChangelogJob(changelogBlock)
+	c.checkChangesStep(changesBlock)
+
+	if pipes := changesPipes(changesBlock); len(pipes) > 0 {
+		c.reportf(
+			"ci.yml: 'changes' run body carries a pipe; keep the step pipe-free (a producer into an early exit fails under pipefail): %s",
+			pipes[0],
+		)
+	}
+
+	c.refuseEarlyExitReaderPipes(ctx, runner)
+	c.checkDiffAndClassifierTokens(changesBlock, changelogBlock)
+	c.checkJobNeeds(ci)
+	c.checkJobLevelIf(ci)
+	c.checkBodyStepGates(ci)
+	c.checkIntegrationGates(ci)
+}
+
+func (c *checker) checkChangelogJob(changelogBlock string) {
+	c.hasToken(
+		changelogBlock,
+		"GH_PR_BASE_REF",
+		"ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk",
+	)
+	c.hasToken(changelogBlock, "--changed-status /tmp/changed.txt",
+		"ci.yml: 'changelog' does not pass the pull request's changed list with statuses")
+	c.hasToken(changelogBlock, `--author "$PR_AUTHOR"`,
+		"ci.yml: 'changelog' does not pass the pull request's author for the dependency-bot exemption")
+
+	changelogIf := joinLines(matchingLines(changelogBlock, changelogIfPattern))
+	if !blockMatches(changelogIf, regexp.MustCompile(`github.event_name == 'pull_request'`)) {
+		c.report("ci.yml: 'changelog' does not run for a pull_request")
+	}
+	if !blockMatches(changelogIf, regexp.MustCompile(`github.event_name == 'merge_group'`)) {
+		c.report("ci.yml: 'changelog' does not run for a merge_group")
+	}
+
+	shapeStep := fragmentShapeStep(changelogBlock)
+	if !blockMatchesFixed(shapeStep, "ci/check-changelog.sh .") {
+		c.report("ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh .")
+	}
+	if blockMatches(shapeStep, shapeHasChangedPattern) {
+		c.report("ci.yml: 'changelog' merge-group step runs the presence rule; the queue must check shape only")
+	}
+	c.checkChangelogPresenceStep(changelogBlock)
+}
+
+func (c *checker) checkChangesStep(changesBlock string) {
+	c.hasToken(changesBlock, "./scripts/devtool.sh classify-changes",
+		"ci.yml: 'changes' does not call ./scripts/devtool.sh classify-changes (classification must not be inline)")
+	c.hasToken(changesBlock, "actions/setup-go@",
+		"ci.yml: 'changes' is missing actions/setup-go before invoking devtool")
+	c.hasToken(changesBlock, "go-version-file: .go-version",
+		"ci.yml: 'changes' setup-go does not pin go-version-file: .go-version")
+	if blockMatches(changesBlock, changesDiffFallbackPattern) {
+		c.report("ci.yml: 'changes' keeps a 'git diff ... || true' that hides a failed diff")
+	}
+}
+
+func (c *checker) checkDiffAndClassifierTokens(changesBlock, changelogBlock string) {
+	if !blockMatches(changesBlock, noRenamesDiffPattern) {
+		c.report(
+			"ci.yml: 'changes' git diff is missing --no-renames (a detected rename collapses to its destination and classifies as non-code)",
+		)
+	}
+	if !blockMatches(changelogBlock, noRenamesDiffPattern) {
+		c.report(
+			"ci.yml: 'changelog' git diff is missing --no-renames (a detected rename hides the source path from the presence rule)",
+		)
+	}
+	c.hasToken(
+		changesBlock,
+		"refs/tags/",
+		"ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true and harness=true)",
+	)
+	c.hasToken(changesBlock, "harness: ${{ steps.filter.outputs.harness }}",
+		"ci.yml: 'changes' does not expose the harness output")
+	c.hasToken(changesBlock, "s/^harness=//p",
+		"ci.yml: 'changes' does not parse the classifier's harness output")
+}
+
+func (c *checker) checkJobNeeds(ci workflowJobs) {
+	for _, job := range codeGatedJobs {
+		needs := joinLines(matchingLines(ci.block(job), jobNeedsPattern))
+		if !strings.Contains(needs, "changes") {
+			c.reportf("ci.yml: '%s' needs: does not include 'changes'", job)
+		}
+	}
+}
+
+func (c *checker) checkJobLevelIf(ci workflowJobs) {
+	for _, job := range codeGatedJobs {
+		jobIf := joinLines(matchingLines(ci.block(job), jobIfPattern))
+		if !strings.Contains(jobIf, "!cancelled()") {
+			c.reportf(
+				"ci.yml: '%s' job-level if: is missing !cancelled() (a skipped required check reports Success)",
+				job,
+			)
+		}
+	}
+}
+
+func (c *checker) checkBodyStepGates(ci workflowJobs) {
+	for _, job := range codeGatedJobs {
+		gateCount := 0
+		groupCount := 0
+		for _, line := range splitLines(ci.block(job)) {
+			if !strings.HasPrefix(line, "        if:") ||
+				!strings.Contains(line, "needs.changes.outputs.code != 'false'") {
+				continue
+			}
+			gateCount++
+			if strings.Contains(line, "merge_group") {
+				groupCount++
+			}
+		}
+		if gateCount == 0 {
+			c.reportf("ci.yml: '%s' body-step if: is missing needs.changes.outputs.code != 'false'", job)
+			continue
+		}
+		if groupCount != gateCount {
+			c.reportf(
+				"ci.yml: '%s' body-step if: is missing merge_group on %d of %d gated step(s) (the gate must keep the merge queue running)",
+				job,
+				gateCount-groupCount,
+				gateCount,
+			)
+		}
+	}
+}
+
+func (c *checker) checkIntegrationGates(ci workflowJobs) {
+	for _, job := range []string{"integration", "integration-cache-writer", "vulncheck"} {
+		c.hasToken(ci.block(job), "needs.changes.outputs.code != 'false'",
+			"ci.yml: '"+job+"' if: is missing needs.changes.outputs.code != 'false'")
+	}
+}
+
+func fragmentShapeStep(changelogBlock string) string {
+	var output []string
+	inStep := false
+	for _, line := range splitLines(changelogBlock) {
+		if fragmentShapeStepPattern.MatchString(line) {
+			inStep = true
+			continue
+		}
+		if inStep && anyStepNamePattern.MatchString(line) {
+			break
+		}
+		if inStep {
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
+}
+
+func (c *checker) checkChangelogPresenceStep(changelogBlock string) {
+	codeLines := make([]string, 0, len(splitLines(changelogBlock)))
+	for _, line := range splitLines(changelogBlock) {
+		codeLines = append(codeLines, commentTailPattern.ReplaceAllString(line, ""))
+	}
+	code := joinContinuations(joinLines(codeLines))
+	presence := presenceCode(code)
+
+	if !blockMatchesFixed(presence, "set -euo pipefail") {
+		c.report("ci.yml: 'changelog' pull-request step does not enable errexit (set -euo pipefail)")
+	}
+	if blockMatches(presence, changelogBasePipePattern) {
+		c.report("ci.yml: 'changelog' hides a failed base behind '||'")
+	}
+	if blockMatches(presence, changelogDiffPipePattern) {
+		c.report("ci.yml: 'changelog' hides a failed diff behind '||'")
+	}
+	if blockMatches(presence, changelogDisableErrexitPattern) {
+		c.report("ci.yml: 'changelog' disables errexit (set +e / set +o errexit)")
+	}
+}
+
+func joinContinuations(content string) string {
+	var output []string
+	var builder strings.Builder
+	for _, line := range splitLines(content) {
+		if joined, ok := strings.CutSuffix(line, `\`); ok {
+			builder.WriteString(joined)
+			builder.WriteByte(' ')
+			continue
+		}
+		builder.WriteString(line)
+		output = append(output, builder.String())
+		builder.Reset()
+	}
+	if builder.Len() > 0 {
+		output = append(output, builder.String())
+	}
+	return joinLines(output)
+}
+
+func presenceCode(code string) string {
+	var chunks []string
+	var current strings.Builder
+	started := false
+	flush := func() {
+		if !started {
+			return
+		}
+		chunk := current.String()
+		if presenceStepPattern.MatchString(chunk) {
+			chunks = append(chunks, chunk)
+		}
+		current.Reset()
+	}
+	for _, line := range splitLines(code) {
+		if stepNamePattern.MatchString(line) {
+			if started {
+				flush()
+			}
+			started = true
+		}
+		if started {
+			current.WriteString(line)
+			current.WriteByte('\n')
+		}
+	}
+	if started {
+		flush()
+	}
+	return strings.Join(chunks, "")
+}
+
+func changesPipes(changesBlock string) []string {
+	var offending []string
+	for _, line := range splitLines(changesBlock) {
+		if strings.Contains(line, "pipe-guard: ok") {
+			continue
+		}
+		if commentOnlyLinePattern.MatchString(line) {
+			continue
+		}
+		if blockScalarHeaderPattern.MatchString(line) {
+			continue
+		}
+		cleaned := strings.ReplaceAll(line, "||", "")
+		if strings.Contains(cleaned, "|") {
+			offending = append(offending, line)
+		}
+	}
+	return offending
+}
+
+func (c *checker) checkWorkflowTimeouts() {
+	files, err := filepath.Glob(c.path(".github/workflows/*.yml"))
+	if err != nil {
+		return
+	}
+	for _, file := range files {
+		if !isRegularFile(file) {
+			continue
+		}
+		for _, job := range workflowMissingTimeouts(readText(file)) {
+			c.reportf("%s: '%s' is missing a job-level timeout-minutes", filepath.Base(file), job)
+		}
+	}
+}
+
+func workflowMissingTimeouts(content string) []string {
+	jobs := parseWorkflowJobs(content)
+	var missing []string
+	for _, name := range jobs.names() {
+		block := jobs.block(name)
+		if !blockMatches(block, timeoutUsesPattern) && !blockMatches(block, timeoutValuePattern) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func topLevelOnBlock(content string) string {
+	var output []string
+	inOn := false
+	for _, line := range splitLines(content) {
+		if strings.HasPrefix(line, "on:") {
+			inOn = true
+			output = append(output, line)
+			continue
+		}
+		if inOn && topLevelNonSpaceNonComment.MatchString(line) {
+			inOn = false
+		}
+		if inOn {
+			output = append(output, line)
+		}
+	}
+	return joinLines(output)
+}
+
+func pushBranches(ciContent string) string {
+	var output []string
+	inPush := false
+	inBranches := false
+	for _, raw := range splitLines(ciContent) {
+		line := commentTailPattern.ReplaceAllString(raw, "")
+		if pushLinePattern.MatchString(line) {
+			inPush = true
+			continue
+		}
+		if inPush && twoSpaceNonSpacePattern.MatchString(line) {
+			inPush = false
+		}
+		if inPush && branchesLinePattern.MatchString(line) {
+			inBranches = true
+			output = append(output, line)
+			continue
+		}
+		if inBranches && branchItemPattern.MatchString(line) {
+			output = append(output, line)
+			continue
+		}
+		if inBranches {
+			inBranches = false
+		}
+	}
+	return joinLines(output)
+}
+
+func (c *checker) checkReleaseInvariants(ci workflowJobs, ciContent string) {
+	if !strings.Contains(pushBranches(ciContent), "release/*") {
+		c.report(
+			"ci.yml: on.push.branches does not include 'release/*' (a release-branch push must run the required checks)",
+		)
+	}
+
+	if containsLine(ci.names(), "tag-guard") {
+		tagGuardIf := joinLines(matchingLines(ci.block("tag-guard"), jobIfPattern))
+		if !strings.Contains(tagGuardIf, "startsWith(github.ref, 'refs/tags/')") {
+			c.report(
+				"ci.yml: 'tag-guard' if: is missing startsWith(github.ref, 'refs/tags/') (the guard must run on a release tag)",
+			)
+		}
+	} else {
+		c.report("ci.yml: the 'tag-guard' job is missing (a release tag must be gated on main or a release branch)")
+	}
+
+	releaseNeeds := joinLines(matchingLines(ci.block("release"), releaseNeedsTokenPattern))
+	if releaseNeeds == "" {
+		c.report("ci.yml: 'release' has no needs: list (the release must wait on the tag guard and the check set)")
+	} else {
+		for _, required := range []string{
+			"tag-guard",
+			"lint",
+			"test",
+			"race",
+			"deadcode",
+			"integration",
+			"integration-podman",
+			"hermetic",
+		} {
+			pattern := regexp.MustCompile(
+				`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(required) + `([^A-Za-z0-9_-]|$)`,
+			)
+			if !pattern.MatchString(releaseNeeds) {
+				c.reportf(
+					"ci.yml: 'release' needs: does not include '%s' (the release must wait on %s)",
+					required,
+					required,
+				)
+			}
+		}
+	}
+
+	releaseTargets := releaseMatrixTargets(ci.block("release"))
+	attestTargets := attestMatrixTargets(ci.block("attest"))
+	if !slices.Equal(releaseTargets, attestTargets) {
+		c.report(
+			"ci.yml: 'attest' matrix targets do not match 'release' matrix targets (a release target added alone would ship unattested)",
+		)
+	}
+}
+
+func releaseMatrixTargets(block string) []string {
+	var targets []string
+	for _, line := range splitLines(block) {
+		if match := releaseTargetPattern.FindStringSubmatch(line); match != nil {
+			targets = append(targets, match[1])
+		}
+	}
+	slices.Sort(targets)
+	return targets
+}
+
+func attestMatrixTargets(block string) []string {
+	var targets []string
+	for _, line := range splitLines(block) {
+		match := attestTargetPattern.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		for target := range strings.FieldsSeq(strings.ReplaceAll(match[1], ",", " ")) {
+			targets = append(targets, target)
+		}
+	}
+	slices.Sort(targets)
+	return targets
+}
+
+func (c *checker) checkHostedMSBWorkflows() {
+	c.checkNightlyMSB()
+	c.checkPullRequestMSB()
+	c.checkSharedMSBSuite()
+}
+
+func (c *checker) checkNightlyMSB() {
+	path := c.path(".github/workflows/msb.yml")
+	if !isRegularFile(path) {
+		return
+	}
+	content := readText(path)
+	onBlock := topLevelOnBlock(content)
+	if blockMatches(onBlock, workflowPullRequestTriggerPattern) {
+		c.report("msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)")
+	}
+	if !blockMatches(onBlock, workflowAcceptanceTriggerPattern) {
+		c.report(
+			"msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)",
+		)
+	}
+	if !blockMatches(content, msbSuiteUsePattern) {
+		c.report("msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)")
+	}
+	if !blockMatches(content, msbPackagesWritePattern) {
+		c.report("msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)")
+	}
+	if !blockMatches(content, msbCacheWriteTruePattern) {
+		c.report("msb.yml: no longer exports the msb build cache (cache-write: true is missing)")
+	}
+}
+
+func (c *checker) checkPullRequestMSB() {
+	path := c.path(".github/workflows/msb-pr.yml")
+	if !isRegularFile(path) {
+		return
+	}
+	content := readText(path)
+	onBlock := topLevelOnBlock(content)
+	if !blockMatches(onBlock, workflowPullRequestTriggerPattern) {
+		c.report("msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)")
+	}
+	if !blockMatches(onBlock, workflowMergeGroupTriggerPattern) {
+		c.report(
+			"msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)",
+		)
+	}
+	c.checkMSBPRGating(content)
+	c.checkMSBPRScope(content)
+}
+
+func (c *checker) checkMSBPRGating(content string) {
+	jobs := parseWorkflowJobs(content)
+	harness := jobs.block("harness")
+	if !blockMatchesFixed(harness, "./scripts/devtool.sh classify-changes") {
+		c.report(
+			"msb-pr.yml: no harness gate (the suite must be gated by ./scripts/devtool.sh classify-changes, not run on every pull request)",
+		)
+	}
+	if !blockMatchesFixed(harness, "actions/setup-go@") {
+		c.report("msb-pr.yml: 'harness' is missing actions/setup-go before invoking devtool")
+	}
+	if !blockMatchesFixed(content, "ci/event-base.sh") {
+		c.report("msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	}
+	msbJobIf := joinLines(matchingLines(jobs.block("msb"), jobIfPattern))
+	if !strings.Contains(msbJobIf, "needs.harness.outputs.required == 'true'") {
+		c.report("msb-pr.yml: the msb job is not gated on needs.harness.outputs.required == 'true'")
+	}
+	if !strings.Contains(msbJobIf, "github.event_name != 'merge_group'") {
+		c.report("msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)")
+	}
+}
+
+func (c *checker) checkMSBPRScope(content string) {
+	if blockMatches(content, workflowWriteScopePattern) || blockMatches(content, workflowWriteAllPattern) {
+		c.report("msb-pr.yml: grants a write scope (the write token must not reach PR code)")
+	}
+	if !blockMatches(content, msbSuiteUsePattern) {
+		c.report(
+			"msb-pr.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)",
+		)
+	}
+	if !blockMatches(content, msbCacheWriteFalsePattern) {
+		c.report("msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)")
+	}
+}
+
+func (c *checker) checkSharedMSBSuite() {
+	path := c.path(".github/workflows/msb-suite.yml")
+	if !isRegularFile(path) {
+		return
+	}
+	content := readText(path)
+	if !blockMatches(topLevelOnBlock(content), workflowCallTriggerPattern) {
+		c.report("msb-suite.yml: has no workflow_call trigger (the shared suite body must stay reusable)")
+	}
+	if blockMatches(content, workflowPermissionsPattern) {
+		c.report("msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)")
+	}
+}
+
+func (c *checker) checkIntegrationReleaseClause(ci workflowJobs) {
+	releaseClause := joinLines(linesContaining(ci.block("integration"), "refs/heads/release/"))
+	if releaseClause == "" {
+		c.report("ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)")
+		return
+	}
+	if !strings.Contains(releaseClause, "needs.changes.outputs.code != 'false'") {
+		c.report("ci.yml: 'integration' release-push clause is missing needs.changes.outputs.code != 'false'")
+	}
+}
+
+func (c *checker) checkIntegrationCacheWriter(ci workflowJobs) {
+	c.hasToken(
+		ci.block("integration-cache-writer"),
+		"github.ref == 'refs/heads/main'",
+		"ci.yml: 'integration-cache-writer' if: is missing github.ref == 'refs/heads/main' (the build cache must keep exactly one writer, a main push)",
+	)
+}

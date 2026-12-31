@@ -5,16 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestCIGuards ports every case of the bash harness ci/test-check-ci-guards.sh.
-// It drives the real ci/check-ci-guards.sh against throwaway fixture roots whose
-// four exempt-path sites agree, then mutates one site at a time (or a
+// It drives devtool ci-guards against throwaway fixture roots whose four
+// exempt-path sites agree, then mutates one site at a time (or a
 // workflow-condition / release invariant) and asserts the checker's exit status
-// and diagnostics. It creates no git fixtures, so the template's poison run is
-// skipped (the harness never runs git).
+// and diagnostics.
 func TestCIGuards(t *testing.T) {
 	t.Parallel()
 	t.Run("canonical fixture passes", func(t *testing.T) {
@@ -1015,21 +1012,26 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 0, "")
 	})
 
-	t.Run("the checker reads whole inputs, not a first match or a first line", func(t *testing.T) {
+	t.Run("the checker keeps its scans in-process", func(t *testing.T) {
 		t.Parallel()
-		var code []string
-		for line := range strings.SplitSeq(readText(t, copyCIGuardsScript(t, "")), "\n") {
-			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
-				code = append(code, line)
-			}
+		root := repositoryRoot(t)
+		sources := []string{
+			filepath.Join(root, "internal", "devtool", "ciguards", "ciguards.go"),
+			filepath.Join(root, "internal", "devtool", "ciguards", "exempt.go"),
+			filepath.Join(root, "internal", "devtool", "ciguards", "workflows.go"),
+			filepath.Join(root, "internal", "devtool", "ciguards", "pipes.go"),
+			filepath.Join(root, "cmd", "devtool", "ci_guards.go"),
 		}
-		source := strings.Join(code, "\n")
-		for _, forbidden := range []string{"grep -m1", "grep -q -m", "| head", "| grep -q", "executable_shell"} {
-			if strings.Contains(source, forbidden) {
-				t.Errorf(
-					"checker code contains %q; a reader that stops at its last match can die of SIGPIPE under pipefail",
-					forbidden,
-				)
+		for _, path := range sources {
+			source := readText(t, path)
+			for _, forbidden := range []string{`"os/exec"`, "exec.Command"} {
+				if strings.Contains(source, forbidden) {
+					t.Errorf(
+						"%s contains %q; the checker's scans must stay in-process",
+						filepath.Base(path),
+						forbidden,
+					)
+				}
 			}
 		}
 	})
@@ -1208,25 +1210,10 @@ func ciGuardsExpect(t *testing.T, root string, wantStatus int, wantSubstring str
 	}
 }
 
-// runCIGuards runs the real ci/check-ci-guards.sh against root.
+// runCIGuards runs devtool ci-guards against root.
 func runCIGuards(t *testing.T, root string) ScriptResult {
 	t.Helper()
-	repository := repositoryRoot(t)
-	return RunScript(t, repository, nil, filepath.Join(repository, "ci", "check-ci-guards.sh"), root)
-}
-
-// copyCIGuardsScript copies the real checker into a temp file and appends text,
-// returning the copy's path.
-func copyCIGuardsScript(t *testing.T, appended string) string {
-	t.Helper()
-	source := filepath.Join(repositoryRoot(t), "ci", "check-ci-guards.sh")
-	data, err := os.ReadFile(source)
-	if err != nil {
-		t.Fatalf("read %s: %v", source, err)
-	}
-	path := filepath.Join(t.TempDir(), "check-ci-guards.sh")
-	testutil.WriteExecutable(t, path, append(data, []byte(appended)...))
-	return path
+	return RunDevtool(t, root, nil, "ci-guards", root)
 }
 
 // ciGuardsFixture is a throwaway root whose four exempt-path sites agree.

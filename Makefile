@@ -870,13 +870,11 @@ docs-diagrams:
 docs-linkcheck:
 	@status=0; ci/check-docs.sh || status=1; ./scripts/devtool.sh docs-examples || status=1; exit $$status
 
-# Validate that the CI gate's non-code path lists agree across ci.yml,
-# mutation.yml, codeql.yml, and ci/check-changelog.sh, and that the two
-# workflow-condition invariants actionlint does not cover hold: every
-# `github.event_name == '<event>'` names a declared event, and a declared
-# on.pull_request.types repeats the defaults. See specs/ci/ci-pipeline.md.
+# Validate the CI path classification, workflow conditions, fast-path gates,
+# timeouts, release invariants, and hosted msb workflow shape. See
+# specs/ci/quality-gates.md.
 ci-guards-check:
-	ci/check-ci-guards.sh
+	./scripts/devtool.sh ci-guards
 
 # Test the guards checker itself (fixtures plus a self-check of this repo).
 ci-guards-check-test:

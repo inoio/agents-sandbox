@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/ciguards"
 	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
@@ -61,6 +62,8 @@ var (
 	waitForReview   = prreview.WaitReview
 	waitForGreptile = prreview.WaitGreptile
 	enqueuePR       = enqueue.Run
+
+	ciGuards = ciguards.Check
 
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run

@@ -224,7 +224,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
 	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
 	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
-	"ci/check-ci-guards.sh":                         {ciGuardsCheck, "ci-guards-check-test"},
 	"test/scripts/ci_guards_test.go":                {ciGuardsCheck, "ci-guards-check-test"},
 	"ci/check-shell-portability.sh":                 {"shell-portability", "shell-portability-test"},
 	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
@@ -310,6 +309,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/new_changelog_fragment.go",
 		path == "cmd/devtool/new_changelog_fragment_test.go":
 		add(newChangelogFragmentTest)
+		return true
+	case shellMatch("internal/devtool/ciguards/*", path),
+		path == "cmd/devtool/ci_guards.go",
+		path == "cmd/devtool/ci_guards_test.go":
+		add(ciGuardsCheck, "ci-guards-check-test")
 		return true
 	case shellMatch("internal/devtool/classify/*", path):
 		add("classify-changes-test", ciGuardsCheck)

@@ -16,7 +16,7 @@ name: msb (pull request)
 # `merge_group` trigger and would never report there. The workflow holds no write scope: it may only read the
 # suite's BuildKit cache, and that only for a same-repo PR (a fork's read-only
 # token has no `packages` scope, so such a run is uncached instead of failing the
-# login). `ci/check-ci-guards.sh` pins the read-only split and the gate.
+# login). `devtool ci-guards` pins the read-only split and the gate.
 on:
   pull_request:
   merge_group:

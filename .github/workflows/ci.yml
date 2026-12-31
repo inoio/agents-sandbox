@@ -89,7 +89,7 @@ jobs:
             # outgrows the pipe buffer. The exempt set is the complement of
             # mutation.yml/codeql.yml's paths-ignore and check-changelog.sh's
             # presence rule; keep the four copies in sync
-            # (ci/check-ci-guards.sh).
+            # (devtool ci-guards).
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"

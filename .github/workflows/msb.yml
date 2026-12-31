@@ -10,7 +10,7 @@ name: msb
 # This is the only caller that may export the suite's BuildKit cache, and it
 # holds `packages: write` for that. It deliberately keeps no `pull_request`
 # trigger, so the write token never reaches PR code
-# (`ci/check-ci-guards.sh` pins both facts).
+# (`devtool ci-guards` pins both facts).
 on:
   schedule:
     - cron: "53 3 * * *"

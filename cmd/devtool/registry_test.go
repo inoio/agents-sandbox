@@ -102,6 +102,7 @@ Subcommands:
   new-changelog-fragment    Create a changelog fragment under changelog.d/.
   classify-changes          Classify a changed-file list into code, exec, and harness flags.
   cleanup-merged-branches   Prune merged branches and their worktrees, then report what is left.
+  ci-guards                 Validate the CI path classification and workflow invariants.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
