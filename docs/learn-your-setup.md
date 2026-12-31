@@ -760,7 +760,9 @@ so every clone of it shares the same settings. It proposes:
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
   change to OpenCode 2's `share` or `lsp` is named and left out because v2.2.5 ignores those settings. A setting the
   session removed is not removed from your config, but a list is saved as one value, so a list the
-  session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
+  session shortened is saved shorter. A table is merged into the one your config already holds, so an entry the
+  session omitted stays and changed or added entries are written. If agents-sandbox could not record the starting
+  point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
   session's changes were saved, it saves nothing. When two config files set the same setting, the launch warning names
   only the top-level setting group, such as `provider` or `mcp`, and both files. It never prints a provider, server or
@@ -791,7 +793,9 @@ so every clone of it shares the same settings. It proposes:
 
   For opencode2, Claude Code and Codex, a setting agents-sandbox has not reviewed, such as `enabledPlugins` or
   opencode2's `agents`, is offered as its own line in the save selection with its name and type, its value on request, and
-  the note that the agent wrote it. It starts under **Leave out** and **Save all** never selects it. A setting with a
+  the note that the agent wrote it. It starts under **Leave out** and **Save all** never selects it. **Show values** shows
+  the value selecting it saves, with a table's changes merged into the one your config already holds, so an entry the
+  session omitted stays. A setting with a
   literal credential inside it, a credential helper, or a setting that runs a program cannot be chosen. If your config
   already has one, it stays as you wrote it. If the session added or changed one, the other settings are still saved,
   except those that depend on it: a change to a provider with an unreviewed setting, a model of such a provider that the

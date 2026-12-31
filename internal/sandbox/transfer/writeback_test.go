@@ -1289,7 +1289,7 @@ func TestInstallSelectedUnreviewedSkipsAMissingValue(t *testing.T) {
 	effect := parsedEffect(t, `{}`)
 	original := parsedEffect(t, `{}`)
 
-	installed := installSelectedUnreviewed(effect, original,
+	installed := installSelectedUnreviewed(effect, original, nil,
 		[][]string{{"missing"}}, [][]string{{"missing"}})
 
 	require.Empty(t, installed)
@@ -1357,7 +1357,7 @@ func TestInstallSelectedUnreviewedSkipsChangesNotSelectable(t *testing.T) {
 	effect := parsedEffect(t, `{}`)
 	original := parsedEffect(t, `{"installed":true,"skipped":true}`)
 
-	installed := installSelectedUnreviewed(effect, original,
+	installed := installSelectedUnreviewed(effect, original, nil,
 		[][]string{{"skipped"}, {"installed"}}, [][]string{{"installed"}})
 
 	require.Equal(t, [][]string{{"installed"}}, installed)
@@ -1370,7 +1370,7 @@ func TestInstallSelectedUnreviewedContinuesAfterAMissingSelectedValue(t *testing
 	effect := parsedEffect(t, `{}`)
 	original := parsedEffect(t, `{"present":true}`)
 
-	installed := installSelectedUnreviewed(effect, original,
+	installed := installSelectedUnreviewed(effect, original, nil,
 		[][]string{{"missing"}, {"present"}}, [][]string{{"missing"}, {"present"}})
 
 	require.Equal(t, [][]string{{"present"}}, installed)

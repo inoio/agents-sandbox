@@ -600,6 +600,69 @@ func TestWriteBackWritesAnUnreviewedSettingOnlyWhenSelected(t *testing.T) {
 	}
 }
 
+func TestWriteBackMergesASelectedUnreviewedTableIntoTheCurrentConfig(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	current := parsedEffect(t, `{"fooPolicy":{"kept":1,"changed":1,"list":[1,2],"replaced":{"kept":4},`+
+		`"nested":{"kept":2,"emptied":{"kept":3}}}}`)
+	baseline, err := FingerprintEffect(policy, current)
+	require.NoError(t, err)
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: baseline, Current: current,
+		Files: []UnitFile{{Path: unitJSONC, Content: []byte(
+			`{"fooPolicy":{"changed":2,"added":3,"list":[1],"replaced":"plain",` +
+				`"nested":{"changed":2,"added":4,"emptied":{}}}}`,
+		)}},
+		SelectedParts: &WriteBackSelection{Parts: []PartSelection{
+			{Paths: [][]string{{"fooPolicy"}}},
+		}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"fooPolicy"}}, result.Changes)
+	encoded, err := configdecode.Encode(&configdecode.TransferDocument{
+		Format: configdecode.FormatJSON,
+		Root:   lookupMember(result.Effect, "fooPolicy"),
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"kept":1,"changed":2,"added":3,"list":[1],"replaced":{"kept":4},`+
+		`"nested":{"kept":2,"changed":2,"added":4,"emptied":{"kept":3}}}`, string(encoded))
+	setting := settingByPath(result.Settings, "fooPolicy")
+	require.NotNil(t, setting)
+	require.Contains(t, setting.Value, `"kept": 1`)
+	require.Contains(t, setting.Value, `"changed": 2`)
+	require.Contains(t, setting.Value, `"replaced": {"kept": 4}`)
+}
+
+func TestWriteBackKeepsTheCurrentTableWhenAnUnreviewedTableIsEmptied(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	current := parsedEffect(t, `{"fooPolicy":{"kept":1,"nested":{"kept":2}}}`)
+	baseline, err := FingerprintEffect(policy, current)
+	require.NoError(t, err)
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: baseline, Current: current,
+		Files:         []UnitFile{{Path: unitJSONC, Content: []byte(`{"fooPolicy":{}}`)}},
+		SelectedParts: &WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"fooPolicy"}}}}},
+		UserPatterns:  nil,
+		Held:          nil,
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"fooPolicy"}}, result.Changes)
+	encoded, err := configdecode.Encode(&configdecode.TransferDocument{
+		Format: configdecode.FormatJSON,
+		Root:   lookupMember(result.Effect, "fooPolicy"),
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"kept":1,"nested":{"kept":2}}`, string(encoded))
+	setting := settingByPath(result.Settings, "fooPolicy")
+	require.NotNil(t, setting)
+	require.Contains(t, setting.Value, `"kept": 1`)
+}
+
 func TestWriteBackNeverOffersAnUnreviewedSettingWithALiteralCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-ant-api03-unknown-table-secret-123456"
