@@ -2021,6 +2021,131 @@ func TestApplySkipsAConfigDirItCannotRead(t *testing.T) {
 	}
 }
 
+// TestApplyRefusesConfigKeyRemovalAliasingGroupConfig pins that a per-slug
+// config-key removal whose target config aliases a shared group config file is
+// refused, leaving the group file byte-identical.
+func TestApplyRefusesConfigKeyRemovalAliasingGroupConfig(t *testing.T) {
+	groupDir, paths := withGroupLauncherConfig(t)
+	unsetKeyEnvironment(t, "network.profile")
+	const groupConfig = "network:\n  profile: public\n"
+	testutil.WriteFile(t, groupDir, "config.yaml", groupConfig)
+	perSlugDir := paths.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(perSlugDir, 0o750))
+	require.NoError(t, os.Symlink(filepath.Join(groupDir, "config.yaml"), filepath.Join(perSlugDir, "config.yaml")))
+
+	ui, _ := interactiveUI()
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Remove: true}},
+		},
+	}
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "group config")
+	require.Equal(t, groupConfig, readFile(t, filepath.Join(groupDir, "config.yaml")))
+}
+
+// TestApplyProjectRemovalAliasingGroupConfigRestoresApproval pins that a
+// project-scope removal whose config aliases a group config file fails the
+// group-target check after the approval was staged and restores that approval.
+func TestApplyProjectRemovalAliasingGroupConfigRestoresApproval(t *testing.T) {
+	groupDir, paths := withGroupLauncherConfig(t)
+	unsetKeyEnvironment(t, "network.profile")
+	const groupConfig = "network:\n  profile: public\n"
+	testutil.WriteFile(t, groupDir, "config.yaml", groupConfig)
+	projectDir := paths.ProjectConfigDirAbs()
+	require.NoError(t, os.MkdirAll(projectDir, 0o750))
+	require.NoError(t, os.Symlink(filepath.Join(groupDir, "config.yaml"), filepath.Join(projectDir, "config.yaml")))
+	approveProjectLayer(t, paths)
+
+	ui, _ := interactiveUI()
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Remove: true}},
+		},
+	}
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: paths, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Err, "group config")
+	require.Equal(t, groupConfig, readFile(t, filepath.Join(groupDir, "config.yaml")))
+	require.True(t, projectLayerApproved(t, paths), "a refused project removal must restore the staged approval")
+}
+
+// TestApplyHomeFileWriteAliasingGroupConfigRefusesBeforeWriting pins that a
+// provisioned home-file config write targeting a config that aliases a shared
+// group config file is refused before the home file or config is written,
+// whether the link is the config file or the per-slug dir into an empty group
+// dir.
+func TestApplyHomeFileWriteAliasingGroupConfigRefusesBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		link  func(t *testing.T, groupDir, perSlugDir string)
+		group string
+	}{
+		{
+			name: "config file symlink to group config",
+			link: func(t *testing.T, groupDir, perSlugDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(perSlugDir, 0o750))
+				require.NoError(t, os.Symlink(filepath.Join(groupDir, "config.yaml"), filepath.Join(perSlugDir, "config.yaml")))
+			},
+			group: "memory: 4G\n",
+		},
+		{
+			name: "config dir symlink to empty group dir",
+			link: func(t *testing.T, groupDir, perSlugDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Dir(perSlugDir), 0o750))
+				require.NoError(t, os.Symlink(groupDir, perSlugDir))
+			},
+			group: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupDir, paths := withGroupLauncherConfig(t)
+			if tc.group != "" {
+				testutil.WriteFile(t, groupDir, "config.yaml", tc.group)
+			}
+			perSlugDir := paths.UserSlugConfigDir(testSlug)
+			tc.link(t, groupDir, perSlugDir)
+
+			ui, _ := interactiveUI()
+			//exhaustruct:ignore // only the scope and home file matter
+			finding := analyser.Finding{Writes: []analyser.Write{
+				{
+					Scope: analyser.ScopePerSlugUser,
+					Action: &analyser.HomeFileWrite{
+						Target:  ".codex/auth.json",
+						Name:    "codex-auth.json",
+						Content: []byte("{}"),
+					},
+				},
+			}}
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
+				Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			})
+
+			require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Err, "group config")
+			require.NoFileExists(t, filepath.Join(perSlugDir, configpaths.HomeFileDirName, "codex-auth.json"))
+			if tc.group != "" {
+				require.Equal(t, tc.group, readFile(t, filepath.Join(groupDir, "config.yaml")))
+			} else {
+				require.NoFileExists(t, filepath.Join(groupDir, "config.yaml"))
+				require.NoDirExists(t, filepath.Join(groupDir, configpaths.HomeFileDirName))
+			}
+		})
+	}
+}
+
 // TestApplyRemovesAConfigKey pins the removal form: a per-slug finding whose
 // write removes a key deletes it through RemoveSetting.
 func TestApplyRemovesAConfigKey(t *testing.T) {
