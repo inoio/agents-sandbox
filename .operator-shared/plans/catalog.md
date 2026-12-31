@@ -43,4 +43,7 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, TDD plan, classifier env cleanup
 - `plans/2026-12-31-786-image-home-merge.md`
   - Description: Design for merging an image change's /home/dev files into the home volume per file on keep (#786).
-  - Read If: #786; a project Dockerfile writing under /home/dev; `keep` losing image home files; home manifest label or HomeState manifest.
+  - Read If: #786; a project Dockerfile writing under /home/dev; `keep` losing image home files; home manifest or HomeState manifest.
+- `plans/2026-12-31-786-image-home-merge-plan.md`
+  - Description: TDD plan for #786: manifest codec/merge, guest verbs, image manifest file, keep-path sync, docs.
+  - Read If: Executing #786; `homemanifest`, guest `home-manifest`/`home-merge`, `ReadHomeManifest`, `syncHomeManifestOnKeep`.
