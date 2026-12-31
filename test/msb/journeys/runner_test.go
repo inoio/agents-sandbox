@@ -79,6 +79,7 @@ func recordStep(name string, ran *[]string, err error) Step {
 }
 
 func TestRunJourneyStopsAtAFailedAction(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	journey := Journey{Name: "j", Steps: []Step{
 		Given(recordStep("a fresh home", &ran, nil)),
@@ -158,6 +159,7 @@ func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
 // slot ends the cell: the runner reports the failure through Fatalf and runs
 // neither the cell nor the release the failed acquire never granted.
 func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
+	t.Parallel()
 	tb := &recordingTB{}
 	released, ran := false, false
 	slots := slotAcquireFunc(func() (func(), error) {
@@ -179,6 +181,7 @@ func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
 }
 
 func TestRunJourneyRecordsAFailedCheckAndContinues(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	journey := Journey{Name: "j", Steps: []Step{
 		Then(AsCheck(recordStep("the scope was written", &ran, errors.New("missing")))),
@@ -197,6 +200,7 @@ func TestRunJourneyRecordsAFailedCheckAndContinues(t *testing.T) {
 }
 
 func TestRunJourneyLogsTheScenarioAndEachStepsDuration(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	journey := Journey{Name: "core-session", Steps: []Step{
 		Given(recordStep("a fresh home", &ran, nil)),
@@ -217,6 +221,7 @@ func TestRunJourneyLogsTheScenarioAndEachStepsDuration(t *testing.T) {
 }
 
 func TestRunJourneyReportsNoSessionOutputBeforeAHarnessStarted(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	tb := &recordingTB{}
 
@@ -229,6 +234,7 @@ func TestRunJourneyReportsNoSessionOutputBeforeAHarnessStarted(t *testing.T) {
 }
 
 func TestJourneySpecAppliesTheJourneysAndTheAdaptersOverrides(t *testing.T) {
+	t.Parallel()
 	smoke := driver.Spec{Network: "none", ReadyMarker: "smoke marker"}
 
 	unchanged := journeySpec(smoke, Journey{}, Harness{})
@@ -242,6 +248,7 @@ func TestJourneySpecAppliesTheJourneysAndTheAdaptersOverrides(t *testing.T) {
 }
 
 func TestSelectedProjectAgentsFollowTheSelection(t *testing.T) {
+	t.Parallel()
 	journeys := []Journey{
 		{Name: "a", Harnesses: []string{"opencode2", "codex"}},
 		{Name: "b", Harnesses: []string{"opencode2", "pi"}},
@@ -272,6 +279,7 @@ func TestSelectedProjectAgentsFollowTheSelection(t *testing.T) {
 }
 
 func TestRunJourneySkipsTheRestOnASkipStep(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	journey := Journey{Name: "opt-in", Steps: []Step{
 		Given(Step{Name: "opted in", Run: func(*Context) error { return skipJourneyError{reason: "not opted in"} }}),
@@ -309,6 +317,7 @@ func TestStepRequireOptInSkipsUnlessTheSwitchIsSet(t *testing.T) {
 }
 
 func TestRunJourneyReportsEveryLauncherSessionsOutput(t *testing.T) {
+	t.Parallel()
 	earlier := sessionPrinting(t, "the after-run failed")
 	active := sessionPrinting(t, "replay output")
 	tb := &recordingTB{}
@@ -332,6 +341,7 @@ func TestRunJourneyReportsEveryLauncherSessionsOutput(t *testing.T) {
 }
 
 func TestSessionTailReportsAnActiveSessionOutsideTheClients(t *testing.T) {
+	t.Parallel()
 	shell := sessionPrinting(t, "shell output")
 
 	report := sessionTail(&Context{Session: shell})

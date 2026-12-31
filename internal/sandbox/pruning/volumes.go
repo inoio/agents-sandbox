@@ -2,6 +2,7 @@ package pruning
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func PruneVolumes(
 	}
 	removed := pruneHomeVolumes(ctx, client, handles, pruneState, ownership, dryRun, ui, &report)
 	if !dryRun {
-		removeStateForGoneKeys(ui, removed, exists)
+		removeStateForGoneKeys(ctx, ui, removed, exists)
 	}
 	return report, nil
 }
@@ -124,28 +125,92 @@ func pruneHomeVolumes(
 // was removed in this run, so the state file never outlives the volume it
 // references. The count guard holds back a key with a surviving volume (for
 // example one a failed removal left behind); the state-content guard holds back
-// a key whose state names a home volume, so a volume created since the prune
-// snapshot — committed to the state under the home lock — is never orphaned.
-// Keys are visited in a stable order so a skipped key never determines
-// whether a later one is processed.
-func removeStateForGoneKeys(ui termio.Reporter, removed, exists map[state.Key]int) {
+// a key whose state names a volume it keeps (settled home, pending recovery, or
+// a retained replacement whose volume still exists), so a volume created since
+// the prune snapshot — committed to the state under the home lock — is never
+// orphaned. Keys are visited in a stable order so a skipped key never
+// determines whether a later one is processed.
+func removeStateForGoneKeys(
+	ctx context.Context,
+	ui termio.Reporter,
+	removed, exists map[state.Key]int,
+) {
 	for _, key := range slices.SortedFunc(maps.Keys(removed), compareStateKey) {
 		if removed[key] < exists[key] {
 			continue
 		}
-		if err := removeHomeStateIf(key, stateHasNoHomeVolume); err != nil {
+		var lookupErr error
+		if err := removeHomeStateIf(key, func(cur *state.HomeState) bool {
+			removable, err := stateHasNoLiveVolumeInRuntime(ctx, cur)
+			if err != nil {
+				lookupErr = err
+				return false
+			}
+			return removable
+		}); err != nil {
 			ui.Warnf("failed to remove state file for key (slug %s, agent %s): %v", key.Slug, key.Agent, err)
+			continue
+		}
+		if lookupErr != nil {
+			ui.Warnf(
+				"failed to check the retained replacement volume for key (slug %s, agent %s): %v",
+				key.Slug,
+				key.Agent,
+				lookupErr,
+			)
 		}
 	}
 }
 
-// stateHasNoHomeVolume reports whether a state records no home volume, settled
-// or pending recovery. Only such a state can be removed without orphaning a
-// volume: a recorded volume is always kept by the referenced-volume guard, so a
-// state that names one is never the state of a key whose volumes were all
-// removed.
-func stateHasNoHomeVolume(cur *state.HomeState) bool {
-	return cur.HomeVolume == "" && cur.RecoveredHomeVolume == ""
+// goneRetainedNamesInRuntime checks each retained name against the runtime: a
+// missing volume is gone, while any other lookup error fails closed.
+func goneRetainedNamesInRuntime(ctx context.Context, names []string) (map[string]struct{}, error) {
+	gone := make(map[string]struct{})
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, err := msb.Get().GetVolume(ctx, name); err == nil {
+			continue
+		} else if !msb.IsVolumeNotFound(err) {
+			return nil, fmt.Errorf("checking the retained replacement volume %q: %w", name, err)
+		}
+		gone[name] = struct{}{}
+	}
+	return gone, nil
+}
+
+// stateHasNoLiveVolumeInRuntime reports whether cur records no home volume and
+// every retained replacement is proven absent at the runtime. Lookup errors
+// fail closed: the state is kept and the error returned.
+func stateHasNoLiveVolumeInRuntime(ctx context.Context, cur *state.HomeState) (bool, error) {
+	if cur.HomeVolume != "" || cur.RecoveredHomeVolume != "" {
+		return false, nil
+	}
+	goneRetained, err := goneRetainedNamesInRuntime(ctx, cur.RetainedHomeVolumes)
+	if err != nil {
+		return false, err
+	}
+	return stateHasNoLiveVolume(cur, goneRetained), nil
+}
+
+// stateHasNoLiveVolume reports whether cur records no home volume — settled or
+// pending recovery — and only retained replacements whose volumes are gone. A
+// state whose retained record still names an existing volume (or a record not
+// proven gone) is kept so the volume is never orphaned.
+func stateHasNoLiveVolume(cur *state.HomeState, goneRetained map[string]struct{}) bool {
+	if cur.HomeVolume != "" || cur.RecoveredHomeVolume != "" {
+		return false
+	}
+	for _, name := range cur.RetainedHomeVolumes {
+		if name == "" {
+			continue
+		}
+		if _, gone := goneRetained[name]; !gone {
+			return false
+		}
+	}
+	return true
 }
 
 // compareStateKey orders project keys by slug then agent.

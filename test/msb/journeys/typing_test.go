@@ -42,9 +42,26 @@ func (f *fakeTerminal) HasExited() bool {
 	return f.exited
 }
 
+// pollingTerminal writes the echo on its third output poll, after two empty
+// polls, so a wait that gives up after one retry fails.
+type pollingTerminal struct {
+	*fakeTerminal
+
+	polls int
+}
+
+func (p *pollingTerminal) Output() []byte {
+	p.polls++
+	if p.polls == 3 {
+		_ = p.fakeTerminal.Write([]byte("hello"))
+	}
+	return p.fakeTerminal.Output()
+}
+
 const fastEchoWait = 50 * time.Millisecond
 
 func TestTypeUntilEchoedRetypesASwallowedPrompt(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{swallowed: 1}
 
 	if err := typeUntilEchoed(terminal, "hello", 3, fastEchoWait); err != nil {
@@ -59,6 +76,7 @@ func TestTypeUntilEchoedRetypesASwallowedPrompt(t *testing.T) {
 }
 
 func TestTypeUntilEchoedTypesOnceWhenTheFirstWriteEchoes(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{}
 
 	if err := typeUntilEchoed(terminal, "hello", 3, fastEchoWait); err != nil {
@@ -72,6 +90,7 @@ func TestTypeUntilEchoedTypesOnceWhenTheFirstWriteEchoes(t *testing.T) {
 // An echo is only what the terminal printed after the write: a placeholder or an
 // earlier message already on screen that contains the prompt text is not one.
 func TestTypeUntilEchoedIgnoresThePromptTextAlreadyOnScreen(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{output: []byte("hello from an earlier turn"), swallowed: 3}
 
 	err := typeUntilEchoed(terminal, "hello", 3, fastEchoWait)
@@ -82,6 +101,7 @@ func TestTypeUntilEchoedIgnoresThePromptTextAlreadyOnScreen(t *testing.T) {
 }
 
 func TestTypeUntilEchoedFailsNamingThePromptWhenEveryAttemptIsSwallowed(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{swallowed: 3}
 
 	err := typeUntilEchoed(terminal, "hello", 3, fastEchoWait)
@@ -98,6 +118,7 @@ func TestTypeUntilEchoedFailsNamingThePromptWhenEveryAttemptIsSwallowed(t *testi
 }
 
 func TestTypeUntilEchoedStopsWhenTheHarnessExited(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{swallowed: 3, exited: true}
 
 	err := typeUntilEchoed(terminal, "hello", 3, fastEchoWait)
@@ -113,6 +134,7 @@ func TestTypeUntilEchoedStopsWhenTheHarnessExited(t *testing.T) {
 // A diff-painting TUI renders the typed text with cursor moves between the
 // characters; the echo match ignores escape sequences and whitespace.
 func TestTypeUntilEchoedMatchesAnEchoInterleavedWithEscapes(t *testing.T) {
+	t.Parallel()
 	terminal := &echoRewritingTerminal{fakeTerminal: fakeTerminal{}, rewrite: func(text string) string {
 		return strings.Join(strings.Split(text, ""), "\x1b[1C")
 	}}
@@ -148,6 +170,7 @@ func returnsWithin(t *testing.T, wait func() bool) bool {
 }
 
 func TestWaitForEchoEndsAsSoonAsTheEchoShows(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{output: []byte("hello")}
 
 	if !returnsWithin(t, func() bool { return waitForEcho(terminal, 0, "hello", time.Hour) }) {
@@ -156,6 +179,7 @@ func TestWaitForEchoEndsAsSoonAsTheEchoShows(t *testing.T) {
 }
 
 func TestWaitForEchoEndsAsSoonAsTheHarnessExited(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{exited: true}
 
 	if returnsWithin(t, func() bool { return waitForEcho(terminal, 0, "hello", time.Hour) }) {
@@ -164,13 +188,13 @@ func TestWaitForEchoEndsAsSoonAsTheHarnessExited(t *testing.T) {
 }
 
 func TestWaitForEchoWaitsForALateEcho(t *testing.T) {
-	terminal := &fakeTerminal{}
-	go func() {
-		time.Sleep(3 * echoPollInterval) //testenv:allow the echo has to arrive after the first poll
-		_ = terminal.Write([]byte("hello"))
-	}()
+	t.Parallel()
+	terminal := &pollingTerminal{fakeTerminal: &fakeTerminal{}}
 
 	if !waitForEcho(terminal, 0, "hello", 5*time.Second) {
 		t.Error("waitForEcho = false, want the late echo found")
+	}
+	if terminal.polls < 3 {
+		t.Errorf("Output polls = %d, want the echo delivered after multiple polls", terminal.polls)
 	}
 }

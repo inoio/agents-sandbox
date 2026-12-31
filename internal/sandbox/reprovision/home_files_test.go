@@ -305,6 +305,9 @@ func TestProvisionOutcomeKeepsUnappliedHomeFilesWhenALaterWriteFails(t *testing.
 	if !slices.Equal(outcome.UnappliedHomeFiles, []string{gitconfigFile}) {
 		t.Errorf("UnappliedHomeFiles = %q, want the changed file", outcome.UnappliedHomeFiles)
 	}
+	if outcome.RefusedBeforeWrite {
+		t.Error("RefusedBeforeWrite = true; the failure came after the plan's writes")
+	}
 }
 
 // A file the home does not hold as the host has it is not what the launcher

@@ -104,6 +104,55 @@ func TestRowTableDoesNotTakeConsentFromARowAfterTheDecidingRow(t *testing.T) {
 	require.Equal(t, Consent{}, got)
 }
 
+func TestRowTableKeepsChildrenDecidedWhenItConvertsADecision(t *testing.T) {
+	t.Parallel()
+	ctx := &PolicyContext{Direction: TransferWriteBack, Document: nil}
+	withChildrenDecided := func(decision Decision) rowDecision {
+		return valueRow(func(*configdecode.TransferValue) Decision {
+			decision.ChildrenDecided = true
+			return decision
+		})
+	}
+	for name, test := range map[string]struct {
+		table rowTable
+		want  Decision
+	}{
+		"left out allowed value": {
+			table: rowTable{
+				rows:     []policyRow{row(withChildrenDecided(allow()), named("a")).leftOut()},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := unreviewed()
+				decision.ChildrenDecided = true
+				decision.LeftOutSetting = true
+				return decision
+			}(),
+		},
+		"compared endpoint": {
+			table: rowTable{
+				rows: []policyRow{
+					row(withChildrenDecided(unreviewed()), named("a")).comparingEndpoint(),
+				},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := allow()
+				decision.ChildrenDecided = true
+				return decision
+			}(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decision := test.table.decide(
+				[]string{"a"}, &configdecode.TransferValue{Kind: configdecode.TransferString}, ctx)
+
+			require.Equal(t, test.want, decision)
+		})
+	}
+}
+
 func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	t.Parallel()
 	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}
@@ -403,6 +452,7 @@ var pinnedRows = map[string][]string{
 		"permission: fixed, ordered group below",
 		"permission.*: fixed",
 		"permission.*.*: fixed",
+		"permission.*: fixed",
 		"permission: fixed",
 		"shell: fixed, exact below",
 		"share: left out",
@@ -417,8 +467,10 @@ var pinnedRows = map[string][]string{
 		"mcp.servers: fixed",
 		"mcp.servers.*.headers: fixed",
 		"mcp.servers.*.headers.*: fixed",
+		"mcp.servers.*.identity: left out",
 		"mcp.*.headers: fixed",
 		"mcp.*.headers.*: fixed",
+		"mcp.*.identity: left out",
 		"mcp.context7: fixed",
 		"mcp.context7.type: fixed",
 		"mcp.context7.url: fixed",
@@ -447,6 +499,7 @@ var pinnedRows = map[string][]string{
 		"providers.*: left out",
 		"providers.*.package: fixed, exact",
 		"providers.*.name: left out",
+		"providers.*.identity: left out",
 		"providers.*.env: fixed, exact",
 		"providers.*.settings: left out",
 		"providers.*.settings.baseURL: fixed, endpoint",
@@ -485,4 +538,37 @@ var pinnedRows = map[string][]string{
 		"agent.*.permission|permissions: named, ordered group below",
 		"agent|command|instructions: named",
 	},
+}
+
+func TestWordRowLeavesAnOffListStringToTheUserTier(t *testing.T) {
+	t.Parallel()
+	decide := wordRow("allow", "deny")
+
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		want Decision
+	}{
+		"reviewed word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "allow"}, allow(),
+		},
+		"off-list word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"}, unreviewed(),
+		},
+		"empty word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: ""}, unreviewed(),
+		},
+		"reference": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${MODE}"},
+			refuse(ReasonUnauthorizedReference),
+		},
+		"wrong kind": {
+			&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue},
+			refuse(ReasonValueOutsideDomain),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, decide(opencode2Policy{}, nil, test.node, nil))
+		})
+	}
 }

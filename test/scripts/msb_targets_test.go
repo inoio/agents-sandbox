@@ -10,7 +10,12 @@ import (
 // inherits -n and only prints its recipe, so no suite starts.
 func dryRunMake(t *testing.T, target string) string {
 	t.Helper()
-	out, err := checkRunMake(t, "-n", "-C", repositoryRoot(t), target)
+	return dryRunMakeWithEnv(t, nil, target)
+}
+
+func dryRunMakeWithEnv(t *testing.T, env map[string]string, target string) string {
+	t.Helper()
+	out, err := checkRunMakeWithEnv(t, env, "-n", "-C", repositoryRoot(t), target)
 	if err != nil {
 		t.Fatalf("make -n %s: %v\n%s", target, err, out)
 	}
@@ -18,6 +23,8 @@ func dryRunMake(t *testing.T, target string) string {
 }
 
 func TestMsbTargets(t *testing.T) {
+	t.Parallel()
+
 	const (
 		startupPackages = "./test/msb/startup/..."
 		sdkPackages     = "./internal/sandbox/msb/..."
@@ -73,8 +80,8 @@ func TestMsbTargets(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.target, func(t *testing.T) {
-			t.Setenv("MSB_PARALLEL", "")
-			output := dryRunMake(t, testCase.target)
+			t.Parallel()
+			output := dryRunMakeWithEnv(t, map[string]string{"MSB_PARALLEL": ""}, testCase.target)
 			for _, want := range testCase.want {
 				if !strings.Contains(output, want) {
 					t.Errorf("%s output does not contain %q:\n%s", testCase.target, want, output)
@@ -89,9 +96,10 @@ func TestMsbTargets(t *testing.T) {
 	}
 
 	t.Run("cold targets export no parallel unless asked", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
+		t.Parallel()
 		for _, target := range []string{"test-msb-cold", "test-msb-startup-cold"} {
-			if output := dryRunMake(t, target); strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL") {
+			output := dryRunMakeWithEnv(t, map[string]string{"MSB_PARALLEL": ""}, target)
+			if strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL") {
 				t.Errorf("%s exports AGENTS_SANDBOX_MSB_PARALLEL with MSB_PARALLEL unset:\n%s", target, output)
 			}
 		}
@@ -102,9 +110,11 @@ func TestMsbTargets(t *testing.T) {
 	// the runner and the flag JOURNEYS_JSON selects; without them the CI report
 	// silently degrades to "No journeys stream was produced".
 	t.Run("test-msb-journeys writes the test2json stream on request", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		t.Setenv("JOURNEYS_JSON", "journeys-attempt-1.json")
-		output := dryRunMake(t, "test-msb-journeys")
+		t.Parallel()
+		output := dryRunMakeWithEnv(t, map[string]string{
+			"MSB_PARALLEL":  "",
+			"JOURNEYS_JSON": "journeys-attempt-1.json",
+		}, "test-msb-journeys")
 		for _, want := range []string{
 			"gotest.tools/gotestsum@",
 			// Quoted, so a filename with a space stays one argument.
@@ -127,34 +137,41 @@ func TestMsbTargets(t *testing.T) {
 	})
 
 	t.Run("test-msb-journeys stays readable without a stream", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		t.Setenv("JOURNEYS_JSON", "")
-		if output := dryRunMake(t, "test-msb-journeys"); strings.Contains(output, "--jsonfile") {
+		t.Parallel()
+		output := dryRunMakeWithEnv(t, map[string]string{
+			"MSB_PARALLEL":  "",
+			"JOURNEYS_JSON": "",
+		}, "test-msb-journeys")
+		if strings.Contains(output, "--jsonfile") {
 			t.Errorf("test-msb-journeys writes a stream with JOURNEYS_JSON unset:\n%s", output)
 		}
 	})
 
 	t.Run("an explicit parallel is forwarded", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "4")
-		if output := dryRunMake(t, "test-msb-startup"); !strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL=4") {
+		t.Parallel()
+		output := dryRunMakeWithEnv(t, map[string]string{"MSB_PARALLEL": "4"}, "test-msb-startup")
+		if !strings.Contains(output, "AGENTS_SANDBOX_MSB_PARALLEL=4") {
 			t.Errorf("test-msb-startup does not forward MSB_PARALLEL=4:\n%s", output)
 		}
 	})
 
 	t.Run("an explicit disk budget is forwarded", func(t *testing.T) {
-		t.Setenv("MSB_DISK_BUDGET", "12G")
+		t.Parallel()
 		for _, target := range []string{"test-msb-startup", "test-msb-journeys"} {
-			if output := dryRunMake(t, target); !strings.Contains(output, "AGENTS_SANDBOX_MSB_DISK_BUDGET=12G") {
+			output := dryRunMakeWithEnv(t, map[string]string{"MSB_DISK_BUDGET": "12G"}, target)
+			if !strings.Contains(output, "AGENTS_SANDBOX_MSB_DISK_BUDGET=12G") {
 				t.Errorf("%s does not forward MSB_DISK_BUDGET=12G:\n%s", target, output)
 			}
 		}
 	})
 
 	t.Run("TEST narrows the caching targets to matching tests", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		t.Setenv("TEST", "^TestLiveModify$")
+		t.Parallel()
 		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
-			output := dryRunMake(t, target)
+			output := dryRunMakeWithEnv(t, map[string]string{
+				"MSB_PARALLEL": "",
+				"TEST":         "^TestLiveModify$",
+			}, target)
 			if !strings.Contains(output, "-run '^TestLiveModify$'") {
 				t.Errorf("%s does not pass TEST to -run:\n%s", target, output)
 			}
@@ -162,10 +179,12 @@ func TestMsbTargets(t *testing.T) {
 	})
 
 	t.Run("TEST preserves anchored alternatives", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		t.Setenv("TEST", "^TestA$|^TestB$")
+		t.Parallel()
 		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
-			output := dryRunMake(t, target)
+			output := dryRunMakeWithEnv(t, map[string]string{
+				"MSB_PARALLEL": "",
+				"TEST":         "^TestA$|^TestB$",
+			}, target)
 			if !strings.Contains(output, "-run '^TestA$|^TestB$'") {
 				t.Errorf("%s corrupted TEST regexp:\n%s", target, output)
 			}
@@ -173,10 +192,13 @@ func TestMsbTargets(t *testing.T) {
 	})
 
 	t.Run("unset TEST leaves the targets unfiltered", func(t *testing.T) {
-		t.Setenv("MSB_PARALLEL", "")
-		t.Setenv("TEST", "")
+		t.Parallel()
 		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
-			if output := dryRunMake(t, target); strings.Contains(output, " -run '") {
+			output := dryRunMakeWithEnv(t, map[string]string{
+				"MSB_PARALLEL": "",
+				"TEST":         "",
+			}, target)
+			if strings.Contains(output, " -run '") {
 				t.Errorf("%s passes -run with TEST unset:\n%s", target, output)
 			}
 		}

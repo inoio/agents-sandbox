@@ -453,6 +453,7 @@ var (
 		"resource_pressure.offered_at",
 		"resource_pressure.oom_seen_at",
 		"resource_pressure.victim",
+		"retained_home_volumes",
 		"schema",
 		"secret_state",
 		"secret_state.entries",

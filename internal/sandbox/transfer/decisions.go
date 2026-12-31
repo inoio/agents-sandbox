@@ -74,6 +74,18 @@ func inSet(node *configdecode.TransferValue, values []string) Decision {
 	return refuseNonString(node)
 }
 
+// wordIn admits a known word, leaves an off-list plain string to the user
+// tier, and still refuses other kinds and references.
+func wordIn(node *configdecode.TransferValue, known bool) Decision {
+	if node.Kind == configdecode.TransferString && known {
+		return allow()
+	}
+	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+		return refuseNonString(node)
+	}
+	return unreviewed()
+}
+
 var (
 	modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
 	// opaqueModelName is a model name that is one long hex or base64 run

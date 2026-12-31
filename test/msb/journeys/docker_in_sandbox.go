@@ -249,43 +249,43 @@ func dockerGuestProjectPathFor(bindRoot, projectDir string) (string, error) {
 // version on the host bind mount, then checks that the result belongs to this
 // run.
 func StepAssertDockerBuildResult() Step {
-	return stepAssertDockerBuildResult(scaled(stubTurnTimeout))
-}
-
-func stepAssertDockerBuildResult(budget time.Duration) Step {
 	return AsCheck(Step{
 		Name: "the guest Docker image ran and reported its version to the host",
 		Run: func(c *Context) error {
-			if c.dockerBuildRunID == "" {
-				return errors.New("no Docker run ID; prepare the guest script first")
-			}
-			resultPath := filepath.Join(c.ProjectDir(), dockerBuildResultFile)
-			var result []byte
-			if err := pollUntil(budget, stubPollInterval, func() (bool, error) {
-				//testenv:allow the host reads a bounded result from its project bind mount
-				data, _, err := readProjectFixture(
-					c.Root,
-					c.ProjectDir(),
-					dockerBuildResultFile,
-					dockerBuildResultLimit,
-				)
-				if errors.Is(err, os.ErrNotExist) {
-					return false, nil
-				}
-				if err != nil {
-					// gomutants:disable-next-line RETURN_TRUE reason="pollUntil returns a check error whatever done reports"
-					return false, fmt.Errorf("read Docker result from the project: %w", err)
-				}
-				result = data
-				return true, nil
-			}, func() error {
-				return fmt.Errorf("the VM wrote no Docker result to %s within %s", resultPath, budget)
-			}); err != nil {
-				return err
-			}
-			return dockerResultProblem(result, c.dockerBuildRunID)
+			return assertDockerBuildResult(c, c.scaled(stubTurnTimeout))
 		},
 	})
+}
+
+func assertDockerBuildResult(c *Context, budget time.Duration) error {
+	if c.dockerBuildRunID == "" {
+		return errors.New("no Docker run ID; prepare the guest script first")
+	}
+	resultPath := filepath.Join(c.ProjectDir(), dockerBuildResultFile)
+	var result []byte
+	if err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		//testenv:allow the host reads a bounded result from its project bind mount
+		data, _, err := readProjectFixture(
+			c.Root,
+			c.ProjectDir(),
+			dockerBuildResultFile,
+			dockerBuildResultLimit,
+		)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			// gomutants:disable-next-line RETURN_TRUE reason="pollUntil returns a check error whatever done reports"
+			return false, fmt.Errorf("read Docker result from the project: %w", err)
+		}
+		result = data
+		return true, nil
+	}, func() error {
+		return fmt.Errorf("the VM wrote no Docker result to %s within %s", resultPath, budget)
+	}); err != nil {
+		return err
+	}
+	return dockerResultProblem(result, c.dockerBuildRunID)
 }
 
 func dockerResultProblem(result []byte, expectedRunID string) error {

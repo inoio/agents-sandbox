@@ -1455,6 +1455,95 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 	}
 }
 
+func TestRunFirstRunSeedAsksAboutACollidingValueAndCopiesPlainTextOnYes(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	ui.IsInteractiveResult = true
+	ui.SelectFn = learnFromHostAndAccept
+	ui.ConfirmFn = func(prompt string) bool {
+		return strings.Contains(prompt, "same value as the credential")
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm calls = %q, want one collision question", ui.ConfirmCalls)
+	}
+	requireInPrompt(t, ui.ConfirmCalls[0], "plainvalue42", "provider.lm-studio.name",
+		"provider.lm-studio.options.apiKey", "No leaves them out")
+	managed, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("the strict seed installed no managed config: %v (warnings %q)", err, ui.WarnCalls)
+	}
+	if !strings.Contains(string(managed), `"apiKey": "${LM_STUDIO_API_KEY}"`) ||
+		!strings.Contains(string(managed), `"name": "plainvalue42"`) {
+		t.Errorf("managed config = %s, want the placeholder and the approved plain-text value", managed)
+	}
+	if strings.Contains(strings.Join(ui.InfoCalls, "\n")+strings.Join(ui.WarnCalls, "\n"), "plainvalue42") {
+		t.Errorf("logs = %q, want no colliding value outside the question", append(ui.InfoCalls, ui.WarnCalls...))
+	}
+}
+
+func TestRunFirstRunSeedLeavesOutACollidingSettingOnNoAndHintsAtConfig(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	ui.IsInteractiveResult = true
+	ui.SelectFn = learnFromHostAndAccept
+	ui.ConfirmFn = func(string) bool { return false }
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("Confirm calls = %q, want one collision question", ui.ConfirmCalls)
+	}
+	info := strings.Join(ui.InfoCalls, "\n")
+	requireInPrompt(t, info, "Left out settings whose value collides with a secret", "env.secret.yaml",
+		"${NAME}", filepath.Join(paths.UserSlugConfigDir(slug), "opencode2"))
+	if strings.Contains(info+strings.Join(ui.WarnCalls, "\n"), "plainvalue42") {
+		t.Errorf("logs = %q, want the colliding value only in the question", append(ui.InfoCalls, ui.WarnCalls...))
+	}
+	managed, readErr := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc"))
+	if readErr == nil && strings.Contains(string(managed), "plainvalue42") {
+		t.Errorf("managed config = %s, want the colliding setting left out", managed)
+	}
+}
+
 // TestRunFirstRunSeedUsesTheHeuristicWithoutTheStrictSwitch pins the switch's
 // default: with experimental.strict-config-transfer off, opencode2 seeds
 // through the heuristic transfer, so a local MCP server is copied without a

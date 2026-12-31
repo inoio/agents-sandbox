@@ -26,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
+	"github.com/inoio/agents-sandbox/internal/devtool/reviewed"
 )
 
 var (
@@ -63,6 +64,7 @@ var (
 
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run
+	reviewedReleases     = reviewed.Run
 	runChangelogFragment = changelog.Run
 
 	cleanupBuildPlan        = cleanup.BuildPlan

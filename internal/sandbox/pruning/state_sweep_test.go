@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -152,6 +153,91 @@ func TestPruneStateArtifactsKeepsRetainedKeysState(t *testing.T) {
 	}
 	if _, err := os.Stat(clientsDir); err != nil {
 		t.Errorf("retained key's client-lease directory should remain, stat err = %v", err)
+	}
+}
+
+// TestPruneStateArtifactsKeepsStateNamingARetainedVolume pins that a state
+// whose only volume pointer is a retained replacement (#1043) survives the
+// safe tier, like the settled and pending home states do.
+func TestPruneStateArtifactsKeepsStateNamingARetainedVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+
+	const retained = "agents-sandbox-home-sweep-retained-opencode-20260806T143022"
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}},
+	})
+	key := state.Key{Slug: "sweep-retained", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	report, err := PruneStateArtifacts(context.Background(), &testUI)
+	if err != nil {
+		t.Fatalf("PruneStateArtifacts: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0", report.StatesRemoved)
+	}
+	if report.StaleStatesKept != 1 {
+		t.Errorf("StaleStatesKept = %d, want 1", report.StaleStatesKept)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("retained-recording state should remain, err = %v", err)
+	}
+}
+
+// TestPruneStateArtifactsDropsStateNamingAGoneRetainedVolume pins that a
+// retained replacement record whose volume no longer exists does not keep the
+// state alive through the safe sweep.
+func TestPruneStateArtifactsDropsStateNamingAGoneRetainedVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+
+	key := state.Key{Slug: "sweep-retained-gone", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{"agents-sandbox-home-sweep-retained-gone-opencode-20260806T143022"},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	report, err := PruneStateArtifacts(context.Background(), &testUI)
+	if err != nil {
+		t.Fatalf("PruneStateArtifacts: %v", err)
+	}
+	if report.StatesRemoved != 1 {
+		t.Errorf("StatesRemoved = %d, want 1 (the retained volume is gone)", report.StatesRemoved)
+	}
+	if _, err := state.ReadState(key); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("state naming only a gone retained volume should be removed, err = %v", err)
+	}
+}
+
+// TestPruneStateArtifactsFailsClosedWhenARetainedLookupFails pins that a
+// transient lookup error keeps the retained record's state instead of treating
+// the volume as gone.
+func TestPruneStateArtifactsFailsClosedWhenARetainedLookupFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		GetVolumeErr: errors.New("daemon unavailable"),
+	})
+
+	key := state.Key{Slug: "sweep-retained-lookup", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{"agents-sandbox-home-sweep-retained-lookup-opencode-20260806T143022"},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	if _, err := PruneStateArtifacts(context.Background(), &testUI); err == nil {
+		t.Fatal("PruneStateArtifacts error = nil, want the fail-closed lookup error")
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state should survive the failed lookup, err = %v", err)
 	}
 }
 
@@ -354,7 +440,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(dir, "claims"), "")
 		var report StateSweepReport
-		if err := report.sweepSlug(slug, nil); err == nil {
+		if err := report.sweepSlug(context.Background(), slug, nil); err == nil {
 			t.Fatal("expected the claims read error")
 		}
 	})
@@ -377,7 +463,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		}
 		t.Cleanup(func() { readStateEntries = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug, nil); err == nil {
+		if err := report.sweepSlug(context.Background(), slug, nil); err == nil {
 			t.Fatal("expected the state-dir read error")
 		}
 	})
@@ -395,7 +481,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		removeSweepEntry = func(string) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeSweepEntry = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug, nil); err == nil {
+		if err := report.sweepSlug(context.Background(), slug, nil); err == nil {
 			t.Fatal("expected the claims-dir removal error")
 		}
 	})
@@ -413,7 +499,7 @@ func TestSweepSlugPropagatesChildErrors(t *testing.T) {
 		removeSlugDirIfEmpty = func(string) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeSlugDirIfEmpty = restore })
 		var report StateSweepReport
-		if err := report.sweepSlug(slug, nil); err == nil {
+		if err := report.sweepSlug(context.Background(), slug, nil); err == nil {
 			t.Fatal("expected the slug-dir removal error")
 		}
 	})
@@ -468,7 +554,7 @@ func TestSweepStatesAndLeasesPropagatesKeyStateError(t *testing.T) {
 	testutil.WritePath(t, filepath.Join(state.KeyDir(key), "state.yaml"), "schema: [not-valid")
 
 	var report StateSweepReport
-	if err := report.sweepStatesAndLeases(slug, nil); err == nil {
+	if err := report.sweepStatesAndLeases(context.Background(), slug, nil); err == nil {
 		t.Fatal("expected the corrupt per-agent state error")
 	}
 }
@@ -478,7 +564,7 @@ func TestSweepStatesAndLeasesPropagatesKeyStateError(t *testing.T) {
 func TestSweepStatesAndLeasesMissingDirIsNoOp(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	var report StateSweepReport
-	if err := report.sweepStatesAndLeases("sweep-states-missing", nil); err != nil {
+	if err := report.sweepStatesAndLeases(context.Background(), "sweep-states-missing", nil); err != nil {
 		t.Fatalf("sweepStatesAndLeases on a missing dir = %v, want nil", err)
 	}
 }
@@ -494,7 +580,7 @@ func TestSweepKeyStatePropagatesErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(state.KeyDir(key), "state.yaml"), "schema: [not-valid")
 		var report StateSweepReport
-		if err := report.sweepKeyState(key, nil); err == nil {
+		if err := report.sweepKeyState(context.Background(), key, nil); err == nil {
 			t.Fatal("expected the state read error")
 		}
 	})
@@ -512,10 +598,44 @@ func TestSweepKeyStatePropagatesErrors(t *testing.T) {
 		removeHomeStateIf = func(state.Key, func(*state.HomeState) bool) error { return fs.ErrPermission }
 		t.Cleanup(func() { removeHomeStateIf = restore })
 		var report StateSweepReport
-		if err := report.sweepKeyState(key, nil); err == nil {
+		if err := report.sweepKeyState(context.Background(), key, nil); err == nil {
 			t.Fatal("expected the state removal error")
 		}
 	})
+}
+
+// TestSweepKeyStateKeepsStateCommittedBeforeRemoval pins the locked re-check:
+// a volume committed to the state after the pre-read and before the locked
+// removal keeps the state instead of being deleted as volume-less.
+func TestSweepKeyStateKeepsStateCommittedBeforeRemoval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "sweep-key-concurrent", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{ImageDigest: "digest"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		if err := seedHomeState(k, state.HomeState{HomeVolume: "concurrent-vol"}); err != nil {
+			return err
+		}
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	var report StateSweepReport
+	if err := report.sweepKeyState(context.Background(), key, nil); err != nil {
+		t.Fatalf("sweepKeyState: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0 for a state naming a live volume", report.StatesRemoved)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("state naming a live volume should survive, err = %v", err)
+	}
+	if st.HomeVolume != "concurrent-vol" {
+		t.Errorf("HomeVolume = %q, want concurrent-vol", st.HomeVolume)
+	}
 }
 
 // TestRemoveEmptyClaimsDirPropagatesError pins that a claims dir that cannot be
@@ -564,5 +684,75 @@ func TestPruneStateArtifactsCountsLeasesAcrossAgents(t *testing.T) {
 	}
 	if report.LeasesRemoved != 2 {
 		t.Errorf("LeasesRemoved = %d, want 2 (one per agent)", report.LeasesRemoved)
+	}
+}
+
+// TestPruneStateArtifactsRechecksRetainedVolumeAtRemoval pins the safe sweep's
+// runtime re-check under the home lock: a retained volume that appears after
+// the pre-read lookup and before the locked removal keeps the state instead of
+// being deleted as gone.
+func TestPruneStateArtifactsRechecksRetainedVolumeAtRemoval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	const retained = "agents-sandbox-home-sweep-reread-opencode-20260806T143022"
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+	key := state.Key{Slug: "sweep-reread", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		client.Volumes = append(client.Volumes, &msbtest.MockVolumeHandle{Name_: retained})
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	report, err := PruneStateArtifacts(context.Background(), &testUI)
+	if err != nil {
+		t.Fatalf("PruneStateArtifacts: %v", err)
+	}
+	if report.StatesRemoved != 0 {
+		t.Errorf("StatesRemoved = %d, want 0 (the retained volume reappeared)", report.StatesRemoved)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state whose retained volume reappeared must survive, err = %v", err)
+	}
+}
+
+// TestPruneStateArtifactsFailsClosedWhenTheRemovalLookupFails pins the runtime
+// re-check's fail-closed path: when the retained volume was gone at the
+// pre-read but its lookup errors at the locked removal, the state survives and
+// the sweep surfaces the error.
+func TestPruneStateArtifactsFailsClosedWhenTheRemovalLookupFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testUI := termiotest.NewTestMock(t)
+	const retained = "agents-sandbox-home-sweep-reread-fail-opencode-20260806T143022"
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+	key := state.Key{Slug: "sweep-reread-fail", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	restore := removeHomeStateIf
+	removeHomeStateIf = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		client.GetVolumeFn = func(context.Context, string) (msb.VolumeHandle, error) {
+			return nil, errors.New("daemon unavailable")
+		}
+		return state.RemoveHomeStateIf(k, shouldRemove)
+	}
+	t.Cleanup(func() { removeHomeStateIf = restore })
+
+	if _, err := PruneStateArtifacts(context.Background(), &testUI); err == nil {
+		t.Fatal("PruneStateArtifacts error = nil, want the fail-closed lookup error")
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state should survive the failed removal lookup, err = %v", err)
 	}
 }

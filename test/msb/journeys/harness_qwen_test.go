@@ -12,6 +12,7 @@ import (
 )
 
 func TestQwenDiagnosticsIsValidShell(t *testing.T) {
+	t.Parallel()
 	command := exec.Command("sh", "-n", "-c", qwenDiagnostics)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("qwenDiagnostics is not valid shell: %v\n%s", err, output)
@@ -19,6 +20,7 @@ func TestQwenDiagnosticsIsValidShell(t *testing.T) {
 }
 
 func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		"qwen --version",
 		"shell TERM=%s size=",
@@ -55,6 +57,7 @@ func TestQwenDiagnosticsListsSessionMetadataWithoutConversationContent(t *testin
 }
 
 func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["qwen-code"]
 	if !ok || !slices.Contains(coreSessionJourney.Harnesses, "qwen-code") {
 		t.Fatal("qwen-code has no adapter or core-session coverage")
@@ -106,6 +109,7 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 }
 
 func TestQwenStubSettingsTurnOffBackgroundRequests(t *testing.T) {
+	t.Parallel()
 	var settings struct {
 		UI struct {
 			FollowupSuggestions *bool `json:"enableFollowupSuggestions"`
@@ -130,6 +134,7 @@ func TestQwenStubSettingsTurnOffBackgroundRequests(t *testing.T) {
 }
 
 func TestQwenWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["qwen-code"]
 	if !ok {
 		t.Fatal("qwen-code has no adapter")

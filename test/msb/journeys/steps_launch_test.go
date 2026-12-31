@@ -22,6 +22,7 @@ import (
 // the stub's runtime address). It also pins where the files land: under the
 // isolated HOME the first-run host probe reads.
 func TestStepSeedHostConfigDerivesFilesFromContext(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	ctx := &Context{TB: t, Agent: "opencode2", Home: home}
 	const rel = ".config/opencode/opencode.jsonc"
@@ -52,6 +53,7 @@ func TestStepSeedHostConfigDerivesFilesFromContext(t *testing.T) {
 }
 
 func TestResumeHolderDefaultsToTheFirstClient(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ configured, want int }{{0, 1}, {1, 1}, {2, 2}, {-3, 1}} {
 		if got := (Driving{ResumeHolder: tc.configured}).resumeHolder(); got != tc.want {
 			t.Errorf("ResumeHolder %d resolves to %d, want %d", tc.configured, got, tc.want)
@@ -60,6 +62,7 @@ func TestResumeHolderDefaultsToTheFirstClient(t *testing.T) {
 }
 
 func TestResumeHolderStepsUseTheAdaptersClient(t *testing.T) {
+	t.Parallel()
 	first, second := &driver.Session{}, &driver.Session{}
 	c := &Context{
 		TB: t, Clients: []*driver.Session{first, second},
@@ -82,6 +85,7 @@ func TestResumeHolderStepsUseTheAdaptersClient(t *testing.T) {
 }
 
 func TestResumeHolderStepsRefuseMoreClientsThanTheJourneyStarted(t *testing.T) {
+	t.Parallel()
 	c := &Context{
 		TB: t, Agent: gooseAgentName, Clients: []*driver.Session{{}},
 		Harness: Harness{Drive: Driving{ResumeHolder: 2}},
@@ -98,6 +102,7 @@ func TestResumeHolderStepsRefuseMoreClientsThanTheJourneyStarted(t *testing.T) {
 // built binary, the command's own arguments, and the journey's agent named with
 // --agent, with none of the other run flags StepLaunch adds.
 func TestCommandArgvNamesTheJourneyAgent(t *testing.T) {
+	t.Parallel()
 	got := commandArgv("/tmp/agents-sandbox", []string{"config", "learn"}, "pi")
 	want := []string{"/tmp/agents-sandbox", "config", "learn", "--agent", "pi"}
 	if diff := cmp.Diff(want, got); diff != "" {
@@ -109,6 +114,7 @@ func TestCommandArgvNamesTheJourneyAgent(t *testing.T) {
 // agent through the launcher's agent variable, last, so it wins over any
 // inherited value and covers `config learn`'s zero-pending fallback.
 func TestCommandEnvNamesTheJourneysAgent(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{Agent: "pi", Root: t.TempDir(), Home: t.TempDir()}
 
 	env := commandEnv(ctx, []string{agentEnv + "=opencode2"})
@@ -119,6 +125,7 @@ func TestCommandEnvNamesTheJourneysAgent(t *testing.T) {
 }
 
 func TestStepAssertStubServedPassesOnceAChatCompletionArrived(t *testing.T) {
+	t.Parallel()
 	stub := recordingStubProvider{requests: []StubRequest{{Method: http.MethodPost, Path: "/v1/chat/completions"}}}
 	ctx := &Context{TB: t, Stub: stub}
 
@@ -128,6 +135,7 @@ func TestStepAssertStubServedPassesOnceAChatCompletionArrived(t *testing.T) {
 }
 
 func TestStepAssertStubServedFailsNamingWhatTheStubSaw(t *testing.T) {
+	t.Parallel()
 	stub := recordingStubProvider{requests: []StubRequest{{Method: http.MethodGet, Path: "/v1/models"}}}
 	ctx := &Context{TB: t, Stub: stub}
 
@@ -139,12 +147,14 @@ func TestStepAssertStubServedFailsNamingWhatTheStubSaw(t *testing.T) {
 }
 
 func TestStepAssertStubServedNeedsAStub(t *testing.T) {
+	t.Parallel()
 	if err := stepAssertStubServed(time.Millisecond).Run(&Context{TB: t}); err == nil {
 		t.Fatal("step passed with no stub on the context")
 	}
 }
 
 func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name             string
 		plain            bool
@@ -162,6 +172,7 @@ func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 		{name: "plain project build fails on a fresh root", plain: true, buildFails: true, wantError: true, wantCleanupCount: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			binary := filepath.Join(root, "agents-sandbox")
 			buildScript := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PWD/args\"\n"
@@ -205,6 +216,7 @@ func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 }
 
 func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		dockerfile  []byte
@@ -221,6 +233,7 @@ func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			binary := filepath.Join(root, "agents-sandbox")
 			script := "#!/bin/sh\ncp .agents-sandbox/Dockerfile \"$PWD/observed-dockerfile\"\n"
@@ -257,6 +270,7 @@ func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
 }
 
 func TestStepOwnProjectThatFailsBeforeItsTagRegistersNoCleanup(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
@@ -273,6 +287,7 @@ func TestStepOwnProjectThatFailsBeforeItsTagRegistersNoCleanup(t *testing.T) {
 }
 
 func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
+	t.Parallel()
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2"}}
 
 	if err := waitForReplySince(stub, 1, time.Millisecond); err != nil {
@@ -286,6 +301,7 @@ func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
 // Another client's background request can take a numbered reply between this
 // client's prompt and its answer, so the first new reply need not be its own.
 func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{output: []byte("stub-reply-1 prompt stub-reply-6")}
 	offset := len("stub-reply-1 ")
 
@@ -299,6 +315,7 @@ func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
 		"only a reply before the prompt":    {replies: []string{"stub-reply-1"}, want: false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			replies := func() []string { return tc.replies }
 			if got := waitForAnyReplyShown(terminal, offset, replies, time.Millisecond); got != tc.want {
 				t.Errorf("waitForAnyReplyShown = %v, want %v", got, tc.want)
@@ -308,6 +325,7 @@ func TestWaitForAnyReplyShownAcceptsAnyReplySentSinceThePrompt(t *testing.T) {
 }
 
 func TestRepliesSinceLeavesOutTheRepliesBeforeThePrompt(t *testing.T) {
+	t.Parallel()
 	stub := repliesStub{replies: []string{"stub-reply-1", "stub-reply-2", "stub-reply-3"}}
 
 	if got, want := repliesSince(stub, 1), []string{"stub-reply-2", "stub-reply-3"}; !slices.Equal(got, want) {
@@ -317,6 +335,7 @@ func TestRepliesSinceLeavesOutTheRepliesBeforeThePrompt(t *testing.T) {
 
 // The client's own reply may be sent while the wait already runs on another's.
 func TestWaitForAnyReplyShownTakesRepliesSentWhileItWaits(t *testing.T) {
+	t.Parallel()
 	terminal := &fakeTerminal{output: []byte("prompt stub-reply-6")}
 	polls := 0
 	replies := func() []string {
@@ -333,6 +352,7 @@ func TestWaitForAnyReplyShownTakesRepliesSentWhileItWaits(t *testing.T) {
 }
 
 func TestStepAssertReplyShownLogsDiagnosticsWhenStubSendsNoReply(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{TB: t, Session: &driver.Session{}, Stub: repliesStub{}}
 	diagnosticsLogged := false
 	step := stepAssertReplyShown(time.Millisecond, func(got *Context) {
@@ -349,6 +369,7 @@ func TestStepAssertReplyShownLogsDiagnosticsWhenStubSendsNoReply(t *testing.T) {
 }
 
 func TestStepAssertReplyShownLogsDiagnosticsWhenReplyIsNotShown(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{
 		TB:      t,
 		Session: &driver.Session{},
@@ -369,6 +390,7 @@ func TestStepAssertReplyShownLogsDiagnosticsWhenReplyIsNotShown(t *testing.T) {
 }
 
 func TestLaunchArgvPassesTheAdaptersLaunchArgsOnlyToARun(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{
 		Binary:  "asb",
 		Agent:   "claude-code",
@@ -390,6 +412,7 @@ func TestLaunchArgvPassesTheAdaptersLaunchArgsOnlyToARun(t *testing.T) {
 }
 
 func TestLauncherInvocationReturnsTheIsolatedEnvironment(t *testing.T) {
+	t.Parallel()
 	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
 	context := &Context{
 		Root: root, Home: home, Project: project, Binary: "agents-sandbox",
@@ -411,6 +434,7 @@ func TestLauncherInvocationReturnsTheIsolatedEnvironment(t *testing.T) {
 }
 
 func TestLaunchClientAddsTheSessionToTheJourneyClients(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\n[ \"$1\" = shell ] || exit 91\n"), 0o700); err != nil {
@@ -434,6 +458,7 @@ func TestLaunchClientAddsTheSessionToTheJourneyClients(t *testing.T) {
 }
 
 func TestPrebuildOwnProjectImageReportsRunnerImageTagFailure(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectParent := filepath.Join(root, "not-a-directory")
 	if err := os.WriteFile(projectParent, nil, 0o600); err != nil {
@@ -458,6 +483,7 @@ func TestPrebuildOwnProjectImageReportsRunnerImageTagFailure(t *testing.T) {
 // A host-config builder's error (a harness without learn facts) fails the step
 // instead of seeding anything.
 func TestStepSeedHostConfigReportsTheBuildersError(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{TB: t, Agent: "codex", Home: t.TempDir(), Stub: fakeStubProvider{}}
 
 	if err := StepSeedHostConfig(uc4HostConfig).Run(ctx); err == nil || !strings.Contains(err.Error(), "learn facts") {
@@ -468,6 +494,7 @@ func TestStepSeedHostConfigReportsTheBuildersError(t *testing.T) {
 // The setup step decides by whichever screen shows first: the setup marker
 // (then it leaves the setup) or the readiness marker (then it does nothing).
 func TestFirstShownMarkerPicksTheFirstListedMarkerTheOutputShows(t *testing.T) {
+	t.Parallel()
 	markers := []string{"Ctrl+C exit setup", "📁 /workspace"}
 	cases := map[string]struct {
 		output string
@@ -480,6 +507,7 @@ func TestFirstShownMarkerPicksTheFirstListedMarkerTheOutputShows(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := firstShownMarker(tc.output, markers); got != tc.want {
 				t.Errorf("firstShownMarker(%q) = %d, want %d", tc.output, got, tc.want)
 			}
@@ -491,6 +519,7 @@ func TestFirstShownMarkerPicksTheFirstListedMarkerTheOutputShows(t *testing.T) {
 }
 
 func TestStepExitHarnessSetupDoesNothingForAHarnessWithoutOne(t *testing.T) {
+	t.Parallel()
 	if err := StepExitHarnessSetup().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness}); err != nil {
 		t.Errorf("StepExitHarnessSetup without a setup screen = %v, want nil before touching the session", err)
 	}
@@ -499,6 +528,7 @@ func TestStepExitHarnessSetupDoesNothingForAHarnessWithoutOne(t *testing.T) {
 // resubmitWhileBusy presses Enter again only while the harness shows its busy
 // notice and no turn arrived, and stops on a turn or a quiet screen.
 func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
+	t.Parallel()
 	const busy = "Startup is still in progress"
 	// Each recheck shows the next screen; accepted runs first in every check,
 	// so it advances the screen once per tick.
@@ -539,13 +569,15 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 // A harness that rejects a prompt as too early gets Enter again also where no
 // turn can reach the stub: its editor would otherwise keep the prompt.
 func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
+	t.Parallel()
 	const script = `read prompt; echo "$0"; read again; : > "$1"; sleep 30`
 	for name, stub := range map[string]StubProvider{"an unreachable stub": fakeStubProvider{}, "no stub": nil} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			accepted := filepath.Join(t.TempDir(), "accepted")
 			c := &Context{
 				TB: t, Stub: stub, Harness: piFamilyHarness(""),
-				Spec: driver.Spec{Network: "none"},
+				Spec: driver.Spec{Network: "none"}, TimeoutFactor: shortStepBudget(t),
 				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
 					"sh", "-c", script, piStartupBusyMarker, accepted),
 			}
@@ -562,14 +594,16 @@ func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
 // Only a harness with a busy notice whose Enter is safe to repeat is watched
 // after an unconfirmable submit; the others are not waited on.
 func TestSubmitUnconfirmedWaitsOnlyForARepeatableBusyNotice(t *testing.T) {
+	t.Parallel()
 	for name, drive := range map[string]Driving{
 		"no busy notice":        {},
 		"an interrupting Enter": {StartupBusyMarker: piStartupBusyMarker, EnterInterrupts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
 			start := time.Now()
-			if err := submitUnconfirmed(ses, drive); err != nil {
+			if err := submitUnconfirmed(ses, drive, 1); err != nil {
 				t.Fatal(err)
 			}
 			if waited := time.Since(start); waited >= scaled(busyRecheck) {
@@ -580,9 +614,10 @@ func TestSubmitUnconfirmedWaitsOnlyForARepeatableBusyNotice(t *testing.T) {
 }
 
 func TestSubmitUnconfirmedReportsAnEnterItCannotSend(t *testing.T) {
+	t.Parallel()
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
 	ses.Close()
-	if err := submitUnconfirmed(ses, Driving{}); err == nil {
+	if err := submitUnconfirmed(ses, Driving{}, 1); err == nil {
 		t.Error("got nil error for a closed session")
 	}
 }
@@ -590,6 +625,7 @@ func TestSubmitUnconfirmedReportsAnEnterItCannotSend(t *testing.T) {
 // confirmSubmit sends again only while no evidence of the submit arrived: Enter
 // first, then a retype once, then it leaves the failure to the turn check.
 func TestConfirmSubmitResendsOnlyWithoutEvidence(t *testing.T) {
+	t.Parallel()
 	run := func(seenAfter int) (enters, retypes int) {
 		sends := 0
 		prompt := unconfirmedSubmit{
@@ -626,6 +662,7 @@ func TestConfirmSubmitResendsOnlyWithoutEvidence(t *testing.T) {
 }
 
 func TestHostEnvReachesEveryLauncherEnvironment(t *testing.T) {
+	t.Parallel()
 	context := &Context{Root: t.TempDir(), Home: t.TempDir(), Agent: opencode2AgentName, Harness: opencode2Harness}
 	if err := StepSetHostEnv("B_NAME", "b").Run(context); err != nil {
 		t.Fatalf("StepSetHostEnv: %v", err)
@@ -658,6 +695,7 @@ func TestHostEnvReachesEveryLauncherEnvironment(t *testing.T) {
 // Only a harness that writes its provider config into the home volume leaves
 // the shared project.
 func TestStepOwnProjectForProviderConfigMovesOnlyHarnessesThatWriteIt(t *testing.T) {
+	t.Parallel()
 	shared := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Project: "shared"}
 	if err := StepOwnProjectForProviderConfig("uc1").Run(shared); err != nil || shared.Project != "shared" {
 		t.Errorf("opencode2: project = %q, %v, want the shared one", shared.Project, err)
@@ -676,6 +714,7 @@ func TestStepOwnProjectForProviderConfigMovesOnlyHarnessesThatWriteIt(t *testing
 // first: the launcher later removes only the keys it wrote, which leaves a
 // provider codex refuses in the shared home volume.
 func TestJourneysThatWriteAProviderConfigLeaveTheSharedProject(t *testing.T) {
+	t.Parallel()
 	writers := []string{StepSeedProviderInVM().Name, StepSeedHostConfig(nil).Name}
 	for _, journey := range Journeys {
 		if !journey.LearnMode || !slices.Contains(journey.Harnesses, codexAgentName) {

@@ -6,6 +6,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -167,4 +168,46 @@ func TestNamedCredentialsIncludeTheValuesNestedUnderASecretName(t *testing.T) {
 	} {
 		require.NotContains(t, found, plain)
 	}
+}
+
+func TestProviderOfPathReturnsTheLastSegmentOfAOneSegmentProviderEntry(t *testing.T) {
+	t.Parallel()
+	policy := singleSegmentProviderPolicy{}
+
+	if diff := cmp.Diff("provider", providerOfPath(policy, []string{"provider", "x"})); diff != "" {
+		t.Errorf("provider (-want +got):\n%s", diff)
+	}
+}
+
+type singleSegmentProviderPolicy struct{ TransferPolicy }
+
+func (singleSegmentProviderPolicy) ProviderEntry(string) []string { return []string{"provider"} }
+
+func TestLocatedCredentialsDropAProgramPathHelper(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{
+		Path: unitJSON, Content: []byte(`{"apiKeyHelper":"/opt/tools/print-key"}`),
+	})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"apiKeyHelper"}})
+
+	if diff := cmp.Diff([]string(nil), found); diff != "" {
+		t.Errorf("credentials (-want +got):\n%s", diff)
+	}
+}
+
+func TestRemovedValuesIgnoreAnEmptyValue(t *testing.T) {
+	t.Parallel()
+	var found removedValues
+
+	found.add("", []string{"env", "ANTHROPIC_API_KEY"})
+
+	if diff := cmp.Diff([]string{}, collisionValues(found)); diff != "" {
+		t.Errorf("credential values (-want +got):\n%s", diff)
+	}
+}
+
+func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []string {
+	return credentialValues(locatedCredentialsAt(document, paths))
 }

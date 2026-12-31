@@ -47,7 +47,8 @@ The agent starts in the subdirectory it was launched from, expressed relative to
 guestCWD = "/workspace" + <cwd relative to bindRoot>
 ```
 
-At the root, `guestCWD == "/workspace"`; a `filepath.Rel` failure between `bindRoot` and `cwd` degrades to `/workspace`.
+At the root, `guestCWD == "/workspace"`; components align by filesystem identity so a differently-spelled alias of
+`bindRoot` still yields its subdirectory, while a relative path or a `cwd` outside `bindRoot` degrades to `/workspace`.
 
 `Session` carries the guest CWD (set in `PrepareSandbox`, exposed via `GuestCWD()`) and `runAttach` applies it to **every** attach through the SDK's `WithAttachCwd` — not only in a subdirectory:
 

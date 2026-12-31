@@ -21,7 +21,7 @@ func leaveOutSettings(offers *[]SummaryOffer, names ...string) func(SummaryOffer
 	return func(offer SummaryOffer) SummaryAnswer {
 		*offers = append(*offers, offer)
 		answer := takeEverySetting(offer)
-		for index, setting := range offer.Review(nil).Settings {
+		for index, setting := range offer.Review(nil, nil).Settings {
 			if slices.Contains(names, setting.Name) && !slices.Contains(answer.LeftOut, index) {
 				answer.LeftOut = append(answer.LeftOut, index)
 			}
@@ -33,7 +33,7 @@ func leaveOutSettings(offers *[]SummaryOffer, names ...string) func(SummaryOffer
 // offeredSettings names the settings a summary lists.
 func offeredSettings(offer SummaryOffer) []string {
 	var names []string
-	for index, setting := range offer.Review(nil).Settings {
+	for index, setting := range offer.Review(nil, nil).Settings {
 		if !offer.Hidden[index] {
 			names = append(names, setting.Name)
 		}

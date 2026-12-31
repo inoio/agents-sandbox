@@ -79,7 +79,8 @@ the proposed managed effect, and write only the per-slug delta so a project- or 
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
 `Save all` accepts authorized changes that need no independent consent. New providers with their endpoint, key and
-model, provider entries, keys and targets, and the reviewed MCP and plugin additions below still ask. The remaining
+model, a model moved to another provider, provider entries, keys and targets, and the reviewed MCP and plugin
+additions below still ask. The remaining
 compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
@@ -125,13 +126,16 @@ structural and secrecy checks.
   replaced the earlier session's, and clearing the session removes it after the record is cleared. Both removals
   are best effort and never wait for the lock, so they never keep a session from being recorded or cleared: a
   baseline left behind still has to match the next provisioning. Every run that provisions the home (a run in either mode, a shell, a continued
-  session; also one whose setup fails after provisioning) keeps it only while it provisioned the whole unit with
-  the same effect, so a session is never compared against provisioning it did not start from; a dropped baseline
+  session; also one whose setup fails after provisioning) keeps it while it provisioned the whole unit with the same effect, or refused before its
+  first write (the guest-path refusal: an outdated or missing guest helper, a failed path resolution, a mount conflict — the provisioning's outcome
+  marks only failures of that pre-write phase, so refused runs write nothing and the home still holds what the baseline describes, while an
+  interrupted or partial write retires it), so a session is never compared against provisioning it did not start from; a dropped baseline
   is reported. Provisioning runs under one per-key lock with its check, and recording and every removal hold the
   same lock, so a baseline is recorded either before a provisioning, which then judges it, or after it. Before
   it writes the home, each provisioning draws a new random per-key generation; the sidecar is bound to the
-  generation of the provisioning it describes and is no baseline under any other, and a provisioning that
-  confirms it rebinds it to its own. So a provisioning interrupted before its check, or one that could not remove
+  generation of the provisioning it describes and is no baseline under any other, and a provisioning that keeps it rebinds
+  it to its own: to the provisioned unit's fingerprint when the whole unit matched, and unchanged in content when the
+  provisioning refused before its first write. So a provisioning interrupted before its check, or one that could not remove
   a baseline it did not confirm, leaves none to pair with the home it wrote, and since the generation is drawn,
   never counted, an unreadable one cannot recur. A provisioning that cannot record its draw removes the
   current generation and the baseline before it writes the home, so no learner holding the previous one records
@@ -192,7 +196,13 @@ structural and secrecy checks.
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
   pattern it is fixed like every covered path, so a changed, added or removed one refuses. Codex profile-scoped `auth`,
-  `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. Equal bytes do not prove equal
+  `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. An off-list word in a reviewed
+  vocabulary row is unreviewed on write-back too: an uncompared scalar or object setting is offered as its own asked
+  line and never taken by `Save all`. A word inside a list element cannot be set aside, so write-back holds or refuses
+  that list instead of offering it: opencode2 `permissions`, `permission`, `enabled_providers`/`disabled_providers`,
+  `modalities` and v1 per-resource maps are offered as one whole choice on import but refuse a session change on save.
+  Codex's compared rows (`sandbox_mode`, `web_search`, `wire_api`, credential stores, `model_provider`) still decide by
+  comparison and consent rather than becoming unreviewed lines. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
   - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or a
@@ -217,7 +227,10 @@ structural and secrecy checks.
   launch, refuses the write. A chosen unreviewed setting is accepted at its own path; any other setting that depends on
   it still refuses. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
-  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. An opencode2
+  `model` or `small_model` moved to another provider than the launch config's model names needs individual consent
+  even when that provider is in the baseline; its consent names both the old and the new provider and says that
+  prompts and code then go to the new one. A model change within the same provider keeps the rule above. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
@@ -318,8 +331,10 @@ and still match what the user reviewed. A proposal whose integration fails these
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
 A reviewed server's entry in any other shape, a local command among them, is an unevaluated
-path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
-refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+path. Its environment, `identity`, any `oauth` value but `false`, and every header but the credential headers
+below stay refused, as they do for any server; `oauth: false` is admitted on any server. An `identity` value
+names an `identities` entry whose token the harness sends instead of the server's own OAuth, so it refuses as
+a credential helper ([OpenCode 2 identities](#opencode-2-identities)). Local commands, other endpoints,
 OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
@@ -400,8 +415,10 @@ that names the host, asked at every import, never preselected by a saved pattern
 `providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
 `npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
 `@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
-provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
-`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
+provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.identity`
+refuses as a credential helper like the `identities` entries: it names an `identities` entry whose token the harness
+sends as the provider's bearer token. `providers.<id>.headers`, `body`, `canonical`, `discovery` and every other
+setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
 (`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
 `ambiguous-document`; two members doing so split it.
 
@@ -418,6 +435,16 @@ refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the see
 never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
 `runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
 because v2.2.5 does not declare it.
+
+v2.7.0 (source checked at tag v2.7.0) builds on this table: `providers.<id>.identity` and a remote MCP server's
+`identity` name an `identities` entry whose token the harness sends as the bearer token instead of the setting's own
+credential, and request headers may carry the placeholder `{identity:<id>}` for it
+(`packages/core/src/identity.ts`, schema `src/config/provider.ts` and `src/mcp.ts`). Both fields and the placeholder
+refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
+they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
+an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
+`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; no other 2.7.0
+setting is in scope.
 
 ### Provider key headers
 
@@ -449,11 +476,15 @@ The one exception is a path the user has authorized themselves
 (see [User-authorized paths](#user-authorized-paths)); user authorization does not bypass any other rule here.
 Entries include mapping keys, container structure, and empty containers, not only non-empty string leaves.
 Unknown paths, unsupported value types/forms, ambiguous syntax, and unestablished policy domains refuse.
+An off-list plain string in a reviewed vocabulary row is offered as an unreviewed value instead of refused;
+wrong types and reference forms still refuse, as do exact-literal rows (`$schema`, npm/package names, `shell`,
+model references) and credential, redirect, and helper settings.
 A boolean, null, number, path, URL, short lowercase word, familiar key suffix, or reference-like prefix
 does not bypass that decision.
 
 **References are an explicit lexer, not a value shape.** The transfer recognises exactly `${…}`, `{env:…}`,
-and `{file:…}` as references. A leading-`!` command reference and a bare environment-variable identifier
+`{file:…}`, and opencode2's `{identity:<id>}` placeholder as references. A leading-`!` command reference and a
+bare environment-variable identifier
 (a provider's `env_key` value, kimi's `api_key_env`) are **not** references: such a value is an ordinary
 string leaf, transferable only where a policy authorizes its key path. The one place a bare name is
 meaningful is the harness's declared native indirection, where it is an authorized transform *output*
@@ -462,7 +493,9 @@ placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>`
 declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
 the declaration it names must exist and be compatible. The harness's reference semantics decide what a
 form reaches: opencode2 expands `{env:NAME}` but sends `${NAME}` verbatim, so a `${NAME}` reference is
-authorized only when the effective declaration's placeholder is exactly `${NAME}`.
+authorized only when the effective declaration's placeholder is exactly `${NAME}`. No declaration covers an
+identity token, so `{identity:` refuses wherever its value would be taken over, in the seed and the
+write-back alike.
 
 A permitting rule states:
 
@@ -509,12 +542,16 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
   or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over. An
   [unreviewed endpoint](#endpoints-nobody-reviewed) is undecided and carries a warning.
+- An off-list plain string in a reviewed vocabulary row is undecided with a warning and `askAlways`: it is asked at
+  every import, never preselected by a saved pattern, and its value is withheld from the line because it may be a
+  credential. Known words keep their effect. Wrong types and references refuse, and exact-literal rows stay refused.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
-  telemetry helper, and opencode2's `identities` entries are credential helpers; a `command` identity runs a program.
+  telemetry helper, and opencode2's `identities` entries and the `identity` settings that name one are credential
+  helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
   source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
@@ -538,7 +575,9 @@ anything else is one part at its reviewed path or its topmost unreviewed one. Ro
   import reviews them separately. Its changed members are written all or none: when any filter leaves one out, the
   others are left out too and named with it.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
-  `agent` belongs to the part `agent`, which is unreviewed as a whole.
+  `agent` belongs to the part `agent`, which is unreviewed as a whole. An off-list word in one rule leaves the choice
+  to the user for the whole part: taking it takes the whole block, leaving it out drops all its rules and warns when a
+  restriction is missing.
 
 A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless;
 an effect with a warning comes before all of them.
@@ -558,14 +597,30 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 - A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
   refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
   offer to store does not count: the setting names it instead.
-- A file that does not parse, an ambiguous spelling, a setting split across files, a refusal no part accounts for and a
-  removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
-  once every member passes, so a member still waiting for a secret is checked by the import's own walk.
+- A file that does not parse, an ambiguous spelling, a setting split across files, and a refusal no part accounts for
+  refuse the unit. A credential value that also stands in a setting, or a possible credential of a left-out setting or a
+  checked-only file that does, is not a unit refusal: it is checked for the selection once every member passes, with a
+  member still waiting for a secret checked by the import's own walk, and returned grouped by value as
+  `ImportReview.PlainTextCollisions` with every occurrence (file, key path, value or member name, rendered display
+  paths, source file and key path) and the settings it covers. The value is held in memory and shown in clear text only
+  in the interactive question; refusals, warnings, logs and non-interactive output never carry it, and rendered paths
+  hide every credential including the colliding value. A credential literal equal to its provider's name is no
+  collision: its own location still becomes a secret reference or placeholder, the value stays in clear text
+  everywhere else it occurs, including other settings and member names, and the review names the provider
+  (`ImportReview.PlainTextProviders`) for one note when the provider is taken. It stays plain text and leaves no residue
+  also when the provider setting is left out. A value that differs from its provider's name still collides.
+  Values shorter than 8 characters are compared as whole scalars or member names only; longer values also match a
+  substring, as before.
+- `UnitWalkRequest.PlainTextApprovals` approves exact occurrences of a value (file, decoded path, member or value, and the
+  colliding credential value), never a bare value alone; a value that changed is no longer approved. An approved static
+  or residue occurrence is skipped; any unapproved occurrence still refuses.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
   authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes an undecided one
-  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since.
+  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since. An
+  `askAlways` setting, such as an off-list word in a reviewed vocabulary row or an unreviewed endpoint, stays undecided
+  and warned even when a saved pattern covers its path.
 - A mention of a left-out server is named only for settings that stay.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
   any reference is resolved. A remaining setting may mention a left-out server; the dialog names both.
@@ -576,16 +631,19 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
 - The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
 - The value on the line: a program's command with its arguments (the `command` alone where a shell reads it), a
   reviewed scalar or list, otherwise the type alone. A
-  value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
+  value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type. A setting whose effect
+  withholds its value, such as one holding an off-list word, shows no value on the line; its whole redacted value still
+  appears on request.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
   bytes. Save selection's large lines keep the whole value up to 64 KiB and show it when switched on.
 - The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
   setting, so consent for one server does not cover another. The walk then reads that table member by member.
 
 A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
-the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. A command's arguments are quoted so that
-different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
-otherwise hide what stands beside them.
+the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. The exception
+is the provider-name note, which names the provider even though its name equals the credential. A command's arguments
+are quoted so that different argument lists read differently. What a setting authorizes is judged without the refused
+settings, which would otherwise hide what stands beside them.
 
 ### Import summary
 
@@ -594,8 +652,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 
 - **What it does not list.** A hook table the hook question decided (declined hooks are pruned), a plugin list the plugin
   questions cover, and a plugin list the policy admits without a question.
-- **No summary.** Nothing to list, a managed copy that exists, or a refusal of the unit as a whole. The walk reports
-  that refusal; a split across files is reported ahead of it, since an unauthorized path would hide it.
+- **No summary.** Nothing to list, a unit whose every setting the hook or plugin questions cover, a managed copy that
+  exists, or a refusal of the unit as a whole. The walk reports that refusal; a split across files is reported ahead of
+  it, since an unauthorized path would hide it. A collision in a unit with no summary is not asked about and refuses as
+  without a terminal.
 - **Choice.** Numbers are stable. `c` switches numbers and ranges; an undecided setting switched is not asked about
   again. A setting the user has not chosen follows its recommendation when another choice changes it, and the summary
   is shown again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
@@ -617,6 +677,11 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   missing.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
+- **Collisions.** After the per-setting questions, the dialog asks one confirmation per colliding value, default No,
+  listing every occurrence and the credential's source path and showing the value in clear text only there. Yes approves
+  exactly the listed occurrences for that value; No leaves their settings out, rechecks dependants, repeats for collisions that removal
+  exposes, and shows the hint naming the per-slug agent config directory and `env.secret.yaml` with a `${NAME}`
+  placeholder. Without `ChooseSettings` a collision refuses with the setting and source, naming no value.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.
 - **Consent.** A taken unreviewed setting saves its exact path, with `.**` for a container, to `learn.safe-key-patterns`
   when the unit installs.
@@ -626,17 +691,23 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   installs only when every listed setting is recommended for taking over; otherwise the
   refusal names the others and `--setup`.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
-  taken over (`takeEverySetting`).
+  taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
 ### Removed credentials
 
-What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
-possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
-(`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
-entry of an env, header or query table its rule does not clear. Text beside a `${NAME}` or `{env:NAME}` reference may hold
-a secret, so such a value counts; a value that is only the reference is no literal and does not count, so another setting may use
-the same reference. Values below 8 characters never count, since they stand in any config.
+What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` reports when a possible
+credential of it, or of a checked-only file, stands in a copied setting; without approval it refuses the unit. It reads
+the removed values by key and shape (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot
+classify counts: a secret-named key, a credential shape, the argument of a secret-named flag, the value of a name/value
+record whose name marks it, and any entry of an env, header or query table its rule does not clear. Text beside a
+`${NAME}` or `{env:NAME}` reference may hold a secret, so such a value counts; a value that is only the reference is no
+literal and does not count, so another setting may use the same reference. Values below 8 characters count too, compared
+only as whole scalars or member names; the copied-file screen, which compares substrings, keeps them out, while the
+summary hides them where they stand as a whole scalar or member name. The refusal names the colliding setting's file
+and key path, whether the match is a value or a member name, and the credential's source file and key path, never the
+value. A credential literal equal to its provider's name is no
+collision and stays in clear text everywhere it occurs, also when the provider setting is left out, so it leaves no
+residue and needs no refusal.
 
 ### claude-code `settings.json`
 
@@ -926,7 +997,7 @@ in this contract still applies to what it authorizes.
   pattern ships now; a manual cross-harness extension is a later, optional addition, and the interactive
   surface never writes one.
 - **What it authorizes.** Unknown paths only. It is available for any harness, including one with no
-  reviewed policies, and is orthogonal to the automatic opencode2-only transfer: it is the user's own
+  reviewed policies, and is orthogonal to the automatic strict transfer: it is the user's own
   authorization, not automatic support. It never overrides a path a reviewed policy marks as
   credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
@@ -963,11 +1034,12 @@ in this contract still applies to what it authorizes.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
   user pattern authorizes its path.
-- **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
-  and a value-outside-domain refusal is not declarable, nor is a container one of whose members would still
-  refuse once the container is authorized. The import summary runs on the host seed
-  only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
-  to change what the user provisioned.
+- **Paths, not values.** Authorization admits a path; a wrong type or reference form at a reviewed path refuses and is
+  not declarable, nor is a container one of whose members would still refuse once the container is authorized. A
+  reviewed vocabulary's off-list plain string is an unreviewed path authorized like any other, asked at every import
+  (`askAlways`), withheld from the line, and never auto-taken by a saved pattern or `Save all`. The import summary runs
+  on the host seed only. On the write-back the authorized path is held at its managed value, so the agent cannot use the
+  tier to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
   as such in diagnostics, beside the reason for the refusal it overrides (for example "token pattern,
   user-approved"). The marker is launcher-generated, never from candidate content.
@@ -1024,8 +1096,16 @@ A classified credential carries its exact source location and endpoint associati
 Transformation changes only authorized credential locations. Equal text in another setting is not a
 reason to replace it. A native-indirection rewrite that conflicts with a sibling setting is refused.
 Known raw credential values remaining anywhere in output, including keys, cause refusal rather than
-document-wide replacement. If such a value also equals an unrelated required setting literal, refusal
-is preferable to changing that setting. Renewing login stores remain excluded.
+document-wide replacement. If such a value also equals an unrelated required setting literal, the
+write-back refuses and names the colliding setting's file and key path, whether the match is a value or
+a member name, and the credential's source file and key path, never the value. The strict host seed
+instead asks once per colliding value in its import summary (see Import summary) and copies only the
+exact occurrences the user approved as plain text; non-interactive runs and write-back ask nothing and
+refuse as before. Values shorter than 8 characters are compared whole, not as substrings. A credential
+whose literal equals its provider's name is the exception: its own location is transformed as usual,
+the value stays in clear text wherever else it occurs, and the seed notes the provider. The write-back
+shares this collision check by construction, so it likewise accepts that literal equal to its provider's
+name; every other remaining credential value refuses it as before. Renewing login stores remain excluded.
 
 An env-var name or generated placeholder is an output binding, not a credential identity. Different
 credential values cannot share that binding. Source ids collapsed by normalization cannot silently
@@ -1111,7 +1191,10 @@ keys have removal semantics. A stricter implementation does not retroactively ce
 configs; auditing/remediation of those is explicit and must not silently delete user settings.
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
-conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A key segment the policy
+conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A credential
+collision refused without approval names both the colliding setting's file and key path, saying whether the match is a
+value or a member name, and the credential's source file and key path; only the interactive question shows the value. A
+key segment the policy
 does not name statically is shown only when the policy shows it or it is a plain name (`transfer.PrintableName`), it
 holds no run that reads as a token, and it holds no value of the unit that may be a credential, including one in a
 removed or set-aside setting; any other renders as `<key N>`. Every refusal names a next step, with the agent's
@@ -1137,25 +1220,25 @@ private. Existing file-mode and scope/trust rules are not relaxed by transfer au
 
 ## Support and compatibility acceptance
 
-Today the heuristic transfer serves every harness that declares read-back or seed config paths (opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict boundary refuses a harness
-without policies, so enabling it without coverage silently ends automatic transfer for those harnesses.
-Each harness whose config the heuristic transfers today either gets policies for at least its provider
-entry and credential form before the strict path replaces the heuristic, or its loss of automatic transfer
-is an explicit, documented release decision reported per run ("automatic transfer is not supported for
-<harness> yet"). Once the strict path ships, the heuristic remains the path for no harness.
+The strict boundary has reviewed policies for opencode2, claude-code, and codex. With
+`experimental.strict-config-transfer` on, those three seed and write back through their policy; every other harness
+that declares read-back or seed config paths (hermes, kimi-code, oh-my-pi, pi, among others) keeps the heuristic
+transfer, which the strict boundary does not replace for them. Before the strict path replaces the heuristic for a
+harness, that harness either gets policies for at least its provider entry and credential form, or its loss of
+automatic transfer is an explicit, documented release decision. Once the strict path is the default, the heuristic
+remains the path for no harness.
 
-**Scope.** The strict boundary has policies for the initial evidence harness only, with the
-no-weaker-fallback rule and a per-run report for every other harness. That loss of automatic transfer
-for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
-notes. Policies for further harnesses are added one harness at a time. Until a harness has
+**Scope.** Policies for further harnesses are added one harness at a time. Until a harness has
 policies, a user can still transfer a specific path by authorizing it themselves
-(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support.
+(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support. The
+no-weaker-fallback rule applies when the strict path becomes the default: the loss of automatic transfer
+for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
+notes.
 
-The initial evidence harness is `opencode2`, with v1-compatible and native-v2 forms assessed separately.
-The repository provider journey and both documented permission examples are inputs to the assessment,
-not an automatic grant for arbitrary values at similar paths. Finite enum support does not authorize
-arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domains need concrete reviewed
-rules before they can be enabled; until then those candidates are refused.
+Support for a policy is granted by reviewed evidence, not by a version number. The repository provider journey and
+both documented permission examples are inputs to the assessment, not an automatic grant for arbitrary values at
+similar paths. Finite enum support does not authorize arbitrary resource patterns or dynamic keys. Endpoint-path and
+identifier domains need concrete reviewed rules before they can be enabled; until then those candidates are refused.
 
 The old accepted set is retained only where explicit policies justify it. Compatibility evidence
 separates unit fixtures, documentation examples, and host-validated complete setups. Necessary refusals are documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider
@@ -1214,7 +1297,8 @@ at run time):
 2. Re-run the policy tests' probe cases against the new binary in a network-less container with a fresh home per case
    (`opencode debug config`, `debug agents`) and compare the grammar, per-field drop, and action-set results.
 3. Update the reviewed version only after 1–2; a new field or action stays refused until a row is reviewed, and a
-   schema or catalogue update alone authorizes no new path.
+   schema or catalogue update alone authorizes no new path. Agents whose latest release is ahead are tracked in the
+   `[Tracker] Strict transfer re-review` issue maintained by the nightly `reviewed-releases` job.
 4. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: re-run the grammar cases before a bump.
 5. A refresh that adds a provider without an API URL fails `TestEveryHostlessProviderIsClassified` until
    `internal/modelsdev/default_hosts.go` classifies it: into `sdkDefaultHosts` only after reading the default base URL

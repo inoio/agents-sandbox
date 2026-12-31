@@ -32,6 +32,7 @@ func TestClaudeSavedSettingsProblemRequiresTheModelAndItsEffort(t *testing.T) {
 }
 
 func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		exitCode int
 		wantErr  bool
@@ -40,6 +41,7 @@ func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing
 		"missing settings or reused home":  {exitCode: 1, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertClaudeSettingsInNewHomeWithRunner(
 				func(_ *Context, got string) (int, *driver.Session, error) {
@@ -67,6 +69,7 @@ func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing
 }
 
 func TestStepRunClaudeCommandRetriesUntilTheShellCheckSucceeds(t *testing.T) {
+	t.Parallel()
 	const (
 		command = "/model saved"
 		saved   = `"model": "saved"`
@@ -103,6 +106,7 @@ func TestStepRunClaudeCommandRetriesUntilTheShellCheckSucceeds(t *testing.T) {
 }
 
 func TestStepRunClaudeCommandReportsShellCheckFailures(t *testing.T) {
+	t.Parallel()
 	const (
 		command = "/model saved"
 		saved   = `"model": "saved"`
@@ -124,6 +128,7 @@ func TestStepRunClaudeCommandReportsShellCheckFailures(t *testing.T) {
 }
 
 func TestStepRunClaudeCommandReportsWhenTheSettingNeverAppears(t *testing.T) {
+	t.Parallel()
 	const (
 		command = "/model saved"
 		saved   = `"model": "saved"`
@@ -149,6 +154,7 @@ func claudeCommandSession(t *testing.T) *driver.Session {
 }
 
 func TestSubmitUntilEffectiveStopsWhenTheEffectAppearsDuringPolling(t *testing.T) {
+	t.Parallel()
 	recorder := &writeRecorder{}
 	checks := 0
 	timing := slashCommandTiming{attempts: 1, effectWait: 3 * stubPollInterval}
@@ -170,6 +176,7 @@ func TestSubmitUntilEffectiveStopsWhenTheEffectAppearsDuringPolling(t *testing.T
 }
 
 func TestSubmitUntilEffectiveUsesTheClaudeCommandAttemptBudget(t *testing.T) {
+	t.Parallel()
 	recorder := &writeRecorder{}
 	checks := 0
 
@@ -195,6 +202,7 @@ func TestSubmitUntilEffectiveUsesTheClaudeCommandAttemptBudget(t *testing.T) {
 }
 
 func TestSubmitUntilEffectiveReportsFailures(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("boom")
 	timing := slashCommandTiming{attempts: 2}
 	never := func() (bool, error) { return false, nil }
@@ -220,6 +228,7 @@ func TestSubmitUntilEffectiveReportsFailures(t *testing.T) {
 }
 
 func TestSubmitUntilEffectiveStopsOnTheFirstShellCheckError(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("shell check failed once")
 	checks := 0
 	done, err := submitUntilEffective(
@@ -242,6 +251,7 @@ func TestSubmitUntilEffectiveStopsOnTheFirstShellCheckError(t *testing.T) {
 }
 
 func TestSubmitUntilEffectiveWaitsBeforeSubmitting(t *testing.T) {
+	t.Parallel()
 	const submitPause = 50 * time.Millisecond
 	terminal := &pauseCheckingTerminal{minimumPause: submitPause}
 	done, err := submitUntilEffective(
@@ -258,6 +268,7 @@ func TestSubmitUntilEffectiveWaitsBeforeSubmitting(t *testing.T) {
 }
 
 func TestClaudeSlashCommandWaitBudgetsArePositive(t *testing.T) {
+	t.Parallel()
 	if slashCommandSubmitPause <= 0 {
 		t.Errorf("slash-command submit pause = %s, want a positive duration", slashCommandSubmitPause)
 	}

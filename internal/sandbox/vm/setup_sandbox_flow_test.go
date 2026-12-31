@@ -284,6 +284,9 @@ func TestSetUpSandboxStopsOnASymlinkedBindMountWrite(t *testing.T) {
 	if outcome.HomeProvisioned || outcome.LauncherHomeFiles != nil {
 		t.Errorf("outcome = %+v, want the zero outcome after the conflict", outcome)
 	}
+	if !outcome.RefusedBeforeWrite {
+		t.Errorf("outcome.RefusedBeforeWrite = false, want the conflict marked as before the first write")
+	}
 	// A boot setup forgets which home files were written before it provisions,
 	// so that the next run writes them all again.
 	forgotten := []string{"/tmp/agents-sandbox-home-files.json"}

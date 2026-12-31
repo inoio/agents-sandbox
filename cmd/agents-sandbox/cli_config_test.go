@@ -1426,8 +1426,8 @@ func setupStrictConfigLearnReplayFor(
 	policy, supported := transfer.WriteBackPolicyFor(defaultAgentName)
 	require.True(t, supported)
 	launcherFiles := map[string][]byte{}
-	generation, err := learn.GuardProvisioning(key, policy, func() (map[string][]byte, bool) {
-		return launcherFiles, true
+	generation, err := learn.GuardProvisioning(key, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: launcherFiles, Complete: true, RefusedBeforeWrite: false}
 	})
 	require.ErrorIs(t, err, learn.ErrManagedBaselineMissing)
 	require.NotZero(t, generation)

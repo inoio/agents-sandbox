@@ -243,7 +243,7 @@ func (p *RemovalPlan) Execute(ctx context.Context, force, dryRun bool, ui termio
 
 	removedVolumes, volumeErrs := p.removeVolumes(ctx, client, ui)
 	errs = append(errs, volumeErrs...)
-	errs = append(errs, p.removeState(removedVolumes, ui)...)
+	errs = append(errs, p.removeState(ctx, removedVolumes, ui)...)
 
 	errs = append(errs, p.removeEmptyDirs(ui)...)
 
@@ -313,11 +313,11 @@ func planVolumes(
 	if err != nil {
 		return nil, err
 	}
-	references, err := state.HomeVolumeReferences()
+	references, retained, err := state.VolumeReferenceScans()
 	if err != nil {
 		return nil, err
 	}
-	ownership := volume.NewVolumeOwnership(references, root)
+	ownership := volume.NewVolumeOwnership(references, retained, root)
 	scopeView := scope.volumeScope()
 	volumes := make(map[string]struct{})
 	for _, handle := range handles {
@@ -811,7 +811,7 @@ func destroyResolvedVMs(ctx context.Context, destroy []destroyEntry, ui termio.L
 
 // sweepStaleState reclaims the safe-tier internal state of the planned keys:
 // unheld claims for each slug, stale client leases per key, and a state file
-// that records no home volume. An unreadable or unparsable state is returned as
+// that records no volume. An unreadable or unparsable state is returned as
 // an error so the purge fails closed before any deletion.
 //
 // The home-state removal runs through the destroy region, which proves the
@@ -833,7 +833,9 @@ func (p *RemovalPlan) sweepStaleState(region *state.DestroyRegion) error {
 	}
 	for _, key := range p.Keys {
 		state.SweepClientLeases(key)
-		if err := removeHomeStateInRegion(region, key, stateHasNoHomeVolume); err != nil {
+		if err := removeHomeStateInRegion(region, key, func(cur *state.HomeState) bool {
+			return stateHasNoLiveVolume(cur, nil)
+		}); err != nil {
 			return err
 		}
 	}
@@ -891,11 +893,11 @@ func (p *RemovalPlan) removeVolumes(
 	removed := make(map[string]struct{})
 	var errs []error
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		references, err := state.HomeVolumeReferences()
+		references, retained, err := state.VolumeReferenceScans()
 		if err != nil {
 			return err
 		}
-		ownership := volume.NewVolumeOwnership(references, txn.State())
+		ownership := volume.NewVolumeOwnership(references, retained, txn.State())
 		scopeView := p.scope.volumeScope()
 		removed, errs = p.removeUnblockedVolumes(ctx, client, ownership, scopeView, ui, errs)
 		blocked := blockedClaimVolumes(ownership, scopeView, p.adoptionClaims, txn.State())
@@ -928,7 +930,7 @@ func (p *RemovalPlan) removeUnblockedVolumes(
 			ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
 			continue
 		}
-		if err := client.RemoveVolume(ctx, name); err != nil {
+		if err := volume.RemoveVolume(ctx, client, name, ui); err != nil {
 			ui.Warnf("failed to remove home volume %s: %v", name, err)
 			errs = append(errs, err)
 			continue
@@ -999,14 +1001,39 @@ func (p *RemovalPlan) pruneSurvivingClaims(
 // removeState removes the remaining state files. A state is kept whenever it
 // still records a home volume that was not removed in this run — whether the
 // removal failed or the volume was never in the plan — so the purge never drops
-// the last pointer to a surviving volume.
-func (p *RemovalPlan) removeState(removedVolumes map[string]struct{}, ui termio.Logger) []error {
-	shouldRemove := stateRemovableAfterVolumes(removedVolumes)
+// the last pointer to a surviving volume. A retained replacement record whose
+// volume no longer exists does not keep the state.
+func (p *RemovalPlan) removeState(
+	ctx context.Context,
+	removedVolumes map[string]struct{},
+	ui termio.Logger,
+) []error {
 	var errs []error
 	for _, key := range p.Keys {
-		if err := removeHomeStateIf(key, shouldRemove); err != nil {
+		var lookupErr error
+		if err := removeHomeStateIf(
+			key,
+			func(cur *state.HomeState) bool {
+				goneRetained, err := goneRetainedNamesInRuntime(ctx, cur.RetainedHomeVolumes)
+				if err != nil {
+					lookupErr = err
+					return false
+				}
+				return stateRemovableAfterVolumes(removedVolumes, goneRetained)(cur)
+			},
+		); err != nil {
 			ui.Warnf("failed to remove state for key (slug %s, agent %s): %v", key.Slug, key.Agent, err)
 			errs = append(errs, err)
+			continue
+		}
+		if lookupErr != nil {
+			ui.Warnf(
+				"failed to check the retained replacement volume for key (slug %s, agent %s): %v",
+				key.Slug,
+				key.Agent,
+				lookupErr,
+			)
+			errs = append(errs, lookupErr)
 		}
 	}
 	return errs
@@ -1029,22 +1056,35 @@ func (p *RemovalPlan) removeEmptyDirs(ui termio.Logger) []error {
 }
 
 // stateRemovableAfterVolumes returns the tear-down predicate for step 5: a state
-// is removable only when it records no home volume, or the volume it records was
-// removed in this run's set. A state that still names a surviving volume — a
-// failed removal, or a volume the plan never enumerated — is kept, so the purge
-// never drops the last pointer to a volume that still exists.
-func stateRemovableAfterVolumes(removedVolumes map[string]struct{}) func(*state.HomeState) bool {
+// is removable only when every home volume it records was removed in this run
+// and every retained replacement either was removed or is already gone
+// (goneRetained). A state that still names a surviving volume — a failed
+// removal, or a volume the plan never enumerated — is kept, so the purge never
+// drops the last pointer to a volume that still exists.
+func stateRemovableAfterVolumes(
+	removedVolumes, goneRetained map[string]struct{},
+) func(*state.HomeState) bool {
 	return func(cur *state.HomeState) bool {
-		switch {
-		case cur.HomeVolume != "":
-			_, removed := removedVolumes[cur.HomeVolume]
-			return removed
-		case cur.RecoveredHomeVolume != "":
-			_, removed := removedVolumes[cur.RecoveredHomeVolume]
-			return removed
-		default:
-			return true
+		for _, name := range []string{cur.HomeVolume, cur.RecoveredHomeVolume} {
+			if name == "" {
+				continue
+			}
+			if _, removed := removedVolumes[name]; !removed {
+				return false
+			}
 		}
+		for _, name := range cur.RetainedHomeVolumes {
+			if name == "" {
+				continue
+			}
+			if _, removed := removedVolumes[name]; removed {
+				continue
+			}
+			if _, gone := goneRetained[name]; !gone {
+				return false
+			}
+		}
+		return true
 	}
 }
 

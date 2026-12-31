@@ -44,6 +44,7 @@ func (recorder *journeyLogRecorder) Logf(format string, arguments ...any) {
 }
 
 func TestWorktreeSessionJourneyCreatesWritesAndReuses(t *testing.T) {
+	t.Parallel()
 	var names []string
 	for _, step := range worktreeSessionJourney.Steps {
 		names = append(names, step.Name)
@@ -75,6 +76,7 @@ func TestWorktreeSessionJourneyCreatesWritesAndReuses(t *testing.T) {
 }
 
 func TestWorktreeJourneyPrebuildRunsAfterGitCheckout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\n" +
@@ -116,6 +118,7 @@ func TestWorktreeJourneyPrebuildRunsAfterGitCheckout(t *testing.T) {
 }
 
 func TestStepPrebuildOwnProjectImageReturnsBuildFailure(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\n" +
@@ -208,6 +211,7 @@ func TestPrebuildOwnProjectImageCleanupUsesCapturedTagAfterGitDirectoryChanges(t
 }
 
 func TestPrebuildOwnProjectImageKeepsReusedRootImage(t *testing.T) {
+	t.Parallel()
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	root := t.TempDir()
 	project := driver.ProjectDir(root, "opencode2-worktree")
@@ -242,6 +246,7 @@ func TestPrebuildOwnProjectImageKeepsReusedRootImage(t *testing.T) {
 }
 
 func TestStepSelectOwnProjectReturnsMkdirError(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "root")
 	if err := os.WriteFile(root, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -258,6 +263,7 @@ func TestStepSelectOwnProjectReturnsMkdirError(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutReturnsWorktreeOpenError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := git.PlainInit(dir, false); err != nil {
 		t.Fatal(err)
@@ -275,6 +281,7 @@ func TestEnsureGitCheckoutReturnsWorktreeOpenError(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutCommitsOnceAndKeepsAnExistingCheckout(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	if err := ensureGitCheckout(dir); err != nil {
@@ -304,6 +311,7 @@ func TestEnsureGitCheckoutCommitsOnceAndKeepsAnExistingCheckout(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutReturnsMalformedHeadErrorWithoutSeeding(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	repository, err := git.PlainInit(project, false)
 	if err != nil {
@@ -336,8 +344,10 @@ func TestEnsureGitCheckoutReturnsMalformedHeadErrorWithoutSeeding(t *testing.T) 
 }
 
 func TestEnsureGitCheckoutPropagatesRootLstatErrorsWithoutSideEffects(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{".git", "HEAD", "objects", "refs"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if target != ".git" {
 				if err := os.WriteFile(
@@ -391,6 +401,7 @@ func repositoryObjectCount(t *testing.T, repository *git.Repository) int {
 }
 
 func TestCommitInitialCheckoutPreservesCommitError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("commit failed")
 	err := commitInitialCheckout(
 		func(string, *git.CommitOptions) (plumbing.Hash, error) { return plumbing.Hash{}, cause },
@@ -402,6 +413,7 @@ func TestCommitInitialCheckoutPreservesCommitError(t *testing.T) {
 }
 
 func TestStageInitialCheckoutPreservesAddError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("stage failed")
 	err := stageInitialCheckout(func(name string) (plumbing.Hash, error) {
 		if name != worktreeSeedFile {
@@ -415,6 +427,7 @@ func TestStageInitialCheckoutPreservesAddError(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutReturnsStagingErrorWhenIndexIsDirectory(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -430,6 +443,7 @@ func TestEnsureGitCheckoutReturnsStagingErrorWhenIndexIsDirectory(t *testing.T) 
 }
 
 func TestEnsureGitCheckoutRejectsSeedSymlinkWithoutChangingItsTarget(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -454,6 +468,7 @@ func TestEnsureGitCheckoutRejectsSeedSymlinkWithoutChangingItsTarget(t *testing.
 }
 
 func TestWriteCheckoutSeedFileReturnsOpenRootError(t *testing.T) {
+	t.Parallel()
 	projectFile := filepath.Join(t.TempDir(), "project")
 	if err := os.WriteFile(projectFile, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -464,6 +479,7 @@ func TestWriteCheckoutSeedFileReturnsOpenRootError(t *testing.T) {
 }
 
 func TestWriteCheckoutSeedFileReturnsWriteError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("seed write failed")
 	var closed bool
 	err := writeCheckoutSeedFileWithOperations(
@@ -480,6 +496,7 @@ func TestWriteCheckoutSeedFileReturnsWriteError(t *testing.T) {
 }
 
 func TestWriteCheckoutSeedContentsReturnsWriteError(t *testing.T) {
+	t.Parallel()
 	file, err := os.CreateTemp(t.TempDir(), "closed-seed")
 	if err != nil {
 		t.Fatal(err)
@@ -494,6 +511,7 @@ func TestWriteCheckoutSeedContentsReturnsWriteError(t *testing.T) {
 }
 
 func TestWriteCheckoutSeedFileReturnsCloseError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("seed close failed")
 	err := writeCheckoutSeedFileWithOperations(
 		t.TempDir(),
@@ -509,6 +527,7 @@ func TestWriteCheckoutSeedFileReturnsCloseError(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutPreservesAndCommitsExistingRegularSeedFile(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -610,6 +629,7 @@ func assertUncommittedRepositoryUnchanged(
 }
 
 func TestEnsureGitCheckoutRejectsGitfileWithoutChangingExternalRepository(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	externalRepository, headBefore, indexBefore := newUncommittedRepository(t)
 	gitfileContents := "gitdir: " + filepath.Join(externalRepository, ".git") + "\n"
@@ -625,6 +645,7 @@ func TestEnsureGitCheckoutRejectsGitfileWithoutChangingExternalRepository(t *tes
 }
 
 func TestEnsureGitCheckoutRejectsSymlinkedGitDirectoryWithoutChangingTarget(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	externalRepository, headBefore, indexBefore := newUncommittedRepository(t)
 	if err := os.Symlink(filepath.Join(externalRepository, ".git"), filepath.Join(project, ".git")); err != nil {
@@ -639,6 +660,7 @@ func TestEnsureGitCheckoutRejectsSymlinkedGitDirectoryWithoutChangingTarget(t *t
 }
 
 func TestEnsureGitCheckoutRejectsNestedGitSymlinkBeforeWritingOutside(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -671,8 +693,10 @@ func TestEnsureGitCheckoutRejectsNestedGitSymlinkBeforeWritingOutside(t *testing
 }
 
 func TestEnsureGitCheckoutRejectsObjectAlternates(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"alternates", "ALTERNATES"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if _, err := git.PlainInit(project, false); err != nil {
 				t.Fatal(err)
@@ -692,6 +716,7 @@ func TestEnsureGitCheckoutRejectsObjectAlternates(t *testing.T) {
 }
 
 func TestInspectGitDirectoryRejectsSpecialFiles(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -717,6 +742,7 @@ func TestInspectGitDirectoryRejectsSpecialFiles(t *testing.T) {
 }
 
 func TestInspectGitDirectoryReturnsItsOpenError(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, err := git.PlainInit(project, false); err != nil {
 		t.Fatal(err)
@@ -745,6 +771,7 @@ func TestInspectGitDirectoryReturnsItsOpenError(t *testing.T) {
 }
 
 func TestInspectGitDirectoryPropagatesChildLstatError(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	nestedDirectory := filepath.Join(project, ".git", "nested")
 	if err := os.MkdirAll(nestedDirectory, 0o700); err != nil {
@@ -780,8 +807,10 @@ func TestInspectGitDirectoryPropagatesChildLstatError(t *testing.T) {
 }
 
 func TestInspectGitDirectoryPropagatesNestedDirectoryOpenAndStatErrors(t *testing.T) {
+	t.Parallel()
 	for _, operationName := range []string{"open", "stat"} {
 		t.Run(operationName, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(project, ".git", "nested"), 0o700); err != nil {
 				t.Fatal(err)
@@ -826,6 +855,7 @@ func TestInspectGitDirectoryPropagatesNestedDirectoryOpenAndStatErrors(t *testin
 }
 
 func TestInspectGitDirectoryPropagatesNestedReadDirErrorAndClosesDirectories(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".git", "nested"), 0o700); err != nil {
 		t.Fatal(err)
@@ -867,6 +897,7 @@ func TestInspectGitDirectoryPropagatesNestedReadDirErrorAndClosesDirectories(t *
 }
 
 func TestInspectGitDirectoryReturnsNestedDirectoryCloseErrorAndClosesDescriptor(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".git", "nested"), 0o700); err != nil {
 		t.Fatal(err)
@@ -911,6 +942,7 @@ func TestInspectGitDirectoryReturnsNestedDirectoryCloseErrorAndClosesDescriptor(
 }
 
 func TestWorktreeDirInReadsTheReportedDirectory(t *testing.T) {
+	t.Parallel()
 	output := "reusing existing worktree \"only-reused\": /guest/r\n" +
 		"\x1b[32mcreated worktree \"other\": /guest/other\x1b[0m\n" +
 		"created worktree \"wt\": /guest/wt (detached HEAD)\n" +
@@ -947,6 +979,7 @@ func worktreeLauncherScript(t *testing.T, script string) *driver.Session {
 }
 
 func TestStepWaitWorktreeStoresAndPinsTheDirectory(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-test"
 	created := worktreeLauncher(t, `created worktree "`+name+`": /guest/wt`)
 	c := &Context{TB: t, Session: created, WorktreeName: name}
@@ -984,6 +1017,7 @@ func TestStepWaitWorktreeStoresAndPinsTheDirectory(t *testing.T) {
 }
 
 func TestStepWaitWorktreeRegistersCleanupOnce(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-cleanup"
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	session := worktreeLauncher(t, `created worktree "`+name+`": /guest/wt`)
@@ -1008,6 +1042,7 @@ func TestStepWaitWorktreeRegistersCleanupOnce(t *testing.T) {
 }
 
 func TestRegisterWorktreeCleanupSkipsACompletedWorktree(t *testing.T) {
+	t.Parallel()
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	context := &Context{
 		cleanupRegistrar:        cleanupRecorder.Cleanup,
@@ -1025,6 +1060,7 @@ func TestRegisterWorktreeCleanupSkipsACompletedWorktree(t *testing.T) {
 }
 
 func TestWorktreeDirectoryForCleanupRecoversBufferedReports(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-recovery"
 	for _, test := range []struct {
 		name   string
@@ -1042,6 +1078,7 @@ func TestWorktreeDirectoryForCleanupRecoversBufferedReports(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			session := worktreeLauncher(t, test.line)
 			waitForWorktreeReportLine(t, session, test.report, name)
 			c := &Context{Session: session, WorktreeName: name}
@@ -1064,6 +1101,7 @@ func waitForWorktreeReportLine(t *testing.T, session *driver.Session, report wor
 }
 
 func TestWorktreeDirectoryForCleanupChecksPreviousClients(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-recovery"
 	previous := worktreeLauncher(t, `created worktree "`+name+`": /guest/previous`)
 	waitForWorktreeReportLine(t, previous, worktreeCreated, name)
@@ -1075,6 +1113,7 @@ func TestWorktreeDirectoryForCleanupChecksPreviousClients(t *testing.T) {
 }
 
 func TestWorktreeDirectoryForCleanupRejectsAnEmptyName(t *testing.T) {
+	t.Parallel()
 	session := worktreeLauncher(t, `created worktree "journey-wt-recovery": /guest/unrelated`)
 	waitForWorktreeReportLine(t, session, worktreeCreated, "journey-wt-recovery")
 	context := &Context{Session: session, Clients: []*driver.Session{session}}
@@ -1085,6 +1124,7 @@ func TestWorktreeDirectoryForCleanupRejectsAnEmptyName(t *testing.T) {
 }
 
 func TestWorktreeDirectoryFromListPorcelainRequiresCompleteRecord(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-cleanup"
 	unterminated := "worktree /guest/" + name
 	if got, ok := worktreeDirectoryFromListPorcelain(unterminated, name); ok {
@@ -1096,6 +1136,7 @@ func TestWorktreeDirectoryFromListPorcelainRequiresCompleteRecord(t *testing.T) 
 }
 
 func TestWorktreeDirectoryFromListPorcelainChecksRecordStructureAndIdentity(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-cleanup"
 	for _, test := range []struct {
 		name      string
@@ -1129,6 +1170,7 @@ func TestWorktreeDirectoryFromListPorcelainChecksRecordStructureAndIdentity(t *t
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			got, found := worktreeDirectoryFromListPorcelain(test.output, name)
 			if got != test.wantDir || found != test.wantFound {
 				t.Errorf("worktree directory = %q, %v; want %q, %v", got, found, test.wantDir, test.wantFound)
@@ -1138,6 +1180,7 @@ func TestWorktreeDirectoryFromListPorcelainChecksRecordStructureAndIdentity(t *t
 }
 
 func TestWaitForWorktreeLineWaitsForTheRestOfAPartialLine(t *testing.T) {
+	t.Parallel()
 	const partial = `created worktree "wt": `
 	var outputReads int
 	dir, err := waitForWorktreeLineWithOutput(func() []byte {
@@ -1156,6 +1199,7 @@ func TestWaitForWorktreeLineWaitsForTheRestOfAPartialLine(t *testing.T) {
 }
 
 func TestWaitForWorktreeLineKeepsDirectoryFoundAtTimeout(t *testing.T) {
+	t.Parallel()
 	const partial = `created worktree "wt": `
 	var outputReads int
 	dir, err := waitForWorktreeLineWithOutput(func() []byte {
@@ -1174,6 +1218,7 @@ func TestWaitForWorktreeLineKeepsDirectoryFoundAtTimeout(t *testing.T) {
 }
 
 func TestStepWaitWorktreeReturnsAnIncompleteLineError(t *testing.T) {
+	t.Parallel()
 	const name = "journey-wt-test"
 	partial := `created worktree "` + name + `": `
 	ses := worktreeLauncherScript(t, "printf '%s' "+shellQuote(partial)+"; sleep 30")
@@ -1203,6 +1248,7 @@ func TestStepWaitWorktreeReturnsAnIncompleteLineError(t *testing.T) {
 }
 
 func TestRemainingWorktreeWaitBudgetClampsExpiredDeadlines(t *testing.T) {
+	t.Parallel()
 	deadline := time.Unix(1, 0)
 	for _, test := range []struct {
 		name string
@@ -1214,6 +1260,7 @@ func TestRemainingWorktreeWaitBudgetClampsExpiredDeadlines(t *testing.T) {
 		{name: "expired", now: deadline.Add(time.Second), want: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if got := remainingWorktreeWaitBudget(deadline, test.now); got != test.want {
 				t.Errorf("remaining budget = %s, want %s", got, test.want)
 			}
@@ -1222,12 +1269,14 @@ func TestRemainingWorktreeWaitBudgetClampsExpiredDeadlines(t *testing.T) {
 }
 
 func TestWorktreeLineTimeoutIsPositive(t *testing.T) {
+	t.Parallel()
 	if worktreeLineTimeout <= 0 {
 		t.Fatalf("worktree line timeout = %s, want a positive timeout", worktreeLineTimeout)
 	}
 }
 
 func TestHostRegistersWorktreeFindsTheGuestWorktree(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	gitDir := filepath.Join(project, ".git")
 	register := func(name, gitdir string) {
@@ -1270,6 +1319,7 @@ func TestHostRegistersWorktreeFindsTheGuestWorktree(t *testing.T) {
 }
 
 func TestHostRegistersWorktreeReportsAnUnreadableRegistration(t *testing.T) {
+	t.Parallel()
 	projectFile := filepath.Join(t.TempDir(), "project")
 	if err := os.WriteFile(projectFile, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1336,8 +1386,10 @@ func TestHostRegistersWorktreeReportsAnUnreadableRegistration(t *testing.T) {
 }
 
 func TestHostRegistersWorktreeReturnsLstatErrors(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{".git", filepath.Join(".git", "worktrees")} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registration := filepath.Join(project, ".git", "worktrees", "wt")
 			if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -1381,6 +1433,7 @@ func TestHostRegistersWorktreeReturnsLstatErrors(t *testing.T) {
 }
 
 func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T) {
+	t.Parallel()
 	newRoot := func(t *testing.T) *os.Root {
 		t.Helper()
 		project := t.TempDir()
@@ -1396,6 +1449,7 @@ func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T
 	}
 
 	t.Run("gitdir file is rejected with a false presence result", func(t *testing.T) {
+		t.Parallel()
 		project := t.TempDir()
 		if err := os.WriteFile(filepath.Join(project, ".git"), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -1417,6 +1471,7 @@ func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T
 	})
 
 	t.Run("open error is returned", func(t *testing.T) {
+		t.Parallel()
 		root := newRoot(t)
 		cause := errors.New("open failed")
 		operations := defaultWorktreeRegistrationOperations()
@@ -1430,6 +1485,7 @@ func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T
 	})
 
 	t.Run("stat error is returned", func(t *testing.T) {
+		t.Parallel()
 		root := newRoot(t)
 		cause := errors.New("stat failed")
 		operations := defaultWorktreeRegistrationOperations()
@@ -1447,6 +1503,7 @@ func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T
 	})
 
 	t.Run("replacement directory is rejected", func(t *testing.T) {
+		t.Parallel()
 		root := newRoot(t)
 		if err := root.Mkdir(".git/other", 0o700); err != nil {
 			t.Fatal(err)
@@ -1468,6 +1525,7 @@ func TestOpenWorktreeRegistrationsDirectoryHandlesOpenAndStatErrors(t *testing.T
 }
 
 func TestHostRegistersWorktreeReturnsPinnedDirectoryErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		wantPhrase string
@@ -1476,6 +1534,7 @@ func TestHostRegistersWorktreeReturnsPinnedDirectoryErrors(t *testing.T) {
 		{name: "open the pinned root", wantPhrase: "open the pinned host worktree registrations root"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registrationsPath := filepath.Join(".git", "worktrees")
 			if err := os.MkdirAll(filepath.Join(project, registrationsPath), 0o700); err != nil {
@@ -1512,6 +1571,7 @@ func TestHostRegistersWorktreeReturnsPinnedDirectoryErrors(t *testing.T) {
 }
 
 func TestOpenDirectoryMatchingInfoClosesOnStatAndSameFileErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name         string
 		statErr      error
@@ -1521,6 +1581,7 @@ func TestOpenDirectoryMatchingInfoClosesOnStatAndSameFileErrors(t *testing.T) {
 		{name: "different inode", wantMismatch: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(project, ".git", "nested"), 0o700); err != nil {
 				t.Fatal(err)
@@ -1581,6 +1642,7 @@ func TestOpenDirectoryMatchingInfoClosesOnStatAndSameFileErrors(t *testing.T) {
 }
 
 func TestSamePinnedDirectoryRequiresDirectoryTypeAndIdentity(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	firstDirectory := filepath.Join(project, "first")
 	secondDirectory := filepath.Join(project, "second")
@@ -1627,6 +1689,7 @@ func TestSamePinnedDirectoryRequiresDirectoryTypeAndIdentity(t *testing.T) {
 		{name: "same regular file", expectedInfo: fileInfo, currentInfo: fileInfo},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if got := samePinnedDirectory(test.expectedInfo, test.currentInfo); got != test.wantMatch {
 				t.Errorf("samePinnedDirectory = %v, want %v", got, test.wantMatch)
 			}
@@ -1635,6 +1698,7 @@ func TestSamePinnedDirectoryRequiresDirectoryTypeAndIdentity(t *testing.T) {
 }
 
 func TestOpenRootMatchingInfoPropagatesAndClosesOnOpenAndLstatErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		openErr    error
@@ -1646,6 +1710,7 @@ func TestOpenRootMatchingInfoPropagatesAndClosesOnOpenAndLstatErrors(t *testing.
 		{name: "opened root lstat error", lstatName: ".", wantClosed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if err := os.Mkdir(filepath.Join(project, "target"), 0o700); err != nil {
 				t.Fatal(err)
@@ -1702,6 +1767,7 @@ func TestOpenRootMatchingInfoPropagatesAndClosesOnOpenAndLstatErrors(t *testing.
 }
 
 func TestOpenRootMatchingInfoRejectsReplacementBeforeOpen(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.Mkdir(filepath.Join(project, "target"), 0o700); err != nil {
 		t.Fatal(err)
@@ -1751,6 +1817,7 @@ func TestOpenRootMatchingInfoRejectsReplacementBeforeOpen(t *testing.T) {
 }
 
 func TestOpenRootMatchingInfoRejectsOpenedRootIdentityMismatch(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.Mkdir(filepath.Join(project, "target"), 0o700); err != nil {
 		t.Fatal(err)
@@ -1818,6 +1885,7 @@ func openWorktreeRegistrationScanFiles(t *testing.T, project string) (*os.Root, 
 }
 
 func TestReadWorktreeRegistrationGitdirPropagatesIdentityAndCloseErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		wantPhrase string
@@ -1827,6 +1895,7 @@ func TestReadWorktreeRegistrationGitdirPropagatesIdentityAndCloseErrors(t *testi
 		{name: "registration root close", wantPhrase: "close host worktree registration"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registration := filepath.Join(project, ".git", "worktrees", "wt")
 			if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -1885,6 +1954,7 @@ func TestReadWorktreeRegistrationGitdirPropagatesIdentityAndCloseErrors(t *testi
 }
 
 func TestWorktreeRegistrationExistsReturnsFalseWithReadErrors(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 	}{
@@ -1892,6 +1962,7 @@ func TestWorktreeRegistrationExistsReturnsFalseWithReadErrors(t *testing.T) {
 		{name: "registration metadata"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registration := filepath.Join(project, ".git", "worktrees", "wt")
 			if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -1937,6 +2008,7 @@ func TestWorktreeRegistrationExistsReturnsFalseWithReadErrors(t *testing.T) {
 }
 
 func TestHostRegistersWorktreeRechecksPinnedChildAfterReadingMetadata(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		hasMetadata bool
@@ -1949,6 +2021,7 @@ func TestHostRegistersWorktreeRechecksPinnedChildAfterReadingMetadata(t *testing
 		{name: "replaced", hasMetadata: true, replace: true, wantError: "changed during inspection"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registration := filepath.Join(project, ".git", "worktrees", "wt")
 			if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -2001,8 +2074,10 @@ func TestHostRegistersWorktreeRechecksPinnedChildAfterReadingMetadata(t *testing
 }
 
 func TestHostRegistersWorktreeReportsDisappearanceBetweenLstatAndOpen(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{filepath.Join(".git", "worktrees"), "gitdir"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registration := filepath.Join(project, ".git", "worktrees", "wt")
 			if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -2034,6 +2109,7 @@ func TestHostRegistersWorktreeReportsDisappearanceBetweenLstatAndOpen(t *testing
 }
 
 func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	metadataPath := filepath.Join(".git", "worktrees", "wt", "gitdir")
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(project, metadataPath)), 0o700); err != nil {
@@ -2052,6 +2128,7 @@ func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
 	t.Cleanup(func() { _ = root.Close() })
 
 	t.Run("lstat error is propagated", func(t *testing.T) {
+		t.Parallel()
 		cause := errors.New("metadata lstat failed")
 		operations := defaultWorktreeRegistrationOperations()
 		lstat := operations.lstat
@@ -2069,6 +2146,7 @@ func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
 	})
 
 	t.Run("open error is propagated", func(t *testing.T) {
+		t.Parallel()
 		cause := errors.New("metadata open failed")
 		operations := defaultWorktreeRegistrationOperations()
 		openFile := operations.openFile
@@ -2085,6 +2163,7 @@ func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
 	})
 
 	t.Run("stat error is propagated", func(t *testing.T) {
+		t.Parallel()
 		cause := errors.New("metadata stat failed")
 		operations := defaultWorktreeRegistrationOperations()
 		operations.stat = func(file *os.File) (os.FileInfo, error) {
@@ -2101,6 +2180,7 @@ func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
 	})
 
 	t.Run("opened descriptor must match the lstat inode", func(t *testing.T) {
+		t.Parallel()
 		operations := defaultWorktreeRegistrationOperations()
 		openFile := operations.openFile
 		operations.openFile = func(root *os.Root, name string, flags int, perm os.FileMode) (*os.File, error) {
@@ -2117,6 +2197,7 @@ func TestReadRegularWorktreeMetadataHandlesOpenAndStatErrors(t *testing.T) {
 }
 
 func TestHostRegistersWorktreeReportsARegistrationDirectoryReadError(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".git", "worktrees"), 0o700); err != nil {
 		t.Fatal(err)
@@ -2144,6 +2225,7 @@ func TestHostRegistersWorktreeReportsARegistrationDirectoryReadError(t *testing.
 }
 
 func TestHostRegistersWorktreeRevalidatesRegistrationDirectoryAfterScan(t *testing.T) {
+	t.Parallel()
 	missingPathErr := os.ErrNotExist
 	lstatCause := errors.New("final registration Lstat failed")
 	statCause := errors.New("final registration Stat failed")
@@ -2159,6 +2241,7 @@ func TestHostRegistersWorktreeRevalidatesRegistrationDirectoryAfterScan(t *testi
 		{name: "Stat error", afterScanStatErr: statCause},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			registrationsPath := filepath.Join(".git", "worktrees")
 			replacementPath := filepath.Join(".git", "replacement")
@@ -2230,6 +2313,7 @@ func TestHostRegistersWorktreeRevalidatesRegistrationDirectoryAfterScan(t *testi
 }
 
 func TestHostRegistersWorktreeRejectsSymlinkReplacementAfterListing(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	worktreesPath := filepath.Join(project, ".git", "worktrees")
 	originalWorktreesPath := filepath.Join(project, ".git", "worktrees-original")
@@ -2320,6 +2404,7 @@ type fixedWorktreeDirEntry struct {
 }
 
 func TestInspectGitDirectoryCapsRecursiveEntryCount(t *testing.T) {
+	t.Parallel()
 	if gitDirectoryMaxEntries != 4096 {
 		t.Fatalf("git directory entry limit = %d, want 4096", gitDirectoryMaxEntries)
 	}
@@ -2332,6 +2417,7 @@ func TestInspectGitDirectoryCapsRecursiveEntryCount(t *testing.T) {
 		{name: "rejects 4097 recursive entries", filesPerDir: []int{2047, 2048}, wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			for directoryIndex, fileCount := range test.filesPerDir {
 				nestedDirectory := filepath.Join(project, ".git", "nested-"+strconv.Itoa(directoryIndex))
@@ -2371,6 +2457,7 @@ func TestInspectGitDirectoryCapsRecursiveEntryCount(t *testing.T) {
 }
 
 func TestInspectGitDirectoryCapsCumulativeFileSize(t *testing.T) {
+	t.Parallel()
 	if gitDirectoryMaxBytes != 16*1024*1024 {
 		t.Fatalf("git directory byte limit = %d, want 16 MiB", gitDirectoryMaxBytes)
 	}
@@ -2384,6 +2471,7 @@ func TestInspectGitDirectoryCapsCumulativeFileSize(t *testing.T) {
 		{name: "cumulative nested total one byte over", sizes: []int64{8 * 1024 * 1024, 8 * 1024 * 1024, 1}, wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			nestedDirectory := filepath.Join(project, ".git", "nested")
 			if err := os.MkdirAll(nestedDirectory, 0o700); err != nil {
@@ -2440,6 +2528,7 @@ func (entry fixedWorktreeDirEntry) Info() (os.FileInfo, error) {
 }
 
 func TestHostRegistersWorktreeContinuesAfterRegistrationWithoutGitdir(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	worktreesDir := filepath.Join(project, ".git", "worktrees")
 	missingGitdir := filepath.Join(worktreesDir, "a-missing")
@@ -2472,6 +2561,7 @@ func TestHostRegistersWorktreeContinuesAfterRegistrationWithoutGitdir(t *testing
 }
 
 func TestHostRegistersWorktreeRejectsSymlinkedRegistrationDirectory(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	worktreesDir := filepath.Join(project, ".git", "worktrees")
 	if err := os.MkdirAll(worktreesDir, 0o700); err != nil {
@@ -2495,6 +2585,7 @@ func TestHostRegistersWorktreeRejectsSymlinkedRegistrationDirectory(t *testing.T
 }
 
 func TestHostRegistersWorktreeReadsFromOpenedDirectory(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registration := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -2559,6 +2650,7 @@ type worktreeMetadataErrorReader struct{ err error }
 func (reader worktreeMetadataErrorReader) Read([]byte) (int, error) { return 0, reader.err }
 
 func TestReadBoundedWorktreeMetadataReturnsReadErrors(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("metadata read failed")
 	data, err := readBoundedWorktreeMetadata(worktreeMetadataErrorReader{err: cause})
 	if data != nil || !errors.Is(err, cause) {
@@ -2567,6 +2659,7 @@ func TestReadBoundedWorktreeMetadataReturnsReadErrors(t *testing.T) {
 }
 
 func TestReadWorktreeDirectoryEntriesCapsRegistrationCount(t *testing.T) {
+	t.Parallel()
 	if worktreeRegistrationMaxEntries != 1024 {
 		t.Fatalf("registration limit = %d, want 1024", worktreeRegistrationMaxEntries)
 	}
@@ -2606,6 +2699,7 @@ func TestReadWorktreeDirectoryEntriesCapsRegistrationCount(t *testing.T) {
 }
 
 func TestReadDirectoryEntriesWithinLimitDiscardsPartialResultsOnError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("directory listing failed")
 	partialEntries := []os.DirEntry{fixedWorktreeDirEntry{name: "partial", isDir: true}}
 	entries, overLimit, err := readDirectoryEntriesWithinLimit(
@@ -2624,6 +2718,7 @@ func TestReadDirectoryEntriesWithinLimitDiscardsPartialResultsOnError(t *testing
 }
 
 func TestHostRegistersWorktreeRejectsOversizeMetadata(t *testing.T) {
+	t.Parallel()
 	if worktreeMetadataMaxBytes != 16*1024 {
 		t.Fatalf("metadata limit = %d bytes, want 16 KiB", worktreeMetadataMaxBytes)
 	}
@@ -2658,6 +2753,7 @@ func TestHostRegistersWorktreeRejectsOversizeMetadata(t *testing.T) {
 }
 
 func TestHostRegistersWorktreeRejectsSymlinkToRegularMetadataInsideProject(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registration := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -2678,6 +2774,7 @@ func TestHostRegistersWorktreeRejectsSymlinkToRegularMetadataInsideProject(t *te
 }
 
 func TestHostRegistersWorktreeRejectsAMetadataSymlinkOutsideTheProject(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	registration := filepath.Join(project, ".git", "worktrees", "wt")
@@ -2712,6 +2809,7 @@ type scriptedStub struct {
 func (s scriptedStub) ScriptToolCall(call ToolCall) { *s.calls = append(*s.calls, call) }
 
 func TestStepScriptWriteRelativeFileScriptsARelativePath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	project := driver.ProjectDir(root, "opencode2-worktree")
 	if err := os.MkdirAll(project, 0o750); err != nil {
@@ -2755,6 +2853,7 @@ func TestStepScriptWriteRelativeFileScriptsARelativePath(t *testing.T) {
 }
 
 func TestStepAssertWorktreeFileRefusesAWriteThatReachedTheHost(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.WriteFile(filepath.Join(project, worktreeFile), []byte(worktreeFileContent), 0o600); err != nil {
 		t.Fatal(err)
@@ -2822,6 +2921,7 @@ func (s *recordingWorktreeOutput) Output() []byte {
 }
 
 func TestDrainAndReadWorktreeOutputFlushesBeforeReading(t *testing.T) {
+	t.Parallel()
 	ses := &recordingWorktreeOutput{
 		output:        []byte("partial"),
 		flushedOutput: []byte("complete"),
@@ -2839,6 +2939,7 @@ func TestDrainAndReadWorktreeOutputFlushesBeforeReading(t *testing.T) {
 }
 
 func TestStepAssertWorktreeFileReadsTheGuestWorktree(t *testing.T) {
+	t.Parallel()
 	if err := StepAssertWorktreeFile(worktreeFile, worktreeFileContent).Run(
 		worktreeShellContext(t, worktreeFileContent)); err != nil {
 		t.Fatalf("the file in the worktree: %v", err)
@@ -2862,6 +2963,7 @@ func TestStepAssertWorktreeFileReadsTheGuestWorktree(t *testing.T) {
 }
 
 func TestWorktreeShellStepsPropagateImmediateRunnerErrors(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell runner failed immediately")
 	var commands []string
 	runner := func(_ *Context, command string) (int, *driver.Session, error) {
@@ -2887,6 +2989,7 @@ func TestWorktreeShellStepsPropagateImmediateRunnerErrors(t *testing.T) {
 }
 
 func TestStepAssertWorktreeFileKeepsTheActiveClient(t *testing.T) {
+	t.Parallel()
 	c := worktreeShellContext(t, worktreeFileContent)
 	active := worktreeLauncher(t, "the harness")
 	c.Session, c.Clients = active, []*driver.Session{active}
@@ -2901,6 +3004,7 @@ func TestStepAssertWorktreeFileKeepsTheActiveClient(t *testing.T) {
 }
 
 func TestStepAssertWorktreeUnregisteredOnHost(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registration := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registration, 0o700); err != nil {
@@ -2929,8 +3033,10 @@ func TestStepAssertWorktreeUnregisteredOnHost(t *testing.T) {
 }
 
 func TestStepAssertWorktreeUnregisteredOnHostAcceptsInitialAbsence(t *testing.T) {
+	t.Parallel()
 	for _, deepestDirectory := range []string{".git", filepath.Join(".git", "worktrees", "wt")} {
 		t.Run(deepestDirectory, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(project, deepestDirectory), 0o700); err != nil {
 				t.Fatal(err)
@@ -2944,6 +3050,7 @@ func TestStepAssertWorktreeUnregisteredOnHostAcceptsInitialAbsence(t *testing.T)
 }
 
 func TestStepRemoveWorktreeInGuestRunsTheGuestRemoval(t *testing.T) {
+	t.Parallel()
 	removal := func(t *testing.T, tail string) *Context {
 		t.Helper()
 		c := shellLoginContext(
@@ -3001,6 +3108,7 @@ func worktreeCleanupTestContext(t *testing.T, scriptTail string) (*Context, stri
 }
 
 func TestWorktreeCleanupRemovesAndVerifiesRegistration(t *testing.T) {
+	t.Parallel()
 	registrationPath := filepath.Join(".git", "worktrees", "wt")
 	c, registration := worktreeCleanupTestContext(t, "rm -rf "+shellQuote(registrationPath)+"\n")
 	activeSession := worktreeLauncher(t, `created worktree "journey-wt-cleanup": /guest/wt`)
@@ -3056,6 +3164,7 @@ func TestWorktreeCleanupRemovesAndVerifiesRegistration(t *testing.T) {
 }
 
 func TestWorktreeCleanupLogsFailuresWithoutMarkingComplete(t *testing.T) {
+	t.Parallel()
 	c, registration := worktreeCleanupTestContext(t, "exit 4\n")
 	cleanupRecorder := &journeyCleanupRecorder{TB: t}
 	c.TB = cleanupRecorder
@@ -3090,6 +3199,7 @@ func TestWorktreeCleanupLogsFailuresWithoutMarkingComplete(t *testing.T) {
 }
 
 func TestWorktreeCleanupStartFailureStillVerifiesHostRegistration(t *testing.T) {
+	t.Parallel()
 	c, registration := worktreeCleanupTestContext(t, "")
 	c.Binary = filepath.Join(t.TempDir(), "missing-launcher")
 	cleanupRecorder := &journeyLogRecorder{TB: t}
@@ -3118,7 +3228,9 @@ func TestWorktreeCleanupStartFailureStillVerifiesHostRegistration(t *testing.T) 
 }
 
 func TestWorktreeCleanupSkipsLogsWhenNoTestingTBIsAvailable(t *testing.T) {
+	t.Parallel()
 	t.Run("removal failure", func(t *testing.T) {
+		t.Parallel()
 		c, registration := worktreeCleanupTestContext(t, "exit 4\n")
 		c.TB = nil
 
@@ -3132,6 +3244,7 @@ func TestWorktreeCleanupSkipsLogsWhenNoTestingTBIsAvailable(t *testing.T) {
 	})
 
 	t.Run("verification failure", func(t *testing.T) {
+		t.Parallel()
 		c, registration := worktreeCleanupTestContext(t, "")
 		c.TB = nil
 
@@ -3176,6 +3289,7 @@ func worktreeCleanupDiscoveryContext(
 }
 
 func TestWorktreeCleanupRecoversFromGuestWorktreeListWhenReportWasNotRecorded(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registrationPath := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registrationPath, 0o700); err != nil {
@@ -3215,6 +3329,7 @@ func TestWorktreeCleanupRecoversFromGuestWorktreeListWhenReportWasNotRecorded(t 
 }
 
 func TestWorktreeCleanupLogsWhenNoPathCanBeDiscovered(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registrationPath := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registrationPath, 0o700); err != nil {
@@ -3253,12 +3368,14 @@ func TestWorktreeCleanupLogsWhenNoPathCanBeDiscovered(t *testing.T) {
 }
 
 func TestQueryWorktreeDirectoryForCleanupRejectsOverLimitOutput(t *testing.T) {
+	t.Parallel()
 	if worktreeListOutputMaxBytes != 16*1024 {
 		t.Fatalf("worktree list output limit = %d, want 16 KiB", worktreeListOutputMaxBytes)
 	}
 	const worktreeName = "journey-wt-cleanup"
 	for _, size := range []int{worktreeListOutputMaxBytes, worktreeListOutputMaxBytes + 1} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			t.Parallel()
 			c := worktreeCleanupDiscoveryContext(
 				t,
 				strings.Repeat("x", size),
@@ -3279,6 +3396,7 @@ func TestQueryWorktreeDirectoryForCleanupRejectsOverLimitOutput(t *testing.T) {
 }
 
 func TestCheckCleanupListingCapturedRefusesATruncatedCapture(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name           string
 		output         string
@@ -3293,6 +3411,7 @@ func TestCheckCleanupListingCapturedRefusesATruncatedCapture(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			err := checkCleanupListingCaptured(test.output, test.outputComplete)
 			if test.wantErr == "" && err != nil || test.wantErr != "" &&
 				(err == nil || !strings.Contains(err.Error(), test.wantErr)) {
@@ -3303,6 +3422,7 @@ func TestCheckCleanupListingCapturedRefusesATruncatedCapture(t *testing.T) {
 }
 
 func TestWorktreeListOutputReachedLimitAtTheBoundary(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		size int
@@ -3313,6 +3433,7 @@ func TestWorktreeListOutputReachedLimitAtTheBoundary(t *testing.T) {
 		{name: "above limit", size: worktreeListOutputMaxBytes + 1, want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			if got := worktreeListOutputReachedLimit(strings.Repeat("x", test.size)); got != test.want {
 				t.Errorf("output with %d bytes reached limit = %v, want %v", test.size, got, test.want)
 			}
@@ -3321,6 +3442,7 @@ func TestWorktreeListOutputReachedLimitAtTheBoundary(t *testing.T) {
 }
 
 func TestQueryWorktreeDirectoryForCleanupRequiresANameBeforeLaunching(t *testing.T) {
+	t.Parallel()
 	context := &Context{
 		Root: t.TempDir(), Home: t.TempDir(), Project: t.TempDir(),
 		Binary: filepath.Join(t.TempDir(), "missing-launcher"), Agent: opencode2AgentName,
@@ -3333,6 +3455,7 @@ func TestQueryWorktreeDirectoryForCleanupRequiresANameBeforeLaunching(t *testing
 }
 
 func TestQueryWorktreeDirectoryForCleanupWrapsShellStartFailure(t *testing.T) {
+	t.Parallel()
 	context := &Context{
 		Root: t.TempDir(), Home: t.TempDir(), Project: t.TempDir(),
 		Binary: filepath.Join(t.TempDir(), "missing-launcher"), Agent: opencode2AgentName,
@@ -3347,6 +3470,7 @@ func TestQueryWorktreeDirectoryForCleanupWrapsShellStartFailure(t *testing.T) {
 }
 
 func TestWorktreeListCommandForCleanupUsesBoundedPorcelainOutput(t *testing.T) {
+	t.Parallel()
 	command := worktreeListCommandForCleanup()
 	for _, expected := range []string{
 		"tmp=$(mktemp)",
@@ -3362,6 +3486,7 @@ func TestWorktreeListCommandForCleanupUsesBoundedPorcelainOutput(t *testing.T) {
 }
 
 func TestWorktreeCleanupRefusesGuestListOutputWhenCommandFails(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	registrationPath := filepath.Join(project, ".git", "worktrees", "wt")
 	if err := os.MkdirAll(registrationPath, 0o700); err != nil {
@@ -3404,6 +3529,7 @@ func TestWorktreeCleanupRefusesGuestListOutputWhenCommandFails(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutReportsACheckoutItCannotCommitIn(t *testing.T) {
+	t.Parallel()
 	readmeIsDir := t.TempDir()
 	if _, err := git.PlainInit(readmeIsDir, false); err != nil {
 		t.Fatal(err)
@@ -3437,6 +3563,7 @@ func TestEnsureGitCheckoutReportsACheckoutItCannotCommitIn(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutRefusesBareRepositoryRoot(t *testing.T) {
+	t.Parallel()
 	bare := t.TempDir()
 	if _, err := git.PlainInit(bare, true); err != nil {
 		t.Fatal(err)
@@ -3451,6 +3578,7 @@ func TestEnsureGitCheckoutRefusesBareRepositoryRoot(t *testing.T) {
 }
 
 func TestOpenCheckoutWorktreeWrapsBareRepositoryError(t *testing.T) {
+	t.Parallel()
 	repository, err := git.PlainInit(t.TempDir(), true)
 	if err != nil {
 		t.Fatal(err)
@@ -3463,6 +3591,7 @@ func TestOpenCheckoutWorktreeWrapsBareRepositoryError(t *testing.T) {
 }
 
 func TestIsBareRepositoryRootRequiresFullLayout(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		head     string
@@ -3479,6 +3608,7 @@ func TestIsBareRepositoryRootRequiresFullLayout(t *testing.T) {
 		{name: "complete bare layout", head: "file", objects: "directory", refs: "directory", wantBare: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			createEntry := func(name, kind string) {
 				t.Helper()
@@ -3515,8 +3645,10 @@ func TestIsBareRepositoryRootRequiresFullLayout(t *testing.T) {
 }
 
 func TestIsBareRepositoryRootReturnsFalseWhenInspectionFails(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"HEAD", "objects", "refs"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			project := t.TempDir()
 			if err := os.WriteFile(filepath.Join(project, "HEAD"), nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -3548,6 +3680,7 @@ func TestIsBareRepositoryRootReturnsFalseWhenInspectionFails(t *testing.T) {
 }
 
 func TestEnsureGitCheckoutOpensACheckoutAnInterruptedJourneyExtended(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := ensureGitCheckout(project); err != nil {
 		t.Fatal(err)

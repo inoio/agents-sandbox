@@ -98,6 +98,7 @@ Subcommands:
   brain-check               Check the Operator brain's structural rules.
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
+  reviewed-releases         Report agents whose latest release is ahead of the release their transfer policy was reviewed against.
   new-changelog-fragment    Create a changelog fragment under changelog.d/.
   classify-changes          Classify a changed-file list into code, exec, and harness flags.
   cleanup-merged-branches   Prune merged branches and their worktrees, then report what is left.

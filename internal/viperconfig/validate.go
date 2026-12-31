@@ -48,6 +48,7 @@ func validateWithRemovedKeyCheck(v *viper.Viper, rejectRemovedKeys bool) error {
 		validatePorts,
 		validateHomeVolume,
 		validateImageRebuild,
+		validateWorkspace,
 		validateUpgrade,
 		validateNotify,
 	} {
@@ -241,7 +242,7 @@ func profileEntries(raw any) ([]string, error) {
 
 // homeVolumeOnImageChangeValues are the answers home-volume.on-image-change
 // accepts.
-var homeVolumeOnImageChangeValues = []string{"keep", "migrate", "reset", "ask"}
+var homeVolumeOnImageChangeValues = []string{"keep", "migrate", "reset", configAnswerAsk}
 
 // validateHomeVolume validates the home-volume.on-image-change key.
 func validateHomeVolume(v *viper.Viper) error {
@@ -257,7 +258,7 @@ func validateHomeVolume(v *viper.Viper) error {
 }
 
 // imageRebuildValues are the answers image.rebuild accepts.
-var imageRebuildValues = []string{"now", "background", "ask"}
+var imageRebuildValues = []string{"now", "background", configAnswerAsk}
 
 // validateImageRebuild validates the image.rebuild key.
 func validateImageRebuild(v *viper.Viper) error {
@@ -268,6 +269,23 @@ func validateImageRebuild(v *viper.Viper) error {
 	if !slices.Contains(imageRebuildValues, value) {
 		return fmt.Errorf("invalid %s %q (want %s)",
 			KeyImageRebuild, value, strings.Join(imageRebuildValues, ", "))
+	}
+	return nil
+}
+
+// workspaceOnSensitiveBindValues are the answers workspace.on-sensitive-bind
+// accepts.
+var workspaceOnSensitiveBindValues = []string{configAnswerAsk, "allow", "deny"}
+
+// validateWorkspace validates the workspace.on-sensitive-bind key.
+func validateWorkspace(v *viper.Viper) error {
+	if !v.IsSet(KeyWorkspaceOnSensitiveBind) {
+		return nil
+	}
+	value := v.GetString(KeyWorkspaceOnSensitiveBind)
+	if !slices.Contains(workspaceOnSensitiveBindValues, value) {
+		return fmt.Errorf("invalid %s %q (want %s)",
+			KeyWorkspaceOnSensitiveBind, value, strings.Join(workspaceOnSensitiveBindValues, ", "))
 	}
 	return nil
 }

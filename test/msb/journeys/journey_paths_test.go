@@ -30,6 +30,7 @@ func TestWithJourneyStatePathsRestoresTheFactory(t *testing.T) {
 }
 
 func TestJourneyConfigScopesUseTheIsolatedHomeAndActiveProject(t *testing.T) {
+	t.Parallel()
 	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 	perSlugDir, err := journeyScopeDir(c)
 	if err != nil {

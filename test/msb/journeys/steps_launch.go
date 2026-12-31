@@ -305,7 +305,7 @@ func StepExitHarnessSetup() Step {
 		if err != nil {
 			return err
 		}
-		timeout := scaled(c.Spec.ReadyTimeout())
+		timeout := c.scaled(c.Spec.ReadyTimeout())
 		first, err := waitForFirstMarker(ses, []string{setup.Marker, c.Spec.ReadyMarker}, 0, timeout)
 		if err != nil {
 			return err
@@ -366,12 +366,12 @@ func StepSendPrompt(prompt string) Step {
 			return err
 		}
 		c.markPrompt(ses)
-		echoWait := scaled(promptEchoWait)
+		echoWait := c.scaled(promptEchoWait)
 		if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
-			return submitUnconfirmed(ses, c.Harness.Drive)
+			return submitUnconfirmed(ses, c.Harness.Drive, c.timeoutFactor())
 		}
 		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
@@ -387,7 +387,7 @@ func StepSendPrompt(prompt string) Step {
 				output:   ses.Output,
 				submit:   enter,
 				accepted: func() bool { return countTurns(c.Stub.Requests()) > turns },
-			}, scaled(startupBusyBudget), scaled(busyRecheck))
+			}, c.scaled(startupBusyBudget), c.scaled(busyRecheck))
 			if err != nil {
 				return err
 			}
@@ -402,14 +402,14 @@ func StepSendPrompt(prompt string) Step {
 				}
 				return enter()
 			},
-		}, scaled(submitConfirmWait))
+		}, c.scaled(submitConfirmWait))
 	}}
 }
 
 // submitUnconfirmed submits the typed prompt where no turn can confirm it. A
 // harness with a busy notice gets Enter again while that notice rejects the
 // prompt (see resubmitWhileBusy), unless its Enter interrupts a turn.
-func submitUnconfirmed(ses *driver.Session, drive Driving) error {
+func submitUnconfirmed(ses *driver.Session, drive Driving, timeoutFactor float64) error {
 	enter := func() error { return ses.Write([]byte("\r")) }
 	submitted := len(ses.Output())
 	if err := enter(); err != nil {
@@ -424,7 +424,7 @@ func submitUnconfirmed(ses *driver.Session, drive Driving) error {
 		output:   ses.Output,
 		submit:   enter,
 		accepted: func() bool { return false },
-	}, scaled(startupBusyBudget), scaled(busyRecheck))
+	}, driver.ScaleTimeout(startupBusyBudget, timeoutFactor), driver.ScaleTimeout(busyRecheck, timeoutFactor))
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
@@ -540,26 +540,32 @@ const stubTurnTimeout = 60 * time.Second
 // StepAssertStubServed waits until the stub provider served a chat completion,
 // proving the harness's turn reached the host-side stub.
 func StepAssertStubServed() Step {
-	return stepAssertStubServed(scaled(stubTurnTimeout))
+	return Step{Name: "the stub provider served the turn", Run: func(c *Context) error {
+		return assertStubServed(c, c.scaled(stubTurnTimeout))
+	}}
 }
 
 func stepAssertStubServed(budget time.Duration) Step {
 	return Step{Name: "the stub provider served the turn", Run: func(c *Context) error {
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
-		}
-		err := pollUntil(budget, stubPollInterval, func() (bool, error) {
-			return servedTurn(c.Stub.Requests()), nil
-		}, func() error {
-			logHarnessDiagnostics(c)
-			return fmt.Errorf("the stub provider served no turn within %s (requests: %v)", budget, c.Stub.Requests())
-		})
-		if err != nil {
-			return err
-		}
-		c.TB.Logf("the stub served %v", c.Stub.Requests())
-		return nil
+		return assertStubServed(c, budget)
 	}}
+}
+
+func assertStubServed(c *Context, budget time.Duration) error {
+	if c.Stub == nil {
+		return errors.New("no stub provider on the context; seed it first")
+	}
+	err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return servedTurn(c.Stub.Requests()), nil
+	}, func() error {
+		logHarnessDiagnostics(c)
+		return fmt.Errorf("the stub provider served no turn within %s (requests: %v)", budget, c.Stub.Requests())
+	})
+	if err != nil {
+		return err
+	}
+	c.TB.Logf("the stub served %v", c.Stub.Requests())
+	return nil
 }
 
 // StepAssertReplyShown waits until the stub sent a new reply since the active
@@ -568,30 +574,36 @@ func stepAssertStubServed(budget time.Duration) Step {
 // cannot pass for it. Every new reply is a candidate: the newest one can answer
 // a background request, this client's or another's, which nothing shows.
 func StepAssertReplyShown() Step {
-	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
+	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
+		return assertReplyShown(c, c.scaled(stubTurnTimeout), logReplyDiagnostics)
+	}})
 }
 
 func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) Step {
 	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
-		}
-		mark := c.lastPrompt(ses)
-		if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
-			logDiagnostics(c)
-			return err
-		}
-		newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
-		if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
-			logDiagnostics(c)
-			return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
-		}
-		return nil
+		return assertReplyShown(c, budget, logDiagnostics)
 	}})
+}
+
+func assertReplyShown(c *Context, budget time.Duration, logDiagnostics func(*Context)) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	if c.Stub == nil {
+		return errors.New("no stub provider on the context; seed it first")
+	}
+	mark := c.lastPrompt(ses)
+	if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
+		logDiagnostics(c)
+		return err
+	}
+	newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
+	if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
+		logDiagnostics(c)
+		return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
+	}
+	return nil
 }
 
 // repliesSince returns the replies stub sent after its first seen ones.

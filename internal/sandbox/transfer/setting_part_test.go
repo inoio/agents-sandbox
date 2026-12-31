@@ -334,7 +334,8 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 			require.Len(t, parts, 1)
 			require.Equal(t, test.effect, parts[0].effect.kind)
 			require.Equal(t, test.recommend, parts[0].effect.recommendation())
-			explained := test.effect != EffectHarmless && test.effect != EffectUndecided
+			explained := test.effect != EffectHarmless &&
+				(test.effect != EffectUndecided || parts[0].effect.askAlways)
 			require.Equal(t, explained, parts[0].effect.reason != "")
 		})
 	}

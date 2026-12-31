@@ -17,6 +17,7 @@ import (
 // It reads the isolated root state directly, so the test only needs a project
 // dir for the identity and a hand-written state file.
 func TestStepAssertFirstRunRecorded(t *testing.T) {
+	t.Parallel()
 	const agentName = "opencode2"
 
 	newContext := func(t *testing.T) *Context {
@@ -47,6 +48,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	}
 
 	t.Run("a matching record passes", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: learned\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c); err != nil {
@@ -55,6 +57,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("the host-seed choice records the same decision", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: learned\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnFromHost).Run(c); err != nil {
@@ -63,6 +66,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("the manual choice records the manual decision", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: manual\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceManual).Run(c); err != nil {
@@ -71,6 +75,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a missing root state fails", func(t *testing.T) {
+		t.Parallel()
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(newContext(t))
 		if err == nil {
 			t.Fatal("missing root state file: got nil error, want failure")
@@ -81,6 +86,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a missing key fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs: {}\n")
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c)
@@ -93,6 +99,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a malformed state file fails at the parse", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "first_runs: [unclosed\n")
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c)
@@ -105,6 +112,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a choice no path records fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs: {}\n")
 		err := StepAssertFirstRunRecorded(firstrun.Choice("bogus")).Run(c)
@@ -117,6 +125,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a mismatched choice fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: manual\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c); err == nil {
@@ -128,6 +137,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 // A harness without a reviewed policy asks nothing; a reviewed one has its
 // summary accepted and then the stub's endpoint taken over.
 func TestStepAnswerStrictImport(t *testing.T) {
+	t.Parallel()
 	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
 		t.Errorf("a harness without a policy: %v", err)
 	}

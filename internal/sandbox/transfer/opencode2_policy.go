@@ -20,11 +20,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
-
-// opencode2ReviewedVersion is the opencode2 release the policy rows were
-// probed against.
-const opencode2ReviewedVersion = "v2.2.5"
 
 // opencode2HostGateway is the name under which a sandbox reaches the host.
 const opencode2HostGateway = "host.microsandbox.internal"
@@ -79,6 +76,7 @@ const (
 	keyProvider          = "provider"
 	keyOptions           = "options"
 	keyIdentities        = "identities"
+	keyIdentity          = "identity"
 	keyProviders         = "providers"
 	keySettings          = "settings"
 	keyPackage           = "package"
@@ -195,7 +193,7 @@ func opencode2TransferPolicy() TransferPolicy {
 }
 
 func (opencode2Policy) Name() string           { return "opencode2" }
-func (opencode2Policy) HarnessVersion() string { return opencode2ReviewedVersion }
+func (opencode2Policy) HarnessVersion() string { return versions.Reviewed["opencode2"] }
 
 // opencode2ConfigUnit is the profile's statement of the files opencode2 reads
 // together; the policy only decides what to do with each.
@@ -654,10 +652,7 @@ func (p opencode2Policy) providerListDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
-		if item.Kind == configdecode.TransferString && p.knownProvider(ctx, item.Scalar) {
-			return allow()
-		}
-		return refuseNonString(item)
+		return wordIn(item, p.knownProvider(ctx, item.Scalar))
 	})
 }
 
@@ -670,6 +665,21 @@ func (p opencode2Policy) knownProvider(ctx *PolicyContext, id string) bool {
 	_, catalogued := p.catalogue.ProviderFor(id)
 	return catalogued || p.providerIndexFor(ctx).unitIDs[id]
 }
+
+// knownProviderInDocument reports whether a document alone declares id or the
+// catalogue knows it, for the effect a provider list states.
+func knownProviderInDocument(document *configdecode.TransferDocument, id string) bool {
+	if !opencode2ProviderID.MatchString(id) {
+		return false
+	}
+	if _, ok := modelsdev.Pin().ProviderFor(id); ok {
+		return true
+	}
+	return slices.Contains(documentProviderIDs(document), id)
+}
+
+// knownFamily reports whether the catalogue publishes family.
+func knownFamily(family string) bool { return modelsdev.Pin().HasFamily(family) }
 
 // unitDeclares reports whether the document or another document of its unit
 // holds the member path: the harness merges them, so a name either declares
@@ -839,15 +849,35 @@ func apiKeyConsent(
 	return providerConsentFor(p, ConsentAPIKey, keyPath[1], ctx), true
 }
 
-// modelConsent is the consent a model target needs: the provider its id names.
+// modelConsent is the consent a model target needs: the provider its id names,
+// or both providers when the model moves to another one.
 func modelConsent(
-	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
 		return Consent{}, false
 	}
 	provider, _, _ := strings.Cut(node.Scalar, "/")
+	if previous, ok := previousModelProvider(keyPath, ctx); ok && previous != provider {
+		return Consent{
+			Kind: ConsentModelMove, Provider: provider, Host: "", EnvVar: "", Integration: previous,
+		}, true
+	}
 	return providerTargetConsent(provider), true
+}
+
+// previousModelProvider is the provider of the model the launch config holds
+// at keyPath, which the session may have moved.
+func previousModelProvider(keyPath []string, ctx *PolicyContext) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	previous := lookupMember(ctx.Current, keyPath...)
+	if previous == nil || previous.Kind != configdecode.TransferString {
+		return "", false
+	}
+	provider, _, _ := strings.Cut(previous.Scalar, "/")
+	return provider, provider != ""
 }
 
 // websearchConsent is the consent a web-search provider needs, unless it is
@@ -973,11 +1003,7 @@ func modelIDDecision(keyPath []string, node *configdecode.TransferValue, _ *Poli
 func (p opencode2Policy) familyDecision(
 	_ []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) Decision {
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar names no catalogue family"
-	if node.Kind == configdecode.TransferString && p.catalogue.HasFamily(node.Scalar) {
-		return allow()
-	}
-	return refuse(ReasonValueOutsideDomain)
+	return wordIn(node, p.catalogue.HasFamily(node.Scalar))
 }
 
 // interleavedDecision admits true or an object naming the reasoning field.
@@ -992,7 +1018,7 @@ func interleavedDecision(node *configdecode.TransferValue) Decision {
 // modalityListDecision admits a list of reviewed modalities.
 func modalityListDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
-		return inSet(item, opencode2Modality)
+		return wordIn(item, slices.Contains(opencode2Modality, item.Scalar))
 	})
 }
 
@@ -1000,12 +1026,10 @@ func modalityListDecision(keyPath []string, node *configdecode.TransferValue, ct
 func (p opencode2Policy) websearchProviderDecision(
 	_ []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
-	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse ||
-		node.Kind == configdecode.TransferString &&
-			(node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar)) {
+	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
 		return allow()
 	}
-	return refuse(ReasonValueOutsideDomain)
+	return wordIn(node, node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar))
 }
 
 // v2PermissionListDecision admits the v2 rule list: each rule an object with
@@ -1028,7 +1052,7 @@ func v1PermissionRuleDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferObject {
 		return allow()
 	}
-	return inSet(node, opencode2Effects)
+	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
 }
 
 // v1PermissionResourceDecision admits one per-resource effect of a v1 action.
@@ -1036,7 +1060,17 @@ func v1PermissionResourceDecision(keyPath []string, node *configdecode.TransferV
 	if !permissionResourceOK(keyPath[2]) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	return inSet(node, opencode2Effects)
+	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
+}
+
+// unknownV1PermissionDecision leaves an action key outside the reviewed v1
+// vocabulary to the user tier while keeping its value's shape.
+func unknownV1PermissionDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if node.Kind == configdecode.TransferObject ||
+		node.Kind == configdecode.TransferString && !holdsReference(node.Scalar) {
+		return unreviewed()
+	}
+	return refuseNonString(node)
 }
 
 // compactionSizeDecision admits a percent of 1 to 99 or a token count.

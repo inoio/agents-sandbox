@@ -3,9 +3,11 @@ name: msb suite
 # The body of the KVM-only `msb` suites, shared by the two callers that give it
 # different trust: `msb.yml` (the nightly/dispatch acceptance tier, which may
 # export the suite's BuildKit cache) and `msb-pr.yml` (the path-scoped pull-request
-# signal, which may only read it). Keeping the steps here means the two tiers
-# cannot drift, and keeping the permissions in the callers means the PR caller
-# never holds a write token.
+# signal, which may only read it). Each caller runs the suite twice in parallel
+# through a `smoke`/`journeys` matrix, passing the selected suite through the
+# `suite` input; keeping the steps here means the two tiers cannot drift, and
+# keeping the permissions in the callers means the PR caller never holds a write
+# token.
 #
 # The suites start real microsandbox VMs, so they need KVM, a docker daemon, and
 # network. On a GitHub-hosted runner that means x64 Linux only: the standard
@@ -53,9 +55,9 @@ jobs:
     # worker, so the job enables the containerd image store below — the cache
     # export needs the containerd worker (see that step).
     runs-on: ubuntu-24.04
-    # A cold prebuild of twelve runner images plus twelve harness VMs and the
-    # journeys suite is long; the bound is the workflow default (six hours)
-    # rather than a value the suite is expected to approach.
+    # A cold prebuild of twelve runner images plus twelve harness VMs (smoke)
+    # or the journeys suite is long; each parallel job has the bound of the
+    # workflow default (six hours) rather than a value it approaches.
     timeout-minutes: 360
     env:
       # Authenticate the prebuild's agent release resolution against
@@ -186,13 +188,14 @@ jobs:
           df -h /
           msb doctor
 
-      # The suite caches 10+ GiB of runner images under MSB_REUSE_ROOT and holds
-      # it for both steps, so the journeys suite rides the smoke suite's image
-      # cache instead of re-transferring every image. The root must not sit under
-      # a group- or other-writable ancestor: microsandbox refuses such a storage
-      # root as vulnerable to path substitution, and the runner image's /opt is
-      # group-writable (the Makefile default /opt/asb-reuse failed with "catalog
-      # ancestor /opt permits path substitution"). $HOME's ancestors are not.
+      # Each suite job caches 10+ GiB of runner images under MSB_REUSE_ROOT in
+      # its own runner; the parallel smoke/journeys jobs do not share this
+      # runner-local image cache (only the BuildKit registry cache spans runs).
+      # The root must not sit under a group- or other-writable ancestor:
+      # microsandbox refuses such a storage root as vulnerable to path
+      # substitution, and the runner image's /opt is group-writable (the
+      # Makefile default /opt/asb-reuse failed with "catalog ancestor /opt
+      # permits path substitution"). $HOME's ancestors are not.
       - name: Create the standing reuse root
         run: |
           echo "MSB_REUSE_ROOT=$HOME/asb-reuse" >> "$GITHUB_ENV"
@@ -227,12 +230,12 @@ jobs:
           set -o pipefail
           make test-msb 2>&1 | tee smoke.log
 
-      # Run even when the smoke step failed, so one run surfaces every broken
-      # journey rather than hiding them behind the smoke result — but only once
-      # the host checks passed, so a missing /dev/kvm or runtime fails the job
-      # instead of launching journeys against a broken host. A caller can skip
-      # it (`suite: smoke`) or narrow it to one cell with the journey/harness
-      # inputs.
+      # Only once the host checks passed, so a missing /dev/kvm or runtime fails
+      # the job instead of launching journeys against a broken host. The
+      # callers run journeys as a sibling matrix job, so a smoke failure cannot
+      # cancel it; within a `suite: both` call this step also still runs after a
+      # failed smoke step. A caller skips it (`suite: smoke`) or narrows it to
+      # one cell with the journey/harness inputs.
       - name: Harness journeys
         if: ${{ !cancelled() && steps.host.outcome == 'success' && inputs.suite != 'smoke' }}
         env:
@@ -316,7 +319,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: msb-logs
+          name: msb-logs-${{ inputs.suite }}
           path: |
             smoke.log
             journeys.log

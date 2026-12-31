@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -82,6 +83,23 @@ func readHomeStateForTest(t *testing.T, k state.Key) state.HomeState {
 		t.Fatalf("ReadState: %v", err)
 	}
 	return *st
+}
+
+func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "retained", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{
+		HomeVolume:          "old",
+		RetainedHomeVolumes: []string{"other-retained", "new"},
+	}))
+
+	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil))
+
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	if diff := cmp.Diff([]string{"other-retained"}, persisted.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
 }
 
 func TestCommitNewHomeVolumeKeepsOnlyAReviewOfTheNewVolume(t *testing.T) {

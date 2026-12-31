@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -39,6 +40,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // Session is a prepared, ready-to-attach sandbox: the VM, its name, and the
@@ -542,6 +544,9 @@ func resolveIdentityStage(
 	if err = RefuseOutsideWorktree(identity); err != nil {
 		return sessionIdentity{}, err
 	}
+	if guardErr := checkAssessedWorkspaceBind(opts, identity); guardErr != nil {
+		return sessionIdentity{}, guardErr
+	}
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
 	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
 		return sessionIdentity{}, reservationErr
@@ -562,6 +567,27 @@ func resolveIdentityStage(
 		}
 	}
 	return session, nil
+}
+
+// checkAssessedWorkspaceBind refuses a re-resolved workspace bind whose bind
+// root differs from what the CLI preflight assessed under
+// workspace.on-sensitive-bind, so a .git edit during runtime preparation cannot
+// mount an unassessed host path.
+func checkAssessedWorkspaceBind(opts options.RunOptions, identity git.Identity) error {
+	assessed := opts.WorkspaceBind
+	if assessed == nil {
+		return nil
+	}
+	if identity.BindRoot == assessed.BindRoot {
+		return nil
+	}
+	return fmt.Errorf(
+		"workspace bind changed during startup (%s was assessed for /workspace <- %s, "+
+			"but it now resolves to %s); refusing to mount an unassessed host path, rerun the command",
+		viperconfig.KeyWorkspaceOnSensitiveBind,
+		termio.EscapeControl(assessed.BindRoot),
+		termio.EscapeControl(identity.BindRoot),
+	)
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
@@ -1914,7 +1940,9 @@ func setupSandboxStage(
 // for an agent with a write-back policy, which drops the strict write-back
 // baseline of the key's learning session once this run provisioned different
 // agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
-// config will not be saved. It returns the provisioning generation.
+// config will not be saved. A provisioning that refused before its first write
+// keeps the baseline instead: nothing was written, so the home still holds what
+// it describes. It returns the provisioning generation.
 func guardWriteBackBaseline(
 	k state.Key, provision func() reprovision.ProvisionOutcome, ui termio.Logger,
 ) uint64 {
@@ -1923,10 +1951,13 @@ func guardWriteBackBaseline(
 		provision()
 		return 0
 	}
-	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+	generation, err := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
 		outcome := provision()
-		return outcome.LauncherHomeFiles, outcome.HomeProvisioned &&
-			!learn.LacksUnitFile(policy, outcome.UnappliedHomeFiles)
+		return learn.ProvisionReport{
+			LauncherFiles:      outcome.LauncherHomeFiles,
+			Complete:           outcome.HomeProvisioned && !learn.LacksUnitFile(policy, outcome.UnappliedHomeFiles),
+			RefusedBeforeWrite: outcome.RefusedBeforeWrite,
+		}
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):
@@ -1988,14 +2019,51 @@ func resolveWorkspacePath(dir string) (string, error) {
 
 // guestWorkspacePath maps the host cwd to the directory the agent should start
 // in inside the VM, given the host directory bound at /workspace: the cwd's
-// path relative to the bind root, appended with POSIX separators. A cwd that
-// cannot be related to the bind root starts at the workspace mount path.
+// path relative to the bind root, appended with POSIX separators. Components
+// align by filesystem identity like git's containment check, so a
+// differently-spelled alias of the bind root still resolves inside /workspace.
+// A relative path or a cwd outside the bind root starts at the workspace mount
+// path.
 func guestWorkspacePath(bindRoot, cwd string) string {
-	rel, err := filepath.Rel(bindRoot, cwd)
-	if err != nil {
-		return mounts.WorkspaceMountPath
+	guestParts := append([]string{mounts.WorkspaceMountPath}, workspaceOffset(bindRoot, cwd)...)
+	return path.Join(guestParts...)
+}
+
+// workspaceOffset returns the components of cwd below bindRoot, or nil when the
+// paths are relative, cwd is not under bindRoot, or they cannot be aligned.
+func workspaceOffset(bindRoot, cwd string) []string {
+	if !filepath.IsAbs(bindRoot) || !filepath.IsAbs(cwd) {
+		return nil
 	}
-	return path.Join(mounts.WorkspaceMountPath, filepath.ToSlash(rel))
+	rootParts := workspacePathComponents(bindRoot)
+	cwdParts := workspacePathComponents(cwd)
+	if len(cwdParts) < len(rootParts) {
+		return nil
+	}
+	for i, rootPart := range rootParts {
+		if rootPart == cwdParts[i] {
+			continue
+		}
+		rootInfo, rootErr := os.Stat(workspaceComponentPrefix(rootParts[:i+1]))
+		cwdInfo, cwdErr := os.Stat(workspaceComponentPrefix(cwdParts[:i+1]))
+		if rootErr != nil || cwdErr != nil || !os.SameFile(rootInfo, cwdInfo) {
+			return nil
+		}
+	}
+	return cwdParts[len(rootParts):]
+}
+
+func workspacePathComponents(path string) []string {
+	return strings.FieldsFunc(filepath.Clean(path), func(r rune) bool {
+		return r == rune(filepath.Separator)
+	})
+}
+
+func workspaceComponentPrefix(parts []string) string {
+	all := make([]string, 0, len(parts)+1)
+	all = append(all, string(filepath.Separator))
+	all = append(all, parts...)
+	return filepath.Join(all...)
 }
 
 // reportPublishedPorts prints the requested user mappings. Whether the running

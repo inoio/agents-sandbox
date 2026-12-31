@@ -17,6 +17,7 @@ import (
 )
 
 func TestSecretStubKeepsTheKeyOutOfProvisionedFiles(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}
 	if err := StepSeedSecretStub().Run(c); err != nil {
 		t.Fatal(err)
@@ -94,6 +95,7 @@ func TestSecretStubKeepsTheKeyOutOfProvisionedFiles(t *testing.T) {
 }
 
 func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	request := StubRequest{
 		Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubProviderModel, TLS: true,
@@ -104,6 +106,7 @@ func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
 	}
 	for _, variant := range []string{"no requests", "probe", "side", "plain HTTP", "placeholder", "wrong key", "decode error"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			changed := request
 			requests := []StubRequest{changed}
 			switch variant {
@@ -133,12 +136,14 @@ func TestSecretEvidenceRequiresAnAuthenticatedTLSTurn(t *testing.T) {
 }
 
 func TestSecretStubRequiresAnAdapter(t *testing.T) {
+	t.Parallel()
 	if err := StepSeedSecretStub().Run(&Context{TB: t, Home: t.TempDir()}); err == nil {
 		t.Fatal("the secret stub seeded without an adapter")
 	}
 }
 
 func TestIsTurnRequestRequiresAPostOnATurnPathThatIsNotASideRequest(t *testing.T) {
+	t.Parallel()
 	turn := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions"}
 	cases := map[string]struct {
 		request StubRequest
@@ -158,6 +163,7 @@ func TestIsTurnRequestRequiresAPostOnATurnPathThatIsNotASideRequest(t *testing.T
 }
 
 func TestSecretEvidenceSeesATurnAfterANonTurnRequest(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	probe := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
 	turn := StubRequest{
@@ -170,6 +176,7 @@ func TestSecretEvidenceSeesATurnAfterANonTurnRequest(t *testing.T) {
 }
 
 func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	const launcher = "config/agents-sandbox/config.json"
 	cases := map[string]struct {
@@ -184,6 +191,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			path := filepath.Join(home, launcher)
 			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -212,6 +220,7 @@ func TestSeedSecretLauncherReportsAMissingMalformedOrUnwritableConfig(t *testing
 }
 
 func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
+	// Not parallel: replaces the package-level write seam.
 	facts := *opencode2Harness.Secret
 	original := secretWriteFile
 	t.Cleanup(func() { secretWriteFile = original })
@@ -236,6 +245,7 @@ func TestSeedSecretLauncherReportsAnUnwritableConfig(t *testing.T) {
 }
 
 func TestSecretEvidenceRejectsAMixtureOfGoodAndBadTurns(t *testing.T) {
+	t.Parallel()
 	facts := *opencode2Harness.Secret
 	valid := StubRequest{
 		Method: http.MethodPost, Path: "/v1/chat/completions", TLS: true,

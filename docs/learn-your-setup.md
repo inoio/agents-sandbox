@@ -37,6 +37,62 @@ A saved review remains available if agents-sandbox recovers the same sandbox hom
 that the home is unresolved or missing, start a normal run for that agent to resolve it, then retry the review. The
 pending session keeps the first-run setup menu from opening during recovery.
 
+## Quick start: learn from your host setup
+
+Use this path when the agent you want already runs on this machine and you want its host configuration in the sandbox.
+
+One experimental setting, off by default, is all you need to set. `experimental.strict-config-transfer` makes the import
+of opencode2, Claude Code, and Codex follow a reviewed list of what may be copied instead of the default copy:
+
+```console
+export AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER=true
+```
+
+or `experimental.strict-config-transfer: true` in your
+[configuration file]({% link configuration/launcher.md %}).
+
+Then open the setup menu in an interactive terminal and choose **Learn from my host setup**:
+
+```console
+agents-sandbox run --setup --agent claude-code
+```
+
+Name the agent whose host setup you want, such as `opencode2`, `claude-code` or `codex`; without `--agent` and no
+configured agent, `run` uses opencode2. `--setup` turns learn mode on for that run. To get the menu by itself on a first run in a checkout with no managed
+config, also set `experimental.learn-mode: true`.
+
+What you see:
+
+1. Questions that come first: an offer to store a credential as a secret, which hooks to import, which plugins to keep,
+   and an offer to add Node.js.
+2. An import summary that groups the settings into **Take over**, **Leave out**, and **You decide**, then asks about
+   each **You decide** setting ([Choosing what to import](#choosing-what-to-import)).
+3. The learning session the import seeds. When you exit it, agents-sandbox reports what the session needed and asks
+   what to save ([Learn from a session](#learn-from-a-session)).
+
+Your host files are never edited. If the import refuses something, its report names the file and the reason, never a
+value. Fix what it names and run `agents-sandbox run --setup` again;
+[Troubleshooting a refused import](#troubleshooting-a-refused-import) lists the common reasons.
+
+## What each agent imports and saves
+
+The import and everything a learning session saves go to your per-slug user config
+(`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
+recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
+value. Logins are not imported — sign in inside the sandbox.
+
+| Agent | The import copies | A learning session saves |
+| --- | --- | --- |
+| opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
+| Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
+| Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
+| Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
+
+The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
+the import uses the default copy. An import also copies the instruction files of the agents that declare them — a rules
+file such as `CLAUDE.md` or `AGENTS.md`, and the agent, command, prompt, skill, and workflow trees — up to 200 files
+and 2 MiB. The full save rules, including what refuses a save, are in [What it proposes](#what-it-proposes).
+
 ## Your first run
 
 On a first run in a checkout with no managed config — with the experimental learn gate on — agents-sandbox asks how to
@@ -56,7 +112,16 @@ Before the menu, agents-sandbox shows one consent sentence:
 Either learning choice runs the session described on this page. "Learn from my host setup" copies your host config as
 placeholders, never credentials it recognises. A file that still holds something that looks like a credential it
 cannot replace (a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or
-`headers` table) is left out whole. So is a file automatic transfer cannot read unambiguously: one with a duplicate
+`headers` table) is left out whole. When a recognised credential's value also stands in a setting, the interactive import
+asks once per value whether to copy those listed occurrences as plain text, defaulting to No. Yes copies exactly those
+occurrences for that value as plain text, not another value at the same path; No leaves the colliding setting and what depends on it out and says where to configure it
+yourself in the per-slug agent config, with the secret in `env.secret.yaml` and a placeholder in the config. The
+question shows the value in clear text; the summary, warnings, logs, refusals and non-interactive runs never show it,
+only the colliding setting and where the secret comes from. Values shorter than eight characters are compared only as
+whole values. A provider key whose value equals the provider name is no collision: when the provider is taken its own
+location still becomes a placeholder and a note names the provider, and the name stays in the config in clear text
+everywhere else it occurs, also when the provider is left out, leaving no residue. So is a file
+automatic transfer cannot read unambiguously: one with a duplicate
 key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary config loading still accepts JSON5;
 automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
 document: member and element order survive, but comments and the original formatting do not.
@@ -69,13 +134,14 @@ on v2.6.6), so the import ignores it even when it is malformed. Any other `openc
 
 A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
 `package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
-to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
+to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `discovery`,
 and other `settings` keys (such as `resourceName` or `region`) are unreviewed: you decide about them in the
 [import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
 `identities` is left out and never saved: a `command` identity runs a program that prints a token, and an `oidc`
-identity holds a client secret.
+identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
+header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -146,10 +212,21 @@ A setting that runs a program runs in the sandbox without asking you, with acces
   token. `n` imports nothing of the config.
 - A setting under "You decide" has no recommendation. After `a` each is asked about, without a default. With more than
   five, a first question offers to leave all of them out.
+- An unknown word where a reviewed setting lists its values, such as an opencode2 permission action or codex
+  `sandbox_mode`, is not refused: it is under "You decide", asked at every import even when a saved
+  `learn.safe-key-patterns` entry covers it, and its value is hidden on the line because it could be a secret. Known
+  values keep their recommendation. Wrong types and references still refuse, and `$schema`, npm/package names, `shell`,
+  model references, and credential, redirect and helper settings stay refused. In a permission block the choice is the
+  whole block: taking it takes every rule, leaving it out drops them all.
 - A setting without a number cannot be taken over, for example a credential helper or one that needs a secret you have
   not declared.
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
   it, and the summary says so before you accept.
+- A value that also stands in another setting as a credential is asked about after you accept, one question per value,
+  defaulting to No and showing the value only there. Yes copies exactly the occurrences listed for that value as plain text. No leaves
+  them out, rechecks what depends on them, asks again if removing them exposes another collision, and shows the hint for
+  the per-slug agent config and `env.secret.yaml` with a `${NAME}` placeholder. Without a terminal the import refuses
+  and names the colliding setting and secret source.
 - Before the import writes, it repeats each choice that loosens the agent, runs a program, takes an unreviewed setting or
   endpoint, or drops a restriction.
 - Line numbers are shown for JSON files; codex's `config.toml` gets none.
@@ -479,8 +556,9 @@ token, scoped to `api.githubcopilot.com` and the `Authorization` header, without
 agents-sandbox lists every header token it stored. A server
 that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
 credential, such as `X-Project`, is an ordinary setting of its server. Cookies, `Host`, and
-`Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
-own machine, are refused; the report names the server and the header, never the value. It says to remove or correct the
+`Proxy-Authorization` are never copied. Other schemes such as `Digest`, servers reached over plain HTTP or on your
+own machine, and a value holding opencode2's `{identity:<id>}` placeholder are refused; the report names the server
+and the header, never the value. It says to remove or correct the
 header and, for a credential header on an eligible server, to declare the token in `env.secret.yaml` with its `host` and
 `header_fields` and reference it as `{env:NAME}`.
 
@@ -645,6 +723,21 @@ Use `--setup` on a run that attaches to the agent. `--learn` starts a learning s
 with `--setup`. If the pending session's home is unresolved, start a normal run for that agent first. Review any session
 that run preserves with `agents-sandbox config learn`, then reopen setup.
 
+## Troubleshooting a refused import
+
+The import report names each refused file or setting and the reason, never a value. A refusal no setting holds refuses
+the whole transfer unit; one a setting holds leaves that setting out and imports the rest. The common reasons:
+
+| The report names ... | What to do |
+| --- | --- |
+| A file that holds a credential the import cannot replace: a header value, a URL with a password, a token in a command, or an unknown entry in an `env` or `headers` table | Remove the credential from the host file |
+| A file automatic transfer cannot read unambiguously: a duplicate key, trailing data, a second YAML document, or JSON5-only syntax | Fix the file so one reading is unambiguous |
+| A secret the config needs but nothing declares | Declare the secret in the per-slug `env.secret.yaml` with its host and header |
+| A symlink in the path to the per-slug agent config directory | Remove the symlink; the import is refused before its questions |
+
+After the fix, run `agents-sandbox run --setup` again. It checks the host files against the current policy even when
+the files have not changed since a refusal; a launcher update does not retry the import by itself.
+
 ## Learn from a session
 
 Start the agent with `--learn`:
@@ -764,7 +857,10 @@ so every clone of it shares the same settings. It proposes:
   opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
   another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
-  configured is asked about before it is saved. Consent for a provider or model target names the provider, not a host,
+  configured is asked about before it is saved. Moving `model` or `small_model` to another provider is asked about
+  even when that provider is already configured: the question names the old and the new provider and says that
+  prompts and code then go to the new one. A model change within the same provider is asked only when the provider is
+  not in your start config. Consent for a provider or model target names the provider, not a host,
   because another snippet can supply its endpoint in the final merged config. API-key consent still names its checked
   host. Adding a reviewed MCP server (Context7 or GitHub) or Fro Bot plugin to a group that was absent or empty at the
   start and still is in your managed config and its snippets also requires consent.
@@ -826,6 +922,10 @@ so every clone of it shares the same settings. It proposes:
   session added or changed, or a permission rule for an MCP server that is not saved. A selected unreviewed setting is
   saved with the config; a setting that cannot be offered is named in a warning so you can add it to your agents-sandbox
   config yourself.
+
+  For a list whose element holds an unknown word, such as opencode2 `permissions`, `enabled_providers`/`disabled_providers`,
+  `modalities` or a v1 per-resource map, a learning session does not offer the list as its own line: it holds or refuses
+  that save, while import still offers the whole list.
 
   A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 

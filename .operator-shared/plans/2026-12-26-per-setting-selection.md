@@ -5,7 +5,8 @@ read_if: 'Working on #1458; adding a classification to a `policyRow`; changing t
 
 # Per-setting selection for the strict import
 
-Covers the import of a host config (#1458). Saving after a session has [its own plan](2026-12-28-save-selection.md).
+Covers the import of a host config (#1458). Saving after a session is governed by the
+[config transfer spec](../specs/onboarding/learn-mode/config-transfer.md).
 Statements marked **unverified** were not checked against the harness.
 
 ## Decisions

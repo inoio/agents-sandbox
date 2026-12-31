@@ -247,6 +247,12 @@ func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seede
 	for _, setting := range seeded.LeftOutSettings {
 		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import", setting)
 	}
+	for _, provider := range seeded.PlainTextProviders {
+		ui.Infof("first-run setup: %s", transfer.ProviderNameNote(provider))
+	}
+	if seeded.PlainTextLeftOutHint != "" {
+		ui.Infof("first-run setup: %s", seeded.PlainTextLeftOutHint)
+	}
 	if seeded.ImportDeclined {
 		ui.Infof("first-run setup: imported nothing of your %s config; it stays on your host", agentName)
 		if !setup {
@@ -821,6 +827,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		}
 		opts.Args = args
 		opts.Trace = newLifecycleTrace()
+		opts.WorkspaceBind = workspaceBindFromContext(cmd.Context())
 		opts = withRunSeams(opts)
 
 		ctx := cmd.Context()
@@ -1285,6 +1292,7 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 				return err
 			}
 			opts.Trace = newLifecycleTrace()
+			opts.WorkspaceBind = workspaceBindFromContext(cmd.Context())
 			opts = withRunSeams(opts)
 			mode := runoptions.ResolveMode(cmd)
 			exit, err := runStartupStages(cmd.Context(), cmd, mode, opts, ui)

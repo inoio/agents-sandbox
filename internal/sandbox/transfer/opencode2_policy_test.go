@@ -254,7 +254,7 @@ func TestOpencode2ModelReferenceDomain(t *testing.T) {
 	requireAllowed(t, opencode2Decide(t, `{"enabled_providers":["openrouter","local"],"provider":{"local":{}}}`,
 		nil, "enabled_providers"))
 	result := opencode2Seed(t, `{"disabled_providers":["openrouter","nowhere"]}`)
-	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals))
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
 }
 
 func TestOpencode2PermissionRules(t *testing.T) {
@@ -273,12 +273,12 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	for _, action := range []string{"mcp.use", "plugin.use", "integration.connect", "made_up", "bash"} {
 		require.Equal(
 			t,
-			[]TransferReason{ReasonValueOutsideDomain},
+			[]TransferReason{ReasonUnsupportedPath},
 			reasons(v2(rule(action, "*", "allow")).Refusals),
 			action,
 		)
 	}
-	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(v2(rule("read", "*", "sometimes")).Refusals))
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(v2(rule("read", "*", "sometimes")).Refusals))
 	for _, resource := range []string{"{env:HOME}", "a}b", "$HOME/*", "line\nbreak"} {
 		require.NotEmpty(t, v2(rule("read", strings.ReplaceAll(resource, "\n", `\n`), "deny")).Refusals, resource)
 	}
@@ -575,6 +575,54 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	}
 }
 
+// previousModelProvider names the launch config's model provider only from a
+// string reference that carries one; every other shape names nothing.
+func TestOpencode2PreviousModelProviderNamesAProviderOnlyFromAStringReference(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		keyPath []string
+		current string
+		want    string
+		found   bool
+	}{
+		"a missing launch config": {
+			keyPath: []string{"model"}, current: "", want: "", found: false,
+		},
+		"a model that is not a string": {
+			keyPath: []string{"model"}, current: `{"model":5}`, want: "", found: false,
+		},
+		"an empty model reference": {
+			keyPath: []string{"model"}, current: `{"model":""}`, want: "", found: false,
+		},
+		"a model reference": {
+			keyPath: []string{"model"}, current: `{"model":"openai/gpt-4o"}`, want: "openai", found: true,
+		},
+		"a model id with slashes": {
+			keyPath: []string{"model"},
+			current: `{"model":"openrouter/anthropic/claude-fable-5"}`, want: "openrouter", found: true,
+		},
+		"a small model reference": {
+			keyPath: []string{"small_model"}, current: `{"small_model":"openai/gpt-4o-mini"}`,
+			want: "openai", found: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var current *configdecode.TransferDocument
+			if test.current != "" {
+				current = parsedEffect(t, test.current)
+			}
+			provider, found := previousModelProvider(test.keyPath, &PolicyContext{Current: current})
+			require.Equal(t, test.want, provider)
+			require.Equal(t, test.found, found)
+		})
+	}
+
+	provider, found := previousModelProvider([]string{"model"}, nil)
+	require.Empty(t, provider, "a nil context names no previous provider")
+	require.False(t, found)
+}
+
 func TestOpencode2RefusesIdentitiesAsCredentialHelpers(t *testing.T) {
 	t.Parallel()
 	const commandIdentity = `{"type":"command","name":"Acme","command":["print-token"]}`
@@ -632,6 +680,118 @@ func TestOpencode2IdentityEffectFollowsOnlyTheMatchingEntry(t *testing.T) {
 		[]string{"identities"}, nil, parsedEffect(t, `{}`)).kind)
 	require.Equal(t, EffectUndecided, identityEffect(nil, nil, nil).kind)
 	require.Equal(t, EffectUndecided, identityEntryEffect(nil).kind)
+}
+
+// The identity settings opencode2 v2.7.0 adds to providers and remote MCP
+// servers name an identities entry, so they refuse like the identities table
+// itself, and the user tier may not authorize them.
+func TestOpencode2RefusesIdentitySettingsAsCredentialHelpers(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.example.com/mcp","identity":"acme"}`
+	for name, testCase := range map[string]struct {
+		document    string
+		keyPath     []string
+		userPattern string
+	}{
+		"native provider": {
+			document:    `{"providers":{"gw":{"name":"GW","identity":"acme"}}}`,
+			keyPath:     []string{"providers", "gw", "identity"},
+			userPattern: "providers.gw.**",
+		},
+		"native MCP server": {
+			document:    `{"mcp":{"servers":{"jira":` + remote + `}}}`,
+			keyPath:     []string{"mcp", "servers", "jira", "identity"},
+			userPattern: "mcp.servers.jira.**",
+		},
+		"legacy MCP server": {
+			document:    `{"mcp":{"jira":` + remote + `}}`,
+			keyPath:     []string{"mcp", "jira", "identity"},
+			userPattern: "mcp.jira.**",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			seed := opencode2Seed(t, testCase.document)
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(seed.Refusals))
+			require.Empty(t, seed.Content)
+			require.Empty(t, seed.Declarable, "the user may not authorize an identity setting")
+
+			authorized := opencode2Seed(t, testCase.document, testCase.userPattern)
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(authorized.Refusals))
+
+			parsed := parsedEffect(t, testCase.document)
+			decision := opencode2TransferPolicy().Decides(
+				testCase.keyPath, lookupMember(parsed, testCase.keyPath...),
+				&PolicyContext{Direction: TransferSeed, Document: parsed},
+			)
+			require.True(t, decision.CredentialHelper)
+		})
+	}
+}
+
+// TestOpencode2WriteBackNeverSavesAnIdentitySetting: the write-back leaves an
+// identity setting out like an identities entry, and refuses the whole save
+// when a saved pattern covers the change.
+func TestOpencode2WriteBackNeverSavesAnIdentitySetting(t *testing.T) {
+	t.Parallel()
+	const baselineServer = `{"type":"remote","url":"https://mcp.example.com/mcp","identity":"acme"}`
+
+	unchanged := writeBackOf(t,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"model":"openai/gpt-5-mini","mcp":{"servers":{"jira":`+baselineServer+`}}}`)
+	require.Empty(t, unchanged.Refusals)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.NotContains(t, savedEffect(t, unchanged), "acme")
+
+	changedServer := strings.Replace(baselineServer, `"acme"`, `"other"`, 1)
+	changed := writeBackOf(t,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"model":"openai/gpt-5","mcp":{"servers":{"jira":`+changedServer+`}}}`)
+	require.Empty(t, changed.Refusals)
+	require.Empty(t, changed.Changes)
+	require.NotEmpty(t, changed.LeftOut)
+	require.NotContains(t, savedEffect(t, changed), "other")
+
+	covered := writeBackOf(t,
+		`{"mcp":{"servers":{"jira":`+baselineServer+`}}}`,
+		`{"mcp":{"servers":{"jira":`+changedServer+`}}}`,
+		"mcp.servers.jira.identity")
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(covered))
+
+	const baselineProvider = `{"providers":{"gw":{"name":"GW","identity":"acme"}}}`
+	providerChange := strings.Replace(baselineProvider, `"acme"`, `"other"`, 1)
+	providerCovered := writeBackOf(t, baselineProvider, providerChange)
+	require.Empty(t, providerCovered.Refusals)
+	require.Empty(t, providerCovered.Changes)
+	require.NotEmpty(t, providerCovered.LeftOut)
+	require.NotContains(t, savedEffect(t, providerCovered), "other")
+	// The whole providers table is held on write-back, so a covered identity
+	// change refuses the save through the table's own checks.
+	require.NotEmpty(t, refusalReasons(
+		writeBackOf(t, baselineProvider, providerChange, "providers.gw.**")))
+}
+
+// The identity placeholder opencode2 v2.7.0 fills into request headers is a
+// reference the transfer cannot authorize: wherever its value would otherwise
+// be taken over, a header or key holding it refuses.
+func TestOpencode2RefusesAnIdentityPlaceholderInAProviderKey(t *testing.T) {
+	t.Parallel()
+
+	requireRows(t, []opencode2Row{
+		{
+			`{"providers":{"openai":{"settings":{"apiKey":"Bearer {identity:acme}"}}}}`,
+			"providers.openai.settings.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+		{
+			`{"providers":{"openai":{"settings":{"apiKey":"{identity:acme}"}}}}`,
+			"providers.openai.settings.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+		{
+			`{"provider":{"openai":{"options":{"apiKey":"Bearer {identity:acme}"}}}}`,
+			"provider.openai.options.apiKey", refusedAs(ReasonUnauthorizedReference),
+		},
+	})
 }
 
 func TestOpencode2WriteBackNeverSavesAnIdentity(t *testing.T) {
@@ -724,11 +884,11 @@ func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
 	for document, want := range map[string][]TransferReason{
 		model(`["text","image"]`):                    {},
 		model(`[["text"]]`):                          {ReasonValueOutsideDomain},
-		model(`["smell"]`):                           {ReasonValueOutsideDomain},
+		model(`["smell"]`):                           {ReasonUnsupportedPath},
 		`{"disabled_providers":["openrouter"]}`:      {},
 		`{"disabled_providers":"openrouter"}`:        {ReasonValueOutsideDomain},
 		`{"disabled_providers":[["openrouter"]]}`:    {ReasonValueOutsideDomain},
-		`{"enabled_providers":["no-such-provider"]}`: {ReasonValueOutsideDomain},
+		`{"enabled_providers":["no-such-provider"]}`: {ReasonUnsupportedPath},
 	} {
 		require.Equal(t, want, reasons(opencode2Seed(t, document).Refusals), document)
 	}
@@ -1007,9 +1167,9 @@ func TestOpencode2ModelRowsRefuseAMalformedReference(t *testing.T) {
 		{`{"enabled_providers":{"x":1}}`, "enabled_providers.x", unreviewedAt},
 		{`{"websearch":"x"}`, "websearch", outside},
 		{`{"websearch":{"other":1}}`, "websearch.other", unreviewedAt},
-		{`{"websearch":{"provider":"false"}}`, "websearch.provider", outside},
+		{`{"websearch":{"provider":"false"}}`, "websearch.provider", unreviewedAt},
 		{`{"websearch":{"provider":false}}`, "websearch.provider", allowed},
-		{`{"provider":{"Bad":{}},"websearch":{"provider":"Bad"}}`, "websearch.provider", outside},
+		{`{"provider":{"Bad":{}},"websearch":{"provider":"Bad"}}`, "websearch.provider", unreviewedAt},
 	})
 }
 
@@ -1021,7 +1181,7 @@ func TestOpencode2PermissionRowsBoundTheResource(t *testing.T) {
 
 	requireRows(t, []opencode2Row{
 		{`{"permission":{"bash":{"rm {x}":"deny"}}}`, "permission.bash.rm {x}", outside},
-		{`{"permission":{"bash":{"git *":"maybe"}}}`, "permission.bash.git *", outside},
+		{`{"permission":{"bash":{"git *":"maybe"}}}`, "permission.bash.git *", unreviewedAt},
 		{`{"permission":{"bash":{"git *":"deny"}}}`, "permission.bash.git *", allowed},
 		{resource(`5`), "permissions.resource", outside},
 		{resource(`""`), "permissions.resource", outside},
@@ -1052,6 +1212,10 @@ func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
 		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
 		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
 		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
+		{
+			`{"mcp":{"s":{"identity":"acme"}}}`, "mcp.s.identity",
+			Decision{Disposition: Refuse, Reason: ReasonExcludedPath, CredentialHelper: true},
+		},
 		{`{"mcp":{"s":{"timeout":0}}}`, "mcp.s.timeout", outside},
 		{`{"mcp":{"s":{"timeout":1}}}`, "mcp.s.timeout", allowed},
 		{`{"mcp":{"s":{"timeout":600000}}}`, "mcp.s.timeout", allowed},
@@ -1292,6 +1456,9 @@ func TestOpencode2RowsBeyondTheirReviewedDepth(t *testing.T) {
 		`{"permission":{"bash":{"git *":{"a":"allow"}}}}`, nil, "permission", "bash", "git *", "a"))
 	require.Equal(t, Unreviewed, opencode2Decide(t, `{"compaction":{"other":1}}`, nil,
 		"compaction", "other").Disposition)
+	require.Equal(t, Unreviewed, opencode2Decide(t,
+		`{"permission":{"future_action":{"git *":"allow"}}}`, nil,
+		"permission", "future_action").Disposition)
 }
 
 func TestOpencode2LiteralAPIKeyOverTheHTTPSHostGatewayIsUnclassified(t *testing.T) {
@@ -1559,6 +1726,8 @@ func TestOpencode2RefusesAnMCPHeaderItCannotHoldAsASecret(t *testing.T) {
 		"a secret-shaped plain header": mcpHeaderDocument(`{"X-Session":"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`),
 		"embedded ref":                 mcpHeaderDocument(`{"Authorization":"Bearer a-{env:X}"}`),
 		"undeclared ref":               mcpHeaderDocument(`{"Authorization":"Bearer {env:NOPE}"}`),
+		"identity ref":                 mcpHeaderDocument(`{"Authorization":"Bearer {identity:acme}"}`),
+		"bare identity ref":            mcpHeaderDocument(`{"Authorization":"{identity:acme}"}`),
 		"not a string":                 mcpHeaderDocument(`{"Authorization":1}`),
 		"headers not map":              mcpHeaderDocument(`["Authorization"]`),
 		"wildcard host":                strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP.example.com", "*", 1),
@@ -1587,6 +1756,10 @@ func TestOpencode2WriteBackAcceptsOnlyADeclaredMCPHeaderReference(t *testing.T) 
 	literal := opencode2DecideIn(t, TransferWriteBack,
 		mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), declared, path...)
 	require.Equal(t, Refuse, literal.Disposition)
+
+	identityRef := opencode2DecideIn(t, TransferWriteBack,
+		mcpHeaderDocument(`{"Authorization":"Bearer {identity:acme}"}`), declared, path...)
+	require.Equal(t, Refuse, identityRef.Disposition)
 }
 
 // A secret limited to header fields binds a reference in one of them only.
@@ -2607,6 +2780,7 @@ func TestOpencode2NativeProviderRefusals(t *testing.T) {
 			`{"providers":{"anthropic":{"package":"aisdk:@ai-sdk/openai"}}}`, ReasonValueOutsideDomain,
 		},
 		"provider headers": {`{"providers":{"openai":{"headers":{"X-Tenant":"eng"}}}}`, ReasonExcludedPath},
+		"identity":         {`{"providers":{"openai":{"identity":"acme"}}}`, ReasonExcludedPath},
 		"secret setting": {
 			`{"providers":{"amazon-bedrock":{"settings":{"secretAccessKey":"abc"}}}}`, ReasonExcludedPath,
 		},
@@ -2884,4 +3058,75 @@ func TestReviewedServerHostsBelongToOpencode2Alone(t *testing.T) {
 		[]string{"mcp.context7.com", "api.githubcopilot.com", "api.githubcopilot.com"},
 		ReviewedServerHosts("opencode2"))
 	require.Empty(t, ReviewedServerHosts("codex"))
+}
+
+func TestOpencode2VocabularyRowsOfferOffListStrings(t *testing.T) {
+	t.Parallel()
+	provider := func(modelMember string) string {
+		return `{"provider":{"p":{"models":{"m":{` + modelMember + `}}}}}`
+	}
+	for name, test := range map[string]struct{ document, setting string }{
+		"model family":                  {provider(`"family":"future-family"`), "provider.p"},
+		"model modality":                {provider(`"modalities":{"input":["future-modality"]}`), "provider.p"},
+		"interleaved field":             {provider(`"interleaved":{"field":"future_field"}`), "provider.p"},
+		"provider list":                 {`{"enabled_providers":["future-provider"]}`, "enabled_providers"},
+		"provider list invalid id":      {`{"enabled_providers":["Bad_ID"]}`, "enabled_providers"},
+		"websearch provider":            {`{"websearch":{"provider":"future-provider"}}`, "websearch.provider"},
+		"permission action":             {`{"permissions":[{"action":"future.action","resource":"*","effect":"deny"}]}`, "permissions"},
+		"permission effect":             {`{"permissions":[{"action":"read","resource":"*","effect":"sometimes"}]}`, "permissions"},
+		"v1 permission effect":          {`{"permission":{"bash":"sometimes"}}`, "permission"},
+		"v1 permission resource effect": {`{"permission":{"bash":{"git":"sometimes"}}}`, "permission"},
+		"v1 permission action":          {`{"permission":{"future_action":"deny"}}`, "permission"},
+		"share":                         {`{"share":"sometimes"}`, "share"},
+		"default agent":                 {`{"default_agent":"future-agent"}`, "default_agent"},
+		"native encoding":               {`{"providers":{"p":{"settings":{"encoding":"zstd2"}}}}`, "providers.p"},
+		"native transport":              {`{"providers":{"p":{"settings":{"transport":"quic"}}}}`, "providers.p"},
+		"native family":                 {`{"providers":{"p":{"models":{"m":{"family":"future-family"}}}}}`, "providers.p"},
+		"native modality": {
+			`{"providers":{"p":{"models":{"m":{"capabilities":{"input":["future-modality"]}}}}}}`,
+			"providers.p",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, opencode2TransferPolicy(), opencode2Files(test.document))
+
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.NotEmpty(t, setting.Warning)
+			require.Empty(t, setting.Shown, "an unknown word may be a secret")
+		})
+	}
+}
+
+func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"family type":               {`{"provider":{"p":{"models":{"m":{"family":5}}}}}`, ReasonValueOutsideDomain},
+		"family reference":          {`{"provider":{"p":{"models":{"m":{"family":"${X}"}}}}}`, ReasonUnauthorizedReference},
+		"modality type":             {`{"provider":{"p":{"models":{"m":{"modalities":{"input":[5]}}}}}}`, ReasonValueOutsideDomain},
+		"modality reference":        {`{"provider":{"p":{"models":{"m":{"modalities":{"input":["${X}"]}}}}}}`, ReasonUnauthorizedReference},
+		"interleaved field type":    {`{"provider":{"p":{"models":{"m":{"interleaved":{"field":5}}}}}}`, ReasonValueOutsideDomain},
+		"provider list reference":   {`{"enabled_providers":["${X}"]}`, ReasonUnauthorizedReference},
+		"websearch provider type":   {`{"websearch":{"provider":5}}`, ReasonValueOutsideDomain},
+		"permission action type":    {`{"permissions":[{"action":5,"resource":"*","effect":"deny"}]}`, ReasonValueOutsideDomain},
+		"permission effect ref":     {`{"permissions":[{"action":"read","resource":"*","effect":"${X}"}]}`, ReasonUnauthorizedReference},
+		"v1 rule type":              {`{"permission":{"bash":5}}`, ReasonValueOutsideDomain},
+		"v1 rule reference":         {`{"permission":{"bash":"${X}"}}`, ReasonUnauthorizedReference},
+		"v1 unknown rule type":      {`{"permission":{"future":5}}`, ReasonValueOutsideDomain},
+		"v1 unknown rule reference": {`{"permission":{"future":"${X}"}}`, ReasonUnauthorizedReference},
+		"share type":                {`{"share":5}`, ReasonValueOutsideDomain},
+		"default agent reference":   {`{"default_agent":"${X}"}`, ReasonUnauthorizedReference},
+		"native encoding type":      {`{"providers":{"p":{"settings":{"encoding":5}}}}`, ReasonValueOutsideDomain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{test.reason}, reasons(opencode2Seed(t, test.document).Refusals))
+		})
+	}
 }

@@ -152,6 +152,21 @@ func TestBuildProjectImagePassesItsDockerSetting(t *testing.T) {
 	}
 }
 
+func TestBuildProjectImageReportsBuildFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 'build failed' >&2\nexit 23\n"), 0o700); err != nil {
+		t.Fatalf("write fake launcher: %v", err)
+	}
+	project := ProjectDir(root, "project")
+
+	_, err := BuildProjectImage(root, binary, project, "opencode2", false)
+	if err == nil || !strings.Contains(err.Error(), "build opencode2 image") ||
+		!strings.Contains(err.Error(), "build failed") {
+		t.Fatalf("BuildProjectImage error = %v, want the build failure with output", err)
+	}
+}
+
 func TestBuildProjectImageDoesNotFollowASymlinkedProject(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, projectsDirName)

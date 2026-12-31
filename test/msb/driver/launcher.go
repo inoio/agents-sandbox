@@ -434,11 +434,11 @@ func buildProjectImage(
 	if err != nil {
 		return "", fmt.Errorf("prepare project dir %s: %w", projectDir, err)
 	}
-	if err := writeProjectDockerfile(project.Dir, projectDockerfile); err != nil {
+	if err = writeProjectDockerfile(project.Dir, projectDockerfile); err != nil {
 		return "", fmt.Errorf("prepare test project %s: %w", projectDir, err)
 	}
 	defer removeTestProjectDockerfile(project.Dir)
-	if err := approveTestProject(root, project.Dir); err != nil {
+	if err = approveTestProject(root, project.Dir); err != nil {
 		return "", fmt.Errorf("approve test project %s: %w", projectDir, err)
 	}
 	imageTag := project.runnerImageTag(agentName)
@@ -447,16 +447,19 @@ func buildProjectImage(
 	//testenv:allow the image build runs under the host environment it authenticates from
 	inherited := os.Environ()
 	args := ImageBuildArgs(agentName, docker)
-	build := exec.CommandContext(ctx, binary, args...)
-
-	build.Dir = projectDir
 	cacheVariant := imageCacheVariant(ProjectAgent{Agent: agentName, Docker: docker})
-	build.Env = withImageCache(
+	buildEnv := withImageCache(
 		WithGitHubToken(IsolatedEnv(root, root, inherited), inherited),
 		inherited,
 		cacheVariant,
 	)
-	if out, err := build.CombinedOutput(); err != nil {
+	out, err := RunCombinedOutput(func() *exec.Cmd {
+		build := exec.CommandContext(ctx, binary, args...)
+		build.Dir = projectDir
+		build.Env = buildEnv
+		return build
+	})
+	if err != nil {
 		return imageTag, fmt.Errorf("build %s image for %s: %w\n%s", agentName, projectDir, err, out)
 	}
 	return imageTag, nil

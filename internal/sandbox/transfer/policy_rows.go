@@ -247,6 +247,14 @@ func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
 }
 
+// wordRow admits a word from a reviewed vocabulary and leaves any other plain
+// string to the user tier; wrong kinds and references still refuse.
+func wordRow(values ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		return wordIn(node, slices.Contains(values, node.Scalar))
+	})
+}
+
 func matchingRow(pattern *regexp.Regexp) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
 }
@@ -283,9 +291,10 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 	if deciding.rule == saveLeftOut {
 		switch decision.Disposition {
 		case Allow:
-			decision = unreviewed()
-			decision.LeftOutSetting = true
-			return decision
+			leftOut := unreviewed()
+			leftOut.ChildrenDecided = decision.ChildrenDecided
+			leftOut.LeftOutSetting = true
+			return leftOut
 		case Unreviewed:
 			decision.LeftOutSetting = true
 			return decision
@@ -296,7 +305,9 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 	// requires an exact write-back comparison.
 	if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
 		t.compareMode(keyPath) == CompareEndpoint {
-		return allow()
+		allowed := allow()
+		allowed.ChildrenDecided = decision.ChildrenDecided
+		return allowed
 	}
 	return decision
 }

@@ -304,6 +304,21 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "reviewed-releases",
+		helpLine:                "  reviewed-releases         Report agents whose latest release is ahead of the release their transfer policy was reviewed against.",
+		cancellationAware:       true,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runReviewedReleases(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+			)
+		},
+	},
+	{
 		name:                    "new-changelog-fragment",
 		helpLine:                "  new-changelog-fragment    Create a changelog fragment under changelog.d/.",
 		cancellationAware:       false,

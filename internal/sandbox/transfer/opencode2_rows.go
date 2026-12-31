@@ -103,7 +103,8 @@ var opencode2Rows = func() []policyRow {
 		row(pathRow(displayNameAllowed), under(model, named(keyName))...).saved().having(harmless),
 		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...).saved().having(harmless),
 		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...).saved().having(harmless),
-		row(opencode2Policy.familyDecision, under(model, named("family"))...).saved().having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).saved().
+			havingWordKnown(func(word string, _ *configdecode.TransferDocument) bool { return knownFamily(word) }, harmless),
 		row(valueRow(interleavedDecision), under(model, named(keyInterleaved))...).saved().having(harmless),
 		row(
 			numberRow(0, maxModelCost, false),
@@ -113,11 +114,12 @@ var opencode2Rows = func() []policyRow {
 			under(model, named(keyLimit), named(opencode2LimitKeys...))...).saved().having(harmless),
 		row(
 			pathRow(modalityListDecision),
-			under(model, named(keyModalities), named(keyInput, keyOutput))...).saved().having(harmless),
+			under(model, named(keyModalities), named(keyInput, keyOutput))...).saved().
+			havingWordList(opencode2Modality, harmless),
 		row(
-			inSetRow(opencode2Reasoning),
+			wordRow(opencode2Reasoning...),
 			under(model, named(keyInterleaved), named(keyField))...).saved().
-			having(harmless),
+			havingWordList(opencode2Reasoning, harmless),
 
 		rowAndBelow(
 			opencode2Policy.modelReferenceOK,
@@ -125,25 +127,45 @@ var opencode2Rows = func() []policyRow {
 		).saved().consenting(modelConsent).
 			havingEffect(modelEffect),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
-			comparingBelow(CompareExact).having(restricts("limits the providers").otherwise("no provider is excluded")),
+			comparingBelow(CompareExact).havingWordKnown(
+			func(word string, document *configdecode.TransferDocument) bool {
+				return knownProviderInDocument(document, word)
+			},
+			restricts("limits the providers").otherwise("no provider is excluded"),
+		),
 		row(objectRow, named(keyWebsearch)).saved().having(harmless),
 		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)).saved().
 			consenting(websearchConsent).
-			havingByValue(map[string]settingEffect{
-				jsonFalse: restricts("the agent cannot search the web").otherwise("web search is not switched off"),
-			}, harmless),
+			havingWordEffect(
+				func(_ []string, word string, document *configdecode.TransferDocument) bool {
+					return word == websearchRandom || knownProviderInDocument(document, word)
+				},
+				func(
+					_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+				) settingEffect {
+					if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
+						return restricts("the agent cannot search the web").
+							otherwise("web search is not switched off")
+					}
+					return harmless
+				},
+			),
 
 		row(
 			pathRow(v2PermissionListDecision),
 			named(keyPermissions),
 		).comparingBelow(CompareOrderedGroup).
 			having(harmless).asOnePart(),
-		rowAndBelow(inSetRow(opencode2Actions), named(keyPermissions), named(keyAction)).having(harmless),
 		rowAndBelow(
-			inSetRow(opencode2Effects),
+			wordRow(opencode2Actions...),
+			named(keyPermissions),
+			named(keyAction),
+		).havingWordList(opencode2Actions, harmless),
+		rowAndBelow(
+			wordRow(opencode2Effects...),
 			named(keyPermissions),
 			named(keyEffect),
-		).havingByValue(opencode2RuleEffects, undecided),
+		).havingWordValues(opencode2RuleEffects, undecided),
 		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
 		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless).asOnePart(),
@@ -151,22 +173,24 @@ var opencode2Rows = func() []policyRow {
 			valueRow(v1PermissionRuleDecision),
 			named(keyPermission),
 			vocabulary(opencode2V1Key),
-		).havingByValue(opencode2RuleEffects, harmless),
+		).havingWordValues(opencode2RuleEffects, harmless),
 		row(
 			pathRow(v1PermissionResourceDecision),
 			named(keyPermission),
 			anyKey,
 			anyKey,
-		).havingByValue(opencode2RuleEffects, undecided),
+		).havingWordValues(opencode2RuleEffects, undecided),
+		row(pathRow(unknownV1PermissionDecision), named(keyPermission), anyKey).
+			having(unknownWordEffect()),
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
-		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).leftOut().having(harmless),
+		rowAndBelow(wordRow(opencode2Share...), named(keyShare)).leftOut().havingWordList(opencode2Share, harmless),
 		rowAndBelow(
-			inSetRow(opencode2Agents),
+			wordRow(opencode2Agents...),
 			named(keyDefaultAgent),
 		).comparingBelow(CompareExact).
-			havingByValue(opencode2AgentEffects, undecided),
+			havingWordValues(opencode2AgentEffects, undecided),
 		row(objectRow, named(keyCompaction)).saved().having(harmless),
 		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")).saved().having(harmless),
 		rowAndBelow(
@@ -199,6 +223,9 @@ var opencode2Rows = func() []policyRow {
 			rowAndBelow(
 				opencode2Policy.mcpHeaderDecision,
 				under(server, named(keyHeaders), headerKey)...).having(harmless),
+			// A server's identity entry names an `identities` entry, whose token the
+			// harness sends instead of the server's own OAuth.
+			rowAndBelow(credentialHelper, under(server, named(keyIdentity))...).leftOut(),
 		)
 	}
 	for _, reviewed := range reviewedServers {
@@ -264,12 +291,17 @@ func opencode2NativeProviderRows() []policyRow {
 	cost := under(model, named(keyCost))
 	secretKey := matching(secretshape.NamesAStoredSecret)
 	price := numberRow(0, maxModelCost, false)
+	encodings := []string{"zstd", "gzip", jsonNone}
+	transports := []string{"http", "websocket"}
 	return leftOutUnlessCompared(
 		row(objectRow, named(keyProviders)).having(harmless),
 		row(opencode2Policy.providerIDOK, provider...).having(harmless).asOnePart(),
 		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
 			comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), under(provider, named(keyName))...).having(harmless),
+		// The provider's identity names an `identities` entry, whose token the
+		// harness sends as the provider's bearer token.
+		rowAndBelow(credentialHelper, under(provider, named(keyIdentity))...),
 		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
@@ -280,8 +312,8 @@ func opencode2NativeProviderRows() []policyRow {
 		row(
 			valueRow(providerTimeoutDecision),
 			under(settings, named("timeout", "headerTimeout", "chunkTimeout"))...).having(harmless),
-		row(inSetRow([]string{"zstd", "gzip", jsonNone}), under(settings, named("encoding"))...).having(harmless),
-		row(inSetRow([]string{"http", "websocket"}), under(settings, named("transport"))...).having(harmless),
+		row(wordRow(encodings...), under(settings, named("encoding"))...).havingWordList(encodings, harmless),
+		row(wordRow(transports...), under(settings, named("transport"))...).havingWordList(transports, harmless),
 		rowAndBelow(excluded, under(settings, secretKey)...),
 		row(objectRow, models...).having(harmless),
 		row(pathRow(modelIDDecision), model...).having(harmless),
@@ -289,7 +321,8 @@ func opencode2NativeProviderRows() []policyRow {
 		rowAndBelow(excluded, under(model, named(keySettings), secretKey)...),
 		row(pathRow(displayNameAllowed), under(model, named(keyName))...).having(harmless),
 		row(matchingRow(opencode2ModelID), under(model, named("modelID"))...).having(harmless),
-		row(opencode2Policy.familyDecision, under(model, named("family"))...).having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).
+			havingWordKnown(func(word string, _ *configdecode.TransferDocument) bool { return knownFamily(word) }, harmless),
 		row(boolRow, under(model, named("disabled"))...).having(harmless),
 		row(objectRow, under(model, named(keyLimit))...).having(harmless),
 		row(
@@ -297,7 +330,8 @@ func opencode2NativeProviderRows() []policyRow {
 			under(model, named(keyLimit), named(opencode2LimitKeys...))...).having(harmless),
 		row(objectRow, capabilities...).having(harmless),
 		row(boolRow, under(capabilities, named("tools", "temperature"))...).having(harmless),
-		row(pathRow(modalityListDecision), under(capabilities, named(keyInput, keyOutput))...).having(harmless),
+		row(pathRow(modalityListDecision), under(capabilities, named(keyInput, keyOutput))...).
+			havingWordList(opencode2Modality, harmless),
 		row(objectRow, cost...).having(harmless),
 		row(price, under(cost, named(keyInput, keyOutput))...).having(harmless),
 		row(objectRow, under(cost, named(keyCache))...).having(harmless),

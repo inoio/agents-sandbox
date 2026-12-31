@@ -235,9 +235,21 @@ func TestRunKeepsTheBaselineOfTheSessionItContinues(t *testing.T) {
 
 // provisioning is a provision step that wrote content as the main config,
 // completely or not.
-func provisioning(content string, complete bool) func() (map[string][]byte, bool) {
-	return func() (map[string][]byte, bool) {
-		return map[string][]byte{provisionedPath: []byte(content)}, complete
+func provisioning(content string, complete bool) func() ProvisionReport {
+	return func() ProvisionReport {
+		return ProvisionReport{
+			LauncherFiles:      map[string][]byte{provisionedPath: []byte(content)},
+			Complete:           complete,
+			RefusedBeforeWrite: false,
+		}
+	}
+}
+
+// refusedProvisioning is a provision step that failed before its first write,
+// so it wrote nothing.
+func refusedProvisioning() func() ProvisionReport {
+	return func() ProvisionReport {
+		return ProvisionReport{LauncherFiles: nil, Complete: false, RefusedBeforeWrite: true}
 	}
 }
 
@@ -280,10 +292,14 @@ func TestGuardProvisioningDrawsTheGenerationBeforeItProvisions(t *testing.T) {
 	baseline := testBaseline(t, `{"share":"manual"}`)
 	require.NoError(t, recordBaseline(k, baseline))
 
-	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) {
+	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() ProvisionReport {
 		_, readErr := ReadManagedBaseline(k)
 		require.ErrorIs(t, readErr, ErrManagedBaselineMissing, "the baseline is readable during provisioning")
-		return map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)}, true
+		return ProvisionReport{
+			LauncherFiles:      map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)},
+			Complete:           true,
+			RefusedBeforeWrite: false,
+		}
 	})
 
 	require.NoError(t, err)
@@ -312,15 +328,101 @@ func TestGuardProvisioningKeepsNoBaselineAnInterruptedProvisioningOutdated(t *te
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }
 
+// TestGuardProvisioningKeepsTheBaselineOfARefusalBeforeAnyWrite pins that a
+// provisioning refused before its first write keeps the recorded baseline:
+// nothing was written, so the home still holds what it describes, and it is
+// rebound to the new generation like a matching provisioning's.
+func TestGuardProvisioningKeepsTheBaselineOfARefusalBeforeAnyWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	pattern, err := keypattern.Compile("compaction.**")
+	require.NoError(t, err)
+	require.NoError(t, (&Run{}).RecordManagedBaseline(k, map[string][]byte{
+		provisionedPath: []byte(`{"compaction":{"auto":true},"share":"manual"}`),
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), []keypattern.Pattern{pattern}))
+	recorded, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.NotEmpty(t, recorded.Held)
+
+	generation, err := GuardProvisioning(k, opencode2WriteBack(t), refusedProvisioning())
+
+	require.NoError(t, err, "a refusal before the first write keeps the baseline")
+	current, err := provisioningGeneration(k)
+	require.NoError(t, err)
+	require.Equal(t, current, generation, "the keep rebinds to the generation this provisioning drew")
+	rebound, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.Equal(t, testBaseline(t, `{"compaction":{"auto":true},"share":"manual"}`), *rebound.Effect,
+		"the kept baseline's fingerprint is the provisioned one")
+	require.Equal(t, recorded.Members, rebound.Members, "the kept baseline's members survive")
+	require.Equal(t, recorded.Held, rebound.Held, "the kept baseline's held paths survive")
+	require.Equal(t, generation, rebound.Generation)
+}
+
+// TestGuardProvisioningKeepsNoBaselineARefusalCouldNotRestore pins the keep's
+// fail-closed bound: a refusal rebinds only a baseline the current generation
+// still owns. None exists yet, and an earlier provisioning's sidecar stay
+// missing instead of being revived.
+func TestGuardProvisioningKeepsNoBaselineARefusalCouldNotRestore(t *testing.T) {
+	for name, seed := range map[string]struct {
+		take     func(t *testing.T, k state.Key)
+		wantFile bool
+	}{
+		"no recorded baseline": {
+			take: func(t *testing.T, k state.Key) { t.Helper() },
+		},
+		"an earlier provisioning's sidecar": {
+			take: func(t *testing.T, k state.Key) {
+				t.Helper()
+				require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+				// A second draw fences the sidecar off the current generation
+				// before the refused provisioning runs.
+				_, err := advanceProvisioningGeneration(k)
+				require.NoError(t, err)
+			},
+			wantFile: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seed.take(t, k)
+			if seed.wantFile {
+				require.FileExists(t, managedBaselinePath(k))
+			}
+			before, err := provisioningGeneration(k)
+			require.NoError(t, err)
+
+			_, guardErr := GuardProvisioning(k, opencode2WriteBack(t), refusedProvisioning())
+
+			require.ErrorIs(t, guardErr, ErrManagedBaselineMissing)
+			after, err := provisioningGeneration(k)
+			require.NoError(t, err)
+			require.NotEqual(t, before, after, "the refusal drew a generation before it kept")
+			_, readErr := ReadManagedBaseline(k)
+			require.ErrorIs(t, readErr, ErrManagedBaselineMissing)
+			if seed.wantFile {
+				require.FileExists(t, managedBaselinePath(k), "the stale sidecar stays, still no baseline")
+			} else {
+				require.NoFileExists(t, managedBaselinePath(k), "no refused provisioning recorded one")
+			}
+		})
+	}
+}
+
 func TestGuardProvisioningReportsABaselineItCannotRebind(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	require.NoError(t, recordBaseline(k, testBaseline(t, `{"share":"manual"}`)))
 
-	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) {
+	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() ProvisionReport {
 		require.NoError(t, os.Remove(managedBaselinePath(k)))
 		blockPath(t, managedBaselinePath(k))
-		return map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)}, true
+		return ProvisionReport{
+			LauncherFiles:      map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)},
+			Complete:           true,
+			RefusedBeforeWrite: false,
+		}
 	})
 
 	require.ErrorContains(t, err, "write the managed config baseline")
@@ -462,13 +564,17 @@ func TestGuardProvisioningHoldsTheLockWhileItProvisions(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
-	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) {
+	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() ProvisionReport {
 		lockFile, openErr := os.Open(filepath.Join(state.ProjectVMLockDir(k), managedBaselineLockName))
 		require.NoError(t, openErr)
 		defer lockFile.Close()
 		require.True(t, hostlock.IsContention(hostlock.ExclusiveNonBlocking(lockFile)),
 			"the baseline lock is free during provisioning")
-		return map[string][]byte{provisionedPath: []byte(`{}`)}, true
+		return ProvisionReport{
+			LauncherFiles:      map[string][]byte{provisionedPath: []byte(`{}`)},
+			Complete:           true,
+			RefusedBeforeWrite: false,
+		}
 	})
 
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
@@ -507,13 +613,13 @@ func TestGuardProvisioningStillProvisionsWithoutTheLock(t *testing.T) {
 	before, err := provisioningGeneration(k)
 	require.NoError(t, err)
 
-	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) {
+	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() ProvisionReport {
 		provisioned = true
 		drawn, readErr := provisioningGeneration(k)
 		require.NoError(t, readErr)
 		require.NotEqual(t, before, drawn, "a generation is drawn before provisioning")
 		require.NoFileExists(t, managedBaselinePath(k), "the baseline is removed before provisioning")
-		return nil, true
+		return ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 	})
 
 	require.ErrorContains(t, err, "lock the managed config baseline")
@@ -591,10 +697,14 @@ func TestGuardProvisioningDropsTheBaselineWhenItCannotCountTheProvisioning(t *te
 
 	provisioned := false
 
-	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) {
+	generation, err := GuardProvisioning(k, opencode2WriteBack(t), func() ProvisionReport {
 		provisioned = true
 		require.NoFileExists(t, managedBaselinePath(k), "the baseline is removed before provisioning")
-		return map[string][]byte{provisionedPath: []byte(`{}`)}, true
+		return ProvisionReport{
+			LauncherFiles:      map[string][]byte{provisionedPath: []byte(`{}`)},
+			Complete:           true,
+			RefusedBeforeWrite: false,
+		}
 	})
 
 	require.ErrorContains(t, err, "record the provisioning generation")
@@ -870,7 +980,10 @@ func TestGuardProvisioningReportsAMissingBaselineOfAnEmptyProvisioning(t *testin
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
-	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) { return nil, true })
+	_, err := GuardProvisioning(k, opencode2WriteBack(t),
+		func() ProvisionReport {
+			return ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
+		})
 
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }

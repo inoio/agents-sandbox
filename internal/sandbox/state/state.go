@@ -158,6 +158,15 @@ type HomeState struct {
 	// means the state is settled.
 	RecoveredHomeVolume string `yaml:"recovered_home_volume,omitempty"`
 
+	// RetainedHomeVolumes names replacement home volumes edits kept after
+	// failures (probe error, dropped attach, unconfirmed exit, refused state
+	// write): a session may already have moved files into such a volume, so
+	// removing it could destroy their only copy. Each record keeps its volume
+	// owned — volume prune and the ownership guards see it — without making it
+	// the project's home volume; volume remove releases it and a retried edit
+	// may reuse it.
+	RetainedHomeVolumes []string `yaml:"retained_home_volumes,omitempty"`
+
 	// ResourcePressure records a detected VM resource-limit hit and whether the
 	// user has answered a raise offer for it, so the same hit is not re-offered
 	// (see specs/resources/resource-limit-proposal.md).

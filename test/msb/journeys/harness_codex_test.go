@@ -16,6 +16,7 @@ import (
 // codex writes through exec_command with a shell command line; the line must
 // write exactly the content, apostrophes included.
 func TestCodexWriteFileCallWritesTheContentThroughTheShell(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	const name = "it's.txt"
 	path := filepath.Join(project, name)
@@ -38,6 +39,7 @@ func TestCodexWriteFileCallWritesTheContentThroughTheShell(t *testing.T) {
 }
 
 func TestCodexStubConfigSelectsAResponsesProviderAtTheStub(t *testing.T) {
+	t.Parallel()
 	snippets := codexHarness.Stub.Snippets("http://stub.test:1234")
 	content := snippets[codexStubSnippet]
 	profile, _ := agent.Lookup(codexAgentName)
@@ -59,6 +61,7 @@ func TestCodexStubConfigSelectsAResponsesProviderAtTheStub(t *testing.T) {
 // The learn journeys' config names the provider codex reads back: a literal
 // bearer token at the stub, under the provider id the env-var name derives from.
 func TestCodexLearnConfigHoldsTheStubProviderWithItsKey(t *testing.T) {
+	t.Parallel()
 	const addr = "http://stub.test:1234"
 	content := codexHarness.Learn.HostConfig(addr)[codexConfigPath]
 	got := readback.InlineCredentialsIn(codexConfigPath, []byte(content))
