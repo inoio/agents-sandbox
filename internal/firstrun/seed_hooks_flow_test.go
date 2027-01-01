@@ -659,6 +659,45 @@ func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks(t *testi
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
 }
 
+// TestNodeHooksOfAProfileWhoseImageHasNodeImportWithoutANodeAddition pins pi:
+// its image installs node with the agent, so its node hooks import without a
+// node-addition ask and without a node warning.
+func TestNodeHooksOfAProfileWhoseImageHasNodeImportWithoutANodeAddition(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(
+		t,
+		hostHome,
+		".pi/agent/settings.json",
+		`{"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`,
+	)
+	writeHostFile(t, hostHome, ".claude/hooks/done.js", "process.exit(0)\n")
+	facts, err := BuildFacts("pi", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	asked := 0
+	var offers []HookOffer
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ImportNodeHooks: func([]transfer.Hook) bool { asked++; return false },
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			offers = append(offers, offer)
+			return importAllHooks(offer)
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, result.LeftOutHooks, "the hooks import: pi's image has node")
+	managed, ok := managedPi(paths.UserSlugConfigDir("widget-abc"), "settings.json")
+	require.True(t, ok, "pi's managed settings.json carries the imported hooks")
+	require.Contains(t, managed, "node ~/.claude/hooks/done.js")
+	script, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "pi", "hooks", "done.js"))
+	require.NoError(t, err, "the copied script")
+	require.Equal(t, "process.exit(0)\n", string(script))
+	require.Zero(t, asked, "pi's image has node, so the node addition is not asked")
+	require.Empty(t, result.NodeHooks, "no node hook leaves addNode silent")
+	require.Len(t, offers, 1)
+	require.Empty(t, offers[0].NeedsNode, "the hook offer does not mark hooks as needing node")
+}
+
 // The warnings are about the default image, whatever the answer about node.
 func TestStrictSeedMarksNodeHooksAndWarnsOfNodePrograms(t *testing.T) {
 	var offers []HookOffer

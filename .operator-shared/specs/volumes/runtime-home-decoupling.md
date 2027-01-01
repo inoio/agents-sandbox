@@ -10,8 +10,9 @@ The copy state model is the host-owned `migrations` registry described in
 
 ## Scope
 
-agents-sandbox keeps its own microsandbox runtime in the private data home
-`$XDG_DATA_HOME/agents-sandbox/msb` instead of sharing `~/.microsandbox` with a user-installed `msb`, so neither
+agents-sandbox keeps its own microsandbox runtime in the private home
+`$XDG_DATA_HOME/agents-sandbox/msb` (shortened to `~/.asb/msb` when the default is too long for the platform's Unix
+socket path limit) instead of sharing `~/.microsandbox` with a user-installed `msb`, so neither
 side can break the other's runtime version. The private home is unconditional; the user's `~/.microsandbox` is
 never read or written by normal operation; no user-facing `msb` command is installed or advertised; and the
 version-mismatch recovery menu is retired in favor of silent repair of our own stale runtime. Existing users get
@@ -24,9 +25,18 @@ only the one-time opt-in copy in [legacy-runtime-migration.md](legacy-runtime-mi
 - Location: the tool's data dir, `$XDG_DATA_HOME/agents-sandbox/msb`
   (`~/.local/share/agents-sandbox/msb`). `configpaths.UserDataDir()` resolves
   `$XDG_DATA_HOME/agents-sandbox`; the private home is its `msb` subdirectory.
+  When `XDG_DATA_HOME` is unset and that default home is too long for the
+  platform's Unix socket path limit, `configpaths.MSBHome()` shortens it to
+  `~/.asb/msb`; every other case keeps the data-home location. The fallback
+  makes no existence check, moves no data, and adds no config key.
+  `configpaths.MSBHome` is the one place that decides the home: `ApplyHome`,
+  `doctor` (which names the location in use), legacy runtime migration,
+  storage/disk accounting, and workspaceguard's runtime-home mount protection
+  all resolve it, directly or through `runtime.PrivateHome`.
   Volumes are persistent user data, not
   cache, so the data dir is the right scope (not the cache dir; the state dir is
   semantically for state).
+- The switch to the short home moves nothing: an earlier runtime home at the standard path stays on disk, untouched.
 - agents-sandbox sets `MSB_HOME` to this directory at CLI startup, before any
   SDK call, so the FFI cache, runtime database, VM records, volumes, and images
   all live there. The SDK-pinned runtime is provisioned into it via the existing
@@ -58,6 +68,28 @@ only the one-time opt-in copy in [legacy-runtime-migration.md](legacy-runtime-mi
   truth for the private home; `runtime.PrivateHome` delegates to it so the
   low-level `msb` adapter can resolve the same home without importing the runtime
   package (issue #160).
+
+### Socket path length
+
+- microsandbox binds a sandbox's sockets at `<home>/run/sandboxes/<24 hex>/control.sock` (home + 52 bytes) and
+  requires the path to be shorter than `sockaddr_un.sun_path` (108 on Linux, 104 on macOS). The hash makes the
+  length independent of the project. The socket-path budget lives in `configpaths` (`LongestSandboxSocketSuffix`,
+  `UnixSocketPathCapacity`, `ResolveBoundHome`, `SocketPathTooLong`), measured on the home's symlink-resolved path —
+  the one microsandbox binds under. Check the suffix against the runtime source on an SDK bump.
+- `configpaths.MSBHome` applies the short `~/.asb/msb` fallback when `XDG_DATA_HOME` is unset and the default
+  data-home home exceeds the limit. The decision is deterministic from `$HOME`, the environment, and the platform,
+  not from existence or stored state. The short home sits directly under `$HOME` (not behind a symlink in a shared
+  temp directory), which the runtime's storage-ancestor rules accept as any home unless an ancestor is group- or
+  other-writable. The fallback never moves or deletes data in the previous home. If `~/.asb/msb` is too long as
+  well, `configpaths.MSBHome` still returns it and the socket-path refusal applies.
+- `runtime.CheckSocketPathLength` measures the chosen home from the home alone, measured on the symlink-resolved
+  path, and refuses it when it is too long (including a long explicit `XDG_DATA_HOME` or a `$HOME` long enough to
+  overflow `~/.asb/msb`). The refusal's remedy is an absolute `XDG_DATA_HOME` of at most 36 bytes on Linux or 32 on
+  macOS, because the data-home location always appends `/agents-sandbox/msb`.
+- The check lives in the guarded root preflight and in `doctor`, not in the shared prerequisite check: it refuses
+  before the first question on commands that can create a sandbox (not on dry runs, nor on list/remove commands,
+  which stay usable), and `doctor` reports the same — refusing before it installs the runtime under a home it just
+  refused.
 
 ### No user-facing msb
 

@@ -383,13 +383,14 @@ change are not reviewed), `compat` with its routing objects, `samplingParams*`, 
 per-model `baseUrl` (of a `models` entry and of a `modelOverrides` entry alike; pi 1.12.0's override schema carries no
 `api` to fix out beside it), and `oauth: "radius"`.
 
-### PR 4 — `mcp.json` remote HTTP
+### PR 4 — `mcp.json` remote HTTP (built)
 
 - Add `.pi/agent/mcp.json` to the `ConfigUnit` and strict `HostFiles` discovery (raw provisioning still does not copy
   it). Reviewed server fields: `type` (`http`/`streamable-http`/absent), `url`, `headers`, `enabled`, `exposure`,
   `toolExposure`, `description`, `timeout`, `protocol`; server name grammar `^[A-Za-z0-9_-]+$`. URL rules reuse PR 2
   (HTTPS, no userinfo/query; host gateway/loopback forms as reviewed). HTTP header literals become header-scoped secrets
-  (`MCP_<SERVER>_TOKEN`/`_API_KEY`, `header_fields`), `${NAME}` references use the secret offer; `Cookie`,
+  in the plan's `MCP_<SERVER>_TOKEN`/`_API_KEY` spelling with a pair tag so folding server or header names keep apart
+  (`header_fields`), `${NAME}` references use the secret offer; `Cookie`,
   `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied; unsupported header shapes refuse.
 - A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or `auth.provider` is left out (the secret goes
   to a metadata-selected or provider-credential endpoint). A plain remote server with only `url` imports; the user
