@@ -532,10 +532,11 @@ coverage-patch-test:
 # Verify HEAD merges with BASE (default: origin/main) and the merged tree
 # compiles; catch semantic breaks that merge cleanly.
 check-base-merge:
-	./scripts/check-base-merge.sh $(call shell_quote,$(base_arg))
+	./scripts/devtool.sh check-base-merge $(call shell_quote,$(base_arg))
 
-# Test the base-merge preflight itself (fixtures only: never touches this repo).
+# Test the base-merge preflight and its harness (fixtures only: never touches this repo).
 check-base-merge-test:
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/basemerge
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckBaseMerge
 
 # Test the hooks-disabled base-branch fetch helper (fixtures only: never touches this repo).

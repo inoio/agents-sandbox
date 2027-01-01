@@ -414,7 +414,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "args")
 	scriptPath := filepath.Join(dir, "scripts", target+".sh")
-	if target == "coverage-patch" {
+	if target == "coverage-patch" || target == "check-base-merge" {
 		scriptPath = filepath.Join(dir, "scripts", "devtool.sh")
 	}
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o750); err != nil {
@@ -463,10 +463,17 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 
 		assertStatus(t, result, 0)
 		recorded := strings.TrimSpace(readText(t, record))
-		if target == "coverage-patch" {
+		switch target {
+		case "coverage-patch":
 			assertContains(t, "recorded args", recorded, "--base "+branch)
-		} else if recorded != branch {
-			t.Errorf("recorded args = %q, want %q", recorded, branch)
+		case "check-base-merge":
+			if recorded != "check-base-merge "+branch {
+				t.Errorf("recorded args = %q, want %q", recorded, "check-base-merge "+branch)
+			}
+		default:
+			if recorded != branch {
+				t.Errorf("recorded args = %q, want %q", recorded, branch)
+			}
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Errorf("base metacharacters were executed: stat marker err = %v", err)
