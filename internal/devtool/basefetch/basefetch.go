@@ -77,7 +77,7 @@ var strippedEnvironment = map[string]struct{}{
 // Environment returns the caller's environment with inherited Git location
 // and pathspec overrides removed and extra overlaid.
 func Environment(extra map[string]string) []string {
-	filtered := make([]string, 0, len(environ())+len(extra))
+	var filtered []string
 	index := map[string]int{}
 	for _, entry := range environ() {
 		name, _, _ := strings.Cut(entry, "=")
