@@ -3,6 +3,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -510,7 +511,7 @@ func TestTransferRefusesADocumentPastTheParseLimits(t *testing.T) {
 }
 
 func TestTransferApprovalsScaleWithTheDocument(t *testing.T) {
-	t.Parallel()
+	// Not parallel: other tests of the package would slow single samples.
 
 	// approvedWalk transfers a settings document with leaves numeric leaves
 	// under the user tier and reports how long the walk took.
@@ -529,12 +530,16 @@ func TestTransferApprovalsScaleWithTheDocument(t *testing.T) {
 		return result, time.Since(start)
 	}
 
-	// The small reference is sampled twice with the faster sample used: a
-	// scheduler stall in one sample does not set the ratio's denominator.
-	_, firstSmall := approvedWalk(t, 1000)
-	result, large := approvedWalk(t, 16000)
-	_, secondSmall := approvedWalk(t, 1000)
-	small := min(firstSmall, secondSmall)
+	// The fastest of several interleaved samples per size, so a scheduler stall
+	// in one sample decides neither side of the ratio.
+	var result TransferResult
+	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range 3 {
+		_, elapsed := approvedWalk(t, 1000)
+		small = min(small, elapsed)
+		result, elapsed = approvedWalk(t, 16000)
+		large = min(large, elapsed)
+	}
 
 	require.Empty(t, result.Refusals)
 	require.Len(t, result.Approved, 16001)
