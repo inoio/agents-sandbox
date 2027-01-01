@@ -42,7 +42,7 @@ pending session keeps the first-run setup menu from opening during recovery.
 Use this path when the agent you want already runs on this machine and you want its host configuration in the sandbox.
 
 One experimental setting, off by default, is all you need to set. `experimental.strict-config-transfer` makes the import
-of opencode2, Claude Code, and Codex follow a reviewed list of what may be copied instead of the default copy:
+of opencode2, Claude Code, Codex, and pi follow a reviewed list of what may be copied instead of the default copy:
 
 ```console
 export AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER=true
@@ -86,6 +86,7 @@ value. Logins are not imported — sign in inside the sandbox.
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
 | Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
+| pi | The reviewed rows of `~/.pi/agent/settings.json` and the reviewed providers of `~/.pi/agent/models.json` | Nothing: the reviewed save for pi has not landed, so a session's changed pi setting is reported instead. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
 
 The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
@@ -128,7 +129,9 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own. pi imports a reviewed list
+too, but saves nothing, because its reviewed save has not landed; the after-run reports a session's changed pi setting
+instead. Every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all. `config.json` is not copied: opencode2 no longer reads it (verified
 on v2.6.6), so the import ignores it even when it is malformed. Any other `opencode*` file is reported and not copied.
 

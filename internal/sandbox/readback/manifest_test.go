@@ -561,3 +561,104 @@ func TestManifestChangedTreatsAFileNamedLikeAGlobAsAFile(t *testing.T) {
 		"an agent-named file whose name is a glob is a file, not an overfull glob hiding its siblings",
 	)
 }
+
+// The pi settings group judges the digest the read-back takes for pi's settings
+// at both points of a session. #1799: pi starts with the settings.json the
+// launcher merged from the generic, per-slug, project, and sibling scopes, and
+// rewrites it with its own state alone, so only the state-free content of the
+// file decides whether the session changed a setting.
+func TestManifestPiStateOnlyRewriteIsNoChange(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, piSettingsKey, mergedPiSettings)
+	baseline, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	writeFile(t, home, piSettingsKey, piSettingsReindentedWithState)
+	next, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	baselineEntry, ok := entryFor(baseline, piSettingsKey)
+	require.True(t, ok)
+	nextEntry, ok := entryFor(next, piSettingsKey)
+	require.True(t, ok)
+	require.NotEqual(t, baselineEntry.Size, nextEntry.Size, "pi's save moves the size like any save does")
+	require.NotEqual(
+		t, baselineEntry.ModTime, nextEntry.ModTime, "pi's save moves the mtime like any save does",
+	)
+	require.Empty(t, next.Changed(baseline), "a state-only rewrite is pi's bookkeeping, not a change")
+}
+
+// TestManifestPiChangedSettingStaysChanged: the same rewrite with a changed
+// setting stays a change, so the strict seed-only warning still fires for it.
+func TestManifestPiChangedSettingStaysChanged(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, piSettingsKey, mergedPiSettings)
+	baseline, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	writeFile(t, home, piSettingsKey, piSettingsWithAChangedModel)
+	next, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	require.Equal(t, []string{piSettingsKey}, next.Changed(baseline))
+}
+
+// TestManifestPiRewriteItCannotParseStaysChanged: a rewrite pi's settings
+// parser cannot read keeps the plain digest, so it reports a change like any
+// unreadable content.
+func TestManifestPiRewriteItCannotParseStaysChanged(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, piSettingsKey, mergedPiSettings)
+	baseline, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	writeFile(t, home, piSettingsKey, `{`)
+	next, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	require.Equal(t, []string{piSettingsKey}, next.Changed(baseline))
+}
+
+// TestManifestPiTouchOnlyRewriteIsNoChange: pi's save of the very bytes it
+// held moves nothing — the state-free digest judges the content, so a save
+// without a state difference is silent, although its mtime moved.
+func TestManifestPiTouchOnlyRewriteIsNoChange(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, piSettingsKey, mergedPiSettings)
+	baseline, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	writeFile(t, home, piSettingsKey, mergedPiSettings)
+	next, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	baselineEntry, ok := entryFor(baseline, piSettingsKey)
+	require.True(t, ok)
+	nextEntry, ok := entryFor(next, piSettingsKey)
+	require.True(t, ok)
+	require.NotEqual(t, baselineEntry.ModTime, nextEntry.ModTime, "the save moved the mtime")
+	require.Empty(t, next.Changed(baseline), "a save that changed nothing is no change")
+}
+
+// TestManifestPiOverCapSettingsComparesItsMetadata: a settings file over the
+// read cap is opaque at both points, and pi's rewrite of it — larger, and with
+// a moved mtime — is still a change, so a digest it cannot read never quiets
+// what it cannot read.
+func TestManifestPiOverCapSettingsComparesItsMetadata(t *testing.T) {
+	home := t.TempDir()
+	writeFileSized(t, home, piSettingsKey, MaxHashedBytes+2)
+	baseline, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	writeFileSized(t, home, piSettingsKey, MaxHashedBytes+3)
+	next, err := TakeManifest(home, "pi")
+	require.NoError(t, err)
+
+	baselineEntry, ok := entryFor(baseline, piSettingsKey)
+	require.True(t, ok)
+	nextEntry, ok := entryFor(next, piSettingsKey)
+	require.True(t, ok)
+	require.Empty(t, baselineEntry.Hash, "an over-cap file is opaque at the baseline too")
+	require.Empty(t, nextEntry.Hash)
+	require.Equal(t, []string{piSettingsKey}, next.Changed(baseline), "the moved size alone is a change")
+}
