@@ -27,9 +27,14 @@ func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
 	var secrets []transfer.HeaderSecret
 	for _, file := range files {
 		for _, credential := range file.result.Credentials {
-			if credential.Field != "" {
-				secrets = append(secrets, transfer.HeaderSecret{Path: credential.Path, Host: credential.Hosts[0]})
+			if credential.Field == "" {
+				continue
 			}
+			secrets = append(secrets, transfer.HeaderSecret{
+				Path:         credential.Path,
+				Host:         credential.Hosts[0],
+				HeaderFields: slices.Clone(credential.HeaderFields),
+			})
 		}
 	}
 	return secrets

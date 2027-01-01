@@ -107,8 +107,7 @@ type HookScripts func(call hookcheck.ScriptCall) string
 // Hook is one hook handler of an agent's config. Shown is what a
 // prompt may print of it, and Reason why it cannot run in the sandbox, "" when
 // it can. Script is the script below the agent's
-// hookcheck.Agent.ScriptsDir it needs, "" when it needs none. Command is the command a shell reads, "" for the exec form and
-// for hooks that run no command. Background marks a command that runs in the
+// hookcheck.Agent.ScriptsDir it needs, "" when it needs none. Command is the command a shell reads — the program alone for the exec form — and "" for hooks that run no command. Background marks a command that runs in the
 // background, where it blocks nothing, BlocksOnFailure one whose failure blocks
 // what it checks. Position is the handler's place among
 // all handlers of the table, which tells two that read the same apart.
@@ -449,6 +448,8 @@ func (dialect hookDialect) reviewCommand(hook *Hook, handler *configdecode.Trans
 		for _, argument := range arguments.Elements {
 			words = append(words, argument.Scalar)
 		}
+		// The node question reads Command, so the exec form keeps its program.
+		hook.Command = command
 		hook.Reason = hookcheck.Exec(command, words[1:])
 	} else {
 		hook.Command = command

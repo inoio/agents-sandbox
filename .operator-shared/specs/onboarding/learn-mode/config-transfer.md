@@ -374,7 +374,8 @@ other than 443 the seed refuses a literal or an undeclared reference as `credent
 
 The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
 decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
-authorizes a reference only when its list names every header the value is sent in: the MCP header, claude-code's key
+authorizes a reference only when its list names every header the value is sent in: the MCP header, a pi provider
+header, claude-code's key
 header, codex's `authorization`, or all of an opencode2 provider key's [authentication headers](#provider-key-headers). A
 key sent in any header needs an unlimited declaration. The refusal of a provider key names the headers the declaration
 must cover.
@@ -385,6 +386,25 @@ name outside its grammar, or one that reads as a reference or a secret, renders 
 member-key checks still run on it. `mcp-header-unsupported`
 names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
 `env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
+
+### pi provider headers
+
+A header of a pi provider, model, or `modelOverrides` entry travels as written only when it is on the plain list
+read-back uses (`readback.IsPlainPiHeaderName`), holds no `$NAME` interpolation or `!` command, and holds no value that
+reads as a token (the opaque-run check a model id passes): a plain header's value copies as it stands, so a token-shaped
+one never travels either. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host`, and a name that is no HTTP token are
+never copied. Every other provider header is a credential, whatever its name says, for the provider's reviewed endpoint
+host (the `baseUrl`, else the pinned built-in default), limited to that header. The header decision refuses an endpoint
+that is not remote `https` itself, so no later left-out walk moves the secret to a fallback host; on a port other than
+443 it refuses a literal or a reference whose declaration does not cover that header. A literal or a whole
+`$NAME`/`${NAME}`, each optionally behind `Bearer `, `Basic `, or `Token `, is taken as for an
+[MCP header token](#opencode-2-mcp-header-tokens), the token behind the scheme lexed as template text (pi marks a command
+at the first character of a whole value only, so `Bearer !ab12` stores the token `!ab12`); the literal stores as
+`<PROVIDER>_<HEADER>_<pair tag>`, the upper-case hex of the exact (provider id, header name) pair behind it. Nothing
+else derives that name — another header of any provider, the provider's own `apiKey`, or a variable the sandbox and
+its tools own (`NODE_OPTIONS`, `SSH_AUTH_SOCK`, ...) — so the derivation needs no collision check and stores whatever
+the header holds. A reference keeps the name its declaration or offer names and claims none. A model or override
+header that is not plain refuses: secrets are stored for a whole provider.
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 
@@ -692,6 +712,11 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   “Imported commands see only the sandbox's environment; variables from your host are not copied. Define the ones they
   need in the launcher's env or secret files.” It does not inspect command text for variables or claim that any are
   missing.
+- **Secrets.** A setting that stores secrets names the hosts they are scoped to in its value column; when every stored
+  secret of the line is limited to the same header fields, the header scope stands behind it, named the way the
+  secret-offer prompt names it (`<header>` header only, or authentication headers for an opencode2 provider key). A
+  secret with no header limit, and a setting whose stored secrets scope differently, show the hosts alone. The
+  stored-token report after the install names the scope the same way.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Collisions.** After the per-setting questions, the dialog asks one confirmation per colliding value, default No,
@@ -835,7 +860,7 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   under the lock, and a script without an answer stays out. `--yes` and a run without a terminal cannot ask, and keep
   yesterday's screening whole. A status line's script and a skill's files screen without a question, and keep yesterday's
   screen there too, except that a declined script is not copied. The default image has no node, so hooks that run a script by `node` (name or
-  shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
+  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
   selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
   first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
   does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
