@@ -103,13 +103,54 @@ func cutDir(home, dir string) (string, bool) {
 
 func TestConfigUnitOfReportsAProfileWithoutAUnit(t *testing.T) {
 	t.Parallel()
-	profile, ok := agent.Lookup("pi")
+	profile, ok := agent.Lookup("goose")
 	require.True(t, ok)
 
 	unit, declared := agent.ConfigUnitOf(profile)
 
 	require.False(t, declared)
 	require.Empty(t, unit.Files)
+}
+
+func TestPiConfigUnitNamesItsSettingsFile(t *testing.T) {
+	t.Parallel()
+	profile, ok := agent.Lookup("pi")
+	require.True(t, ok)
+
+	unit, declared := agent.ConfigUnitOf(profile)
+
+	require.True(t, declared)
+	require.Equal(t, ".pi/agent", unit.Dir)
+	require.Equal(t, []string{".pi/agent/settings.json"}, unit.HomePaths())
+	require.Equal(t, "settings.json", unit.Managed)
+	require.Equal(t, ".pi/agent/settings.json", unit.ManagedPath())
+	require.Equal(t, "providers", unit.ProviderKey)
+	require.Equal(t, []string{".pi/agent/auth.json"}, unit.CredentialStores)
+	require.False(t, unit.Reads("models.json"), "models.json joins the unit in the next PR")
+	require.False(t, unit.Reads("mcp.json"), "mcp.json joins the unit in a later PR")
+	require.False(t, unit.Reads("auth.json"), "the login store is never part of the unit")
+
+	for _, home := range unit.HomePaths() {
+		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
+		require.True(t, provisionCovers(profile, home), "provisioning covers %s", home)
+	}
+	// The login store stays on the host: pi signs in inside the sandbox, so
+	// provisioning never copies it.
+	require.True(t,
+		readBackCovers(profile, unit.CredentialStores[0]),
+		"read back covers %s", unit.CredentialStores[0],
+	)
+	require.False(
+		t,
+		provisionCovers(profile, unit.CredentialStores[0]),
+		"provisioning keeps the login store on the host",
+	)
+	// models.json and mcp.json stay on the host until they join the unit; the
+	// read-back covers them beside settings, provisioning does not.
+	for _, covered := range []string{".pi/agent/models.json", ".pi/agent/mcp.json"} {
+		require.True(t, readBackCovers(profile, covered), "read back covers %s", covered)
+		require.False(t, provisionCovers(profile, covered), "raw provisioning keeps %s on the host", covered)
+	}
 }
 
 func TestCodexConfigUnitNamesItsConfigFile(t *testing.T) {

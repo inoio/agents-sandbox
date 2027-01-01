@@ -98,10 +98,21 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 	if len(shell) != 0 {
 		t.Errorf("shell = %v, want none", shell)
 	}
-	if len(exec) != 2 ||
-		exec[0] != guest.HelperPath+" chmod 0600 "+temporary ||
-		!strings.HasPrefix(exec[1], guest.HelperPath+" chown --recursive dev:dev ") ||
-		!strings.HasSuffix(exec[1], " "+claudeState) ||
+	// Path resolution execs before the helper calls; skip it and pin the
+	// helper sequence instead.
+	var helper []string
+	for _, call := range exec {
+		if call == guest.HelperPath+" "+msbtest.PathResolutionVerb {
+			continue
+		}
+		if strings.HasPrefix(call, guest.HelperPath+" ") {
+			helper = append(helper, call)
+		}
+	}
+	if len(helper) != 2 ||
+		helper[0] != guest.HelperPath+" chmod 0600 "+temporary ||
+		!strings.HasPrefix(helper[1], guest.HelperPath+" chown --recursive dev:dev ") ||
+		!strings.HasSuffix(helper[1], " "+claudeState) ||
 		!slices.Equal(fs.Renames, []msbtest.MockRenameCall{{Source: temporary, Destination: claudeState}}) {
 		t.Errorf(
 			"exec = %v, renames = %v; want the state file made private, renamed into place, and chowned",
@@ -112,6 +123,7 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 
 	settled := newProvisionTestFS(map[string][]byte{claudeState: fs.Writes[temporary]})
 	sb = &msbtest.MockSandbox{FSValue_: settled, ShellCalls: &[]string{}}
+
 	if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}

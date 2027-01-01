@@ -9,6 +9,7 @@ import (
 )
 
 func TestLaterConfigLearnJourneyRunsDiscardThenLaterReview(t *testing.T) {
+	t.Parallel()
 	journey := laterConfigLearnJourney
 	if journey.Name != "later-config-learn" {
 		t.Fatalf("journey name = %q, want later-config-learn", journey.Name)
@@ -69,6 +70,7 @@ func TestLaterConfigLearnJourneyRunsDiscardThenLaterReview(t *testing.T) {
 }
 
 func TestConfigLearnReplayNoLongerDrivesOpencode2(t *testing.T) {
+	t.Parallel()
 	if slices.Contains(configLearnJourney.Harnesses, opencode2AgentName) {
 		t.Error("config-learn-replay still drives opencode2, which later-config-learn now covers")
 	}

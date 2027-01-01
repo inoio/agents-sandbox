@@ -35,11 +35,9 @@ const notificationTimeout = 60 * time.Second
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM watcher, not a contract; unit tests pass their own"
 const noNotificationSettle = 5 * time.Second
 
-// animatedDialogSettle is how long a dialog that keeps repainting gets to
-// finish opening.
-//
-// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM dialog, not a contract"
-const animatedDialogSettle = 2 * time.Second
+// animatedDialogSettleDefault is how long a dialog that keeps repainting gets
+// to finish opening; a test Context can shorten it through AnimatedDialogSettle.
+const animatedDialogSettleDefault = 2 * time.Second
 
 // StepFakeDesktopNotifier makes the host's desktop notifier a recorder for the
 // journey's next launches, under label, so a check can read the notifications
@@ -68,31 +66,31 @@ func StepFakeDesktopNotifier(label string) Step {
 // notification titled title since its previous check took the notifications
 // shown before.
 func StepAssertNotified(label, title string) Step {
-	return stepAssertNotified(label, title, scaled(notificationTimeout))
-}
-
-func stepAssertNotified(label, title string, budget time.Duration) Step {
 	name := "the " + label + " notifier shows " + strconv.Quote(title)
 	return AsCheck(Step{Name: name, Run: func(c *Context) error {
-		notifier, err := notifierFor(c, label)
-		if err != nil {
-			return err
-		}
-		var seen []DesktopNotification
-		return pollUntil(budget, stubPollInterval, func() (bool, error) {
-			fresh, err := notifier.take()
-			seen = append(seen, fresh...)
-			return slices.ContainsFunc(seen, func(shown DesktopNotification) bool { return shown.Title == title }), err
-		}, func() error {
-			return fmt.Errorf(
-				"the %s notifier did not show %q within %s (shown instead: %+v)",
-				label,
-				title,
-				budget,
-				seen,
-			)
-		})
+		return assertNotified(c, label, title, c.scaled(notificationTimeout))
 	}})
+}
+
+func assertNotified(c *Context, label, title string, budget time.Duration) error {
+	notifier, err := notifierFor(c, label)
+	if err != nil {
+		return err
+	}
+	var seen []DesktopNotification
+	return pollUntil(budget, stubPollInterval, func() (bool, error) {
+		fresh, err := notifier.take()
+		seen = append(seen, fresh...)
+		return slices.ContainsFunc(seen, func(shown DesktopNotification) bool { return shown.Title == title }), err
+	}, func() error {
+		return fmt.Errorf(
+			"the %s notifier did not show %q within %s (shown instead: %+v)",
+			label,
+			title,
+			budget,
+			seen,
+		)
+	})
 }
 
 // StepAssertNoNotification checks the notifier under label never showed a
@@ -173,38 +171,38 @@ func StepScriptTurnFailure() Step {
 // with its first option, by pressing Enter. A harness with a review screen
 // takes a second one.
 func StepAnswerQuestion(question string) Step {
-	return stepAnswerQuestion(question, scaled(stubTurnTimeout))
+	return Step{Name: "the user answers " + strconv.Quote(question), Run: func(c *Context) error {
+		return answerQuestion(c, question, c.scaled(stubTurnTimeout))
+	}}
 }
 
-func stepAnswerQuestion(question string, budget time.Duration) Step {
-	return Step{Name: "the user answers " + strconv.Quote(question), Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		if err := ses.WaitForMarker(question, budget); err != nil {
-			return err
-		}
-		if err := pressEnterOnDialog(c, ses, budget); err != nil {
-			return err
-		}
-		review := c.Harness.Drive.AnswerReviewMarker
-		if review == "" {
-			return nil
-		}
-		if err := ses.WaitForMarker(review, budget); err != nil {
-			return err
-		}
-		return pressEnterOnDialog(c, ses, budget)
-	}}
+func answerQuestion(c *Context, question string, budget time.Duration) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	if err := ses.WaitForMarker(question, budget); err != nil {
+		return err
+	}
+	if err := pressEnterOnDialog(c, ses, budget); err != nil {
+		return err
+	}
+	review := c.Harness.Drive.AnswerReviewMarker
+	if review == "" {
+		return nil
+	}
+	if err := ses.WaitForMarker(review, budget); err != nil {
+		return err
+	}
+	return pressEnterOnDialog(c, ses, budget)
 }
 
 // pressEnterOnDialog presses Enter once the dialog takes keys.
 func pressEnterOnDialog(c *Context, ses *driver.Session, budget time.Duration) error {
 	// A dialog that is still painting can drop the key.
 	if c.Harness.Drive.AnimatedDialog {
-		time.Sleep(animatedDialogSettle) //testenv:allow an animating dialog never goes quiet
-	} else if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
+		time.Sleep(c.animatedDialogSettle()) //testenv:allow an animating dialog never goes quiet
+	} else if err := waitOutputQuiet(ses, c.scaled(dialogSettle), budget); err != nil {
 		return err
 	}
 	return ses.Write([]byte("\r"))

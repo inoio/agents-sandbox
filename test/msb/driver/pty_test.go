@@ -922,3 +922,27 @@ func TestPTYWaitForAnyMarkerNamesEveryMarkerOnTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestStartUnderPTYRetriesTextFileBusy(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := os.OpenFile(script, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		time.Sleep(20 * time.Millisecond) //testenv:allow the write handle stays open for the first exec attempt
+		_ = writer.Close()
+	}()
+	ses, err := StartUnderPTY(dir, []string{"PATH=/usr/bin:/bin"}, []string{script})
+	<-closed
+	if err != nil {
+		t.Fatalf("StartUnderPTY with a transient write handle: %v", err)
+	}
+	ses.Close()
+}

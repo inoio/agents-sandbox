@@ -67,6 +67,7 @@ func TestEnsureNewHome_NameCollisionRetries(t *testing.T) {
 // prefill, so it must neither create the volume nor record it in the state;
 // otherwise a later real run reuses a never-prefilled home.
 func TestEnsureNewHome_SkipVM_CreatesNothing(t *testing.T) {
+	withFakeHomeVolumeClock(t)
 	configpathstest.WithMockConfigPaths(t)
 
 	mock := &msbtest.MockMsbClient{
@@ -253,6 +254,60 @@ func TestEnsureNewHome_ReplacesStaleRecordedVolume(t *testing.T) {
 	persisted, err := state.ReadState(k)
 	require.NoError(t, err)
 	require.Equal(t, volName, persisted.HomeVolume)
+}
+
+// TestEnsureNewHome_KeepsRetainedHomeVolumes pins that replacing a gone home
+// volume with a fresh one preserves a failed edit's retained-replacement record
+// instead of dropping the last pointer to a kept volume.
+func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	k := state.Key{Slug: "retainedproj", Agent: "opencode"}
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:          "gone-vol",
+		RetainedHomeVolumes: []string{"kept-vol"},
+	}))
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	volName, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{},
+		state.HomeState{HomeVolume: "gone-vol"}, ui,
+	)
+
+	require.NoError(t, err)
+	require.NotEqual(t, "gone-vol", volName)
+	require.Equal(t, []string{"kept-vol"}, hs.RetainedHomeVolumes)
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, volName, persisted.HomeVolume)
+	require.Equal(t, []string{"kept-vol"}, persisted.RetainedHomeVolumes)
+}
+
+func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "skip-vm-retained", Agent: "opencode"}
+
+	_, hs, err := NewManager(docker.Get()).EnsureNewHome(
+		context.Background(),
+		&msbtest.MockMsbClient{},
+		k,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true,
+		state.Fingerprints{},
+		state.HomeState{RetainedHomeVolumes: []string{"kept-vol"}},
+		&termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	if diff := cmp.Diff([]string{"kept-vol"}, hs.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
 }
 
 // TestEnsureNewHome_ReplacesConcurrentEmptyHomeVolume pins that a concurrent
@@ -1267,6 +1322,84 @@ func TestResolveHomeVolume_RecoversPersistedAdoptionVolume(t *testing.T) {
 	}
 }
 
+// TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes pins that recovering a
+// pending adoption volume rebuilds the home fields without dropping a failed
+// edit's retained-replacement record.
+func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const recovered = "agents-sandbox-home-widget-aaa-opencode-9"
+	const retained = "agents-sandbox-home-widget-aaa-opencode-10"
+	key := state.Key{Slug: "adoptedretained", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{
+		RecoveredHomeVolume: recovered,
+		RetainedHomeVolumes: []string{retained},
+	}))
+	mock := &msbtest.MockMsbClient{}
+	mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
+		if name == recovered {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		}
+		var vh msb.VolumeHandle
+		return vh, volumeNotFoundError(name)
+	}
+
+	ui := &termiotest.Mock{}
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		context.Background(), mock, key, image.ImageInfo{Digest: "sha256:new"},
+		false, state.Fingerprints{}, liveHome(""), ui,
+	)
+	require.NoError(t, err)
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, recovered, persisted.HomeVolume)
+	require.Equal(t, []string{retained}, persisted.RetainedHomeVolumes)
+}
+
+func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		retained = "agents-sandbox-home-retained-recovery-opencode-20260101T000000"
+		live     = "agents-sandbox-home-retained-recovery-opencode-20260101T000001"
+	)
+	key := state.Key{Slug: "retained-recovery", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{
+		HomeVolume:          "gone-vol",
+		RetainedHomeVolumes: []string{retained},
+	}))
+	restore := recoverHomeState
+	t.Cleanup(func() { recoverHomeState = restore })
+	recoverHomeState = func(state.Key, func(*state.HomeState, bool) (bool, error)) error {
+		return errors.New("home lock unavailable")
+	}
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+			if name == live {
+				return msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			var handle msb.VolumeHandle
+			return handle, volumeNotFoundError(name)
+		},
+	}
+
+	volName, hs, err := NewManager(docker.Get()).ResolveHomeVolume(
+		context.Background(),
+		client,
+		key,
+		image.ImageInfo{Digest: "sha256:new"},
+		false,
+		state.Fingerprints{},
+		liveHome(live),
+		&termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, live, volName)
+	if diff := cmp.Diff([]string{retained}, hs.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
 // TestResolveHomeVolume_RecoveredVolumeMissingStartsFresh verifies that a live
 // VM mount that no longer resolves (e.g. the volume was removed) does not wedge
 // resolution: it falls back to a fresh prefill.
@@ -2139,6 +2272,22 @@ func TestRecoverHomeStateRetiresAMismatchedLearn(t *testing.T) {
 
 	if got.Learn != nil {
 		t.Errorf("Learn = %+v, want retired for a mismatched home", got.Learn)
+	}
+}
+
+func TestRecoverHomeStateKeepsRetainedAcrossAdoptionRebuild(t *testing.T) {
+	prior := state.HomeState{
+		RecoveredHomeVolume: "new-home",
+		RetainedHomeVolumes: []string{"kept-vol"},
+	}
+
+	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", true, state.Fingerprints{})
+
+	if got.RecoveredHomeVolume != "" {
+		t.Errorf("RecoveredHomeVolume = %q, want cleared", got.RecoveredHomeVolume)
+	}
+	if diff := cmp.Diff([]string{"kept-vol"}, got.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
 }
 

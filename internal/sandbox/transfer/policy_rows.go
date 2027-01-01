@@ -247,6 +247,14 @@ func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
 }
 
+// wordRow admits a word from a reviewed vocabulary and leaves any other plain
+// string to the user tier; wrong kinds and references still refuse.
+func wordRow(values ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		return wordIn(node, slices.Contains(values, node.Scalar))
+	})
+}
+
 func matchingRow(pattern *regexp.Regexp) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
 }
@@ -275,18 +283,31 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 		return unreviewed()
 	}
 	decision := deciding.decide(t.receiver, keyPath, node, ctx)
-	if ctx != nil && ctx.Direction == TransferWriteBack {
-		// Only an admitted setting can be left out; a credential or unsupported
-		// value the policy refuses must still refuse the whole unit.
-		if deciding.rule == saveLeftOut && decision.Disposition == Allow {
-			return unreviewed()
+	if ctx == nil || ctx.Direction != TransferWriteBack {
+		return decision
+	}
+	// Only an admitted setting can be left out; a credential or unsupported
+	// value the policy refuses must still refuse the whole unit.
+	if deciding.rule == saveLeftOut {
+		switch decision.Disposition {
+		case Allow:
+			leftOut := unreviewed()
+			leftOut.ChildrenDecided = decision.ChildrenDecided
+			leftOut.LeftOutSetting = true
+			return leftOut
+		case Unreviewed:
+			decision.LeftOutSetting = true
+			return decision
+		case Refuse, StaticCredential, AuthorizedReference:
 		}
-		// An unreviewed endpoint is still security-sensitive when its row
-		// requires an exact write-back comparison.
-		if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
-			t.compareMode(keyPath) == CompareEndpoint {
-			return allow()
-		}
+	}
+	// An unreviewed endpoint is still security-sensitive when its row
+	// requires an exact write-back comparison.
+	if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
+		t.compareMode(keyPath) == CompareEndpoint {
+		allowed := allow()
+		allowed.ChildrenDecided = decision.ChildrenDecided
+		return allowed
 	}
 	return decision
 }

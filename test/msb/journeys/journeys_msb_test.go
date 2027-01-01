@@ -25,13 +25,12 @@ const (
 )
 
 // TestHarnessJourneys drives each journey in the table against real
-// microsandbox VMs: the journeys one after another, and a journey's harnesses
-// in parallel, at most as many at once as driver.HarnessConcurrency allows (the
-// startup smoke's limit) and only while the host's memory fits each one
-// (driver.SlotPool), except for journeys marked SerialHarnesses to avoid
-// shared host callback ports. Each harness has its own project, so parallel cells
-// never share a VM, and the journeys' order keeps a harness's shared project
-// to one journey at a time. It requires /dev/kvm, a docker daemon,
+// microsandbox VMs: independent cells run in parallel, at most as many at once
+// as driver.HarnessConcurrency allows (the startup smoke's limit) and only
+// while the host's memory fits each one (driver.SlotPool). Cells that share a
+// project (and so a VM home volume) keep their table order, and cells using
+// fixed host callback ports (SerialHarnesses and any login/OAuth callback)
+// never overlap. It requires /dev/kvm, a docker daemon,
 // and network; the `msb` build tag keeps it out of the default test run, and
 // driver.Preflight skips (never fails) on a host that cannot run it.
 //
@@ -83,19 +82,21 @@ func TestHarnessJourneys(t *testing.T) {
 	driver.SweepSandboxes(t, root, binary, "journeys after prebuild")
 	verifyNoSandboxes(t, root, binary, "after project image prebuild")
 
-	slots := driver.NewSlotPool(driver.HarnessConcurrency(), t.Logf)
-	t.Logf("running up to %d harness cells at once", driver.HarnessConcurrency())
-	for _, journey := range Journeys {
-		t.Run(journey.Name, func(t *testing.T) {
-			for _, harness := range journey.Harnesses {
-				t.Run(harness, func(t *testing.T) {
-					runHarnessCell(journey, t.Parallel, slots, t, func() {
-						runJourney(t, journeyContext(t, root, binary, rootReused, journey, harness), journey, time.Now)
-					})
-				})
-			}
+	concurrency := driver.HarnessConcurrency()
+	slots := driver.NewSlotPool(concurrency, t.Logf)
+	t.Logf("running up to %d harness cells at once", concurrency)
+	runScheduledCells(scheduleJourneyCells(Journeys), concurrency, func(cell journeyCell) {
+		t.Run(cell.journey.Name+"/"+cell.harness, func(t *testing.T) {
+			runHarnessCell(slots, t, time.Now, func() {
+				runJourney(
+					t,
+					journeyContext(t, root, binary, rootReused, cell.journey, cell.harness),
+					cell.journey,
+					time.Now,
+				)
+			})
 		})
-	}
+	})
 }
 
 func warmupSandboxRuntime(root, binary string, timeout time.Duration, logf func(string, ...any)) bool {

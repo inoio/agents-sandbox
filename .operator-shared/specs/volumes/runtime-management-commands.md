@@ -64,11 +64,23 @@ portability features.
   capacity, disk format, disk fstype, labels, creation time.
 - `volume remove <name>...` (`rm`) — by-name deletion with the fail-closed
   ownership guard (project state references, adoption claims, and malformed
-  claims) and `-f/--force`; confirms under `--yes`.
+  claims) and `-f/--force`; confirms under `--yes`. A volume whose only owners
+  are retained-replacement records is not refused — naming it is the
+  documented release of that record — and removing it clears the records that
+  name it (best-effort: a failed clear only warns); the guard still refuses a
+  volume that a state references as its home beside the retention, so a
+  recorded home is never silently orphaned. `volume remove`, a volume op's
+  `--rm` removal, and the purge's volume phase all remove through one
+  `volume.RemoveVolume` path that releases every retained record naming the
+  removed volume.
 - `volume prune` — orphaned home volumes: a home volume whose key has no kept VM, no project state references it, and no
-  adoption claim (including a malformed claim) names it, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
-  volume ages out even when its slug has no VM). All ownership consumers (candidates, `volume prune`, purge, `volume remove`) classify through one `volume.VolumeOwnership` snapshot. It never removes the volume a project's state or an adoption claim
-  records, so a whole project's volumes go only through the purge path.
+  adoption claim (including a malformed claim) names it or retains it as a failed edit's replacement, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
+  volume ages out even when its slug has no VM). All ownership consumers (candidates, `volume prune`, purge, `volume remove`) classify through one `volume.VolumeOwnership` snapshot; a retained replacement is its own owner kind
+  (`OwnerRetainedReplacement`, scoped by its key, so purging its project reclaims it like any other volume). It never
+  removes the volume a project's state or an adoption claim records, so a whole project's volumes go only through the purge path, and neither the safe-tier state sweep nor the purge's step-5 state predicate drops a state that names a kept
+  volume — a settled or recovered home, or a retained replacement whose volume still exists. The purge drops a state
+  only once every home volume it records was removed in the same run, while a retained replacement record whose volume
+  no longer exists does not keep the state.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
 - `volume migrate`/`reset`/`edit` — create, prefill, and commit a replacement volume; a pre-commit failure (the create,
@@ -85,19 +97,40 @@ portability features.
   refuses without an operator terminal, before creating the replacement: no interactive session could run. The refusal
   comes before any preparation that changes state — the retirement of a legacy VM or the agent-version record — so
   it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
-  the same command at the dry-run path, which creates nothing and needs no terminal. A session that exits with status 0
+  the same command at the dry-run path, which creates nothing, writes no state, and needs no terminal; when a retained
+  replacement would be reused by `volume edit`, the preview names the reuse instead of a fresh create. A session that exits with status 0
   is not yet verified: the attach result carries no interactivity signal, so a login profile can exit 0 during startup,
   before the operator reaches a prompt. The edit therefore asks the operator to confirm recording the replacement (and,
   with `--rm`, removing the selected source mounted at `/src`) after a clean exit; the prompt defaults to no and
   `--yes` answers it. Only a confirmed clean exit commits and applies `--rm`. A declined or failed confirmation, a
-  non-zero shell exit, or a dropped attach is an unverified transfer: the replacement is kept and unrecorded and `--rm`
-  is skipped, reported like a dropped attach. A commit refusal after an edit session keeps the replacement and reports
+  non-zero shell exit, or a dropped attach is an unverified transfer: the replacement is kept, reported like a dropped
+  attach, and not activated. A commit refusal after an edit session keeps the replacement and reports
   it, because the session may have moved its only copy of the files; the currently recorded
   volume — which may be a third volume another writer recorded meanwhile — stays recorded. This applies to `edit` only,
   whose session can write the replacement, not to `migrate`/`reset`. A final state write that installed the replacement
   but failed to make the rename durable (`state.WriteInstalled`) leaves the replacement recorded and kept and returns
-  the raw error; the previously recorded volume is no longer recorded. A kept but unrecorded replacement remains
-  eligible for `volume prune` after the age threshold and must be recovered by the operator before then.
+  the raw error; the previously recorded volume is no longer recorded.
+  A kept replacement is **retained**: `volumeOp` records it in the project state's `retained_home_volumes` list (not
+  as `home_volume`, so the record never makes it the project's home, and the recorded home is never recorded as
+  retained). Each failed edit appends its own kept volume,
+  so a second or overlapping failed edit never drops an earlier record; every wholesale state rewrite
+  (`EnsureNewHome` and the recovery/rebuild path) carries the list forward. The ownership snapshot carries each
+  record as its own owner kind so `volume prune` never reclaims it at any age, and both preserved-replacement errors
+  name how to release it (`agents-sandbox volume remove <name>` — allowed without `--force` when the retention is the
+  only owner, and clearing only the record naming that volume; a failed record write warns that prune may reclaim the
+  volume instead of swallowing the error). Recovering it spends only that volume's record: a retried `volume edit`
+  reuses the most recently recorded retained replacement that still resolves (stale records naming gone volumes are
+  cleared with a warning only on the real path; a dry run writes no state), without prefilling or chowning the reused
+  volume so its existing files stay byte for byte unchanged, and tells the user it is leaving them unchanged; a
+  retained volume is never reused when it is the operation's source or the recorded home — that edit creates a fresh
+  replacement. The commit that records a reused volume as the home clears that record and leaves other retained
+  records intact; any failure after the reuse never removes the reused volume.
+  Only `volume edit` reuses a retained replacement — `migrate` and `reset` always create a fresh replacement and
+  leave the retained records protecting their volumes. `--rm` removes the source through the shared removal path
+  (releasing its retention records) and never removes the volume the operation just committed. A replacement name
+  another volume already takes fails the operation (before the session, for every volume op) with an error that names
+  exactly how to discard it (`agents-sandbox volume remove <name>`), so a retry can deliberately replace a kept volume
+  instead of failing blind.
 
 `image`:
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 type fakeGitRunner struct {
@@ -317,7 +317,7 @@ func TestRunRunnerFailures(t *testing.T) {
 		root := t.TempDir()
 		var stdout, stderr strings.Builder
 		ghRunner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
-			return "", &gh.CommandError{Stderr: "gh: network down\n", ExitCode: 7}
+			return "", &proc.Error{Stderr: "gh: network down\n", ExitCode: 7}
 		})
 		status := Run(context.Background(), unusedGitRunner(t), ghRunner, Options{
 			Type:        "fixed",
@@ -339,7 +339,7 @@ func TestRunRunnerFailures(t *testing.T) {
 		root := t.TempDir()
 		var stdout, stderr strings.Builder
 		gitRunner := fakeGitRunner{run: func(context.Context, string, []string) (string, error) {
-			return "", &git.CommandError{Stderr: "fatal: not a git repository\n", ExitCode: 128}
+			return "", &proc.Error{Stderr: "fatal: not a git repository\n", ExitCode: 128}
 		}}
 		status := Run(context.Background(), gitRunner, unusedGHRunner(t), Options{
 			Type:        "fixed",

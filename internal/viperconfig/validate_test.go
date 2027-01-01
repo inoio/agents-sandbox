@@ -325,3 +325,25 @@ func TestValidateHomeVolumeOnImageChange(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateWorkspaceOnSensitiveBind(t *testing.T) {
+	if err := validate(viper.New()); err != nil {
+		t.Fatalf("validate() with unset workspace.on-sensitive-bind should pass, got %v", err)
+	}
+	for value, wantErr := range map[string]bool{"ask": false, "allow": false, "deny": false, "": true, "sometimes": true} {
+		v := viper.New()
+		v.Set(KeyWorkspaceOnSensitiveBind, value)
+		err := validate(v)
+		if (err != nil) != wantErr {
+			t.Errorf("validate %s=%q err = %v, wantErr %v", KeyWorkspaceOnSensitiveBind, value, err, wantErr)
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), KeyWorkspaceOnSensitiveBind) {
+				t.Errorf("validate error %v does not name %s", err, KeyWorkspaceOnSensitiveBind)
+			}
+			if !strings.Contains(err.Error(), "ask, allow, deny") {
+				t.Errorf("validate error %v does not list the accepted values", err)
+			}
+		}
+	}
+}

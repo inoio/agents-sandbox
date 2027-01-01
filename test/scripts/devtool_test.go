@@ -16,8 +16,8 @@ import (
 )
 
 // TestDevtoolLauncherCancellationListMatchesCommands pins that the launcher's
-// honors_cancellation case list stays in sync with cancellationAwareCommands
-// in cmd/devtool/main.go.
+// honors_cancellation case list stays in sync with the cancellation-aware
+// entries in cmd/devtool/registry.go.
 func TestDevtoolLauncherCancellationListMatchesCommands(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
@@ -32,20 +32,26 @@ func TestDevtoolLauncherCancellationListMatchesCommands(t *testing.T) {
 	}
 	launcherCommands := strings.Split(string(shellMatch[1]), "|")
 
-	mainSource, err := os.ReadFile(filepath.Join(root, "cmd", "devtool", "main.go"))
+	registrySource, err := os.ReadFile(filepath.Join(root, "cmd", "devtool", "registry.go"))
 	if err != nil {
-		t.Fatalf("read devtool main: %v", err)
+		t.Fatalf("read devtool registry: %v", err)
 	}
-	mapPattern := regexp.MustCompile(`(?s)cancellationAwareCommands = map\[string\]struct\{\}\{(.*?)\n\}`)
-	mapMatch := mapPattern.FindSubmatch(mainSource)
-	if mapMatch == nil {
-		t.Fatal("could not find cancellationAwareCommands in cmd/devtool/main.go")
+	entryPattern := regexp.MustCompile(`(?ms)^\t\{\n(.*?)^\t\},`)
+	namePattern := regexp.MustCompile(`(?m)^\t\tname:\s*"([a-z0-9-]+)",`)
+	cancelPattern := regexp.MustCompile(`(?m)^\t\tcancellationAware:\s+true,`)
+	entries := entryPattern.FindAllSubmatch(registrySource, -1)
+	if len(entries) == 0 {
+		t.Fatal("could not find commands in cmd/devtool/registry.go")
 	}
-	entryPattern := regexp.MustCompile(`"([a-z0-9-]+)":`)
-	matches := entryPattern.FindAllSubmatch(mapMatch[1], -1)
-	commandSet := make(map[string]struct{}, len(matches))
-	for _, match := range matches {
-		commandSet[string(match[1])] = struct{}{}
+	commandSet := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		nameMatch := namePattern.FindSubmatch(entry[1])
+		if nameMatch == nil {
+			t.Fatal("registry entry is missing a name")
+		}
+		if cancelPattern.Match(entry[1]) {
+			commandSet[string(nameMatch[1])] = struct{}{}
+		}
 	}
 	launcherSet := make(map[string]struct{}, len(launcherCommands))
 	for _, command := range launcherCommands {
@@ -141,6 +147,23 @@ func TestDevtoolLauncherPropagatesExternalExecutable(t *testing.T) {
 func TestDevtoolLauncherBuildsHostBinaryAndCleansTemp(t *testing.T) {
 	t.Parallel()
 	trackDevtoolInputs(t, repositoryRoot(t))
+	realBinary := devtoolBinary(t)
+	binDir := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+set -eu
+if [ -n "${GOOS:-}" ] || [ -n "${GOARCH:-}" ]; then
+  echo "fake go saw GOOS=${GOOS:-} GOARCH=${GOARCH:-}" >&2
+  exit 1
+fi
+out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cp "$FAKE_GO_BINARY_SOURCE" "$out"
+`))
 	root := t.TempDir()
 	repoDir := filepath.Join(root, "repo with space")
 	if err := os.MkdirAll(repoDir, 0o750); err != nil {
@@ -161,6 +184,12 @@ func TestDevtoolLauncherBuildsHostBinaryAndCleansTemp(t *testing.T) {
 		"GOOS":              "windows",
 		"GOARCH":            "amd64",
 		"TMPDIR":            tempDir,
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the fake go shim runs beside the caller's tools
+		"FAKE_GO_BINARY_SOURCE": realBinary,
 	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"), "changed-files", "local")
 
 	assertStatus(t, result, 0)
@@ -461,9 +490,14 @@ done
 cp "$FAKE_GO_BINARY_SOURCE" "$out"
 `))
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
-trap 'echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
-echo started > "$CTRLC_STARTED"
-while :; do sleep 1; done
+child_pid=
+trap 'if [ -n "$child_pid" ]; then kill "$child_pid" 2>/dev/null; wait "$child_pid" 2>/dev/null; fi; echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
+(
+	echo started > "$CTRLC_STARTED"
+	exec sleep 300
+) &
+child_pid=$!
+wait "$child_pid"
 `))
 	started := filepath.Join(root, "started")
 	stopped := filepath.Join(root, "stopped")
@@ -503,6 +537,93 @@ while :; do sleep 1; done
 	}
 	if got := strings.TrimSpace(string(data)); got != "stopped" {
 		t.Fatalf("foreground child marker = %q, want stopped", got)
+	}
+}
+
+// TestDevtoolLauncherStopsCleanupOnCtrlC pins that cleanup-merged-branches is
+// cancellation-aware for its foreground git children, so Ctrl+C tears down a
+// slow fetch instead of leaving it orphaned.
+func TestDevtoolLauncherStopsCleanupOnCtrlC(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatalf("create repo dir: %v", err)
+	}
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	realBinary := devtoolBinary(t)
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+cp "$FAKE_GO_BINARY_SOURCE" "$out"
+`))
+	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
+for argument in "$@"; do
+	if [ "$argument" = "fetch" ]; then
+		child_pid=
+		trap 'if [ -n "$child_pid" ]; then kill "$child_pid" 2>/dev/null; wait "$child_pid" 2>/dev/null; fi; echo stopped > "$CTRLC_STOPPED"; exit 143' INT TERM
+		(
+			echo started > "$CTRLC_STARTED"
+			exec sleep 300
+		) &
+		child_pid=$!
+		wait "$child_pid"
+	fi
+done
+exit 0
+`))
+	started := filepath.Join(root, "started")
+	stopped := filepath.Join(root, "stopped")
+	cmd := scriptCommand(t, repoDir, map[string]string{
+		"DEVTOOL":               "",
+		"DEVTOOL_REPO_ROOT":     "",
+		"FAKE_GO_BINARY_SOURCE": realBinary,
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the launcher build invokes go and git from PATH
+		"CTRLC_STARTED": started,
+		"CTRLC_STOPPED": stopped,
+	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"),
+		"cleanup-merged-branches", "--yes", "--no-gh")
+	waited := startLauncherCommand(t, cmd)
+	waitFor(t, "the cleanup git fetch child to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if err := syscall.Kill(
+		-cmd.Process.Pid,
+		syscall.SIGINT,
+	); err != nil { //testenv:allow simulates terminal Ctrl+C to the test's launcher group
+		t.Fatalf("send SIGINT to launcher group: %v", err)
+	}
+	if status := waited.wait(t, 5*time.Second); status != 130 {
+		t.Fatalf("launcher exit status = %d, want 130", status)
+	}
+	waitFor(t, "the cleanup git fetch child to stop", func() bool {
+		_, err := os.Stat(stopped)
+		return err == nil
+	})
+	data, err := os.ReadFile(stopped)
+	if err != nil {
+		t.Fatalf("read cleanup child stop marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "stopped" {
+		t.Fatalf("cleanup child marker = %q, want stopped", got)
 	}
 }
 

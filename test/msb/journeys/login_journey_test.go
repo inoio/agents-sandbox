@@ -3,6 +3,7 @@ package journeys
 import "testing"
 
 func TestMCPPersistenceWindowStartsAfterStopAndBeforeRelaunch(t *testing.T) {
+	t.Parallel()
 	indexOf := func(name string) int {
 		for index, step := range mcpLoginJourney.Steps {
 			if step.Name == name {

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // desktopNotifyArgs are the arguments the launcher's desktop notifier passes
@@ -31,6 +33,7 @@ func appleQuoted(s string) string {
 }
 
 func TestHostNotifyCommandFollowsTheLaunchersDesktopNotifier(t *testing.T) {
+	t.Parallel()
 	if hostNotifyCommand("darwin") != "osascript" || hostNotifyCommand("linux") != "notify-send" {
 		t.Errorf("hostNotifyCommand = %q (darwin), %q (linux); want osascript and notify-send",
 			hostNotifyCommand("darwin"), hostNotifyCommand("linux"))
@@ -38,6 +41,7 @@ func TestHostNotifyCommandFollowsTheLaunchersDesktopNotifier(t *testing.T) {
 }
 
 func TestHostNotifierRecordsTheNotificationsItIsAskedToShow(t *testing.T) {
+	t.Parallel()
 	notifier, err := newHostNotifier(t.TempDir(), runtime.GOOS)
 	if err != nil {
 		t.Fatal(err)
@@ -57,9 +61,11 @@ func TestHostNotifierRecordsTheNotificationsItIsAskedToShow(t *testing.T) {
 	}
 	for _, notification := range notifications {
 		//testenv:allow running the fake notifier the launcher would run
-		show := exec.CommandContext(t.Context(), resolved, desktopNotifyArgs(runtime.GOOS, notification)...)
-		if out, err := show.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", show, err, out)
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), resolved, desktopNotifyArgs(runtime.GOOS, notification)...)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", resolved, err, out)
 		}
 	}
 	shown, err := notifier.Shown()
@@ -69,6 +75,7 @@ func TestHostNotifierRecordsTheNotificationsItIsAskedToShow(t *testing.T) {
 }
 
 func TestParseDesktopNotificationReadsBothPlatformsRecords(t *testing.T) {
+	t.Parallel()
 	want := DesktopNotification{Title: `agents-sandbox: "done"`, Body: `in session 'a\b'`}
 	for goos, record := range map[string]string{
 		"linux":  want.Title + "\t" + want.Body,
@@ -90,6 +97,7 @@ func TestParseDesktopNotificationReadsBothPlatformsRecords(t *testing.T) {
 }
 
 func TestHostNotifierTakeReturnsOnlyTheNewOnes(t *testing.T) {
+	t.Parallel()
 	notifier, err := newHostNotifier(t.TempDir(), runtime.GOOS)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +133,7 @@ func TestHostNotifierTakeReturnsOnlyTheNewOnes(t *testing.T) {
 }
 
 func TestNewHostNotifierRecordsEachPlatformsArguments(t *testing.T) {
+	t.Parallel()
 	notification := DesktopNotification{Title: `agents-sandbox: "done"`, Body: `in session 'a\b'`}
 	for _, goos := range []string{"linux", "darwin"} {
 		notifier, err := newHostNotifier(t.TempDir(), goos)
@@ -133,9 +142,11 @@ func TestNewHostNotifierRecordsEachPlatformsArguments(t *testing.T) {
 		}
 		command := filepath.Join(notifier.dir, hostNotifyCommand(goos))
 		//testenv:allow running the fake notifier the launcher would run
-		show := exec.CommandContext(t.Context(), command, desktopNotifyArgs(goos, notification)...)
-		if out, err := show.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", show, err, out)
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), command, desktopNotifyArgs(goos, notification)...)
+		})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", command, err, out)
 		}
 		shown, err := notifier.Shown()
 		if err != nil || cmp.Diff([]DesktopNotification{notification}, shown) != "" {
@@ -145,6 +156,7 @@ func TestNewHostNotifierRecordsEachPlatformsArguments(t *testing.T) {
 }
 
 func TestNewHostNotifierFailsWithoutItsDir(t *testing.T) {
+	t.Parallel()
 	_, err := newHostNotifier(filepath.Join(t.TempDir(), "missing"), runtime.GOOS)
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "write the fake desktop notifier") {
 		t.Errorf("error = %v, want the failed write named, wrapping its cause", err)
@@ -160,6 +172,7 @@ func writeLog(t *testing.T, notifier *HostNotifier, content string) {
 }
 
 func TestHostNotifierReportsALogItCannotRead(t *testing.T) {
+	t.Parallel()
 	notifier, err := newHostNotifier(t.TempDir(), runtime.GOOS)
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +197,7 @@ func TestHostNotifierReportsALogItCannotRead(t *testing.T) {
 }
 
 func TestFirstOnPathPrependsDirOrAddsAPath(t *testing.T) {
+	t.Parallel()
 	separator := string(os.PathListSeparator)
 	for _, tc := range []struct {
 		env  []string

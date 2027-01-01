@@ -379,11 +379,14 @@ agents-sandbox image prune --format json        # machine-readable report on std
 ### volume prune
 
 Prune orphaned home volumes — volumes no project state file references and no adoption claim (including a
-malformed/checkout-less claim) names — once the volume itself is older than `--older-than`, even when its slug has no
+malformed/checkout-less claim) names or retains as a failed edit's replacement — once the volume itself is older than
+`--older-than`, even when its slug has no
 VM. A volume still owned by a project state reference or an adoption claim (including malformed/checkout-less) is never
 removed here — a project's stated volume is deleted only by
-[`prune --purge`](#prune---purge) (or `volume remove`). When a project's last home volume is removed, its state file is
-removed too.
+[`prune --purge`](#prune---purge) (or `volume remove`). Every volume a state retains as a failed edit's replacement is
+kept and warned as such (`still owned by <project> (retained replacement)`), and its state file survives with it; a
+stale retained record whose volume no longer exists does not keep the state alive. When a project's last home volume
+is removed, its state file is removed too, unless it still records a volume the prune kept.
 
 ```console
 agents-sandbox volume prune                     # use manual-prune-age from config (default: 7d)
@@ -1091,7 +1094,8 @@ leaving `B` in place.
 
 The subcommand needs an operator terminal to run the session. Without one a non-dry-run edit refuses before creating
 anything, because no interactive session could run. `--dry-run` needs no terminal: it prints the preview of the
-replacement volume it would create and exits.
+replacement volume it would create and exits, writing no state (a stale retained record is cleared only by the real
+edit).
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
 volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport
@@ -1102,15 +1106,30 @@ those mount points are replaced by volumes and a `..` can traverse a volume-prov
 `/bin/sh` rather than run a volume-provided executable. Beyond that, the comparison is lexical; an image symlink that
 resolves into a mount is not detected, so a custom base must not configure one.
 
-The new volume is **kept but not recorded** when the session ends without verifying a transfer: the attach drops after
+The new volume is **kept and recorded as retained** when the session ends without verifying a transfer: the attach drops after
 the session started, the login shell exits non-zero (it may have died during startup, before the operator ever saw a
 prompt), the operator declines the confirmation after a clean exit, or the final state write is refused because
 another process changed the recorded home volume while the session was open. The login profile or the operator may
 already have moved files from `/src` into it, so the edit reports the kept volume's name; the currently recorded
 volume (which may be a third volume another process recorded in the meantime, not necessarily the one named on the
 command line) stays recorded. `--rm` is not applied in this case.
-The kept replacement is not referenced by any state, so `volume prune` can reclaim it once it passes the age
-threshold; recover its files before then.
+The retained records live in the project state as the `retained_home_volumes` list; each never makes its volume the
+project's recorded home (and the recorded home is never retained), and a second or overlapping failed edit appends its
+own kept volume without dropping an earlier record. `volume prune` never reclaims a retained replacement, however old
+it is, and a state keeps every recorded volume safe through a rebuild or recovery. The error names how to release it:
+recover its files and run `agents-sandbox volume remove <name>` (that removal is allowed without `--force` when the
+retention is the only owner and clears only that record; when the guard refuses a still-owned copy of the name you can
+add `--force`), or re-run `agents-sandbox volume edit` to reuse the retained replacement — the most recently kept one
+that still exists, with stale records naming gone volumes cleared on the real edit with a warning. A reused retained
+replacement is never prefilled or chowned over, so the files already in it stay byte for byte unchanged, and the edit
+tells you so; its next successful commit records it as the home and clears only that record. A retained volume is
+never reused when it is the edit's source or the recorded home: that edit creates a fresh replacement. Only
+`volume edit` reuses a retained replacement; `volume migrate` and `volume reset` always create a fresh replacement and
+leave the retained records protecting their volumes. `--rm` removes the selected source (releasing its retained record)
+and never removes the volume the operation just committed; the previously recorded volume is never removed by these
+paths. A replacement name another volume already takes fails the edit (as it fails `migrate`/`reset`) with an error
+naming `agents-sandbox volume remove <name>` as the way to discard it, so a retry can deliberately replace a kept
+volume.
 
 The new volume is **recorded and kept, with the raw state-write error**, when the final state write installed the
 replacement in state but then failed to make the rename durable (for example a directory flush error). The replacement
@@ -1133,7 +1152,9 @@ how the new volume is handled.
 Remove one or more home volumes by name. Refuses when a volume is still owned by
 a project state file, an adoption claim, or a malformed/checkout-less claim
 (naming the owners), so a project's recorded home is never silently orphaned;
-pass `--force` to remove it anyway. Prompts for confirmation unless the global
+pass `--force` to remove it anyway. A volume whose only owners are a state's
+retained-replacement records — the keep flags a failed `volume edit` recorded —
+is not refused, and its removal clears only the records naming that volume. Prompts for confirmation unless the global
 `--yes` is set; non-interactively, `--yes` is required. The next run of an
 affected project then starts a fresh home.
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // Options configures an upstream drift report.
@@ -164,19 +165,19 @@ func writeCommitSections(
 }
 
 func isNoMergeBase(err error, output string) bool {
-	commandErr, ok := errors.AsType[*git.CommandError](err)
+	procErr, ok := errors.AsType[*proc.Error](err)
 	return ok &&
-		!git.IsSignaledCommandError(err) &&
-		commandErr.ExitCode == 1 &&
-		strings.TrimSpace(commandErr.Stderr) == "" &&
+		!proc.Signaled(err) &&
+		procErr.ExitCode == 1 &&
+		strings.TrimSpace(procErr.Stderr) == "" &&
 		output == ""
 }
 
 func writeGitFailure(stderr io.Writer, err error) int {
-	if text := git.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(stderr, text)
 	}
-	return git.ExitStatus(err)
+	return proc.ExitStatus(err)
 }
 
 func splitNonEmptyLines(output string) []string {

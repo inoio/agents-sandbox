@@ -270,6 +270,14 @@ func opencode2RefersToServer(t *testing.T, content, name string) bool {
 	return ReferencesOmittedEntry(opencode2TransferPolicy(), document, [][]string{{"mcp", "servers", name}})
 }
 
+func TestOpencode2APermissionRuleNamesALeftOutLocalServer(t *testing.T) {
+	t.Parallel()
+	require.True(t, opencode2RefersToServer(t,
+		`{"permissions":[{"action":"execute","resource":"everything_*","effect":"allow"}]}`, "everything"))
+	require.False(t, opencode2RefersToServer(t,
+		`{"permissions":[{"action":"execute","resource":"other_*","effect":"allow"}]}`, "everything"))
+}
+
 func TestOpencode2NamesThatMerelyContainAServerDoNotReferToIt(t *testing.T) {
 	t.Parallel()
 	require.False(t,

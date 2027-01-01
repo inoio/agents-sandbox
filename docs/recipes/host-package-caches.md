@@ -36,6 +36,7 @@ registry writes your real token there. Do not mount `~/.npm/_cacache` while you 
 
 The `mounts` map takes a guest target and a host source. Mount each directory at the path the tool expects inside the VM:
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 mounts:
@@ -63,6 +64,7 @@ describes, so npm keeps its own cache in the home volume.
 
 To share a cache without letting the sandbox write to it, use the long form:
 
+<!-- doc-example: config -->
 ```yaml
 mounts:
   /home/dev/.m2/repository:

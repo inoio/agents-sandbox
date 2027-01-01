@@ -666,7 +666,7 @@ func TestVolumeOwners(t *testing.T) {
 			"no-separator":        {CheckoutSlug: "checkout", Volume: "malformed"},
 		},
 	}
-	ownership := volume.NewVolumeOwnership(references, root)
+	ownership := volume.NewVolumeOwnership(references, nil, root)
 
 	want := map[string][]state.Key{
 		"referenced": {

@@ -104,6 +104,55 @@ func TestRowTableDoesNotTakeConsentFromARowAfterTheDecidingRow(t *testing.T) {
 	require.Equal(t, Consent{}, got)
 }
 
+func TestRowTableKeepsChildrenDecidedWhenItConvertsADecision(t *testing.T) {
+	t.Parallel()
+	ctx := &PolicyContext{Direction: TransferWriteBack, Document: nil}
+	withChildrenDecided := func(decision Decision) rowDecision {
+		return valueRow(func(*configdecode.TransferValue) Decision {
+			decision.ChildrenDecided = true
+			return decision
+		})
+	}
+	for name, test := range map[string]struct {
+		table rowTable
+		want  Decision
+	}{
+		"left out allowed value": {
+			table: rowTable{
+				rows:     []policyRow{row(withChildrenDecided(allow()), named("a")).leftOut()},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := unreviewed()
+				decision.ChildrenDecided = true
+				decision.LeftOutSetting = true
+				return decision
+			}(),
+		},
+		"compared endpoint": {
+			table: rowTable{
+				rows: []policyRow{
+					row(withChildrenDecided(unreviewed()), named("a")).comparingEndpoint(),
+				},
+				receiver: opencode2Policy{catalogue: nil, providers: nil},
+			},
+			want: func() Decision {
+				decision := allow()
+				decision.ChildrenDecided = true
+				return decision
+			}(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decision := test.table.decide(
+				[]string{"a"}, &configdecode.TransferValue{Kind: configdecode.TransferString}, ctx)
+
+			require.Equal(t, test.want, decision)
+		})
+	}
+}
+
 func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	t.Parallel()
 	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}
@@ -179,6 +228,8 @@ func TestRowTableOnlyComparesAnUnreviewedFixedEndpointDuringWriteBack(t *testing
 		decision := table.decide([]string{path}, node, context)
 		require.Equal(t, want, decision.Disposition, path)
 	}
+	leftOutDecision := table.decide([]string{"leftOutEndpoint"}, node, context)
+	require.True(t, leftOutDecision.LeftOutSetting)
 
 	seedDecision := table.decide([]string{"fixedEndpoint"}, node, &PolicyContext{Direction: TransferSeed})
 	require.Equal(t, Unreviewed, seedDecision.Disposition)
@@ -341,6 +392,8 @@ var pinnedRows = map[string][]string{
 		"model_providers.*.request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms: fixed",
 		"model_providers.*.experimental_bearer_token: fixed",
 		"model_providers.*.env_key: fixed",
+		"model_providers.*.query_params: fixed",
+		"model_providers.*.query_params.api-version: fixed",
 		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file: fixed",
 		"openai_base_url|chatgpt_base_url: fixed",
 		"profiles.*.openai_base_url|chatgpt_base_url: fixed",
@@ -399,6 +452,7 @@ var pinnedRows = map[string][]string{
 		"permission: fixed, ordered group below",
 		"permission.*: fixed",
 		"permission.*.*: fixed",
+		"permission.*: fixed",
 		"permission: fixed",
 		"shell: fixed, exact below",
 		"share: left out",
@@ -413,36 +467,63 @@ var pinnedRows = map[string][]string{
 		"mcp.servers: fixed",
 		"mcp.servers.*.headers: fixed",
 		"mcp.servers.*.headers.*: fixed",
+		"mcp.servers.*.identity: left out",
 		"mcp.*.headers: fixed",
 		"mcp.*.headers.*: fixed",
+		"mcp.*.identity: left out",
 		"mcp.context7: fixed",
 		"mcp.context7.type: fixed",
 		"mcp.context7.url: fixed",
 		"mcp.context7.oauth: fixed",
 		"mcp.context7.environment: fixed",
-		"mcp.context7.command|cwd: named",
+		"mcp.context7.environment.*: fixed",
+		"mcp.context7.command: fixed",
+		"mcp.context7.cwd: fixed",
+		"mcp.context7.disabled|enabled: fixed",
 		"mcp.servers.context7: fixed",
 		"mcp.servers.context7.type: fixed",
 		"mcp.servers.context7.url: fixed",
 		"mcp.servers.context7.oauth: fixed",
 		"mcp.servers.context7.environment: fixed",
-		"mcp.servers.context7.command|cwd: named",
+		"mcp.servers.context7.environment.*: fixed",
+		"mcp.servers.context7.command: fixed",
+		"mcp.servers.context7.cwd: fixed",
+		"mcp.servers.context7.disabled|enabled: fixed",
 		"mcp.github: fixed",
 		"mcp.github.type: fixed",
 		"mcp.github.url: fixed",
 		"mcp.github.oauth: fixed",
 		"mcp.github.environment: fixed",
-		"mcp.github.command|cwd: named",
+		"mcp.github.environment.*: fixed",
+		"mcp.github.command: fixed",
+		"mcp.github.cwd: fixed",
+		"mcp.github.disabled|enabled: fixed",
 		"mcp.servers.github: fixed",
 		"mcp.servers.github.type: fixed",
 		"mcp.servers.github.url: fixed",
 		"mcp.servers.github.oauth: fixed",
 		"mcp.servers.github.environment: fixed",
-		"mcp.servers.github.command|cwd: named",
+		"mcp.servers.github.environment.*: fixed",
+		"mcp.servers.github.command: fixed",
+		"mcp.servers.github.cwd: fixed",
+		"mcp.servers.github.disabled|enabled: fixed",
+		"mcp.servers.*.type: fixed",
+		"mcp.servers.*.command: fixed",
+		"mcp.servers.*.disabled|enabled: fixed",
+		"mcp.servers.*.environment: fixed",
+		"mcp.servers.*.environment.*: fixed",
+		"mcp.servers.*.cwd: fixed",
+		"mcp.*.type: fixed",
+		"mcp.*.command: fixed",
+		"mcp.*.disabled|enabled: fixed",
+		"mcp.*.environment: fixed",
+		"mcp.*.environment.*: fixed",
+		"mcp.*.cwd: fixed",
 		"providers: left out",
 		"providers.*: left out",
 		"providers.*.package: fixed, exact",
 		"providers.*.name: left out",
+		"providers.*.identity: left out",
 		"providers.*.env: fixed, exact",
 		"providers.*.settings: left out",
 		"providers.*.settings.baseURL: fixed, endpoint",
@@ -481,4 +562,112 @@ var pinnedRows = map[string][]string{
 		"agent.*.permission|permissions: named, ordered group below",
 		"agent|command|instructions: named",
 	},
+	piPolicyName: {
+		"defaultProvider: fixed",
+		"defaultThinkingLevel: fixed",
+		"defaultModel: fixed",
+		"enabledModels: fixed",
+		"modelThinkingLevels: fixed",
+		"modelThinkingLevels.*: fixed",
+		"defaultProjectTrust: fixed",
+		"defaultTools: fixed",
+		"extensions: fixed",
+		"images.blockImages: fixed",
+		"quietStartup: fixed",
+		"hideThinkingBlock|collapseChangelog|enableSkillCommands|showHardwareCursor|fullscreenCopyOnSelect: fixed",
+		"tuiMode: fixed",
+		"fullscreenExitOutput: fixed",
+		"fullscreenScrollbar: fixed",
+		"outputPad: fixed",
+		"editorPaddingX: fixed",
+		"autocompleteMaxVisible: fixed",
+		"fullscreenWheelScrollLines: fixed",
+		"httpIdleTimeoutMs|websocketConnectTimeoutMs: fixed",
+		"transport: fixed",
+		"cacheWarming: fixed",
+		"enableAnalytics: fixed",
+		"theme: fixed",
+		"images: fixed",
+		"images.autoResize: fixed",
+		"compaction: fixed",
+		"compaction.enabled: fixed",
+		"compaction.reserveTokens|keepRecentTokens: fixed",
+		"compaction.modelOverrides: fixed",
+		"compaction.modelOverrides.*: fixed",
+		"compaction.modelOverrides.*.reserveTokens|keepRecentTokens: fixed",
+		"branchSummary: fixed",
+		"branchSummary.reserveTokens: fixed",
+		"branchSummary.skipPrompt: fixed",
+		"retry: fixed",
+		"retry.enabled: fixed",
+		"retry.maxRetries|baseDelayMs|maxAgentDelayMs: fixed",
+		"retry.provider: fixed",
+		"retry.provider.timeoutMs|maxRetries|maxRetryDelayMs: fixed",
+		"terminal: fixed",
+		"terminal.showImages|clearOnShrink|showTerminalProgress: fixed",
+		"terminal.imageWidthCells: fixed",
+		"terminal.images: fixed",
+		"terminal.hyperlinks|trueColor: fixed",
+		"markdown: fixed",
+		"markdown.codeBlockIndent: fixed",
+		"markdown.mermaid: fixed",
+		"markdown.showLinkUrls: fixed",
+		"codemode: fixed",
+		"codemode.mode: fixed",
+		"codemode.inlineBudget: fixed",
+		"notices|warnings: fixed",
+		"notices.cacheMisses|cacheWarming|compactionCosts|reasoningDrops: fixed",
+		"warnings.anthropicExtraUsage: fixed",
+		"thinkingBudgets: fixed",
+		"thinkingBudgets.minimal|low|medium|high: fixed",
+		"queueMode: named",
+		"websockets: named",
+		"showCacheMissNotices: named",
+		"retry.maxDelayMs: named",
+		"sessionShareDestination: named",
+		"skills: fixed",
+		"packages: fixed",
+		"httpProxy: fixed",
+		"apiKeys: fixed",
+		"sessionDir: fixed",
+		"externalEditor: fixed",
+		"shellPath: fixed",
+		"shellCommandPrefix: fixed",
+		"npmCommand|selfUpdateCommand: fixed",
+		"prompts: fixed",
+		"themes: fixed",
+	},
+}
+
+func TestWordRowLeavesAnOffListStringToTheUserTier(t *testing.T) {
+	t.Parallel()
+	decide := wordRow("allow", "deny")
+
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		want Decision
+	}{
+		"reviewed word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "allow"}, allow(),
+		},
+		"off-list word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"}, unreviewed(),
+		},
+		"empty word": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: ""}, unreviewed(),
+		},
+		"reference": {
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${MODE}"},
+			refuse(ReasonUnauthorizedReference),
+		},
+		"wrong kind": {
+			&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue},
+			refuse(ReasonValueOutsideDomain),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, decide(opencode2Policy{}, nil, test.node, nil))
+		})
+	}
 }

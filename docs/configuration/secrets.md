@@ -54,6 +54,7 @@ may contain **any characters** including `@`. `host` and `hosts` are optional wh
 but otherwise required — entries with neither hosts nor a dangerous flag are dropped with a warning. JSON is also
 accepted (YAML 1.2 is a JSON superset).
 
+<!-- doc-example: secret -->
 ```yaml
 # .agents-sandbox/env.secret.yaml
 GITHUB_TOKEN:
@@ -199,6 +200,7 @@ By default microsandbox replaces a secret's placeholder in every request header 
 program inside the sandbox put the placeholder in a header the upstream echoes back, and read the real secret from
 the response. `header_fields` restricts substitution to the header names you list:
 
+<!-- doc-example: secret -->
 ```yaml
 # .agents-sandbox/env.secret.yaml
 GITHUB_TOKEN:
@@ -378,6 +380,7 @@ jq -n --arg domain "$ENTERPRISE_DOMAIN" '{
 	-X POST --data @- "$SERVER/api/credential" >/dev/null
 ```
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 home:
@@ -389,6 +392,7 @@ home:
 For GitHub Enterprise (GHE.com), define the token with both hosts `opencode2` calls for the domain `example.ghe.com`,
 and allow that domain in the network policy:
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 GH_COPILOT_REFRESH_TOKEN:
@@ -398,6 +402,7 @@ GH_COPILOT_REFRESH_TOKEN:
     - api.example.ghe.com
 ```
 
+<!-- doc-example: config -->
 ```yaml
 # ~/.config/agents-sandbox/config.yaml
 network:

@@ -1,12 +1,11 @@
 package changed
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"go/build"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,19 +15,36 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
-func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
-	t.Helper()
-	previous := devtoolgit.SetCommand(handler)
-	t.Cleanup(func() { devtoolgit.SetCommand(previous) })
+type fakeGitRunner struct {
+	run func(repo string, args []string) (string, error)
 }
 
-func stubMake(t *testing.T, handler func(name string, args, env []string) (string, error)) {
+func (runner fakeGitRunner) Run(_ context.Context, repo string, args ...string) (string, error) {
+	return runner.run(repo, args)
+}
+
+func (fakeGitRunner) RunInput(context.Context, string, string, ...string) (string, error) {
+	panic("unexpected RunInput call")
+}
+
+func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) devtoolgit.Runner {
 	t.Helper()
-	previous := runMakeCommand
-	runMakeCommand = handler
-	t.Cleanup(func() { runMakeCommand = previous })
+	return fakeGitRunner{run: func(repo string, args []string) (string, error) {
+		return handler(repo, args...)
+	}}
+}
+
+func stubMake(handler func(ctx context.Context, name string, args, env []string) (string, error)) proc.RunnerFunc {
+	return func(ctx context.Context, argv []string, opts proc.Options) (proc.Output, error) {
+		if len(argv) == 0 {
+			return proc.Output{}, errors.New("empty make argv")
+		}
+		output, err := handler(ctx, argv[0], argv[1:], opts.Env)
+		return proc.Output{Stdout: output}, err
+	}
 }
 
 func gitKey(args []string) string {
@@ -46,9 +62,9 @@ type localGitFixture struct {
 	recordDiffArgs  *[]string
 }
 
-func stubLocalGit(t *testing.T, fixture localGitFixture) {
+func stubLocalGit(t *testing.T, fixture localGitFixture) devtoolgit.Runner {
 	t.Helper()
-	stubGit(t, func(repo string, args ...string) (string, error) {
+	return stubGit(t, func(repo string, args ...string) (string, error) {
 		if fixture.recordRepo != nil {
 			*fixture.recordRepo = repo
 		}
@@ -84,15 +100,15 @@ type branchGitFixture struct {
 	untrackedOutput string
 }
 
-func stubBranchGit(t *testing.T, fixture branchGitFixture) {
+func stubBranchGit(t *testing.T, fixture branchGitFixture) devtoolgit.Runner {
 	t.Helper()
 	if fixture.base == "" {
 		fixture.base = "main"
 	}
-	stubGit(t, func(_ string, args ...string) (string, error) {
+	return stubGit(t, func(_ string, args ...string) (string, error) {
 		switch gitKey(args) {
 		case "merge-base " + fixture.base + " HEAD":
-			return fixture.mergeBaseOutput, fixture.mergeBaseErr
+			return strings.TrimRight(fixture.mergeBaseOutput, "\n"), fixture.mergeBaseErr
 		case "diff --no-renames --name-only basehash":
 			return fixture.diffOutput, fixture.diffErr
 		case "diff --no-renames --name-status basehash", "ls-files --others --exclude-standard":
@@ -108,14 +124,14 @@ func TestFiles(t *testing.T) {
 	t.Run("local modified and untracked", func(t *testing.T) {
 		var repoSeen string
 		var diffSeen bool
-		stubLocalGit(t, localGitFixture{
+		runner := stubLocalGit(t, localGitFixture{
 			headExists:      true,
 			diffOutput:      "internal/foo/foo.go\n",
 			untrackedOutput: "internal/new.go\n",
 			recordRepo:      &repoSeen,
 			recordDiff:      &diffSeen,
 		})
-		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		got, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Local})
 		if err != nil {
 			t.Fatalf("Files: %v", err)
 		}
@@ -130,13 +146,13 @@ func TestFiles(t *testing.T) {
 
 	t.Run("status prefixes modified deleted and untracked", func(t *testing.T) {
 		var diffArgs []string
-		stubLocalGit(t, localGitFixture{
+		runner := stubLocalGit(t, localGitFixture{
 			headExists:      true,
 			diffOutput:      "M\tinternal/foo/foo.go\nD\tdocs/guide.md\n",
 			untrackedOutput: "internal/new.go\n",
 			recordDiffArgs:  &diffArgs,
 		})
-		got, err := Files(Options{Repo: "/repo", Mode: Local, WithStatus: true})
+		got, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Local, WithStatus: true})
 		if err != nil {
 			t.Fatalf("Files: %v", err)
 		}
@@ -152,11 +168,11 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("branch uses merge base", func(t *testing.T) {
-		stubBranchGit(t, branchGitFixture{
+		runner := stubBranchGit(t, branchGitFixture{
 			mergeBaseOutput: "basehash\n",
 			diffOutput:      "internal/extra.go\ninternal/foo/foo.go\n",
 		})
-		got, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		got, err := Files(context.Background(), runner, Options{Repo: "/repo", Base: "main", Mode: Branch})
 		if err != nil {
 			t.Fatalf("Files: %v", err)
 		}
@@ -164,20 +180,20 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("branch merge base error is ErrUnresolvableBase", func(t *testing.T) {
-		stubBranchGit(t, branchGitFixture{
+		runner := stubBranchGit(t, branchGitFixture{
 			base:            "no-such-ref",
 			mergeBaseOutput: "nonempty despite error",
 			mergeBaseErr:    errors.New("boomerang"),
 		})
-		_, err := Files(Options{Repo: "/repo", Base: "no-such-ref", Mode: Branch})
+		_, err := Files(context.Background(), runner, Options{Repo: "/repo", Base: "no-such-ref", Mode: Branch})
 		if !errors.Is(err, ErrUnresolvableBase) {
 			t.Fatalf("err = %v, want ErrUnresolvableBase", err)
 		}
 	})
 
 	t.Run("branch empty merge base is ErrUnresolvableBase", func(t *testing.T) {
-		stubBranchGit(t, branchGitFixture{})
-		_, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		runner := stubBranchGit(t, branchGitFixture{})
+		_, err := Files(context.Background(), runner, Options{Repo: "/repo", Base: "main", Mode: Branch})
 		if !errors.Is(err, ErrUnresolvableBase) {
 			t.Fatalf("err = %v, want ErrUnresolvableBase", err)
 		}
@@ -185,11 +201,11 @@ func TestFiles(t *testing.T) {
 
 	t.Run("branch diff failure is returned", func(t *testing.T) {
 		diffErr := errors.New("diff failed")
-		stubBranchGit(t, branchGitFixture{
+		runner := stubBranchGit(t, branchGitFixture{
 			mergeBaseOutput: "basehash\n",
 			diffErr:         diffErr,
 		})
-		_, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		_, err := Files(context.Background(), runner, Options{Repo: "/repo", Base: "main", Mode: Branch})
 		if !errors.Is(err, diffErr) {
 			t.Fatalf("err = %v, want diff failure", err)
 		}
@@ -198,20 +214,45 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("branch cancellation is a context error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		runner := stubGit(t, func(_ string, args ...string) (string, error) {
+			if gitKey(args) != "merge-base main HEAD" {
+				t.Fatalf("unexpected git command: %v", args)
+			}
+			cancel()
+			return "", context.Canceled
+		})
+		_, err := Files(ctx, runner, Options{Repo: "/repo", Base: "main", Mode: Branch})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, ErrUnresolvableBase) {
+			t.Fatalf("err = %v, want context.Canceled rather than ErrUnresolvableBase", err)
+		}
+	})
+
 	t.Run("local diff failure is returned", func(t *testing.T) {
 		diffErr := errors.New("diff failed")
-		stubLocalGit(t, localGitFixture{headExists: true, diffErr: diffErr})
-		if _, err := Files(Options{Repo: "/repo", Mode: Local}); !errors.Is(err, diffErr) {
+		runner := stubLocalGit(t, localGitFixture{headExists: true, diffErr: diffErr})
+		if _, err := Files(
+			context.Background(),
+			runner,
+			Options{Repo: "/repo", Mode: Local},
+		); !errors.Is(
+			err,
+			diffErr,
+		) {
 			t.Fatalf("err = %v, want diff failure", err)
 		}
 	})
 
 	t.Run("unborn local head lists untracked", func(t *testing.T) {
-		stubLocalGit(t, localGitFixture{
+		runner := stubLocalGit(t, localGitFixture{
 			headExists:      false,
 			untrackedOutput: "new.go\n",
 		})
-		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		got, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Local})
 		if err != nil {
 			t.Fatalf("Files: %v", err)
 		}
@@ -220,15 +261,15 @@ func TestFiles(t *testing.T) {
 
 	t.Run("untracked listing failure is returned", func(t *testing.T) {
 		lsErr := errors.New("ls-files failed")
-		stubLocalGit(t, localGitFixture{headExists: false, untrackedErr: lsErr})
-		if _, err := Files(Options{Repo: "/repo", Mode: Local}); !errors.Is(err, lsErr) {
+		runner := stubLocalGit(t, localGitFixture{headExists: false, untrackedErr: lsErr})
+		if _, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Local}); !errors.Is(err, lsErr) {
 			t.Fatalf("err = %v, want ls-files failure", err)
 		}
 	})
 
 	t.Run("empty output is nil", func(t *testing.T) {
-		stubLocalGit(t, localGitFixture{headExists: true})
-		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		runner := stubLocalGit(t, localGitFixture{headExists: true})
+		got, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Local})
 		if err != nil {
 			t.Fatalf("Files: %v", err)
 		}
@@ -238,11 +279,11 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("unknown mode is rejected", func(t *testing.T) {
-		stubGit(t, func(_ string, args ...string) (string, error) {
+		runner := stubGit(t, func(_ string, args ...string) (string, error) {
 			t.Fatalf("unexpected git command: %v", args)
 			return "", nil
 		})
-		_, err := Files(Options{Repo: "/repo", Mode: Mode("bogus")})
+		_, err := Files(context.Background(), runner, Options{Repo: "/repo", Mode: Mode("bogus")})
 		if err == nil || !strings.Contains(err.Error(), "unknown mode: bogus") {
 			t.Fatalf("err = %v, want unknown mode", err)
 		}
@@ -367,6 +408,31 @@ func TestMapTargets(t *testing.T) {
 				"changed-targets-test",
 				"compile-changed",
 				"docs-linkcheck",
+				"docs-linkcheck-test",
+				"enqueue-pr-test",
+				"lint-changed",
+				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
+				"test-changed",
+				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-greptile-test",
+				"wait-for-review-test",
+			},
+		},
+		{
+			name:  "devtool docs-examples command selects docs targets and devtool tests",
+			files: []string{"cmd/devtool/docs_examples.go"},
+			want: []string{
+				"backport-audit-test",
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-changed",
+				"docs-linkcheck",
+				"docs-linkcheck-test",
 				"enqueue-pr-test",
 				"lint-changed",
 				"open-backport-pr-test",
@@ -390,6 +456,7 @@ func TestMapTargets(t *testing.T) {
 				"changed-targets-test",
 				"compile-changed",
 				"docs-linkcheck",
+				"docs-linkcheck-test",
 				"enqueue-pr-test",
 				"lint-changed",
 				"open-backport-pr-test",
@@ -413,6 +480,7 @@ func TestMapTargets(t *testing.T) {
 				"changed-targets-test",
 				"compile-changed",
 				"docs-linkcheck",
+				"docs-linkcheck-test",
 				"enqueue-pr-test",
 				"lint-changed",
 				"open-backport-pr-test",
@@ -457,6 +525,30 @@ func TestMapTargets(t *testing.T) {
 				"compile-changed",
 				"docs-linkcheck",
 				"journeys-summary-test",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "docsexamples package selects docs-linkcheck and its fixtures",
+			files: []string{"internal/docsexamples/validate.go"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"docs-linkcheck-test",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "docs-examples fixture test selects docs targets",
+			files: []string{"test/scripts/docs_examples_test.go"},
+			want: []string{
+				"compile-changed",
+				"docs-linkcheck",
+				"docs-linkcheck-test",
 				"lint-changed",
 				"test-changed",
 				"validate-fmt",
@@ -613,6 +705,9 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: "internal/devtool/classify/rules.go", want: true},
 		{path: "cmd/devtool/classify_changes.go", want: true},
 		{path: "cmd/devtool/classify_changes_test.go", want: true},
+		{path: "internal/devtool/cleanup/eligibility.go", want: true},
+		{path: "cmd/devtool/cleanup_merged_branches.go", want: true},
+		{path: "cmd/devtool/cleanup_merged_branches_test.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {
@@ -738,13 +833,13 @@ func TestMappedTargetsExistInMakefile(t *testing.T) {
 	}
 }
 
-func stubPackagesGit(t *testing.T, paths ...string) {
+func stubPackagesGit(t *testing.T, paths ...string) devtoolgit.Runner {
 	t.Helper()
 	output := ""
 	if len(paths) > 0 {
 		output = strings.Join(paths, "\n") + "\n"
 	}
-	stubGit(t, func(repo string, args ...string) (string, error) {
+	return stubGit(t, func(repo string, args ...string) (string, error) {
 		switch gitKey(args) {
 		case "rev-parse --verify --quiet HEAD":
 			return "abc\n", nil
@@ -764,8 +859,8 @@ func TestPackages(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "internal/foo/foo.go", "package foo\n")
 		write(t, repo, "internal/foo/extra.go", "package foo\n")
-		stubPackagesGit(t, "internal/foo/foo.go", "internal/foo/extra.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/foo/foo.go", "internal/foo/extra.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -779,8 +874,8 @@ func TestPackages(t *testing.T) {
 		write(t, repo, "internal/z/z.go", "package z\n")
 		write(t, repo, "internal/a/a.go", "package a\n")
 		write(t, repo, "cmd/app/main.go", "package main\n")
-		stubPackagesGit(t, "internal/z/z.go", "cmd/app/main.go", "internal/a/a.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/z/z.go", "cmd/app/main.go", "internal/a/a.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -792,8 +887,8 @@ func TestPackages(t *testing.T) {
 
 	t.Run("non-Go change selects nothing", func(t *testing.T) {
 		repo := t.TempDir()
-		stubPackagesGit(t, "README.md", "docs/guide.md")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "README.md", "docs/guide.md")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -804,8 +899,8 @@ func TestPackages(t *testing.T) {
 
 	t.Run("deleted package directory is skipped", func(t *testing.T) {
 		repo := t.TempDir()
-		stubPackagesGit(t, "internal/gone/x.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/gone/x.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -817,8 +912,8 @@ func TestPackages(t *testing.T) {
 	t.Run("non-directory parent is skipped", func(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "blocked", "not a directory\n")
-		stubPackagesGit(t, "blocked/x.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "blocked/x.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -830,8 +925,8 @@ func TestPackages(t *testing.T) {
 	t.Run("directory with no Go files is skipped", func(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "internal/empty/README.md", "# t\n")
-		stubPackagesGit(t, "internal/empty/foo.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/empty/foo.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -843,8 +938,8 @@ func TestPackages(t *testing.T) {
 	t.Run("directory with only dotfile Go is skipped", func(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "internal/dot/.hidden.go", "package dot\n")
-		stubPackagesGit(t, "internal/dot/foo.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/dot/foo.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -861,8 +956,8 @@ func TestPackages(t *testing.T) {
 		if err := os.Symlink("missing", filepath.Join(repo, "internal", "link", "broken.go")); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		stubPackagesGit(t, "internal/link/broken.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/link/broken.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -877,8 +972,8 @@ func TestPackages(t *testing.T) {
 		write(t, repo, "nested/module/main.go", "package main\n")
 		write(t, repo, "nested/module/sub/x.go", "package sub\n")
 		write(t, repo, "nested/top.go", "package nested\n")
-		stubPackagesGit(t, "nested/module/main.go", "nested/module/sub/x.go", "nested/top.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "nested/module/main.go", "nested/module/sub/x.go", "nested/top.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -890,8 +985,8 @@ func TestPackages(t *testing.T) {
 	t.Run("non-Go before Go continues to Go", func(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "internal/foo/foo.go", "package foo\n")
-		stubPackagesGit(t, "README.md", "internal/foo/foo.go")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "README.md", "internal/foo/foo.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -903,8 +998,8 @@ func TestPackages(t *testing.T) {
 	t.Run("non-Go file beside Go file selects nothing", func(t *testing.T) {
 		repo := t.TempDir()
 		write(t, repo, "internal/foo/foo.go", "package foo\n")
-		stubPackagesGit(t, "internal/foo/README.md")
-		got, err := Packages(repo, "", Local)
+		runner := stubPackagesGit(t, "internal/foo/README.md")
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -915,7 +1010,7 @@ func TestPackages(t *testing.T) {
 }
 
 func TestPackagesWithTags(t *testing.T) {
-	newRepo := func(t *testing.T) string {
+	newRepo := func(t *testing.T) (string, devtoolgit.Runner) {
 		t.Helper()
 		repo := t.TempDir()
 		write(t, repo, "internal/unit/unit.go", "package unit\n")
@@ -925,7 +1020,7 @@ func TestPackagesWithTags(t *testing.T) {
 		write(t, repo, "internal/testonly/only_test.go", "//go:build integration\n\npackage testonly\n")
 		write(t, repo, "internal/mixed/mixed.go", "package mixed\n")
 		write(t, repo, "internal/mixed/extra.go", "//go:build integration\n\npackage mixed\n")
-		stubPackagesGit(t,
+		runner := stubPackagesGit(t,
 			"internal/unit/unit.go",
 			"internal/integration/only.go",
 			"internal/msb/only.go",
@@ -934,11 +1029,12 @@ func TestPackagesWithTags(t *testing.T) {
 			"internal/mixed/mixed.go",
 			"internal/mixed/extra.go",
 		)
-		return repo
+		return repo, runner
 	}
 
 	t.Run("unit tags exclude integration and msb only packages", func(t *testing.T) {
-		got, err := Packages(newRepo(t), "", Local, "microsandbox_ffi_path")
+		repo, runner := newRepo(t)
+		got, err := Packages(context.Background(), runner, repo, "", Local, "microsandbox_ffi_path")
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -949,7 +1045,17 @@ func TestPackagesWithTags(t *testing.T) {
 	})
 
 	t.Run("full tags keep integration msb and test-only packages", func(t *testing.T) {
-		got, err := Packages(newRepo(t), "", Local, "integration", "msb", "microsandbox_ffi_path")
+		repo, runner := newRepo(t)
+		got, err := Packages(
+			context.Background(),
+			runner,
+			repo,
+			"",
+			Local,
+			"integration",
+			"msb",
+			"microsandbox_ffi_path",
+		)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -967,7 +1073,8 @@ func TestPackagesWithTags(t *testing.T) {
 	})
 
 	t.Run("multiple tags are conjunctive", func(t *testing.T) {
-		got, err := Packages(newRepo(t), "", Local, "msb")
+		repo, runner := newRepo(t)
+		got, err := Packages(context.Background(), runner, repo, "", Local, "msb")
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -978,7 +1085,8 @@ func TestPackagesWithTags(t *testing.T) {
 	})
 
 	t.Run("no tags keeps any Go file directory", func(t *testing.T) {
-		got, err := Packages(newRepo(t), "", Local)
+		repo, runner := newRepo(t)
+		got, err := Packages(context.Background(), runner, repo, "", Local)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -1002,8 +1110,8 @@ func TestPackagesWithTags(t *testing.T) {
 		t.Setenv("CGO_ENABLED", "0")
 		repo := t.TempDir()
 		write(t, repo, "internal/cgoonly/only.go", "//go:build cgo\n\npackage cgoonly\n")
-		stubPackagesGit(t, "internal/cgoonly/only.go")
-		got, err := Packages(repo, "", Local, "microsandbox_ffi_path")
+		runner := stubPackagesGit(t, "internal/cgoonly/only.go")
+		got, err := Packages(context.Background(), runner, repo, "", Local, "microsandbox_ffi_path")
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -1016,8 +1124,8 @@ func TestPackagesWithTags(t *testing.T) {
 func TestPackagesModuleInputs(t *testing.T) {
 	for _, input := range []string{"go.mod", "go.sum", ".golangci.yml"} {
 		t.Run("module input "+input+" selects the whole module", func(t *testing.T) {
-			stubPackagesGit(t, input)
-			got, err := Packages(t.TempDir(), "", Local)
+			runner := stubPackagesGit(t, input)
+			got, err := Packages(context.Background(), runner, t.TempDir(), "", Local)
 			if err != nil {
 				t.Fatalf("Packages: %v", err)
 			}
@@ -1030,14 +1138,14 @@ func TestPackagesModuleInputs(t *testing.T) {
 
 func TestPackagesErrors(t *testing.T) {
 	t.Run("unresolvable base selects the whole module", func(t *testing.T) {
-		stubGit(t, func(_ string, args ...string) (string, error) {
+		runner := stubGit(t, func(_ string, args ...string) (string, error) {
 			if gitKey(args) == "merge-base no-such-ref HEAD" {
 				return "", errors.New("unknown ref")
 			}
 			t.Fatalf("unexpected git command: %v", args)
 			return "", nil
 		})
-		got, err := Packages(t.TempDir(), "no-such-ref", Branch)
+		got, err := Packages(context.Background(), runner, t.TempDir(), "no-such-ref", Branch)
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
@@ -1048,7 +1156,7 @@ func TestPackagesErrors(t *testing.T) {
 
 	t.Run("git failure propagates", func(t *testing.T) {
 		lsErr := errors.New("ls-files failed")
-		stubGit(t, func(_ string, args ...string) (string, error) {
+		runner := stubGit(t, func(_ string, args ...string) (string, error) {
 			switch gitKey(args) {
 			case "rev-parse --verify --quiet HEAD":
 				return "", errors.New("unborn")
@@ -1059,7 +1167,7 @@ func TestPackagesErrors(t *testing.T) {
 				return "", nil
 			}
 		})
-		if _, err := Packages(t.TempDir(), "", Local); !errors.Is(err, lsErr) {
+		if _, err := Packages(context.Background(), runner, t.TempDir(), "", Local); !errors.Is(err, lsErr) {
 			t.Fatalf("err = %v, want ls-files failure", err)
 		}
 	})
@@ -1171,13 +1279,13 @@ func TestFullTargets(t *testing.T) {
 		t.Setenv("DEVTOOL_TEST_KEEP", "keep")
 		var gotName string
 		var gotArgs, gotEnv []string
-		stubMake(t, func(name string, args, env []string) (string, error) {
+		runner := stubMake(func(_ context.Context, name string, args, env []string) (string, error) {
 			gotName = name
 			gotArgs = slices.Clone(args)
 			gotEnv = slices.Clone(env)
 			return "lint test lint-changed\n", nil
 		})
-		got, err := FullTargets("/repo", "")
+		got, err := FullTargets(context.Background(), runner, "/repo", "")
 		if err != nil {
 			t.Fatalf("FullTargets: %v", err)
 		}
@@ -1217,23 +1325,23 @@ func TestFullTargets(t *testing.T) {
 	})
 
 	t.Run("custom make command", func(t *testing.T) {
-		stubMake(t, func(name string, _ []string, _ []string) (string, error) {
+		runner := stubMake(func(_ context.Context, name string, _ []string, _ []string) (string, error) {
 			if name != "gmake" {
 				t.Fatalf("make command = %q, want gmake", name)
 			}
 			return "lint\n", nil
 		})
-		if _, err := FullTargets("/repo", "gmake"); err != nil {
+		if _, err := FullTargets(context.Background(), runner, "/repo", "gmake"); err != nil {
 			t.Fatalf("FullTargets: %v", err)
 		}
 	})
 
 	t.Run("make failure is reported", func(t *testing.T) {
 		makeErr := errors.New("no rule")
-		stubMake(t, func(string, []string, []string) (string, error) {
+		runner := stubMake(func(context.Context, string, []string, []string) (string, error) {
 			return "lint test", makeErr
 		})
-		got, err := FullTargets("/repo", "")
+		got, err := FullTargets(context.Background(), runner, "/repo", "")
 		if !errors.Is(err, makeErr) {
 			t.Fatalf("err = %v, want make failure", err)
 		}
@@ -1243,78 +1351,34 @@ func TestFullTargets(t *testing.T) {
 	})
 
 	t.Run("empty target list is rejected", func(t *testing.T) {
-		stubMake(t, func(string, []string, []string) (string, error) {
+		runner := stubMake(func(context.Context, string, []string, []string) (string, error) {
 			return " \n\t ", nil
 		})
-		_, err := FullTargets("/repo", "")
+		_, err := FullTargets(context.Background(), runner, "/repo", "")
 		if err == nil || err.Error() != "empty target list" {
 			t.Fatalf("err = %v, want empty target list", err)
 		}
 	})
-}
 
-type fakeMakeProcess struct {
-	output []byte
-	err    error
-}
-
-func (f fakeMakeProcess) Output() ([]byte, error) {
-	return f.output, f.err
-}
-
-func TestDefaultRunMake(t *testing.T) {
-	stubNewMakeExec := func(t *testing.T, fn func(name string, args, env []string) processCommand) {
-		t.Helper()
-		previous := newMakeExecCommand
-		newMakeExecCommand = fn
-		t.Cleanup(func() { newMakeExecCommand = previous })
-	}
-
-	t.Run("captures output", func(t *testing.T) {
-		stubNewMakeExec(t, func(name string, args, env []string) processCommand {
-			if name != "make" || cmp.Diff([]string{"-s"}, args) != "" || cmp.Diff([]string{"MAKEFLAGS="}, env) != "" {
-				t.Fatalf("unexpected make invocation: %q %v %v", name, args, env)
+	t.Run("caller context cancellation propagates", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		runner := stubMake(func(callCtx context.Context, _ string, _ []string, _ []string) (string, error) {
+			if callCtx != ctx {
+				t.Errorf("runner context = %v, want caller context %v", callCtx, ctx)
 			}
-			return fakeMakeProcess{output: []byte("out\n")}
+			cancel()
+			if !errors.Is(callCtx.Err(), context.Canceled) {
+				t.Errorf("forwarded context did not observe cancellation: %v", callCtx.Err())
+			}
+			return "lint test", callCtx.Err()
 		})
-		output, err := defaultRunMake("make", []string{"-s"}, []string{"MAKEFLAGS="})
-		if err != nil {
-			t.Fatalf("defaultRunMake: %v", err)
+		got, err := FullTargets(ctx, runner, "/repo", "")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
-		if output != "out\n" {
-			t.Fatalf("output = %q, want out\\n", output)
-		}
-	})
-
-	t.Run("returns error", func(t *testing.T) {
-		makeErr := errors.New("make failed")
-		stubNewMakeExec(t, func(string, []string, []string) processCommand {
-			return fakeMakeProcess{output: []byte("partial"), err: makeErr}
-		})
-		output, err := defaultRunMake("make", []string{"-s"}, nil)
-		if !errors.Is(err, makeErr) {
-			t.Fatalf("err = %v, want make failure", err)
-		}
-		if output != "" {
-			t.Fatalf("output = %q, want empty", output)
-		}
-	})
-
-	t.Run("constructs exec command", func(t *testing.T) {
-		command := defaultNewMakeExecCommand(
-			"agents-sandbox-test-make",
-			[]string{"-s", "print-check-targets"},
-			[]string{"MAKEFLAGS="},
-		)
-		cmd, ok := command.(*exec.Cmd)
-		if !ok {
-			t.Fatalf("command = %T, want *exec.Cmd", command)
-		}
-		if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{"agents-sandbox-test-make", "-s", "print-check-targets"}) {
-			t.Fatalf("Args = %v", cmd.Args)
-		}
-		if diff := cmp.Diff([]string{"MAKEFLAGS="}, cmd.Env, cmpopts.EquateEmpty()); diff != "" {
-			t.Fatalf("Env = %v, want MAKEFLAGS= (-want +got):\n%s", cmd.Env, diff)
+		if got != nil {
+			t.Fatalf("FullTargets = %v, want nil", got)
 		}
 	})
 }

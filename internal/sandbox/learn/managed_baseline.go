@@ -225,15 +225,38 @@ func (r *Run) RecordManagedBaseline(
 // none.
 const provisioningGenerationFile = "managed-baseline.generation"
 
+// ProvisionReport is what GuardProvisioning's provision callback reports about
+// the provisioning it ran. LauncherFiles are the files the launcher wrote into
+// the home, by VM absolute path, and Complete whether it wrote all of it;
+// RefusedBeforeWrite reports a failure the provisioning returned before its
+// first write or removal, which left the home holding what it held. Only that
+// report keeps a recorded baseline: it is the callback's word, and the guard
+// cannot see for itself what the provisioning touched.
+type ProvisionReport struct {
+	// LauncherFiles carry ProvisionOutcome.LauncherHomeFiles; nil on a
+	// provisioning that did not write all of it.
+	LauncherFiles map[string][]byte
+	// Complete reports that the provisioning wrote every file, reconciled the
+	// main config, and left no unit member unapplied.
+	Complete bool
+	// RefusedBeforeWrite reports a failure that happened before the first
+	// write or removal, so the home holds what the previous provisioning left.
+	RefusedBeforeWrite bool
+}
+
 // GuardProvisioning runs provision, which provisions the key's home and
-// returns what it wrote and whether it wrote all of it, under the key's
-// baseline lock. Before provisioning it draws the key's next provisioning
-// generation, which it returns, so a provisioning that does not finish leaves
-// the recorded baseline bound to an earlier one. Still holding the lock, it
-// rebinds the baseline to the new generation only while the provisioning
-// matches it: a host config changed after the session started would read as
-// the session's change. Every run that provisions the key's home goes through
-// it, so a session never compares against provisioning it did not start from.
+// reports what it wrote, whether it wrote all of it, and whether the
+// provisioning refused before its first write, under the key's baseline lock.
+// Before provisioning it draws the key's next provisioning generation, which
+// it returns, so a provisioning that does not finish leaves the recorded
+// baseline bound to an earlier one. Still holding the lock, it rebinds the
+// baseline to the new generation: unchanged in content while the provisioning
+// refused before its first write, since nothing was written and the home still
+// holds what it describes, and to the provisioning's fingerprint while the
+// provisioning matches it, so a host config changed after the session started
+// does not read as the session's change. Every run that provisions the key's
+// home goes through it, so a session never compares against provisioning it
+// did not start from.
 // When it cannot draw a generation it removes the current one and the
 // baseline before it provisions.
 // Its error wraps ErrManagedBaselineMissing when there is no baseline; when it
@@ -242,7 +265,7 @@ const provisioningGenerationFile = "managed-baseline.generation"
 // lock it still draws a generation and removes the baseline, unlocked, before
 // it provisions.
 func GuardProvisioning(
-	k state.Key, policy transfer.WriteBackPolicy, provision func() (map[string][]byte, bool),
+	k state.Key, policy transfer.WriteBackPolicy, provision func() ProvisionReport,
 ) (uint64, error) {
 	release, lockErr := hostlock.AcquireExclusive(state.ProjectVMLockDir(k), managedBaselineLockName)
 	if lockErr != nil {
@@ -263,23 +286,31 @@ func GuardProvisioning(
 		provision()
 		return 0, errors.Join(fenceErr, retireErr, removeErr)
 	}
-	launcherFiles, provisioned := provision()
+	report := provision()
 	if keptErr != nil {
 		return generation, keptErr
 	}
-	return generation, confirmManagedBaseline(k, kept, generation, launcherFiles, provisioned, policy)
+	return generation, confirmManagedBaseline(k, kept, generation, report, policy)
 }
 
-// confirmManagedBaseline rebinds kept, the key's baseline, to generation only
-// while launcherFiles match it, under the baseline lock the caller holds, and
-// removes it otherwise.
+// confirmManagedBaseline rebinds kept, the key's baseline, to generation under
+// the baseline lock the caller holds. A provisioning the report says refused
+// before its first write keeps it unchanged in content: nothing was written,
+// so the home still holds what kept describes. A provisioning that wrote the
+// whole unit with the same effect rebinds it to that fingerprint; any other
+// outcome removes it, whatever its writes already landed.
 func confirmManagedBaseline(
-	k state.Key, kept managedBaselineSidecar, generation uint64,
-	launcherFiles map[string][]byte, provisioned bool, policy transfer.WriteBackPolicy,
+	k state.Key, kept managedBaselineSidecar, generation uint64, report ProvisionReport,
+	policy transfer.WriteBackPolicy,
 ) error {
+	if report.RefusedBeforeWrite {
+		return writeManagedBaseline(k, generation, provisionedBaseline{
+			fingerprint: *kept.Effect, members: kept.Members, held: kept.Held,
+		})
+	}
 	reason := ErrHomeNotProvisioned
-	if provisioned {
-		fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
+	if report.Complete {
+		fingerprint, err := fingerprintProvisioned(provisionedUnit(report.LauncherFiles, policy), policy)
 		if err == nil && kept.Effect.Equal(fingerprint) {
 			// The paths the user patterns held, and the members, stay those of
 			// the session the baseline was recorded for.

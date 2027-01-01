@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 const (
@@ -200,7 +201,7 @@ func failureDetail(combined string, err error) string {
 	if detail := strings.TrimSpace(combined); detail != "" {
 		return detail
 	}
-	if detail := strings.TrimSpace(gh.Stderr(err)); detail != "" {
+	if detail := strings.TrimSpace(proc.Stderr(err)); detail != "" {
 		return detail
 	}
 	return err.Error()

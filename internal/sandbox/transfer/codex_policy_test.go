@@ -194,6 +194,56 @@ func TestCodexPolicyDecidesWithoutContextAndPreservesRefusals(t *testing.T) {
 	require.Equal(t, ReasonValueOutsideDomain, decision.Reason)
 }
 
+func TestCodexModelProviderDecisionUsesContextAndDeclaredProviders(t *testing.T) {
+	t.Parallel()
+	parse := func(document string) *configdecode.TransferDocument {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte(document), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		return parsed
+	}
+	declared := parse("model_provider = \"corp\"\n[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n")
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		ctx  *PolicyContext
+		want Decision
+	}{
+		"without context": {
+			node: lookupMember(parse(`model_provider = "openai"`), "model_provider"),
+			ctx:  nil,
+			want: allow(),
+		},
+		"declared provider": {
+			node: lookupMember(parse(`model_provider = "corp"`), "model_provider"),
+			ctx:  &PolicyContext{Document: declared},
+			want: allow(),
+		},
+		"non-string spelled like a declared provider": {
+			node: &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "corp"},
+			ctx:  &PolicyContext{Document: declared},
+			want: refuse(ReasonValueOutsideDomain),
+		},
+		"off-list provider with unrelated left-out path": {
+			node: lookupMember(parse(`model_provider = "ollama"`), "model_provider"),
+			ctx: &PolicyContext{
+				Document: parse(`model_provider = "ollama"`), LeftOut: [][]string{{"model_providers", "other"}},
+			},
+			want: allow(),
+		},
+		"provider left out": {
+			node: lookupMember(parse(`model_provider = "corp"`), "model_provider"),
+			ctx: &PolicyContext{
+				Document: parse(`model_provider = "corp"`), LeftOut: [][]string{{"model_providers", "corp"}},
+			},
+			want: refuse(ReasonValueOutsideDomain),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, codexModelProviderDecision(nil, test.node, test.ctx))
+		})
+	}
+}
+
 func TestCodexWriteBackSavesOnlyItsListedPlainSettings(t *testing.T) {
 	const baseline = `model = "gpt-5"
 review_model = "gpt-5"
@@ -261,8 +311,13 @@ base_url = "https://llm.corp.example/v1"
 		"tui.theme",
 	}, changedPathNames(result.Changes))
 	require.ElementsMatch(t, []string{
-		"model_context_window", "features.view_image", "features.unified_exec", "features.future_flag",
+		"model_context_window", "features.view_image", "features.unified_exec",
 	}, result.LeftOut)
+	futureFlag := settingByPath(result.Settings, "features", "future_flag")
+	require.NotNil(t, futureFlag, "an unreviewed feature is offered on its own line")
+	require.True(t, futureFlag.Asked)
+	require.True(t, futureFlag.Selectable)
+	require.Equal(t, "true or false", futureFlag.Shown)
 	require.Nil(t, lookupMember(result.Effect, "model_context_window"))
 	require.Nil(t, lookupMember(result.Effect, "features", "view_image"))
 	require.Nil(t, lookupMember(result.Effect, "features", "future_flag"))
@@ -659,6 +714,20 @@ func TestCodexWriteBackRefusesRemovingASecuritySetting(t *testing.T) {
 	}
 }
 
+// codex notes on its own that it detected no screen reader; a save that only
+// finds this marker has nothing to ask.
+func TestCodexWriteBackIgnoresTheScreenReaderDetectionMarker(t *testing.T) {
+	t.Parallel()
+
+	result := codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5\"\n[tui]\nscreen_reader_detection_done = true\n")
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.LeftOut)
+	require.Empty(t, result.Unreviewed)
+	require.Empty(t, result.Settings)
+}
+
 func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {
 	t.Parallel()
 	const provisioned = `model = "gpt-5"
@@ -723,7 +792,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`review_model = "a b"`:                                     outside,
 		`model_provider = "openai"`:                                "",
 		`model_provider = "ollama"`:                                "",
-		`model_provider = "corp"`:                                  outside,
+		`model_provider = "corp"`:                                  unreviewed,
 		`model_provider = true`:                                    outside,
 		`model_provider = "${X}"`:                                  ReasonUnauthorizedReference,
 		`model_reasoning_effort = "xhigh"`:                         "",
@@ -731,13 +800,13 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`model_reasoning_effort = "abcdefghijklmnopq"`:             outside,
 		`plan_mode_reasoning_effort = "low"`:                       "",
 		`model_reasoning_summary = "concise"`:                      "",
-		`model_reasoning_summary = "long"`:                         outside,
+		`model_reasoning_summary = "long"`:                         unreviewed,
 		`model_verbosity = "high"`:                                 "",
-		`model_verbosity = "xhigh"`:                                outside,
+		`model_verbosity = "xhigh"`:                                unreviewed,
 		`web_search = "live"`:                                      "",
 		`web_search = true`:                                        outside,
 		`file_opener = "vscode-insiders"`:                          "",
-		`file_opener = "sh"`:                                       outside,
+		`file_opener = "sh"`:                                       unreviewed,
 		`model_context_window = 272000`:                            "",
 		`model_context_window = 0`:                                 "",
 		`model_context_window = 100000000`:                         "",
@@ -774,7 +843,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`approval_policy.granular.rules = true`:                    outside,
 		`profile = 1`:                                              outside,
 		`sandbox_mode = "danger-full-access"`:                      "",
-		`sandbox_mode = "off"`:                                     outside,
+		`sandbox_mode = "off"`:                                     unreviewed,
 		`openai_base_url = "https://x.example"`:                    outside,
 		`chatgpt_base_url = "https://x.example"`:                   outside,
 		`profiles.work.chatgpt_base_url = "https://x.example"`:     outside,
@@ -793,7 +862,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`model_providers.corp.name = 1`:                            outside,
 		`model_providers.corp.name = "OpenAI"`:                     unreviewed,
 		`model_providers.corp.wire_api = "responses"`:              "",
-		`model_providers.corp.wire_api = "chat"`:                   outside,
+		`model_providers.corp.wire_api = "chat"`:                   unreviewed,
 		`model_providers.corp.requires_openai_auth = false`:        "",
 		`model_providers.corp.requires_openai_auth = true`:         outside,
 		`model_providers.corp.supports_websockets = false`:         "",
@@ -804,6 +873,8 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`model_providers.corp.stream_idle_timeout_ms = 10000001`:   outside,
 		`model_providers.corp.websocket_connect_timeout_ms = -1`:   outside,
 		`model_providers.corp.usage_url = "https://x.example/u"`:   unreviewed,
+		`model_providers.corp.query_params = {}`:                   outside,
+		`model_providers.corp.query_params = 1`:                    outside,
 		`model_providers.corp.query_params.api-version = "1"`:      outside,
 		`model_providers.corp.http_headers.X-Corp = "abcd1234efg"`: ReasonExcludedPath,
 		`model_providers.corp.env_http_headers.X = "CORP"`:         outside,
@@ -818,6 +889,45 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 			want = []TransferReason{reason}
 		}
 		require.Equal(t, want, reasons(codexSeed(t, document).Refusals), document)
+	}
+}
+
+// The api-version query parameter is the only member of a provider's
+// query_params table the policy admits, and its value must be a date, its
+// -preview variant, or the word preview; every other member or shape refuses
+// where it sits, naming the parameter.
+func TestCodexPolicyJudgesQueryParamsByItsParameters(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		line     string
+		value    any
+		reason   TransferReason
+		location string
+	}{
+		"a date":             {line: `query_params = { api-version = "2025-04-01" }`, value: "2025-04-01"},
+		"a previewed date":   {line: `query_params = { api-version = "2025-04-01-preview" }`, value: "2025-04-01-preview"},
+		"the preview word":   {line: `query_params = { api-version = "preview" }`, value: "preview"},
+		"a plain number":     {line: `query_params = { api-version = "1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"another shape":      {line: `query_params = { api-version = "2025-4-1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"a reference":        {line: `query_params = { api-version = "${API_VERSION}" }`, reason: ReasonUnauthorizedReference, location: "model_providers.corp.query_params.api-version"},
+		"a non-string":       {line: `query_params = { api-version = 1 }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.api-version"},
+		"another parameter":  {line: `query_params = { sig = "2024-02-01" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.sig"},
+		"an extra parameter": {line: `query_params = { api-version = "2025-04-01-preview", sig = "1" }`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params.sig"},
+		"an empty table":     {line: `query_params = {}`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params"},
+		"a scalar":           {line: `query_params = 1`, reason: ReasonValueOutsideDomain, location: "model_providers.corp.query_params"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexSeed(t, corpProvider(test.line))
+			if test.reason != "" {
+				require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
+				require.Equal(t, []string{test.location}, locations(result.Refusals), name)
+				return
+			}
+			require.Empty(t, result.Refusals, name)
+			parameters := codexSettings(t, result)["model_providers"].(map[string]any)["corp"].(map[string]any)
+			require.Equal(t, map[string]any{"api-version": test.value}, parameters["query_params"], name)
+		})
 	}
 }
 
@@ -945,8 +1055,9 @@ func TestCodexBearerTokenRefusesWhereNoSecretCouldReplaceIt(t *testing.T) {
 		result := codexSeed(t, test.document)
 		require.Equal(t, test.reasons, reasons(result.Refusals), name)
 		for _, refusal := range result.Refusals {
-			require.Equal(t, refusal.Reason == ReasonExcludedPath, len(refusal.Location) == 0,
-				"%s: only a copied value refuses the file as a whole", name)
+			if refusal.Reason == ReasonExcludedPath {
+				require.NotNil(t, refusal.Collision, "%s: only a copied value refuses the file as a whole", name)
+			}
 		}
 		require.Empty(t, result.Content, name)
 	}
@@ -1286,16 +1397,37 @@ model_providers.corp.usage_url = "https://x.example/u"
 	}, locations)
 }
 
-func TestCodexCredentialStoreDecisionAdmitsOnlyKnownStores(t *testing.T) {
+func TestCodexCredentialStoreDecisionOffersUnknownStores(t *testing.T) {
 	t.Parallel()
-	for name, node := range map[string]*configdecode.TransferValue{
-		"unknown store": {Kind: configdecode.TransferString, Scalar: "bogus"},
-		"not a string":  {Kind: configdecode.TransferBool, Scalar: "file"},
+	for name, test := range map[string]struct {
+		node *configdecode.TransferValue
+		want Disposition
+	}{
+		"unknown store": {&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "bogus"}, Unreviewed},
+		"known store":   {&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "keyring"}, Unreviewed},
+		"file store":    {&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "file"}, Allow},
+		"not a string":  {&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "file"}, Refuse},
+		"secret-shaped": {
+			&configdecode.TransferValue{
+				Kind: configdecode.TransferString, Scalar: "sk-ant-api03-abcdefghijkl",
+			},
+			Refuse,
+		},
 	} {
-		decision := codexCredentialStoreDecision([]string{secretshape.MCPCredentialStoreKey}, node, nil)
+		decision := codexCredentialStoreDecision([]string{secretshape.MCPCredentialStoreKey}, test.node, nil)
 
-		require.Equal(t, Refuse, decision.Disposition, name)
+		require.Equal(t, test.want, decision.Disposition, name)
 	}
+}
+
+func TestCodexUnknownCredentialStoreLeafSkipsTheShapeRules(t *testing.T) {
+	t.Parallel()
+	result := codexSeed(t, `mcp_oauth_credentials_store = "ephemeral"`+"\n")
+
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals))
+	require.Equal(t,
+		[]DeclarablePath{{Path: []string{"mcp_oauth_credentials_store"}, Container: false}},
+		result.Declarable)
 }
 
 func TestCodexShowsTheIDOfAServerAndOfAProvider(t *testing.T) {
@@ -1437,4 +1569,63 @@ func TestCodexNewProviderConsentsGuardTheirInputsAndExistingProviders(t *testing
 		},
 	)
 	require.False(t, ok)
+}
+
+func TestCodexVocabularyRowsOfferOffListStrings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ document, setting string }{
+		"credential store":  {"cli_auth_credentials_store = \"somewhere\"\n", "cli_auth_credentials_store"},
+		"model provider":    {"model_provider = \"corp\"\n", "model_provider"},
+		"reasoning summary": {"model_reasoning_summary = \"verbose\"\n", "model_reasoning_summary"},
+		"verbosity":         {"model_verbosity = \"extreme\"\n", "model_verbosity"},
+		"web search":        {"web_search = \"someday\"\n", "web_search"},
+		"file opener":       {"file_opener = \"emacs\"\n", "file_opener"},
+		"sandbox mode":      {"sandbox_mode = \"someday\"\n", "sandbox_mode"},
+		"wire api":          {"[model_providers.corp]\nwire_api = \"chat\"\n", "model_providers.corp"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, codexTransferPolicy(), codexConfigFile(test.document))
+
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Nil(t, setting.Refusal)
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.NotEmpty(t, setting.Warning)
+			require.Empty(t, setting.Shown, "an unknown word may be a secret")
+		})
+	}
+}
+
+func TestCodexVocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
+	t.Parallel()
+	const (
+		outside = ReasonValueOutsideDomain
+		ref     = ReasonUnauthorizedReference
+	)
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"credential store type":      {"cli_auth_credentials_store = 5\n", outside},
+		"credential store reference": {"cli_auth_credentials_store = \"${STORE}\"\n", ref},
+		"credential store secret": {
+			"cli_auth_credentials_store = \"sk-ant-api03-abcdefghijkl\"\n", ReasonExcludedPath,
+		},
+		"model provider type":       {"model_provider = 5\n", outside},
+		"model provider reference":  {"model_provider = \"${PROVIDER}\"\n", ref},
+		"summary type":              {"model_reasoning_summary = 5\n", outside},
+		"summary reference":         {"model_reasoning_summary = \"${SUMMARY}\"\n", ref},
+		"verbosity reference":       {"model_verbosity = \"${LEVEL}\"\n", ref},
+		"web search type":           {"web_search = true\n", outside},
+		"file opener type":          {"file_opener = 5\n", outside},
+		"sandbox mode type":         {"sandbox_mode = true\n", outside},
+		"wire api type":             {corpProvider("wire_api = 5"), outside},
+		"untrusted approval policy": {"approval_policy = \"untrusted\"\n", outside},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{test.reason}, reasons(codexSeed(t, test.document).Refusals))
+		})
+	}
 }

@@ -47,6 +47,18 @@ experimental_bearer_token = "opaque-gateway-value-without-a-shape"
 	}
 }
 
+func TestCodexWriteBackSavesAnUnrelatedChangeBesideAnImportedUnknownStore(t *testing.T) {
+	t.Parallel()
+	const store = "cli_auth_credentials_store = \"somewhere\"\n"
+	baseline := "model = \"gpt-5\"\n" + store
+	candidate := "model = \"gpt-5.6\"\n" + store
+
+	result := codexWriteBack(t, baseline, candidate)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+}
+
 func TestCodexWriteBackRefusesANewLiteralTokenForAnUninterceptedPort(t *testing.T) {
 	t.Parallel()
 	const baseline = `model = "gpt-5"`
@@ -160,6 +172,57 @@ experimental_bearer_token = "` + token + `"
 		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"model"}}}}})
 	require.Empty(t, none.Refusals)
 	require.Empty(t, none.Changes, "the model is saved only with the new provider")
+}
+
+// An admitted query_params is part of the provider entry the write-back holds
+// fixed: an unchanged one keeps the save clean, one the session changed or
+// added refuses at the entry, and a member that is not api-version refuses
+// like it does on import.
+func TestCodexWriteBackHoldsAProviderQueryParamsAtItsBaseline(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		baseline  string
+		candidate string
+		reason    TransferReason // empty keeps the entry
+		location  []string
+	}{
+		"kept": {
+			baseline:  corpProvider(`query_params = { api-version = "2025-04-01-preview" }`),
+			candidate: corpProvider(`query_params = { api-version = "2025-04-01-preview" }`),
+		},
+		"changed version": {
+			baseline:  corpProvider(`query_params = { api-version = "2025-04-01-preview" }`),
+			candidate: corpProvider(`query_params = { api-version = "2025-05-01-preview" }`),
+			reason:    ReasonWriteBackChanged, location: []string{"model_providers", "corp"},
+		},
+		"another member": {
+			baseline:  corpProvider(`query_params = { api-version = "2025-04-01-preview" }`),
+			candidate: corpProvider(`query_params = { api-version = "2025-04-01-preview", format = "json" }`),
+			reason:    ReasonValueOutsideDomain, location: []string{"model_providers", "corp", "query_params", "format"},
+		},
+		"added table": {
+			baseline:  corpProvider(),
+			candidate: corpProvider(`query_params = { api-version = "2025-04-01-preview" }`),
+			reason:    ReasonWriteBackChanged, location: []string{"model_providers", "corp"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, test.baseline, test.candidate)
+
+			if test.reason != "" {
+				require.Equal(t, []TransferReason{test.reason}, refusalReasons(result), name)
+				require.Equal(t, test.location, result.Refusals[0].Refusal.Location, name)
+				require.Empty(t, result.Changes, name)
+				require.Nil(t, result.Effect, name)
+				return
+			}
+			require.Empty(t, result.Refusals, name)
+			require.Empty(t, result.Changes, name)
+			entry := codexResultSettings(t, result)["model_providers"].(map[string]any)["corp"].(map[string]any)
+			require.Equal(t, map[string]any{"api-version": "2025-04-01-preview"}, entry["query_params"], name)
+		})
+	}
 }
 
 func TestCodexWriteBackRefusesChangesToAnExistingProvider(t *testing.T) {

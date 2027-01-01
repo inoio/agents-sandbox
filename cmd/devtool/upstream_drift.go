@@ -30,7 +30,7 @@ Exit status: 0 on success (drift or not); 2 on a usage or repository error;
 later git failures propagate their stderr and non-zero exit status.
 `
 
-func runUpstreamDrift(args []string, stdout, stderr io.Writer) int {
+func runUpstreamDrift(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	base := "origin/main"
 	repo := ""
 	noFetch := false
@@ -80,5 +80,5 @@ func runUpstreamDrift(args []string, stdout, stderr io.Writer) int {
 		NoFetch: noFetch,
 		Quiet:   quiet,
 	}
-	return upstreamDrift(context.Background(), git.DefaultRunner(), options, stdout, stderr)
+	return upstreamDrift(ctx, git.DefaultRunner(), options, stdout, stderr)
 }

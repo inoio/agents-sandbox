@@ -1,0 +1,102 @@
+package journeys
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// TestPiSeedSettingsDocumentHoldsTheAssertedValues pins the host settings the
+// strict-pi-seed journey's scope assertions read back, so a shifted fixture
+// cannot sail through the journey's own checks with a value pi records
+// differently.
+func TestPiSeedSettingsDocumentHoldsTheAssertedValues(t *testing.T) {
+	t.Parallel()
+	settings, err := decodeJSONSettings(piSeedSettingsDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction, _ := settings["compaction"].(map[string]any)
+	if compaction["enabled"] != true || compaction["reserveTokens"] != int64(16384) {
+		t.Errorf("compaction = %v, want enabled with 16384 reserveTokens:\n%s", compaction, piSeedSettingsDocument)
+	}
+	codemode, _ := settings["codemode"].(map[string]any)
+	if codemode["inlineBudget"] != int64(0) {
+		t.Errorf("codemode = %v, want inlineBudget 0:\n%s", codemode, piSeedSettingsDocument)
+	}
+	budgets, _ := settings["thinkingBudgets"].(map[string]any)
+	if budgets["low"] != int64(1024) {
+		t.Errorf("thinkingBudgets = %v, want low 1024:\n%s", budgets, piSeedSettingsDocument)
+	}
+}
+
+// TestPiSeedScopeProblemPinsTheManagedSettings walks piSeedScopeProblem over
+// the managed settings the journey cares about: the imported preferences and
+// tools, and every state key, left-out setting, and stray value it must
+// refuse.
+func TestPiSeedScopeProblemPinsTheManagedSettings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		managed string
+		fails   bool
+	}{
+		"the imported settings": {managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+		})},
+		"another theme": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "light", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+		})},
+		"the quiet startup flag unset": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "defaultTools": []any{"read", "bash", "-powershell"},
+		})},
+		"the startup tools pi keeps": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"bash", "edit"},
+		})},
+		"the startup tools pi restores": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash"},
+		})},
+		"the tool pi starts with replaced": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"x", "bash", "-powershell"},
+		})},
+		"a second tool of pi's set replaced": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "y", "-powershell"},
+		})},
+		"the excluded tool unmarked": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-z"},
+		})},
+		"the schema link": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"$schema": "https://pi.dev/schemas/settings.schema.json",
+		})},
+		"the state pi recorded": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"lastChangelogVersion": "1.12.0",
+		})},
+		"the package left out": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"packages": []any{piSeedPackage},
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := piSeedScopeProblem(test.managed)
+			if (err != nil) != test.fails {
+				t.Errorf("problem = %v, want one: %v", err, test.fails)
+			}
+		})
+	}
+}
+
+// TestPiSeedScopeProblemNamesTheDecodedCause pins the failure a managed
+// settings document that is not decodeable reports, so a swallowed decode
+// error cannot wear an unrelated refusal and its cause keeps its wrap.
+func TestPiSeedScopeProblemNamesTheDecodedCause(t *testing.T) {
+	t.Parallel()
+	err := piSeedScopeProblem("not-json")
+	if err == nil || !strings.HasPrefix(err.Error(), "decode the managed settings") {
+		t.Errorf("decode error = %v, want the decode failure the managed settings carry", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("decode error = %v, want the decoded cause underneath", err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 )
 
 func TestVibeCoreSessionSelectsTheStubModel(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["mistral-vibe"]
 	if !ok || !slices.Contains(coreSessionJourney.Harnesses, "mistral-vibe") {
 		t.Fatal("mistral-vibe has no adapter or core-session coverage")
@@ -62,6 +63,7 @@ func TestVibeCoreSessionSelectsTheStubModel(t *testing.T) {
 }
 
 func TestVibeWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["mistral-vibe"]
 	if !ok {
 		t.Fatal("mistral-vibe has no adapter")

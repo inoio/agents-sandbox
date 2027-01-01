@@ -229,7 +229,7 @@ func TestClassifyVolumeOwnersSkipsEmptyClaimVolume(t *testing.T) {
 		},
 	}
 	scope := purgeScope{slugs: map[string]struct{}{"checkout": {}}}
-	ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+	ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, nil, root)
 	owned, elsewhere := ownership.SplitByScope("", scope.volumeScope())
 	if len(owned) != 0 || len(elsewhere) != 0 {
 		t.Fatalf("owned = %v, elsewhere = %v, want both empty", owned, elsewhere)
@@ -486,7 +486,7 @@ func TestClassifyVolumeOwnersFailsClosedOnAMalformedClaim(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+			ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, nil, root)
 			owned, elsewhere := ownership.SplitByScope(volumeName, tc.scope.volumeScope())
 			if len(owned) != 0 {
 				t.Errorf("owned = %v, want none for a malformed claim", owned)
@@ -726,6 +726,29 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 	})
 }
 
+func TestSweepStaleStateRemovesVolumeLessStateAndKeepsLiveVolumeState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	emptyKey := state.Key{Slug: "purge-sweep-empty", Agent: "opencode"}
+	liveKey := state.Key{Slug: "purge-sweep-live", Agent: "opencode"}
+	if err := seedHomeState(emptyKey, state.HomeState{ImageDigest: "digest"}); err != nil {
+		t.Fatalf("seed volume-less state: %v", err)
+	}
+	if err := seedHomeState(liveKey, state.HomeState{HomeVolume: "live-vol"}); err != nil {
+		t.Fatalf("seed live-volume state: %v", err)
+	}
+
+	plan := &RemovalPlan{Keys: []state.Key{emptyKey, liveKey}}
+	if err := sweepPlan(plan); err != nil {
+		t.Fatalf("sweepStaleState: %v", err)
+	}
+	if _, err := state.ReadState(emptyKey); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("volume-less state should be removed, err = %v", err)
+	}
+	if _, err := state.ReadState(liveKey); err != nil {
+		t.Errorf("state naming a live volume should survive, err = %v", err)
+	}
+}
+
 // TestRemoveSandboxesWarnsAndJoinsFailures pins the stop failure and the removal
 // failure of the sandbox step.
 func TestRemoveSandboxesWarnsAndJoinsFailures(t *testing.T) {
@@ -809,7 +832,7 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 		t.Cleanup(func() { removeHomeStateIf = stub })
 
 		ui := termiotest.NewTestMock(t)
-		removeStateForGoneKeys(&ui, map[state.Key]int{key: 1}, map[state.Key]int{key: 1})
+		removeStateForGoneKeys(context.Background(), &ui, map[state.Key]int{key: 1}, map[state.Key]int{key: 1})
 		if !called {
 			t.Error("removeStateForGoneKeys did not route through removeHomeStateIf")
 		}
@@ -975,11 +998,42 @@ func TestExecuteJoinsStateAndDirRemovalFailures(t *testing.T) {
 	}
 }
 
+// TestRemoveStateProcessesKeysAfterAFailedOne pins that a failed state removal
+// skips only its own key: the failing key comes first, and the later key is
+// still processed, so one unreadable state never decides whether another is
+// reclaimed.
+func TestRemoveStateProcessesKeysAfterAFailedOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	failing := state.Key{Slug: "aaaa-failing"}
+	succeeding := state.Key{Slug: "bbbb-succeeding"}
+	// A non-empty directory named state.yaml makes the state unreadable, so
+	// RemoveHomeStateIf fails for the failing key.
+	stateYAML := filepath.Join(state.KeyDir(failing), "state.yaml")
+	if err := os.MkdirAll(stateYAML, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateYAML, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedHomeState(succeeding, state.HomeState{}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	plan := &RemovalPlan{Keys: []state.Key{failing, succeeding}}
+	ui := &termiotest.Mock{}
+	errs := plan.removeState(context.Background(), map[string]struct{}{}, ui)
+	if len(errs) != 1 {
+		t.Errorf("errs = %v, want only the failing key's error", errs)
+	}
+	if _, err := state.ReadState(succeeding); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("the later key must still be processed after the failed one, got %v", err)
+	}
+}
+
 // TestStateRemovableAfterVolumes pins the tear-down predicate: a state with no
 // volume is removable, a settled or pending volume follows the removed set, and
 // a surviving volume keeps the state.
 func TestStateRemovableAfterVolumes(t *testing.T) {
-	predicate := stateRemovableAfterVolumes(map[string]struct{}{"removed": {}})
+	predicate := stateRemovableAfterVolumes(map[string]struct{}{"removed": {}}, nil)
 	cases := []struct {
 		name  string
 		state state.HomeState
@@ -990,6 +1044,236 @@ func TestStateRemovableAfterVolumes(t *testing.T) {
 		{"settled volume surviving", state.HomeState{HomeVolume: "survivor"}, false},
 		{"recovered volume removed", state.HomeState{RecoveredHomeVolume: "removed"}, true},
 		{"recovered volume surviving", state.HomeState{RecoveredHomeVolume: "survivor"}, false},
+		{"retained volume removed", state.HomeState{RetainedHomeVolumes: []string{"removed"}}, true},
+		{"retained volume surviving", state.HomeState{RetainedHomeVolumes: []string{"survivor"}}, false},
+		{
+			"settled removed while retained survives",
+			state.HomeState{HomeVolume: "removed", RetainedHomeVolumes: []string{"survivor"}},
+			false,
+		},
+		{
+			"settled survives while retained removed",
+			state.HomeState{HomeVolume: "survivor", RetainedHomeVolumes: []string{"removed"}},
+			false,
+		},
+		{
+			"settled and retained removed",
+			state.HomeState{HomeVolume: "removed", RetainedHomeVolumes: []string{"removed"}},
+			true,
+		},
+		{
+			"recovered removed while settled survives",
+			state.HomeState{HomeVolume: "survivor", RecoveredHomeVolume: "removed"},
+			false,
+		},
+		{
+			"one of several retained volumes survives",
+			state.HomeState{RetainedHomeVolumes: []string{"removed", "survivor"}},
+			false,
+		},
+		{
+			"all recorded volumes removed",
+			state.HomeState{
+				HomeVolume:          "removed",
+				RecoveredHomeVolume: "removed",
+				RetainedHomeVolumes: []string{"removed", "removed"},
+			},
+			true,
+		},
+		{
+			"empty retained entry ignored",
+			state.HomeState{RetainedHomeVolumes: []string{"", "removed"}},
+			true,
+		},
+		{
+			"empty retained entry before a surviving volume",
+			state.HomeState{RetainedHomeVolumes: []string{"", "survivor"}},
+			false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := predicate(&tc.state); got != tc.want {
+				t.Errorf("removable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExecutePurgeJoinsStateRetainedLookupFailure pins that failing to check a
+// retained replacement at the runtime while deciding which states to drop
+// warns, joins the error, and leaves the state file in place.
+func TestExecutePurgeJoinsStateRetainedLookupFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	const slug = "purge-lookupfail-1mjusbm3wikhb0"
+	retained := naming.HomeVolumeName(slug, "opencode", "20260101T000000")
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{GetVolumeErr: errBoom})
+
+	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if err := plan.Execute(context.Background(), false, false, &ui); !errors.Is(err, errBoom) {
+		t.Fatalf("Execute error = %v, want %v", err, errBoom)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
+		return strings.Contains(s, "failed to check the retained replacement volume")
+	}) {
+		t.Errorf("WarnCalls = %v, want the retained-volume lookup failure warning", ui.WarnCalls)
+	}
+	if _, err := state.ReadState(key); err != nil {
+		t.Errorf("state should survive the failed retained-volume lookup, err = %v", err)
+	}
+}
+
+// TestExecutePurgeKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot
+// pins the #1043 purge data-loss race: the earlier volume list omits the
+// replacement a concurrent edit created and retained after the list was taken.
+// The state is its only retention record and must survive because the
+// replacement exists at the runtime when the state is decided.
+func TestExecutePurgeKeepsStateWhoseRetainedReplacementAppearedAfterTheListSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	const (
+		slug        = "purge-lateretained-1mjusbm3wikhb0"
+		staleVolume = "agents-sandbox-home-purge-lateretained-1mjusbm3wikhb0-opencode-20260806T143022"
+		newRetained = "agents-sandbox-home-purge-lateretained-1mjusbm3wikhb0-opencode-20260806T143099"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		ListVolumesFn: func(context.Context) ([]msb.VolumeHandle, error) {
+			return []msb.VolumeHandle{staleHomeHandle(staleVolume)}, nil
+		},
+	}
+	client.RemoveVolumeFn = func(_ context.Context, name string) error {
+		if name != staleVolume {
+			return nil
+		}
+		client.Volumes = append(client.Volumes, &msbtest.MockVolumeHandle{Name_: newRetained})
+		return seedHomeState(key, state.HomeState{RetainedHomeVolumes: []string{newRetained}})
+	}
+	msbtest.WithMsbMock(t, client)
+
+	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if err := plan.Execute(context.Background(), false, false, &ui); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !slices.Contains(client.RemovedVolumes, staleVolume) {
+		t.Errorf("RemovedVolumes = %v, want the stale volume removed", client.RemovedVolumes)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("state whose retained replacement appeared after the snapshot must survive, got err=%v", err)
+	}
+	if diff := cmp.Diff([]string{newRetained}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
+func TestExecutePurgeDropsAStateWhoseOnlyRetainedVolumeIsGone(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	const slug = "purge-gone-retained-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		RetainedHomeVolumes: []string{naming.HomeVolumeName(slug, "opencode", "20251201T000000")},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+
+	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if err := plan.Execute(context.Background(), false, false, &ui); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if _, err := state.ReadState(key); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("state with a gone retained volume must be dropped, err = %v", err)
+	}
+}
+
+func TestExecutePurgeReleasesTheRetainedRecordOfARemovedVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	const (
+		slug       = "purge-release-retained-1mjusbm3wikhb0"
+		otherSlug  = "purge-other-1mjusbm3wikhb0"
+		sharedHome = "shared-home-vol"
+		retained   = "agents-sandbox-home-purge-release-retained-1mjusbm3wikhb0-opencode-20260101T000000"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	otherKey := state.Key{Slug: otherSlug, Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:          sharedHome,
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed target state: %v", err)
+	}
+	if err := seedHomeState(otherKey, state.HomeState{HomeVolume: sharedHome}); err != nil {
+		t.Fatalf("seed other state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{
+			&msbtest.MockVolumeHandle{Name_: sharedHome},
+			&msbtest.MockVolumeHandle{Name_: retained},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+
+	plan, err := PlanRemoval(context.Background(), []string{slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+	if err := plan.Execute(context.Background(), false, false, &ui); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !slices.Contains(client.RemovedVolumes, retained) {
+		t.Errorf("removed volumes = %v, want the retained volume %q removed", client.RemovedVolumes, retained)
+	}
+	if slices.Contains(client.RemovedVolumes, sharedHome) {
+		t.Errorf("removed volumes = %v, want the shared home %q kept", client.RemovedVolumes, sharedHome)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("target state should survive while the shared home remains: %v", err)
+	}
+	if st.HomeVolume != sharedHome {
+		t.Errorf("HomeVolume = %q, want %q", st.HomeVolume, sharedHome)
+	}
+	if diff := cmp.Diff([]string(nil), st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
+func TestStateRemovableAfterVolumesGoneRetained(t *testing.T) {
+	predicate := stateRemovableAfterVolumes(nil, map[string]struct{}{"gone": {}})
+	cases := []struct {
+		name  string
+		state state.HomeState
+		want  bool
+	}{
+		{"gone retained volume", state.HomeState{RetainedHomeVolumes: []string{"gone"}}, true},
+		{"surviving retained volume", state.HomeState{RetainedHomeVolumes: []string{"survivor"}}, false},
+		{
+			"home volume still needs removal",
+			state.HomeState{HomeVolume: "gone", RetainedHomeVolumes: []string{"gone"}},
+			false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2912,7 +3196,7 @@ func TestBlockedClaimVolumes(t *testing.T) {
 	}
 	ownership := volume.NewVolumeOwnership(map[string][]state.Key{
 		blockedVolume: {{Slug: "other", Agent: "opencode"}},
-	}, root)
+	}, nil, root)
 	blocked := blockedClaimVolumes(
 		ownership,
 		volume.Scope{Slugs: map[string]struct{}{"checkout": {}}},
@@ -2935,6 +3219,7 @@ func TestBlockedClaimVolumes(t *testing.T) {
 // volume is skipped with a warning while later volumes still remove, and a
 // failed removal warns, joins the error, and continues to the next volume.
 func TestRemoveUnblockedVolumes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	scopeView := volume.Scope{Slugs: map[string]struct{}{"checkout": {}}}
 
 	t.Run("continues after an externally owned volume", func(t *testing.T) {
@@ -2943,7 +3228,7 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 				"legacy/opencode": {CheckoutSlug: "other", Volume: "blocked"},
 			},
 		}
-		ownership := volume.NewVolumeOwnership(nil, root)
+		ownership := volume.NewVolumeOwnership(nil, nil, root)
 		var attempted []string
 		client := &msbtest.MockMsbClient{
 			RemoveVolumeFn: func(_ context.Context, name string) error {
@@ -2974,7 +3259,7 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 	})
 
 	t.Run("warns joins failure and continues", func(t *testing.T) {
-		ownership := volume.NewVolumeOwnership(nil, nil)
+		ownership := volume.NewVolumeOwnership(nil, nil, nil)
 		var removedCalls []string
 		client := &msbtest.MockMsbClient{
 			RemoveVolumeFn: func(_ context.Context, name string) error {

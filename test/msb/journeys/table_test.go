@@ -16,6 +16,7 @@ import (
 // journey or carries an exemption for it with a recorded reason, so a newly
 // registered agent fails the default suite until it is placed.
 func TestEveryJourneyHarnessPairIsCoveredOrExempted(t *testing.T) {
+	t.Parallel()
 	names := agent.Names()
 	if len(names) == 0 {
 		t.Fatal("no agents registered")
@@ -28,6 +29,7 @@ func TestEveryJourneyHarnessPairIsCoveredOrExempted(t *testing.T) {
 // TestPlacedHarnessesAreRegistered pins that placedHarnesses names only
 // registered agents, so a typo there cannot hide an unplaced agent.
 func TestPlacedHarnessesAreRegistered(t *testing.T) {
+	t.Parallel()
 	registered := agent.Names()
 	for _, name := range placedHarnesses {
 		if !slices.Contains(registered, name) {
@@ -37,6 +39,7 @@ func TestPlacedHarnessesAreRegistered(t *testing.T) {
 }
 
 func TestJourneyCoverageProblems(t *testing.T) {
+	t.Parallel()
 	journeys := []Journey{{Name: "core", Harnesses: []string{"opencode2"}}}
 	cases := []struct {
 		name       string
@@ -100,6 +103,7 @@ func TestJourneyCoverageProblems(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got := journeyCoverageProblems(tc.journeys, tc.exemptions, []string{"codex", "opencode2"})
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("problems = %q, want %q (-want +got):\n%s", got, tc.want, diff)
@@ -177,6 +181,7 @@ func journeyPairProblems(journey Journey, reasons map[string]string, registered 
 // asserts the learned scope. Without this entry the journey file would compile
 // but never run.
 func TestAttributionJourneyRegistered(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		if journey.Name == attributionJourney.Name {
 			if !slices.Contains(journey.Harnesses, opencode2AgentName) {
@@ -196,6 +201,7 @@ func TestAttributionJourneyRegistered(t *testing.T) {
 // runs under the profile that admits the host's interface addresses, and on a
 // project of its own, so it never attaches to a VM whose proxy is gone.
 func TestProxiedStubJourneysCanBeObserved(t *testing.T) {
+	t.Parallel()
 	seeded := 0
 	for _, journey := range Journeys {
 		if stepIndex(journey, stepSeedProxiedStubName) < 0 {
@@ -217,6 +223,7 @@ func TestProxiedStubJourneysCanBeObserved(t *testing.T) {
 }
 
 func TestBrowserLoginJourneyCoversLoopbackHarnesses(t *testing.T) {
+	t.Parallel()
 	if !loginJourney.SerialHarnesses {
 		t.Error("provider-login harnesses must run serially because they forward the same host callback port")
 	}
@@ -232,6 +239,7 @@ func TestBrowserLoginJourneyCoversLoopbackHarnesses(t *testing.T) {
 }
 
 func TestMCPLoginJourneyCoversOAuthHarnesses(t *testing.T) {
+	t.Parallel()
 	want := []string{
 		codexAgentName,
 		claudeCodeAgentName,
@@ -254,6 +262,7 @@ func TestMCPLoginJourneyCoversOAuthHarnesses(t *testing.T) {
 // failure names the step, so every step carries a non-empty Name, a keyword, and
 // a Run, and a journey is non-empty.
 func TestEveryJourneyStepIsNamedAndRunnable(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		if strings.TrimSpace(journey.Name) == "" {
 			t.Errorf("a journey has no name")

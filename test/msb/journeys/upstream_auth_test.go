@@ -26,6 +26,7 @@ import (
 // address was asked for; the runtime's roots are the stub's CA alone, and the VM
 // is given nothing of it.
 func TestProviderStandInAnswersForTheProviderThroughTheProxy(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Agent: claudeCodeAgentName, Harness: claudeCodeHarness, Home: t.TempDir()}
 	if err := StepSeedProviderStandIn().Run(c); err != nil {
 		t.Fatal(err)
@@ -94,6 +95,7 @@ func assertOnlyTheTrustFileHoldsTheCA(t *testing.T, home, trustFile string, caPE
 }
 
 func TestImportedKeyProblem(t *testing.T) {
+	t.Parallel()
 	facts := upstreamAuths[codexAgentName]
 	turn := func(change func(*StubRequest)) StubRequest {
 		request := StubRequest{
@@ -149,6 +151,7 @@ func TestImportedKeyProblem(t *testing.T) {
 // The VM check passes only for a managed config that names the key by
 // reference, with the key nowhere in the home.
 func TestVMConfigHoldsNoImportedKey(t *testing.T) {
+	t.Parallel()
 	facts := upstreamAuths[claudeCodeAgentName]
 	const managed = ".claude/settings.json"
 	tests := []struct {
@@ -200,6 +203,8 @@ func TestVMConfigHoldsNoImportedKey(t *testing.T) {
 }
 
 func TestVMConfigCheckFailsWhenCredentialScanCannotRun(t *testing.T) {
+	// Not parallel: the shell execs the shim written just before it, and a
+	// concurrent fork could hold the shim's write descriptor and hit ETXTBSY.
 	facts := upstreamAuths[claudeCodeAgentName]
 	home := t.TempDir()
 	managedPath := filepath.Join(home, filepath.FromSlash(facts.vmConfigPath))
@@ -246,6 +251,7 @@ exec "$REAL_GREP" "$@"
 }
 
 func TestImportedKeyJourneyEndsWithNoHostCredentialCheck(t *testing.T) {
+	t.Parallel()
 	steps := importedKeyUpstreamJourney.Steps
 	if len(steps) == 0 {
 		t.Fatal("the imported-key journey has no steps")
@@ -257,6 +263,7 @@ func TestImportedKeyJourneyEndsWithNoHostCredentialCheck(t *testing.T) {
 }
 
 func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
+	t.Parallel()
 	const (
 		hostKey    = "host-key-value"
 		loginValue = "host-login-value"
@@ -281,6 +288,7 @@ func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
 		{name: "home scan fails closed", path: "/nonexistent", wantFailure: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			if test.homeFile != "" {
 				path := filepath.Join(home, test.homeFile)
@@ -311,6 +319,7 @@ func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
 }
 
 func TestImportedCredentialAbsenceCheckDoesNotWriteCredentialToShellHistory(t *testing.T) {
+	t.Parallel()
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skipf("bash is not installed: %v", err)
@@ -380,6 +389,7 @@ func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
 }
 
 func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		values []string
@@ -388,6 +398,7 @@ func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
 		{name: "an empty value", values: []string{""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			command, err := hostCredentialAbsenceCommand(test.values)
 			if command != "" || err == nil {
 				t.Errorf("hostCredentialAbsenceCommand = %q, %v; want an error and no command", command, err)
@@ -397,8 +408,10 @@ func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
 }
 
 func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
+	t.Parallel()
 	for agentName, facts := range upstreamAuths {
 		t.Run(agentName, func(t *testing.T) {
+			t.Parallel()
 			var command string
 			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
 				func(_ *Context, typed string) (int, *driver.Session, error) {
@@ -418,6 +431,7 @@ func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
 }
 
 func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell command failed")
 	for _, test := range []struct {
 		name       string
@@ -428,6 +442,7 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 		{name: "credential found", code: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
 				func(_ *Context, _ string) (int, *driver.Session, error) {
 					return test.code, &driver.Session{}, test.shellError
@@ -448,6 +463,7 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 }
 
 func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T) {
+	// Not parallel: writes to the shared upstreamAuths map.
 	const agentName = "test-empty-imported-credential"
 	upstreamAuths[agentName] = upstreamAuth{}
 	t.Cleanup(func() { delete(upstreamAuths, agentName) })
@@ -470,6 +486,7 @@ func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T
 
 // Every harness the journey lists has a setup, and another one is refused.
 func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
+	t.Parallel()
 	for _, name := range importedKeyUpstreamJourney.Harnesses {
 		facts, err := upstreamAuthFor(&Context{Agent: name, Harness: Harnesses[name]})
 		if err != nil {
@@ -496,6 +513,7 @@ func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 }
 
 func TestHostSetupSetsTheVariablesItRefersTo(t *testing.T) {
+	t.Parallel()
 	c := &Context{Agent: codexAgentName, Harness: codexHarness, Home: t.TempDir()}
 	if err := StepSeedUpstreamHostSetup().Run(c); err != nil {
 		t.Fatal(err)
@@ -506,6 +524,7 @@ func TestHostSetupSetsTheVariablesItRefersTo(t *testing.T) {
 }
 
 func TestRunStepsStopsAtTheFailingStep(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("boom")
 	ran := 0
 	dialog := func() []Step {
@@ -520,6 +539,7 @@ func TestRunStepsStopsAtTheFailingStep(t *testing.T) {
 }
 
 func TestLaterRunsReachPublicHosts(t *testing.T) {
+	t.Parallel()
 	c := &Context{Spec: driver.Spec{Network: hostNetwork}}
 	if err := StepLetTheSandboxReachPublicHosts().Run(c); err != nil {
 		t.Fatal(err)
@@ -532,6 +552,7 @@ func TestLaterRunsReachPublicHosts(t *testing.T) {
 // A stand-in is reached through the proxy, so a submit shows at it although the
 // network does not admit the host.
 func TestAStandInIsReachable(t *testing.T) {
+	t.Parallel()
 	c := &Context{Stub: startTestStub(t), Spec: driver.Spec{Network: driver.PublicNetwork}}
 	if stubReachable(c) {
 		t.Error("a host-side stub is reachable without the host profile")
@@ -544,6 +565,7 @@ func TestAStandInIsReachable(t *testing.T) {
 
 // Each thing the stand-in cannot write stops the step with its cause.
 func TestProviderStandInReportsWhatItCannotWrite(t *testing.T) {
+	t.Parallel()
 	blockedBy := func(directory bool, name string) string {
 		home := t.TempDir()
 		path := filepath.Join(home, name)
@@ -572,6 +594,7 @@ func TestProviderStandInReportsWhatItCannotWrite(t *testing.T) {
 }
 
 func TestStandInTrustIsTheOwnersAlone(t *testing.T) {
+	t.Parallel()
 	trust, err := writeStandInTrust(t.TempDir(), []byte("a CA"))
 	if err != nil {
 		t.Fatal(err)
@@ -592,6 +615,7 @@ type unreadableAddressStub struct{ StubProvider }
 func (unreadableAddressStub) Addr() string { return "://" }
 
 func TestStandInProxyRefusesAnUnreadableStubAddress(t *testing.T) {
+	t.Parallel()
 	_, err := startStandInProxy(t, unreadableAddressStub{})
 	_, isURLError := errors.AsType[*url.Error](err)
 	if !isURLError || !strings.Contains(err.Error(), "read the stub's address") {
@@ -600,6 +624,7 @@ func TestStandInProxyRefusesAnUnreadableStubAddress(t *testing.T) {
 }
 
 func TestHostSetupReportsAHomeItCannotWrite(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(home, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -611,6 +636,7 @@ func TestHostSetupReportsAHomeItCannotWrite(t *testing.T) {
 }
 
 func TestImportedSecretScopeRefusesAScopeWithoutTheSecret(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, claudeCodeAgentName), 0o750); err != nil {
 		t.Fatal(err)
@@ -622,6 +648,7 @@ func TestImportedSecretScopeRefusesAScopeWithoutTheSecret(t *testing.T) {
 }
 
 func TestImportedKeyCheckNeedsAStub(t *testing.T) {
+	t.Parallel()
 	err := StepAssertImportedKeyReachedProvider().Run(&Context{Agent: codexAgentName})
 	if err == nil || !strings.Contains(err.Error(), "no stub provider") {
 		t.Errorf("error = %v", err)
@@ -629,6 +656,7 @@ func TestImportedKeyCheckNeedsAStub(t *testing.T) {
 }
 
 func TestVMConfigCheckReportsAShellThatDoesNotRun(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("no shell")
 	step := stepAssertVMConfigHoldsNoImportedKeyWithRunner(
 		func(*Context, string) (int, *driver.Session, error) { return 0, nil, failure },
@@ -639,6 +667,7 @@ func TestVMConfigCheckReportsAShellThatDoesNotRun(t *testing.T) {
 }
 
 func TestAStubIsReachableOnlyWhenSeededAndRouted(t *testing.T) {
+	t.Parallel()
 	stub := startTestStub(t)
 	for _, test := range []struct {
 		name string
@@ -655,6 +684,7 @@ func TestAStubIsReachableOnlyWhenSeededAndRouted(t *testing.T) {
 }
 
 func TestImportedSecretScopeReportsAProjectItCannotName(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Root: filepath.Join(t.TempDir(), "absent"), Agent: claudeCodeAgentName, Home: t.TempDir()}
 	_, cause := journeyScopeDir(c)
 	if cause == nil {
@@ -666,6 +696,7 @@ func TestImportedSecretScopeReportsAProjectItCannotName(t *testing.T) {
 }
 
 func TestKeepingTheHarnessStateDropsOnlyTheHomeSeeds(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	seeds := driver.Seeds{HomeManifest: map[string]string{driver.ClaudeCodeConfigPath: driver.ClaudeCodeSmokeConfig}}
 	if err := seeds.Apply(home, ""); err != nil {
@@ -691,6 +722,7 @@ func TestKeepingTheHarnessStateDropsOnlyTheHomeSeeds(t *testing.T) {
 // A launcher config the step cannot read, decode or write stops it with its
 // cause.
 func TestKeepingTheHarnessStateReportsALauncherConfigItCannotEdit(t *testing.T) {
+	t.Parallel()
 	run := func(prepare func(path string)) error {
 		home := t.TempDir()
 		directory := filepath.Join(home, isolatedConfigDir, launcherConfigDirName)

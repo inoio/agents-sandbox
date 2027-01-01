@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // Options configures a rebase status report.
@@ -58,7 +59,11 @@ func Run(
 		fmt.Fprintf(stdout, "    %s\n", path)
 	}
 
-	markers := scanConflictMarkers(os.DirFS(repo))
+	markers := scanConflictMarkers(ctx, os.DirFS(repo))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		fmt.Fprintf(stderr, "rebase-status: %v\n", ctxErr)
+		return 1
+	}
 	fmt.Fprintf(stdout, "  files with conflict markers: %d\n", len(markers))
 	for _, path := range markers {
 		fmt.Fprintf(stdout, "    %s\n", path)
@@ -74,10 +79,10 @@ func Run(
 }
 
 func writeGitFailure(stderr io.Writer, err error) int {
-	if text := git.Stderr(err); text != "" {
+	if text := proc.Stderr(err); text != "" {
 		fmt.Fprint(stderr, text)
 	}
-	return git.ExitStatus(err)
+	return proc.ExitStatus(err)
 }
 
 func activeStateDirectory(rebaseMerge, rebaseApply string) string {

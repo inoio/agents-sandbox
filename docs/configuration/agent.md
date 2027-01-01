@@ -194,7 +194,7 @@ Run `agents-sandbox config agent` to print the merged config that would be provi
 > files of the config-file family (for opencode2: `config.json`, `opencode.json`, …) are removed from the VM so a stale
 > copy of any of them cannot shadow it. config.json is the v1 name opencode2 does not read any more; it stays a family
 > name only so the launcher keeps cleaning it up and never mirrors or imports a host copy. Cleanup skips a main config or sibling covered by a configured bind mount,
-> since the mounted path may refer to a host file.
+> since the mounted path may refer to a host file; a path that only lands there through a symlink is skipped too.
 
 ### Settings the agent writes itself
 
@@ -204,8 +204,9 @@ snippets the drop-in copy of your host file). Settings the agent saves there ins
 agents-sandbox sets every key it writes to its own value again — so a setting from a snippet, such as a
 `permissions.deny` entry or codex's `sandbox_mode`, cannot be changed from inside the VM for good — and removes a key
 it wrote last time but no longer writes. Every other key is left alone. When the file already holds the launcher's
-values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is at or
-beneath a configured bind mount, reconciliation leaves both untouched to protect the mounted host files. Outside configured
+values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is
+at or beneath a configured bind mount — lexically or only through a symlink — reconciliation leaves both untouched to
+protect the mounted host files. Outside configured
 bind mounts, a file that is not valid JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
 it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
@@ -317,6 +318,7 @@ agent's pattern exists, it wins over the host config for the merged config path.
 
 To turn the drop-in copy on (config **and** credentials), set `provision-host-config: true` in the launcher config:
 
+<!-- doc-example: config -->
 ```yaml
 provision-host-config: true
 ```
@@ -412,6 +414,7 @@ The default `public` network profile already lets Codex reach OpenAI. With `prof
 `network.egress-allow` (see [Networking]({% link configuration/networking.md %})); the network policy applies when the
 VM is created, so restart the sandbox afterwards:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   egress-allow:
@@ -460,6 +463,7 @@ with a provider table that has no `name`, so delete the leftover `[model_provide
 point a provider snippet at it with `api_key_env`. Kimi reads the variable on every request, and the VM only sees its
 placeholder, which the network proxy replaces on requests to that host:
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 MOONSHOT_API_KEY:
@@ -493,6 +497,7 @@ name it as the model's `envKey` in a settings snippet. Qwen reads the key from t
 section of `settings.json`, so the VM only sees the placeholder, which the network proxy replaces on requests to that
 host. Do not put the key into a snippet's `env` section: snippets are written into the VM as plain files.
 
+<!-- doc-example: secret -->
 ```yaml
 # ~/.config/agents-sandbox/env.secret.yaml
 DASHSCOPE_API_KEY:

@@ -306,41 +306,47 @@ var (
 // and stores its guest directory. A reuse must name the directory the creation
 // did.
 func StepWaitWorktree(report worktreeReport) Step {
-	return stepWaitWorktree(report, scaled(stubTurnTimeout))
+	return Step{Name: "the launcher reports it " + report.words, Run: func(c *Context) error {
+		return waitWorktree(c, report, c.scaled(stubTurnTimeout))
+	}}
 }
 
 func stepWaitWorktree(report worktreeReport, totalWaitBudget time.Duration) Step {
 	return Step{Name: "the launcher reports it " + report.words, Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		if c.WorktreeName == "" {
-			return errors.New("no worktree name on the context; launch the worktree first")
-		}
-		registerWorktreeCleanup(c)
-		marker := report.verb + " worktree " + strconv.Quote(c.WorktreeName)
-		deadline := time.Now().Add(totalWaitBudget)
-		if err = ses.WaitForMarker(marker, totalWaitBudget); err != nil {
-			return fmt.Errorf("the launcher did not report it %s: %w", report.words, err)
-		}
-		lineWaitBudget := remainingWorktreeWaitBudget(deadline, time.Now())
-		dir, err := waitForWorktreeLineWithOutput(
-			ses.Output,
-			report.verb,
-			c.WorktreeName,
-			lineWaitBudget,
-			stubPollInterval,
-		)
-		if err != nil {
-			return err
-		}
-		if c.WorktreeDir != "" && dir != c.WorktreeDir {
-			return fmt.Errorf("the launcher %s at %s, want the created %s", report.words, dir, c.WorktreeDir)
-		}
-		c.WorktreeDir = dir
-		return nil
+		return waitWorktree(c, report, totalWaitBudget)
 	}}
+}
+
+func waitWorktree(c *Context, report worktreeReport, totalWaitBudget time.Duration) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	if c.WorktreeName == "" {
+		return errors.New("no worktree name on the context; launch the worktree first")
+	}
+	registerWorktreeCleanup(c)
+	marker := report.verb + " worktree " + strconv.Quote(c.WorktreeName)
+	deadline := time.Now().Add(totalWaitBudget)
+	if err = ses.WaitForMarker(marker, totalWaitBudget); err != nil {
+		return fmt.Errorf("the launcher did not report it %s: %w", report.words, err)
+	}
+	lineWaitBudget := remainingWorktreeWaitBudget(deadline, time.Now())
+	dir, err := waitForWorktreeLineWithOutput(
+		ses.Output,
+		report.verb,
+		c.WorktreeName,
+		lineWaitBudget,
+		stubPollInterval,
+	)
+	if err != nil {
+		return err
+	}
+	if c.WorktreeDir != "" && dir != c.WorktreeDir {
+		return fmt.Errorf("the launcher %s at %s, want the created %s", report.words, dir, c.WorktreeDir)
+	}
+	c.WorktreeDir = dir
+	return nil
 }
 
 // registerWorktreeCleanup runs before report parsing so cleanup can recover a complete buffered line on failure.
@@ -1034,7 +1040,7 @@ func stepAssertWorktreeFileWithRunner(name, content string, runShell worktreeShe
 			if err != nil {
 				return err
 			}
-			output := drainAndReadOutput(ses, scaled(worktreeLineTimeout))
+			output := drainAndReadOutput(ses, c.scaled(worktreeLineTimeout))
 			if code != 0 || !strings.Contains(string(output), content) {
 				return fmt.Errorf("%s in the worktree does not hold %q (exit %d): %s",
 					name, content, code, ses.OutputTail())

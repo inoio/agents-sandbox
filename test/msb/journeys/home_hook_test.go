@@ -6,6 +6,7 @@ import (
 )
 
 func TestHomeHookJourneyBootsItsOwnProjectAndAssertsTheHookEffect(t *testing.T) {
+	t.Parallel()
 	if homeHookJourney.Name != "home-hook" {
 		t.Fatalf("journey name = %q", homeHookJourney.Name)
 	}
@@ -32,6 +33,7 @@ func TestHomeHookJourneyBootsItsOwnProjectAndAssertsTheHookEffect(t *testing.T) 
 // The hook script writes nothing when the provisioned file is missing, so the
 // marker proves both provisioning and the hook's own effect.
 func TestHomeHookScriptDependsOnTheProvisionedFile(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(homeHookScript, homeHookProvisionedPath) {
 		t.Fatal("the hook script does not read the provisioned home file")
 	}

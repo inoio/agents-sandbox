@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
 const waitForChecksHelp = `devtool wait-for-checks - wait for a pull request's checks, retrying transient API failures until the timeout.
@@ -105,15 +103,7 @@ func runWaitForChecks(
 		Interval:     time.Duration(parsed.IntervalSeconds) * time.Second,
 		MaxBackoff:   time.Duration(maxBackoffSeconds) * time.Second,
 	}
-	return waitForChecks(
-		ctx,
-		options,
-		gh.Default(),
-		poll.Real{},
-		poll.Real{},
-		stdout,
-		stderr,
-	)
+	return waitForChecks(ctx, options, checks.DefaultDeps(), stdout, stderr)
 }
 
 func parseWaitForChecksArgs(args []string) (waitForChecksArgs, prReviewParseOutcome, string) {

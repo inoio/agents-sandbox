@@ -96,6 +96,7 @@ const minOpaqueSegment = 16
 const (
 	keyHooks         = "hooks"
 	hiddenHook       = "not shown"
+	hiddenHookReason = "cannot be shown for review (too long, or it may hold a secret)"
 	maxShownHookRune = 200
 )
 
@@ -322,7 +323,7 @@ func (dialect hookDialect) reviewHandler(
 	suffix, never := settingsSuffix(handler), dialect.neverRuns(event, handler)
 	switch {
 	case hook.Reason == "" && (hook.Shown == hiddenHook || hook.Matcher == hiddenHook || suffix == hiddenHook):
-		hook.Reason = "cannot be shown for review (too long, or it may hold a secret)"
+		hook.Reason = hiddenHookReason
 	case hook.Reason == "" && never != "":
 		hook.Reason = never
 	case hook.Reason == "":

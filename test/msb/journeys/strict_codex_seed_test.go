@@ -20,6 +20,7 @@ import (
 // The journey means something only when the review sees the seeded hooks as it
 // expects: three to ask about and one to leave out.
 func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
+	t.Parallel()
 	files, err := codexSeedHostConfig(&Context{Stub: fakeStubProvider{}, Home: "/runs/codex"})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,7 @@ func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
 
 // The seed must have nothing to refuse or ask about beside the MCP server.
 func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
+	t.Parallel()
 	stub := &recordingStubProvider{}
 	files, err := codexSeedHostConfig(&Context{Stub: stub, Home: "/runs/codex"})
 	if err != nil {
@@ -77,6 +79,7 @@ func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
 }
 
 func TestCodexHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
+	t.Parallel()
 	const (
 		sources  = "`/h/" + codexSeedHooksRelPath + "` and `/h/" + codexSeedConfigRelPath + "` define hooks for codex.\n"
 		runnable = "These can run there:\n  Stop: \"$HOME/.codex/hooks/" + codexSeedNoteScript + "\"\n  Stop: " +
@@ -97,6 +100,7 @@ func TestCodexHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 }
 
 func TestCodexSeedScopeProblem(t *testing.T) {
+	t.Parallel()
 	const (
 		hooks  = codexSeedNoteScript + " " + codexSeedGuardScript
 		config = "model = \"" + stubProviderModel + "\"\nenv_key = \"" + codexSeedKeyVariable + "\"\n"
@@ -145,6 +149,7 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			testutil.WriteFile(t, dir, "hooks.json", test.hooks)
 			testutil.WriteFile(t, dir, "config.toml", test.config)
@@ -163,6 +168,7 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 
 // Each failure names what of the scope is wrong, and keeps its cause.
 func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fails := func(prefix string, cause error) {
 		t.Helper()
@@ -191,6 +197,7 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 }
 
 func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		config        string
 		value         string
@@ -232,6 +239,7 @@ func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) 
 }
 
 func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
+	t.Parallel()
 	const (
 		offer = "codex's host config " + secretOfferQuestion + ":\n  " + codexSeedKeyVariable + " -> " +
 			codexSeedGatewayHost + " (authorization header only)\n"
@@ -249,6 +257,7 @@ func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
 		"the value":   {output: offer + codexSeedKeyValue + "\n" + end, problem: "shows the value"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			script := "printf '%s\\n' " + shellQuote(test.output)
 			// The step reads the prompt while the launcher still waits for an answer.
 			if test.problem != "was not asked" {
@@ -270,6 +279,7 @@ func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
 }
 
 func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.MkdirAll(driver.ProjectDir(root, codexAgentName), 0o750); err != nil {
 		t.Fatal(err)
@@ -299,6 +309,7 @@ func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
 }
 
 func TestStepAssertVMHoldsOnlyAPlaceholder(t *testing.T) {
+	t.Parallel()
 	launcher := worktreeLauncher(t, "tail")
 	cause := errors.New("no shell")
 	for name, test := range map[string]struct {
