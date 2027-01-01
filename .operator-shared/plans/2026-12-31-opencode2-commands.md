@@ -67,6 +67,11 @@ image, 2027-01-01, the `strict-opencode2-commands` journey with temporary probes
 - **Empty `command`.** The config accepts an entry whose `command` list is empty; `/api/mcp` reports
   `status: {status: "failed", error: "MCP server command is empty"}`, the log carries `WARN message="mcp connect
   failed" server=<name> status.status=failed status.error="MCP server command is empty"`, and no process spawns.
+- **Documented `npx` server.** With `npx -y @modelcontextprotocol/server-everything` accepted and the node offer's
+  project Dockerfile built (node 20.19.2, npm 9.2.0), opencode2 spawned the command but the server did not connect:
+  `npx` exited 1 and `/api/mcp` reported `failed` with `npm ERR! code E403` on
+  `GET https://registry.npmjs.org/@modelcontextprotocol%2fserver-everything`. The journey keeps it out: the npm fetch
+  is network-dependent and was refused in this environment (2027-01-01).
 - **`{env:NAME}` substitution.** It is expanded inside a `command` element from the daemon's process environment,
   not from the entry's `environment` table: with process env `PROBE_SECONDS=77` and table `PROBE_SECONDS=45`, the
   `command` word `{env:PROBE_SECONDS}` reached the process as `77`, and an absent process variable became an empty
