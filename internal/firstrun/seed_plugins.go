@@ -37,6 +37,8 @@ type hostPlugins struct {
 // pluginChoices are the answers over every member: what to leave out, what to
 // keep, and the patterns that authorize the lists a kept entry stays in.
 type pluginChoices struct {
+	// parts are the entries left out, for the report.
+	parts      []NotImported
 	selections map[string]transfer.PluginSelection
 	leftOut    []string
 	kept       []string
@@ -92,7 +94,7 @@ func leaveOutPlugin(PluginOffer) PluginDecision { return PluginLeaveOut }
 // choosePlugins asks decide about every plugin found until it stops.
 func (run seedRun) choosePlugins(found []hostPlugins, decide func(PluginOffer) PluginDecision) pluginChoices {
 	choices := pluginChoices{
-		selections: map[string]transfer.PluginSelection{}, leftOut: nil, kept: nil, raw: nil, stoppedAt: "",
+		selections: map[string]transfer.PluginSelection{}, leftOut: nil, kept: nil, raw: nil, stoppedAt: "", parts: nil,
 	}
 	for _, member := range found {
 		selection := transfer.PluginSelection{Fingerprint: member.review.Fingerprint, Left: nil}
@@ -108,6 +110,7 @@ func (run seedRun) choosePlugins(found []hostPlugins, decide func(PluginOffer) P
 			case PluginLeaveOut:
 				selection.Left = append(selection.Left, plugin)
 				choices.leftOut = append(choices.leftOut, plugin.Shown)
+				choices.parts = append(choices.parts, notImportedPlugin(plugin, member.hostPath))
 			case PluginStop:
 				choices.stoppedAt = plugin.Shown
 				return choices
@@ -120,6 +123,7 @@ func (run seedRun) choosePlugins(found []hostPlugins, decide func(PluginOffer) P
 
 func (collected *declarations) addPlugins(choices pluginChoices) {
 	collected.plugins, collected.leftOutPlugins = choices.selections, choices.leftOut
+	collected.leftOutPluginParts = choices.parts
 	collected.authorize(choices.raw...)
 }
 

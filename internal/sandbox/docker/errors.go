@@ -9,3 +9,9 @@ import cerrdefs "github.com/containerd/errdefs"
 func IsNotFound(err error) bool {
 	return cerrdefs.IsNotFound(err)
 }
+
+// IsConflict reports whether err is a Docker "conflict" error (HTTP 409), such
+// as refusing to remove an image still used by a container.
+func IsConflict(err error) bool {
+	return cerrdefs.IsConflict(err)
+}

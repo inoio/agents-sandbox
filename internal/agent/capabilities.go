@@ -196,6 +196,13 @@ type StateDefault struct {
 	Keys map[string]any
 }
 
+// IfAbsent marks a whole value the launcher sets only when its key is missing
+// from the state file: the value that is there is the agent's own answer and
+// stays byte-for-byte, so it is never merged key by key. claude-code's
+// customApiKeyResponses is such a value — an approval or rejection it recorded
+// must never be re-decided.
+type IfAbsent map[string]any
+
 // StateDefaulter is implemented by an agent whose own state file needs
 // launcher-set keys, such as a pre-accepted trust decision for the workspace.
 type StateDefaulter interface {

@@ -262,8 +262,11 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   starting state (another first-run choice, network profile, or a clean VM).
 - **Journey × harness.** A journey lists the harnesses it runs on and runs once per harness as
   `TestHarnessJourneys/<journey>/<harness>`; `make test-msb-journeys JOURNEY=<name> HARNESS=<agent>` selects
-  one cell (either may be left out), and the suite then prebuilds only the images the selected cells drive (never
-  the startup smoke's whole set). `test/msb/journeys/JOURNEYS.md` is the generated scenario catalogue
+  one cell (either may be left out), `SHARD=<group>` narrows the suite to one `HarnessGroups` shard (empty runs
+  every harness; a shard with none of the selected cells skips cleanly), and the suite then prebuilds only the
+  images the selected cells drive (never the startup smoke's whole set). The two hosted shards and their
+  exhaustive/disjoint partition contract live in `test/msb/journeys/shards.go` and are described in
+  `specs/ci/hosted-msb-workflows.md`. `test/msb/journeys/JOURNEYS.md` is the generated scenario catalogue
   (`TestJourneyCatalogueIsCurrent` fails when it is stale; `-update-catalogue` regenerates it). The
   completeness contract is per pair: every (journey, registered agent) pair is driven or exempted with a
   recorded reason (`Exemptions`, derived per journey from one explicit `placedHarnesses` list, a fallback
@@ -373,7 +376,12 @@ only its `run` event is a cell that stopped mid-way), its duration the runner's
 so it excludes the wait for a predecessor or slot) and that event's `Elapsed` otherwise for streams
 recorded before it, and its detail the last `journey "<name>": <step>: <err>` line the runner logged
 (`runner.go`). Only a failed cell is cut at the first `": "` to name its step; a skip reason is kept
-whole, since a real one carries a colon of its own (the opt-in `secret-substitution-spike`).
+whole, since a real one carries a colon of its own (the opt-in `secret-substitution-spike`). The
+renderer also reads the suite root's build timing lines — the driver's per-image `launcher.go`
+`prebuilt <agent> image for project <project> in <duration>` lines (logged only when the image's
+build succeeded) and the suite's `first journey cell started <duration> after suite start` line —
+into a **Build timings** section in the markdown, HTML and compact reports (the compact form is
+what the workflow prints into the CI log), sorted by harness and project.
 
 Three forms keep a run from reading better than it was, each driven by the package's or the root's own
 events rather than by a cell:
@@ -470,3 +478,8 @@ suite's root lock both serialize the spine's invocation against any other run. T
 - The driver's own `TestMain` must install its acyclic fail-fast mocks, like every test package.
 - A journey under load must not become a host-dependent flake (no fixed wall-clock against a real
   VM; reuse the readiness/quit-tap pattern).
+- A wait that fails on a reaped session drains the pty read loop first (`journeys/wait.go`'s
+  `outputDrainGrace`): the reap can land before the reader has taken the output written just
+  before the exit, and a drain-less exit report turns a printed marker into `the session exited
+  before …` — the home-volume-offer settle wait's CI flake. The driver's marker waits drain
+  identically.

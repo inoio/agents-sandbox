@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -13,6 +14,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
+
+// piModelsRelPath is pi's models file, home-relative.
+const piModelsRelPath = ".pi/agent/models.json"
 
 // provisionProfile is a test agent with a host provision rule set.
 type provisionProfile struct {
@@ -178,6 +182,71 @@ func TestHostFilesFindsProvisionedConfig(t *testing.T) {
 	if sourceHash == "" {
 		t.Error("HostFiles returned an empty source hash for non-empty host config")
 	}
+}
+
+// TestHostFilesEnumeratesAUnitMemberTheRulesLeaveOut pins that the strict probe
+// reads pi's models.json even though pi's drop-in rules name it nowhere: it is
+// a unit member the seed reviews whole, so a models-only host gets the offer.
+// Without the strict switch, and with the file absent, nothing is enumerated.
+func TestHostFilesEnumeratesAUnitMemberTheRulesLeaveOut(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok, "pi is registered")
+
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, piModelsRelPath, `{"providers":{}}`)
+	writeHostFile(t, hostHome, ".pi/agent/settings.json", `{"theme":"dark"}`)
+
+	files, hash := HostFiles(pi, hostHome, true)
+	want := []string{
+		filepath.Join(hostHome, ".pi/agent/models.json"),
+		filepath.Join(hostHome, ".pi/agent/settings.json"),
+	}
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles (-want +got):\n%s", diff)
+	}
+	require.NotEmpty(t, hash)
+
+	// Without the strict switch, and with the file absent, models.json is not
+	// enumerated: the heuristic seed has no review for it.
+	_, nonStrict := HostFiles(pi, t.TempDir(), false)
+	require.Empty(t, nonStrict)
+	_, noFile := HostFiles(pi, t.TempDir(), true)
+	require.Empty(t, noFile)
+}
+
+// TestHostFilesSealsAnOverCapUnitMember pins that a unit member over the read
+// cap is enumerated like a rule-selected one: the seed refuses a unit with an
+// unreadable member, so the probe must not hide it behind a size skip.
+func TestHostFilesSealsAnOverCapUnitMember(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok, "pi is registered")
+
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, piModelsRelPath, strings.Repeat("x", int(readback.MaxHashedBytes)+1))
+
+	files, _ := HostFiles(pi, hostHome, true)
+	require.Equal(t, []string{filepath.Join(hostHome, piModelsRelPath)}, files)
+}
+
+// TestHostFilesEnumeratesASymlinkedUnitMember pins that a unit member reached
+// through a symlink to a regular file is enumerated like a rule-selected one,
+// which follows the link: the same read path reaches both, so a host whose
+// models.json links into a dotfiles tree still gets the offer.
+func TestHostFilesEnumeratesASymlinkedUnitMember(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok, "pi is registered")
+
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, "dotfiles/pi/models.json", `{"providers":{}}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(hostHome, ".pi/agent"), 0o750))
+	// The link is the relative spelling a dotfiles setup would write, so its
+	// resolution stays inside the home.
+	require.NoError(t, os.Symlink("../../dotfiles/pi/models.json", filepath.Join(hostHome, piModelsRelPath)))
+
+	files, hash := HostFiles(pi, hostHome, true)
+
+	require.Equal(t, []string{filepath.Join(hostHome, piModelsRelPath)}, files)
+	require.NotEmpty(t, hash)
 }
 
 // TestHostFilesWithholdsClaudeCodeSettings pins that a host
@@ -504,10 +573,11 @@ func TestHostFilesKeepsOnlyTheUnitBesideTheSeedableFiles(t *testing.T) {
 	require.NotEqual(t, emptyDigest, overCapDigest, "an over-cap member does not hash like an empty one")
 }
 
-// TestHostFilesFindsPiSettingsAlone pins that pi's settings file is the one
-// host file the strict seed reads: the login store is excluded as a value
-// store, and models.json is not a unit member until its rows land.
-func TestHostFilesFindsPiSettingsAlone(t *testing.T) {
+// TestHostFilesFindsPiSettingsAndModels pins that the strict seed reads pi's
+// settings file and its providers file: the login store and keybindings stay
+// outside the unit on every path, and models.json is enumerated beside the
+// rules although the drop-in never selects it.
+func TestHostFilesFindsPiSettingsAndModels(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".pi/agent/settings.json", `{"theme":"dark"}`)
 	writeHostFile(t, hostHome, ".pi/agent/auth.json", `{"openai":{"type":"api_key"}}`)
@@ -518,15 +588,19 @@ func TestHostFilesFindsPiSettingsAlone(t *testing.T) {
 
 	files, _ := HostFiles(a, hostHome, true)
 
-	require.Equal(t, []string{filepath.Join(hostHome, ".pi/agent/settings.json")}, files)
+	require.Equal(t, []string{
+		filepath.Join(hostHome, ".pi/agent/models.json"),
+		filepath.Join(hostHome, ".pi/agent/settings.json"),
+	}, files)
 }
 
-// TestHostFilesOffersNoPiSeedForAModelsOnlyHost pins the plan's first cut: a
-// host that holds only pi's models file gets no host-seed offer, because the
-// unit names settings.json only until models.json's rows land.
-func TestHostFilesOffersNoPiSeedForAModelsOnlyHost(t *testing.T) {
+// TestHostFilesOffersNoPiSeedForAMcpOnlyHost pins the plan's cut so far: a
+// host that holds only pi's MCP file gets no host-seed offer, because the
+// unit is settings.json and models.json until mcp.json's rows land (PR 4).
+// A models-only host sees the offer since the providers file joined the unit.
+func TestHostFilesOffersNoPiSeedForAMcpOnlyHost(t *testing.T) {
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-kept"}}}`)
+	writeHostFile(t, hostHome, ".pi/agent/mcp.json", `{"mcpServers":{}}`)
 	a, ok := agent.Lookup("pi")
 	require.True(t, ok)
 
@@ -534,6 +608,41 @@ func TestHostFilesOffersNoPiSeedForAModelsOnlyHost(t *testing.T) {
 
 	require.Nil(t, files)
 	require.Empty(t, digest)
+}
+
+// TestHostFilesSkipsADirectoryAtAStrictUnitMemberPath pins that a strict-only
+// unit member which is no regular file is not offered.
+func TestHostFilesSkipsADirectoryAtAStrictUnitMemberPath(t *testing.T) {
+	hostHome := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(hostHome, piModelsRelPath), 0o750))
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok)
+
+	files, digest := HostFiles(pi, hostHome, true)
+
+	require.Nil(t, files)
+	require.Empty(t, digest)
+}
+
+// TestHostFilesHashesAnUnreadableUnitMemberAsMarker pins the strict member's
+// content hash: a readable member hashes by its content, and an unreadable one
+// hashes as the marker, distinct from an empty file.
+func TestHostFilesHashesAnUnreadableUnitMemberAsMarker(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok)
+	emptyHome := t.TempDir()
+	writeHostFile(t, emptyHome, piModelsRelPath, "")
+	_, emptyHash := HostFiles(pi, emptyHome, true)
+	readableHome := t.TempDir()
+	writeHostFile(t, readableHome, piModelsRelPath, `{"providers":{}}`)
+	_, readableHash := HostFiles(pi, readableHome, true)
+	overCapHome := t.TempDir()
+	writeHostFile(t, overCapHome, piModelsRelPath, strings.Repeat("x", int(readback.MaxHashedBytes)+1))
+	_, overCapHash := HostFiles(pi, overCapHome, true)
+
+	require.NotEqual(t, emptyHash, overCapHash, "an unreadable member hashes as its marker, not as empty")
+	require.NotEqual(t, readableHash, overCapHash, "a readable member hashes by its content, not as unreadable")
+	require.NotEqual(t, emptyHash, readableHash, "an empty file hashes as empty, not as the marker")
 }
 
 func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
