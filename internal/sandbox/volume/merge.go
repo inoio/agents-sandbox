@@ -32,6 +32,17 @@ func (vm *Manager) syncHomeManifestOnKeep(
 	if skipVM {
 		return nil
 	}
+	release, err := acquireHomeVolumeWriteLock(ctx, k, oldVolume, func() {
+		ui.Infof("waiting for the volume edit session on %q to finish before merging the home volume", oldVolume)
+	})
+	if err != nil {
+		return fmt.Errorf(
+			"wait for home volume %q to become writable (finish any volume edit session and retry): %w",
+			oldVolume,
+			err,
+		)
+	}
+	defer release()
 	st, err := state.ReadState(k)
 	if err != nil {
 		if errors.Is(err, state.ErrStateNotFound) {

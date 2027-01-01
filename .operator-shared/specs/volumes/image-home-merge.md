@@ -94,7 +94,12 @@ When the manifests differ, the merge runs in one throwaway VM mounting the exist
 the guest helper's `home-merge /mnt/home` verb receiving `MergeRequest` JSON on stdin and printing `MergeResult` JSON.
 The old project VM is stopped under the project-VM lock before a `keep` merge runs against its mounted volume, and
 any stop failure aborts the merge. The VM's status is re-read under the lock, rejecting a replaced sandbox with the
-same name and stopping any VM still active at that point even when planning saw it inactive. Merged and partially
+same name and stopping any VM still active at that point even when planning saw it inactive. The keep merge and a
+writable `volume edit` session serialize on a per-volume advisory lock keyed by the volume name: `volume edit` holds it
+for the whole operation, including its interactive `/src` session, and the keep merge holds it from state read through
+the final manifest record. A keep merge that finds the lock held waits (announcing the wait) rather than racing saves
+in the edit session; cancellation or a failed acquire returns an actionable error naming the volume and the edit
+session. Dry runs and `--dry-run-vm` take no lock. Merged and partially
 merged entries are handed back to the `dev` user through a recursive chown after the merge command; the success path
 uses the run context, while a failed merge or chown failure (including cancellation after the merge succeeded) chowns
 under a bounded non-cancelled context so partial writes are not left root-owned. A chown failure surfaces, joined with

@@ -341,6 +341,52 @@ func TestSyncHomeManifestOnKeep_MissingImageManifestRecordsDigestWithoutMerge(t 
 	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
 }
 
+func TestSyncHomeManifestOnKeep_WaitsForVolumeWriteLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	base := mergeManifest(t, "a")
+	theirs := mergeManifest(t, "b")
+	baseEncoded := encodedMergeManifest(t, base)
+	theirsEncoded := encodedMergeManifest(t, theirs)
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	refs := useDockerManifest(t, []byte(theirsEncoded), nil)
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(true, 0, "{}", "", nil)
+	mock := newMergeMock(sandbox)
+	forbidVolumeOperations(t, mock)
+	ui := &termiotest.Mock{}
+
+	release, err := acquireHomeVolumeWriteLock(context.Background(), k, mergeTestOldVolume, nil)
+	require.NoError(t, err)
+	_, err = applyKeep(t, k, mock, ui, false)
+	require.ErrorContains(t, err, "wait for home volume")
+	require.Empty(t, *refs)
+	require.Empty(t, mock.CreatedSandboxCalls)
+	st, readErr := state.ReadState(k)
+	require.NoError(t, readErr)
+	require.Equal(t, mergeTestOldDigest, st.ImageDigest)
+	require.Equal(t, baseEncoded, st.HomeManifest)
+
+	release()
+	vol, err := applyKeep(t, k, mock, ui, false)
+	require.NoError(t, err)
+	require.Equal(t, mergeTestOldVolume, vol)
+	require.Equal(t, []string{mergeTestNewDigest}, *refs)
+	require.Len(t, mock.CreatedSandboxCalls, 1)
+	st, err = state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, mergeTestNewDigest, st.ImageDigest)
+	require.Equal(t, theirsEncoded, st.HomeManifest)
+
+	reacquire, err := acquireHomeVolumeWriteLock(context.Background(), k, mergeTestOldVolume, nil)
+	require.NoError(t, err)
+	reacquire()
+}
+
 func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string

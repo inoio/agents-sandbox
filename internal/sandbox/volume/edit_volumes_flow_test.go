@@ -142,6 +142,56 @@ func TestCmdEdit_DryRun(t *testing.T) {
 	}
 }
 
+type lockCheckingAttachSandbox struct {
+	*msbtest.MockSandbox
+	onAttach func(context.Context) (int, error)
+}
+
+func (s *lockCheckingAttachSandbox) Attach(ctx context.Context, _ string, _ ...string) (int, error) {
+	return s.onAttach(ctx)
+}
+
+func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editLock", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	sessionChecked := false
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return &lockCheckingAttachSandbox{
+			MockSandbox: &msbtest.MockSandbox{},
+			onAttach: func(ctx context.Context) (int, error) {
+				_, lockErr := acquireHomeVolumeWriteLock(ctx, k, "old-vol", nil)
+				if lockErr == nil {
+					t.Error("edit session ran without holding the source volume write lock")
+				} else if !strings.Contains(lockErr.Error(), "already held") {
+					t.Errorf("source volume lock error = %v, want held by the edit session", lockErr)
+				}
+				sessionChecked = true
+				return 0, nil
+			},
+		}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if !sessionChecked {
+		t.Fatal("edit session did not run")
+	}
+	release, lockErr := acquireHomeVolumeWriteLock(context.Background(), k, "old-vol", nil)
+	if lockErr != nil {
+		t.Fatalf("source volume lock still held after CmdEdit: %v", lockErr)
+	}
+	release()
+}
+
 func TestCmdEdit_MainPath(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	resolutions := msbtest.WithCountingMsbMock(t, mock)

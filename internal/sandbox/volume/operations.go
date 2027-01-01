@@ -108,6 +108,9 @@ type volCallbacks struct {
 	// them.
 	reuseRetainedReplacement bool
 	origin                   volumeOrigin
+	// lockSourceVolume serializes the operation with keep merges writing the
+	// source volume for the whole operation, including the interactive session.
+	lockSourceVolume bool
 	// guard, if set, can refuse the commit under the state lock.
 	guard func(*state.HomeState) error
 }
@@ -157,6 +160,7 @@ func CmdMigrate(
 		preserveReplacementOnCommitFailure: false,
 		reuseRetainedReplacement:           false,
 		origin:                             originCopy,
+		lockSourceVolume:                   false,
 		guard:                              nil,
 	}, ui)
 }
@@ -206,6 +210,7 @@ func resetHome(
 		preserveReplacementOnCommitFailure: false,
 		reuseRetainedReplacement:           false,
 		origin:                             originImage,
+		lockSourceVolume:                   false,
 		guard:                              guard,
 	}, ui)
 }
@@ -263,6 +268,7 @@ func CmdEdit(
 		preserveReplacementOnCommitFailure: true,
 		reuseRetainedReplacement:           true,
 		origin:                             originUnknown,
+		lockSourceVolume:                   true,
 		guard:                              nil,
 	}, ui)
 }
@@ -321,6 +327,19 @@ func volumeOp(
 	if dryRun {
 		ui.Info(cbs.dryRun(oldVolume, newVolumeName, reused))
 		return nil
+	}
+	if cbs.lockSourceVolume {
+		release, err := acquireHomeVolumeWriteLock(ctx, k, oldVolume, func() {
+			ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
+		})
+		if err != nil {
+			return fmt.Errorf(
+				"start volume edit on %q (finish any concurrent merge or edit and retry): %w",
+				oldVolume,
+				err,
+			)
+		}
+		defer release()
 	}
 	for _, name := range staleRetained {
 		clearRetainedRecord(k, name, ui)

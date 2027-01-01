@@ -94,7 +94,10 @@ portability features.
   because those mount points are replaced by volumes and a `..` can traverse a volume-provided symlink; the edit falls
   back to `/bin/sh` instead of running a volume-provided executable. Beyond that, the check is lexical: an image symlink
   that resolves into a mount is not detected, so a custom base must not configure one. A non-dry-run `volume edit`
-  refuses without an operator terminal, before creating the replacement: no interactive session could run. The refusal
+  refuses without an operator terminal, before creating the replacement: no interactive session could run. The
+  operation holds the selected source volume's per-volume advisory write lock for its whole run, including the
+  interactive session, so a concurrent keep merge (which takes the same lock) waits for the edit to finish instead of
+  racing saves in `/src`; a concurrent edit of the same source volume waits likewise. `--dry-run` takes no lock. The refusal
   comes before any preparation that changes state — the retirement of a legacy VM or the agent-version record — so
   it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
   the same command at the dry-run path, which creates nothing, writes no state, and needs no terminal; when a retained

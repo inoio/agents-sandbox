@@ -309,9 +309,10 @@ To force the image's version over a conflict, reset the volume with `agents-sand
 current home, or build a fresh volume from the image and copy only your other files onto it by hand with
 `agents-sandbox volume edit`.
 
-`volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`. The new volume is built
-from the image first, so the image's version of every changed or conflicting file is already at its path in `/dst`;
-your current home is not copied automatically. In the shell, copy only the other files you need (for example
+`volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`; while it runs, it holds
+the source volume's write lock, so a concurrent keep merge waits for the edit to finish instead of racing saves in
+`/src`. The new volume is built from the image first, so the image's version of every changed or conflicting file is
+already at its path in `/dst`; your current home is not copied automatically. In the shell, copy only the other files you need (for example
 credentials) from `/src` to `/dst`, and leave the image's conflicting file in `/dst` unchanged: copying your old
 version over it brings back the file you are trying to replace. Check `/dst` before you leave: after a clean exit, the
 edit asks you to confirm the transfer, and only a confirmed transfer records the new volume. Your current home stays
