@@ -124,6 +124,32 @@ func TestRunDirectoryAndRepositoryErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("file repository path", func(t *testing.T) {
+		t.Parallel()
+		invocationDir := t.TempDir()
+		filePath := filepath.Join(invocationDir, "not-a-directory")
+		writeTestFile(t, filePath, "contents")
+		runner := &fakeGitRunner{}
+		var stdout, stderr bytes.Buffer
+		status := Run(
+			context.Background(),
+			runner,
+			invocationDir,
+			Options{Repo: filePath, Profile: "coverage.out", Base: testBaseTip},
+			&stdout,
+			&stderr,
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "coverage-patch: directory not found: "+filePath+"\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if len(runner.calls) != 0 || stdout.Len() != 0 {
+			t.Fatalf("calls = %v stdout = %q, want none", runner.calls, stdout.String())
+		}
+	})
+
 	t.Run("empty repository path", func(t *testing.T) {
 		t.Parallel()
 		runner := &fakeGitRunner{}
@@ -277,6 +303,9 @@ func TestRunStatusProbeAndCheckClean(t *testing.T) {
 				info, err := os.Stat(hooksPath)
 				if err != nil || !info.IsDir() {
 					t.Fatalf("hooks path %q is not a directory during status: %v", hooksPath, err)
+				}
+				if mode := info.Mode().Perm(); mode&^0o700 != 0 {
+					t.Errorf("hooks path %q mode = %o, want no wider than 0o700", hooksPath, mode)
 				}
 				entries, err := os.ReadDir(hooksPath)
 				if err != nil || len(entries) != 0 {
@@ -811,6 +840,49 @@ func TestRunInputErrors(t *testing.T) {
 				t.Errorf("stdout = %q, want empty", result.Stdout)
 			}
 		})
+	}
+}
+
+func TestCollectDiffSuccessStatus(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeGitRunner{responses: []gitResponse{
+		okGit("mergebase\n"),
+		okGit("diff-output"),
+	}}
+	var stderr bytes.Buffer
+	diff, status, ok := collectDiff(
+		context.Background(),
+		runner,
+		t.TempDir(),
+		basefetch.Resolved{Base: testBaseTip, Tip: testBaseTip},
+		&stderr,
+	)
+	if !ok || status != 0 || diff != "diff-output" {
+		t.Fatalf("collectDiff = (%q, %d, %t), want (\"diff-output\", 0, true)", diff, status, ok)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestResolveBaseSuccessStatus(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeGitRunner{responses: []gitResponse{okGit(testBaseTip + "\n")}}
+	var stderr bytes.Buffer
+	resolved, status, ok := resolveBase(
+		context.Background(),
+		runner,
+		t.TempDir(),
+		Options{Base: testBaseTip},
+		&stderr,
+	)
+	if !ok || status != 0 || resolved.Base != testBaseTip || resolved.Tip != testBaseTip {
+		t.Fatalf("resolveBase = (%+v, %d, %t), want tip and status 0", resolved, status, ok)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
 

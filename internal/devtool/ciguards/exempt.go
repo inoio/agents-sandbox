@@ -2,7 +2,6 @@ package ciguards
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"unicode"
@@ -50,10 +49,7 @@ func (c *checker) checkExemptSites() {
 	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 2)
 	c.assertCanonical("check-changelog.sh", sortedUnique(c.globsFromChangelogCheck(changelogCheck)))
 
-	docsPattern, ok := rawConstant(classifyRules, "DocsPattern")
-	if !ok {
-		docsPattern = ""
-	}
+	docsPattern, _ := rawConstant(classifyRules, "DocsPattern")
 	if docsPattern != "^docs/" {
 		c.reportf(
 			"internal/devtool/classify/rules.go: DocsPattern must be '^docs/' (found '%s')",
@@ -108,11 +104,7 @@ func dirPrefixGlobs(body string) []string {
 }
 
 func rawConstant(file, name string) (string, bool) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return "", false
-	}
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if !strings.Contains(line, name+" = ") {
 			continue
 		}
@@ -127,11 +119,7 @@ func rawConstant(file, name string) (string, bool) {
 }
 
 func containsTrimmedLine(file, wanted string) bool {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return false
-	}
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if strings.TrimSpace(line) == wanted {
 			return true
 		}
@@ -140,14 +128,10 @@ func containsTrimmedLine(file, wanted string) bool {
 }
 
 func globsFromPathsIgnore(file string) []string {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
 	var output []string
 	seen := false
 	inBlock := false
-	for _, line := range splitLines(string(data)) {
+	for _, line := range splitLines(readText(file)) {
 		if pathsIgnoreLinePattern.MatchString(line) {
 			if seen {
 				output = append(output, "--block--")
@@ -249,12 +233,7 @@ func (c *checker) globsFromChangesRegex(rulesFile string) []string {
 }
 
 func (c *checker) globsFromChangelogCheck(file string) []string {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		c.report("check-changelog.sh: presence condition not found")
-		return nil
-	}
-	condition := changelogConditionLines(string(data))
+	condition := changelogConditionLines(readText(file))
 	if len(condition) == 0 {
 		c.report("check-changelog.sh: presence condition not found")
 		return nil
@@ -289,9 +268,6 @@ func changelogConditionLines(content string) []string {
 			inCondition = true
 		}
 		lines = append(lines, line)
-		if len(lines) == 1 {
-			continue
-		}
 		if strings.Contains(line, "; then") || !strings.HasSuffix(line, `\`) {
 			break
 		}
@@ -301,13 +277,11 @@ func changelogConditionLines(content string) []string {
 
 func normalizeChangelogExpression(raw string) string {
 	line := strings.TrimLeftFunc(raw, unicode.IsSpace)
-	line = strings.TrimPrefix(line, "if ")
-	line = strings.TrimPrefix(line, "&& ")
 	line = strings.TrimSuffix(line, "; then")
 	line = strings.TrimSuffix(line, `\`)
 	line = strings.TrimRightFunc(line, unicode.IsSpace)
-	if start := strings.Index(line, "[[ "); start >= 0 {
-		line = line[start+3:]
+	if _, expression, found := strings.Cut(line, "[[ "); found {
+		line = expression
 	}
 	line = strings.TrimSuffix(line, "]]")
 	return strings.TrimSpace(line)

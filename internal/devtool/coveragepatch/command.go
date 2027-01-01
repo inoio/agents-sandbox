@@ -224,9 +224,9 @@ func resolveDirectory(invocationDir, directory string) (string, error) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(invocationDir, target)
 	}
-	absolute, absoluteErr := filepath.Abs(target)
+	absolute, _ := filepath.Abs(target)
 	info, statErr := os.Stat(absolute)
-	if absoluteErr != nil || statErr != nil || !info.IsDir() {
+	if statErr != nil || !info.IsDir() {
 		return "", errors.New("not a directory")
 	}
 	return absolute, nil
@@ -262,10 +262,6 @@ func reportBaseResolveError(stderr io.Writer, err error) int {
 			fetchErr.Remote,
 			fetchErr.Branch,
 		)
-		return 2
-	}
-	if resolveErr, ok := errors.AsType[*basefetch.ResolveError](err); ok {
-		fmt.Fprintf(stderr, "coverage-patch: cannot resolve base ref: %s\n", resolveErr.Base)
 		return 2
 	}
 	return fail(stderr, err)
