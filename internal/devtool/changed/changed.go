@@ -292,18 +292,15 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/braincheck/*", path),
 		path == "cmd/devtool/brain_check.go",
 		path == "cmd/devtool/brain_check_test.go":
-		add("brain-check", "brain-check-test")
-		return true
+		return addAndReport(add, "brain-check", "brain-check-test")
 	case shellMatch("internal/devtool/journeys/*", path),
 		path == "cmd/devtool/journeys_summary.go",
 		path == "cmd/devtool/journeys_summary_test.go":
-		add(journeysSummaryTest)
-		return true
+		return addAndReport(add, journeysSummaryTest)
 	case shellMatch("internal/devtool/rebase/*", path),
 		path == "cmd/devtool/rebase_status.go",
 		path == "cmd/devtool/rebase_status_test.go":
-		add(rebaseStatusTest)
-		return true
+		return addAndReport(add, rebaseStatusTest)
 	case shellMatch("internal/devtool/drift/*", path),
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
@@ -334,8 +331,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 		add("cleanup-branches-test")
 		return true
 	case shellMatch("internal/devtool/basefetch/*", path):
-		add(fetchBaseTest)
-		return true
+		return addAndReport(add, fetchBaseTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
 			"backport-audit-test",
