@@ -432,6 +432,34 @@ func TestCheckReportsStableOrder(t *testing.T) {
 	}
 }
 
+func TestCheckReportsLinesAfterMultilineJekyllLink(t *testing.T) {
+	root := checkFixture(t)
+	writeFixtureFile(
+		t,
+		fixturePath(root, "docs/introduction.md"),
+		"# Introduction\n\n[Install](\n{% link install.md %})\n\n[Plain](install.md)\n\nThe harness starts the agent.\n",
+	)
+	violations, err := Check(root)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	want := []Violation{
+		{
+			Path:    "docs/introduction.md",
+			Line:    6,
+			Message: "internal link 'install.md' must use a Jekyll {% link %} tag",
+		},
+		{
+			Path:    "docs/introduction.md",
+			Line:    8,
+			Message: `terminology: "harness" is internal vocabulary; use "agent"`,
+		},
+	}
+	if !slices.Equal(violations, want) {
+		t.Fatalf("violations = %+v, want %+v", violations, want)
+	}
+}
+
 func TestCheckMissingDocsTree(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFile(t, fixturePath(root, "README.md"), "# Root\n")

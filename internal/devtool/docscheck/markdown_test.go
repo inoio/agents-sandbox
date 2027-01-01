@@ -125,6 +125,34 @@ func TestParseMarkdownLinks(t *testing.T) {
 			t.Fatalf("links = %+v, want %+v", got.Links, want)
 		}
 	})
+
+	t.Run("multiline jekyll link preserves following line numbers", func(t *testing.T) {
+		content := "[install](\n{% link install.md %})\n\n[gone](missing.md)\n"
+		got := parseMarkdown(content)
+		want := []markdownLink{
+			{Line: 1, Target: "{% link install.md %}"},
+			{Line: 4, Target: "missing.md"},
+		}
+		if !slices.Equal(got.Links, want) {
+			t.Fatalf("links = %+v, want %+v", got.Links, want)
+		}
+	})
+}
+
+func TestParseMarkdownCRLFFrontMatter(t *testing.T) {
+	content := "---\r\ntitle: harness\r\n---\r\n\r\n# Title\r\n\r\n[Install]({% link install.md %})\r\n"
+	got := parseMarkdown(content)
+	wantVisible := []lineText{
+		{Line: 5, Text: "Title"},
+		{Line: 7, Text: "Install"},
+	}
+	if !slices.Equal(got.VisibleLines, wantVisible) {
+		t.Fatalf("visible lines = %+v, want %+v", got.VisibleLines, wantVisible)
+	}
+	wantLinks := []markdownLink{{Line: 7, Target: "{% link install.md %}"}}
+	if !slices.Equal(got.Links, wantLinks) {
+		t.Fatalf("links = %+v, want %+v", got.Links, wantLinks)
+	}
 }
 
 func TestParseMarkdownHeadingsAndAnchors(t *testing.T) {
@@ -283,6 +311,37 @@ func TestSlugifyHeading(t *testing.T) {
 		if got := slugifyHeading(tc.heading); got != tc.want {
 			t.Fatalf("slugifyHeading(%q) = %q, want %q", tc.heading, got, tc.want)
 		}
+	}
+}
+
+func TestBlankFrontMatter(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "lf",
+			content: "---\ntitle: harness\n---\n# Title\n",
+			want:    "   \n              \n   \n# Title\n",
+		},
+		{
+			name:    "crlf",
+			content: "---\r\ntitle: harness\r\n---\r\n# Title\r\n",
+			want:    "    \n               \n    \n# Title\r\n",
+		},
+		{
+			name:    "no front matter",
+			content: "# Title\n",
+			want:    "# Title\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := blankFrontMatter(tc.content); got != tc.want {
+				t.Fatalf("blankFrontMatter() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
