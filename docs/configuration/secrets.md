@@ -226,12 +226,13 @@ Keys that agents-sandbox saves for you are limited where the header is known:
   When they differ, it goes by the hosts in the config file and the rule for provider keys, or by the header the name
   of a `.env` key suggests.
 - The strict copy limits a token it knows the header of to that header alone: an MCP server's header token,
-  claude-code's API key or token, and codex's `experimental_bearer_token` (`authorization`).
+  claude-code's API key or token, codex's `experimental_bearer_token`, and a codex MCP server's
+  `bearer_token_env_var` (`authorization`).
 
 If a client sends a key in another header, add that header to `header_fields`. A declaration you already have is not
 rewritten, so a key saved earlier without `header_fields` is still substituted in every header until you add the list.
 An `{env:NAME}` provider key in opencode2 uses a declaration with `header_fields` only if the list names all four
-headers, and codex's `env_key` only if the list names `authorization`.
+headers, and codex's `env_key` or MCP `bearer_token_env_var` only if the list names `authorization`.
 An opencode2 gateway key needs a secret without `header_fields`. If it references an existing limited secret, remove
 that field from the declaration; declaring the same name again does not change its limit.
 
