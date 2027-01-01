@@ -175,16 +175,16 @@ branch into that remote's tracking ref with `scripts/devtool.sh fetch-base <remo
 `base_ref="$(scripts/devtool.sh fetch-base <remote> <base-branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`
 (the fetch runs with hooks disabled and automatic maintenance suppressed), so both checks evaluate the same
 snapshot even if another fetch moves the tracking ref. Pass the pinned commit quoted to
-`scripts/check-base-merge.sh "$base"` (rerun the check if HEAD changes) and
+`scripts/devtool.sh check-base-merge "$base"` (rerun the check if HEAD changes) and
 `make coverage-patch PKGS=./... BASE="$base"` once at the final head (clear any exported scoped `PKGS`, which would
 narrow the profile and hide uncovered added lines); while iterating, `make coverage-patch-changed BASE="$base"` runs
 only the changed Go packages
 (falling back to `./...` for `go.mod`, `go.sum`, or `.golangci.yml` changes, and failing before running the suite when
 the base cannot be resolved) and exits immediately when none changed.
-The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
+The commands normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
 (resolving a symbolic remote-tracking base such as `origin/HEAD` to its target branch and using the fully qualified
 tracking ref `devtool fetch-base` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA
-or an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
+or an explicit non-origin ref as given without fetching it, so fetch the base remote first. `devtool check-base-merge`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits
 without compiling, so run `make compile-all` separately when you need a fresh-base compile check. A passing trial merge
 needs no branch merge: leave HEAD untouched and push; act only on a reported conflict or compile failure, since the

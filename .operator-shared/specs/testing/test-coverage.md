@@ -144,8 +144,8 @@ package by its own tests only, so a line only another package's tests execute is
 ## Base fetch and resolution
 
 `internal/devtool/basefetch` behind `devtool fetch-base` owns the hooks-disabled fetch and base-name
-resolution shared by `devtool coverage-patch` and `check-base-merge`; `devtool coverage-patch` calls it
-in-process rather than spawning another devtool command. `devtool fetch-base [--repo DIR] <remote> <branch>`
+resolution shared by `devtool coverage-patch` and `devtool check-base-merge`; both call it in-process
+rather than spawning another devtool command. `devtool fetch-base [--repo DIR] <remote> <branch>`
 resolves the repository (default CWD), verifies it is a Git repository, fetches `refs/heads/<branch>` from
 `<remote>` into `refs/remotes/<remote>/<branch>` with an empty temporary `core.hooksPath` and
 `--no-auto-maintenance`, then prints `refs/remotes/<remote>/<branch>`. Every helper Git command strips inherited
