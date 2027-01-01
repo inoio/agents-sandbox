@@ -226,7 +226,13 @@ func TestRunPullRequest(t *testing.T) {
 			var runner fakeRunner
 			stdout, stderr, status := runWith(t, &runner, tc.options)
 			if status != 1 || stdout != "" || stderr != tc.want {
-				t.Fatalf("(status, stdout, stderr) = (%d, %q, %q), want (1, empty, %q)", status, stdout, stderr, tc.want)
+				t.Fatalf(
+					"(status, stdout, stderr) = (%d, %q, %q), want (1, empty, %q)",
+					status,
+					stdout,
+					stderr,
+					tc.want,
+				)
 			}
 			if len(runner.calls) != 0 {
 				t.Fatalf("git calls = %v, want none", runner.calls)
