@@ -44,3 +44,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2027-01-01-claude-mcp-import.md`
   - Description: Plan for #1772: import claude-code's user-scope MCP servers into a launcher `mcp.json` merged into the VM `~/.claude.json`.
   - Read If: #1772; claude-code MCP servers; a host import or launcher write involving `~/.claude.json`.
+- `plans/2027-01-01-ci-runner-capacity-matrix.md`
+  - Description: Proposal to redistribute CI jobs across draft, ready-PR, merge-queue, post-merge, nightly and weekly stages for the 20-job cap, with nightly failure issues.
+  - Read If: GitHub Actions queueing; moving integration/msb journeys to merge_group; skipping draft CI; dropping post-merge duplicates; nightly workflow issues.
