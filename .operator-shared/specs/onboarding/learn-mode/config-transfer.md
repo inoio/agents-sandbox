@@ -936,8 +936,9 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `https` with a plain DNS host named literally: no userinfo, query, fragment, reference form or `$` expansion.
   `bearer_token_env_var` names the variable codex reads and sends as `Authorization: Bearer <token>` (source read at
   rust-v0.180.0), so the copy keeps the variable name and the secret binds to the URL host and the `authorization`
-  header. Every other MCP server entry is left to the summary, and `http_headers`, `env_http_headers` and `env` of an
-  MCP server refuse whether their values look like credentials or plain configuration.
+  header. The URL rules apply only where a `bearer_token_env_var` is bound; every other MCP server entry, including
+  one without `bearer_token_env_var` and whatever its `url`, is left to the summary. `http_headers`, `env_http_headers`
+  and `env` of an MCP server refuse whether their values look like credentials or plain configuration.
 - **Dropped without a question.** `[projects]`, `[notice]`, `[tui.model_availability_nux]` and
   `tui.screen_reader_detection_done` are codex's records of its
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens

@@ -426,7 +426,10 @@ var codexRows = func() []policyRow {
 		row(valueRow(codexMCPServerDecision), named(keyCodexMCP), id).
 			asMCPServer(codexMCPServerEffect).
 			uncompared(),
-		row(valueRow(codexMCPURLDecision), named(keyCodexMCP), id, named("url")).
+		// The URL is admitted for every server, and only a bound bearer
+		// variable has its literal https host checked.
+		row(valueRow(func(*configdecode.TransferValue) Decision { return allow() }),
+			named(keyCodexMCP), id, named("url")).
 			having(harmless),
 		row(pathRow(codexMCPBearerEnvVarDecision), named(keyCodexMCP), id, named(keyCodexBearerEnvVar)).
 			having(harmless),
@@ -796,19 +799,6 @@ func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
 		return nil, false
 	}
 	return endpoint, true
-}
-
-// codexMCPURLDecision admits the URL of an MCP server only with a literal
-// https host and no reference expansion; any other value refuses.
-func codexMCPURLDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString &&
-		(holdsReference(node.Scalar) || strings.Contains(node.Scalar, "$")) {
-		return refuse(ReasonUnauthorizedReference)
-	}
-	if _, ok := codexMCPServerURL(node); !ok {
-		return refuseNonString(node)
-	}
-	return allow()
 }
 
 // codexReviewedMCPServer reports whether the entry is a reviewed remote server:

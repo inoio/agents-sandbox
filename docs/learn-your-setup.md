@@ -424,7 +424,7 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   with no `header_fields` or one that includes `authorization`. An undeclared variable set on your host is offered as a
   secret like a provider's `env_key`, scoped to that host and the `authorization` header; a local host, the host
   gateway (`host.microsandbox.internal`), or a port other than 443 refuses. Every
-  other MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
+  other MCP server (whatever its `url`), `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
   [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server's `http_headers`,
   `env_http_headers` and `env` stay refused.
 - Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string

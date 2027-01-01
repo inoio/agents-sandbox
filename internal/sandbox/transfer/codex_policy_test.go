@@ -1176,6 +1176,37 @@ func codexMCPConfigWith(address, bearer string) string {
 	return fmt.Sprintf("[mcp_servers.remote]\nurl = %q\nbearer_token_env_var = %q\n", address, bearer)
 }
 
+// A server without bearer_token_env_var keeps the user's choice it had before
+// the reviewed remote-server rows: the URL rules apply only where a bearer
+// variable is there to be bound.
+func TestCodexMCPWithoutBearerTokenEnvVarKeepsTheUsersChoice(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]string{
+		"http url":         "[mcp_servers.remote]\nurl = \"http://mcp.example.com/mcp\"\n",
+		"port":             "[mcp_servers.remote]\nurl = \"https://mcp.example.com:8443/mcp\"\n",
+		"query":            "[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp?x=1\"\n",
+		"url plus enabled": "[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\nenabled = true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed := codexSeed(t, config)
+			require.Empty(t, cmp.Diff([]TransferReason{ReasonUnsupportedPath}, reasons(seed.Refusals)))
+			require.Empty(t, cmp.Diff(
+				[]DeclarablePath{{Path: []string{"mcp_servers", "remote"}, Container: true}},
+				seed.Declarable,
+			))
+
+			result := review(t, codexTransferPolicy(), codexConfigFile(config))
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, "mcp_servers.remote")
+			require.Nil(t, setting.Refusal)
+			require.Empty(t, cmp.Diff(EffectUndecided, setting.Effect))
+			require.Equal(t, AdviseNothing, setting.Advice)
+			require.Equal(t, restrictionMaybeMissing, setting.LeftOutWarning)
+		})
+	}
+}
+
 // A reviewed MCP server's bearer_token_env_var follows the env_key rules with
 // the server's url host and the authorization header.
 func TestCodexReviewedMCPBearerTokenIsScopedToTheServerHost(t *testing.T) {
@@ -1232,56 +1263,48 @@ func TestCodexReviewedMCPBearerTokenIsScopedToTheServerHost(t *testing.T) {
 	}
 }
 
-// The URL of a reviewed MCP server is https and names its host literally: no
-// loopback or address literal, no reference or dollar expansion, no userinfo,
-// query or fragment.
-func TestCodexMCPURLRequiresALiteralHTTPSHost(t *testing.T) {
+// A bound bearer_token_env_var requires the server's URL to be https and name
+// its host literally: no loopback or address literal, no reference or dollar
+// expansion, no userinfo, query or fragment.
+func TestCodexMCPBearerTokenRequiresALiteralHTTPSURL(t *testing.T) {
 	t.Parallel()
-	parseURL := func(address string) *configdecode.TransferValue {
-		parsed, err := configdecode.ParseTransfer(
-			configdecode.FormatTOML, []byte(codexMCPConfigWith(address, "MCP_TOKEN")), readback.MaxHashedBytes,
-		)
-		require.NoError(t, err)
-		return lookupMember(parsed, "mcp_servers", "remote", "url")
-	}
-	for address, reason := range map[string]TransferReason{
-		"https://mcp.example.com/mcp":            "",
-		"https://MCP.Example.COM/mcp":            "",
-		"https://mcp.example.com:8443/mcp":       "",
-		"https://mcp.example.com/tenant/mcp":     "",
-		"http://mcp.example.com/mcp":             ReasonValueOutsideDomain,
-		"http://localhost:1234/mcp":              ReasonValueOutsideDomain,
-		"https://localhost/mcp":                  ReasonValueOutsideDomain,
-		"https://127.0.0.1/mcp":                  ReasonValueOutsideDomain,
-		"https://mcp.example.com./mcp":           ReasonValueOutsideDomain,
-		"https://*.example.com/mcp":              ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp?x=1":        ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp#x":          ReasonValueOutsideDomain,
-		"https://user@mcp.example.com/mcp":       ReasonValueOutsideDomain,
-		"https://${MCP_HOST}/mcp":                ReasonUnauthorizedReference,
-		"https://mcp.example.com/${MCP_PATH}":    ReasonUnauthorizedReference,
-		"https://mcp.example.com/$MCP_PATH":      ReasonUnauthorizedReference,
-		"https://mcp.example.com/mcp/{env:MCP}":  ReasonUnauthorizedReference,
-		"https://mcp.example.com/mcp\n":          ReasonValueOutsideDomain,
-		"https://mcp.example.com:bad/mcp":        ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp with space": ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp?":           ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp#":           ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp\x7f":        ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp/%zz":        ReasonValueOutsideDomain,
-		"https://mcp.example.com/mcp/xxx":        "",
-		"https://mcp.example.com/":               "",
-		"https://mcp.example.com":                "",
-		"https://mcp.example.com:443/mcp":        "",
+	for address, want := range map[string][]TransferReason{
+		"https://mcp.example.com/mcp":            {},
+		"https://MCP.Example.COM/mcp":            {},
+		"https://mcp.example.com:8443/mcp":       {},
+		"https://mcp.example.com/tenant/mcp":     {},
+		"https://mcp.example.com/mcp/xxx":        {},
+		"https://mcp.example.com/":               {},
+		"https://mcp.example.com":                {},
+		"https://mcp.example.com:443/mcp":        {},
+		"http://mcp.example.com/mcp":             {ReasonCredentialUnclassified},
+		"http://localhost:1234/mcp":              {ReasonCredentialUnclassified},
+		"https://localhost/mcp":                  {ReasonCredentialUnclassified},
+		"https://127.0.0.1/mcp":                  {ReasonCredentialUnclassified},
+		"https://mcp.example.com./mcp":           {ReasonCredentialUnclassified},
+		"https://*.example.com/mcp":              {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp?x=1":        {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp#x":          {ReasonCredentialUnclassified},
+		"https://user@mcp.example.com/mcp":       {ReasonCredentialUnclassified},
+		"https://mcp.example.com/$MCP_PATH":      {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp\n":          {ReasonCredentialUnclassified},
+		"https://mcp.example.com:bad/mcp":        {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp with space": {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp?":           {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp#":           {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp\x7f":        {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp/%zz":        {ReasonCredentialUnclassified},
+		"https://${MCP_HOST}/mcp":                {ReasonCredentialUnclassified, ReasonUnauthorizedReference},
+		"https://mcp.example.com/${MCP_PATH}":    {ReasonCredentialUnclassified, ReasonUnauthorizedReference},
+		"https://mcp.example.com/mcp/{env:MCP}":  {ReasonCredentialUnclassified, ReasonUnauthorizedReference},
 	} {
-		want := allow()
-		if reason != "" {
-			want = refuse(reason)
-		}
-		require.Empty(t, cmp.Diff(want, codexMCPURLDecision(parseURL(address))), address)
+		request := codexRequest(codexMCPConfigWith(address, "MCP_TOKEN"))
+		request.DeclaredEnvVars = map[string][]string{"MCP_TOKEN": {"mcp.example.com"}}
+
+		result := Transfer(request)
+
+		require.Empty(t, cmp.Diff(want, reasons(result.Refusals)), address)
 	}
-	require.Equal(t, refuse(ReasonValueOutsideDomain),
-		codexMCPURLDecision(&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue}))
 }
 
 // A reviewed MCP server stays visible in the import summary with its URL, so
@@ -1371,9 +1394,7 @@ func TestCodexMCPReviewedServerShape(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(badBearer).Refusals))
 
 	badURL := codexRequest(codexMCPConfigWith("http://mcp.example.com/mcp", "MCP_TOKEN"))
-	require.ElementsMatch(t,
-		[]TransferReason{ReasonValueOutsideDomain, ReasonCredentialUnclassified},
-		reasons(Transfer(badURL).Refusals))
+	require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(badURL).Refusals))
 }
 
 // A system variable, a name that may be a pasted key, a local host and an
