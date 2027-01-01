@@ -2078,6 +2078,31 @@ func TestSelectRunnableCommandsNamesEveryCommandAndTheServerClause(t *testing.T)
 	}
 }
 
+func TestSelectRunnableCommandsImportNoneNamesTheMissingServers(t *testing.T) {
+	var choices []termio.Choice
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(_ string, offered []termio.Choice, _ string) (string, error) {
+			choices = offered
+			return importNoCommands, nil
+		},
+	}
+	selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{{Slot: "mcp.servers.x", Shown: "echo x"}},
+	})
+
+	description := ""
+	for _, choice := range choices {
+		if choice.Key == importNoCommands {
+			description = choice.Description
+		}
+	}
+	const want = "leave them on your host; the servers are then not available in the sandbox"
+	if diff := cmp.Diff(want, description); diff != "" {
+		t.Errorf("import none description mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestSelectRunnableCommandsMarksDisabledAndWarnsAnotherLayerCanSwitchItOn(t *testing.T) {
 	command := transfer.Command{
 		Slot: "mcp.servers.off", Shown: "echo off", Disabled: true,

@@ -458,8 +458,8 @@ func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]
 	answer, err := ui.Select(strings.Join(lines, "\n"), []termio.Choice{
 		{Key: importAllCommands, Label: "Import all", Description: "every command that can run there"},
 		{Key: chooseCommands, Label: "Choose", Description: "decide command by command"},
-		{Key: importNoCommands, Label: "Import none", Description: "leave them on your host; the checks they " +
-			"perform are then missing in the sandbox"},
+		{Key: importNoCommands, Label: "Import none", Description: "leave them on your host; the servers are then " +
+			"not available in the sandbox"},
 	}, importNoCommands)
 	if err != nil {
 		return nil, false
