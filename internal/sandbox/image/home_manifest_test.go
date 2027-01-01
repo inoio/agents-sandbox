@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -131,5 +132,8 @@ func TestReadHomeManifestRejectsMalformedDocument(t *testing.T) {
 	}
 	if !errors.Is(err, ErrMalformedHomeManifest) {
 		t.Errorf("malformed manifest error = %v, want ErrMalformedHomeManifest", err)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Errorf("malformed manifest error = %v, want the parse cause reachable", err)
 	}
 }

@@ -16,6 +16,13 @@ func TestHomeVolumeWriteLockNameDependsOnVolume(t *testing.T) {
 	}
 }
 
+func TestHomeVolumeWriteLockNamePinsTruncatedDigest(t *testing.T) {
+	const want = "home-volume-write-7c263e8d0ffaac28b70dddd0f86c8335.lock"
+	if got := homeVolumeWriteLockName("vol-a"); got != want {
+		t.Errorf("homeVolumeWriteLockName(vol-a) = %q, want %q", got, want)
+	}
+}
+
 func TestAcquireHomeVolumeWriteLockExcludesConcurrentWriter(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "lockproj", Agent: "opencode"}

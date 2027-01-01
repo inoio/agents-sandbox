@@ -70,6 +70,80 @@ func TestMarkRetainedReplacementRecordsSeedManifest(t *testing.T) {
 	}
 }
 
+func TestMarkRetainedReplacementUpdatesTheSeedManifest(t *testing.T) {
+	cases := []struct {
+		name      string
+		volumes   []string
+		manifests map[string]string
+	}{
+		{
+			name:    "absent manifest for an already retained volume",
+			volumes: []string{"new-retained"},
+		},
+		{
+			name:      "changed manifest for an already retained volume",
+			volumes:   []string{"new-retained"},
+			manifests: map[string]string{"new-retained": "manifest-old"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := &termiotest.Mock{}
+			key := state.Key{Slug: "retained-update-aBc1234D", Agent: "opencode"}
+			if err := seedHomeState(key, state.HomeState{
+				HomeVolume:                  "recorded-vol",
+				RetainedHomeVolumes:         tc.volumes,
+				RetainedHomeVolumeManifests: tc.manifests,
+			}); err != nil {
+				t.Fatalf("seed home state: %v", err)
+			}
+
+			markRetainedReplacement(key, "new-retained", "manifest-a", ui)
+
+			st, err := state.ReadState(key)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want := map[string]string{"new-retained": "manifest-a"}
+			if diff := cmp.Diff(want, st.RetainedHomeVolumeManifests); diff != "" {
+				t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+func TestMarkRetainedReplacementSkipsAnAlreadyRecordedSeedManifestWithoutWriting(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	key := state.Key{Slug: "retained-same-manifest-aBc1234D", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:                  "recorded-vol",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-a"},
+	}); err != nil {
+		t.Fatalf("seed home state: %v", err)
+	}
+	writes := 0
+	restore := state.OverrideStateWriteForTest(func(string, []byte) error {
+		writes++
+		return nil
+	})
+	t.Cleanup(restore)
+
+	markRetainedReplacement(key, "kept-vol", "manifest-a", ui)
+
+	if writes != 0 {
+		t.Errorf("state writes = %d, want none when the seed manifest is already recorded", writes)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+	}
+}
+
 func TestMarkRetainedReplacementNeverRecordsTheHomeVolumeManifest(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
@@ -302,6 +376,80 @@ func TestClearRetainedRecordClearsManifestMapWhenLastEntryRemoved(t *testing.T) 
 			"retained state = (%v, %v), want both cleared",
 			st.RetainedHomeVolumes, st.RetainedHomeVolumeManifests,
 		)
+	}
+}
+
+func TestClearRetainedRecordClearsListOnlyAndManifestOnlyRecords(t *testing.T) {
+	t.Run("list only", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := &termiotest.Mock{}
+		key := state.Key{Slug: "clear-list-only-aBc1234D", Agent: "opencode"}
+		if err := seedHomeState(key, state.HomeState{
+			HomeVolume:          "recorded-vol",
+			RetainedHomeVolumes: []string{"kept-vol", "other-vol"},
+		}); err != nil {
+			t.Fatalf("seed home state: %v", err)
+		}
+
+		clearRetainedRecord(key, "kept-vol", ui)
+
+		st, err := state.ReadState(key)
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		if diff := cmp.Diff([]string{"other-vol"}, st.RetainedHomeVolumes); diff != "" {
+			t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("manifest only", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := &termiotest.Mock{}
+		key := state.Key{Slug: "clear-manifest-only-aBc1234D", Agent: "opencode"}
+		if err := seedHomeState(key, state.HomeState{
+			HomeVolume:                  "recorded-vol",
+			RetainedHomeVolumes:         []string{"other-vol"},
+			RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
+		}); err != nil {
+			t.Fatalf("seed home state: %v", err)
+		}
+
+		clearRetainedRecord(key, "kept-vol", ui)
+
+		st, err := state.ReadState(key)
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		if !cmp.Equal(map[string]string(nil), st.RetainedHomeVolumeManifests) {
+			t.Errorf("RetainedHomeVolumeManifests = %v, want none", st.RetainedHomeVolumeManifests)
+		}
+		if diff := cmp.Diff([]string{"other-vol"}, st.RetainedHomeVolumes); diff != "" {
+			t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestClearRetainedReplacementClearsTheManifestMap(t *testing.T) {
+	hs := &state.HomeState{
+		RetainedHomeVolumes:         []string{"keep-vol", "target-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"target-vol": "manifest"},
+	}
+
+	clearRetainedReplacement(hs, "target-vol")
+
+	if diff := cmp.Diff([]string{"keep-vol"}, hs.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if hs.RetainedHomeVolumeManifests != nil {
+		t.Errorf(
+			"RetainedHomeVolumeManifests = %v, want nil when the last entry is removed",
+			hs.RetainedHomeVolumeManifests,
+		)
+	}
+
+	withNilMap := &state.HomeState{RetainedHomeVolumes: []string{"target-vol"}}
+	clearRetainedReplacement(withNilMap, "target-vol")
+	if withNilMap.RetainedHomeVolumeManifests != nil {
+		t.Errorf("RetainedHomeVolumeManifests = %v, want nil for a nil map", withNilMap.RetainedHomeVolumeManifests)
 	}
 }
 

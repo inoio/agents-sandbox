@@ -140,17 +140,20 @@ func TestHomeMergeVerbRejectsInvalidInput(t *testing.T) {
 	}
 
 	failures := []struct {
-		name  string
-		root  string
-		stdin string
+		name       string
+		root       string
+		stdin      string
+		wantStderr string
 	}{
 		{
-			name:  "malformed request JSON",
-			stdin: "{",
+			name:       "malformed request JSON",
+			stdin:      "{",
+			wantStderr: "decode request",
 		},
 		{
-			name:  "malformed manifest in request",
-			stdin: `{"theirs":{"v":1,"e":[{"p":"../escape","k":"dir","m":493}]}}`,
+			name:       "malformed manifest in request",
+			stdin:      `{"theirs":{"v":1,"e":[{"p":"../escape","k":"dir","m":493}]}}`,
+			wantStderr: "escapes the root",
 		},
 	}
 	for _, tc := range failures {
@@ -173,8 +176,8 @@ func TestHomeMergeVerbRejectsInvalidInput(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Fatalf("stdout = %q, want empty", stdout.String())
 			}
-			if stderr.Len() == 0 {
-				t.Fatal("stderr is empty, want failure detail")
+			if !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Fatalf("stderr = %q, want failure detail %q", stderr.String(), tc.wantStderr)
 			}
 			data, err := os.ReadFile(filepath.Join(volume, "keep.txt"))
 			if err != nil {

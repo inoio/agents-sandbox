@@ -696,6 +696,15 @@ var (
 	}}
 )
 
+func TestSchemaVersionsArePinned(t *testing.T) {
+	if HomeStateSchema != 13 {
+		t.Errorf("HomeStateSchema = %d, want 13", HomeStateSchema)
+	}
+	if RootStateSchema != 5 {
+		t.Errorf("RootStateSchema = %d, want 5", RootStateSchema)
+	}
+}
+
 func TestHomeStateSchemaFieldsArePinned(t *testing.T) {
 	assertSchemaFields(t, "HomeStateSchema", HomeStateSchema, reflect.TypeFor[HomeState](), homeStateSchemaFields)
 }

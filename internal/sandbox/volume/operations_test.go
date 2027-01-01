@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -911,6 +912,9 @@ func TestCmdReset_RemOldVolume(t *testing.T) {
 	if !foundOld {
 		t.Errorf("expected old volume %q to be removed, got %v", oldVol, mock.RemovedVolumes)
 	}
+	if want := fmt.Sprintf("removed old volume %q", oldVol); !slices.Contains(ui.InfoCalls, want) {
+		t.Errorf("InfoCalls = %v, want %q", ui.InfoCalls, want)
+	}
 }
 
 func TestVolumeOp_ExplicitOldVolume(t *testing.T) {
@@ -1372,6 +1376,121 @@ func TestPlanReplacementChoosesRetainedReplacementOrFresh(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAcquireWritableSourceLeaseReleasesProjectVMLockWhenSourceLeaseFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-leaseRelease", Agent: "opencode"}
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		context.Context, state.Key, string, func(),
+	) (func(), error) {
+		return nil, errors.New("volume busy")
+	}
+
+	_, err := acquireWritableSourceLease(
+		context.Background(), mock, k, "", "old-vol",
+		func() (*state.HomeState, error) {
+			return &state.HomeState{HomeVolume: "old-vol"}, nil
+		},
+		false, ui,
+	)
+
+	require.ErrorContains(t, err, "volume busy")
+	release, ok, lockErr := state.TryProjectVMLock(k)
+	require.NoError(t, lockErr)
+	if !ok {
+		t.Fatal("project-VM lifecycle lock still held after the source lease failed")
+	}
+	release()
+}
+
+func TestAcquireSourceVolumeLeaseReleasesLockBeforeRetryingNewSource(t *testing.T) {
+	ui := &termiotest.Mock{}
+	key := state.Key{Slug: "lease-retry", Agent: "opencode"}
+	var events []string
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		_ context.Context, _ state.Key, volume string, _ func(),
+	) (func(), error) {
+		events = append(events, "acquire:"+volume)
+		return func() { events = append(events, "release:"+volume) }, nil
+	}
+	readCalls := 0
+	readState := func() (*state.HomeState, error) {
+		readCalls++
+		return &state.HomeState{HomeVolume: "new-vol"}, nil
+	}
+
+	lease, err := acquireSourceVolumeLease(
+		context.Background(), &msbtest.MockMsbClient{}, key, "", "old-vol", readState, false, ui,
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, 2, readCalls)
+	require.Equal(t, "new-vol", lease.oldVolume)
+	require.Equal(t, []string{"acquire:old-vol", "release:old-vol", "acquire:new-vol"}, events)
+	lease.release()
+}
+
+func TestAcquireSourceVolumeWriteLockWrapsCause(t *testing.T) {
+	ui := &termiotest.Mock{}
+	key := state.Key{Slug: "lease-lockerror", Agent: "opencode"}
+	cause := errors.New("lock busy")
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		context.Context, state.Key, string, func(),
+	) (func(), error) {
+		return nil, cause
+	}
+
+	_, err := acquireSourceVolumeWriteLock(context.Background(), key, "old-vol", ui)
+
+	require.ErrorContains(t, err, "start volume edit on")
+	require.ErrorIs(t, err, cause)
+}
+
+func TestCmdEditClearsStaleRetainedRecordDiscoveredUnderLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-staleUnderLock", Agent: "opencode"}
+	stale := "agents-sandbox-home-testproj-staleUnderLock-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	var lockCalls int
+	acquireVolumeWriteLock = func(
+		_ context.Context, _ state.Key, _ string, _ func(),
+	) (func(), error) {
+		lockCalls++
+		if err := seedHomeState(k, state.HomeState{
+			HomeVolume:          "old-vol",
+			ImageDigest:         "sha256:abc",
+			RetainedHomeVolumes: []string{stale},
+		}); err != nil {
+			t.Fatalf("update home state under the lock: %v", err)
+		}
+		return func() {}, nil
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, lockCalls)
+	st, readErr := state.ReadState(k)
+	require.NoError(t, readErr)
+	require.Empty(t, st.RetainedHomeVolumes)
 }
 
 // TestAcquireSourceVolumeLeaseReleasesLockOnFailures pins that a read-state,

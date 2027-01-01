@@ -182,6 +182,7 @@ func (vm *Manager) recordHomeImageAndManifest(
 			return false, nil
 		}
 		if cur.HomeVolume != expectedVolume || cur.HomeManifest != expectedBaseManifest {
+			// gomutants:disable-next-line RETURN_TRUE reason="WithHomeState discards the write flag when fn returns an error"
 			return false, fmt.Errorf("record home image and manifest: %w", errHomeStateChangedConcurrently)
 		}
 		cur.ImageDigest = digest

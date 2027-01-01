@@ -41,6 +41,7 @@ func AcquireExclusiveContext(ctx context.Context, dir, name string) (func(), err
 		if IsContention(lockErr) {
 			return nil, false, nil
 		}
+		// gomutants:disable-next-line RETURN_TRUE reason="PollAcquire returns on err before reading acquired, so the acquired flag on the error return cannot change behaviour"
 		return nil, false, lockErr
 	})
 	if err != nil {

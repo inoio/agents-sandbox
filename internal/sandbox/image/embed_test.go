@@ -475,6 +475,20 @@ func (t fakeGuestHelperTree) ReadFile(name string) ([]byte, error) {
 	return content, nil
 }
 
+func TestGuestHelperSourceLessIsStrictWeakOrder(t *testing.T) {
+	a := buildContextFile{name: "guestcmd/a.go"}
+	b := buildContextFile{name: "guestcmd/b.go"}
+	if !guestHelperSourceLess(a, b) {
+		t.Error("guestHelperSourceLess(a, b) = false, want true")
+	}
+	if guestHelperSourceLess(b, a) {
+		t.Error("guestHelperSourceLess(b, a) = true, want false")
+	}
+	if guestHelperSourceLess(a, a) {
+		t.Error("guestHelperSourceLess(a, a) = true, want false for equal names")
+	}
+}
+
 func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
 	original := guestHelperSources
 	t.Cleanup(func() { guestHelperSources = original })

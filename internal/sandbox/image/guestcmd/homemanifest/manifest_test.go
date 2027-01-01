@@ -136,11 +136,40 @@ func TestWalkRejectsNonDirectoryRoot(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	if _, err := Walk(file); err == nil {
-		t.Fatal("Walk(file) succeeded, want error for non-directory root")
+	if _, err := Walk(file); err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("Walk(file) error = %v, want non-directory root error", err)
 	}
-	if _, err := Walk(filepath.Join(root, "missing")); err == nil {
-		t.Fatal("Walk(missing) succeeded, want error")
+	if _, err := Walk(
+		filepath.Join(root, "missing"),
+	); err == nil || !errors.Is(err, os.ErrNotExist) ||
+		!strings.Contains(err.Error(), "stat home root") {
+		t.Fatalf("Walk(missing) error = %v, want wrapped stat home root error", err)
+	}
+}
+
+func TestWalkSortsEntriesByPath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "a"), 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "z"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write nested file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write sibling file: %v", err)
+	}
+
+	manifest, err := Walk(root)
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	paths := make([]string, len(manifest.Entries))
+	for index, entry := range manifest.Entries {
+		paths[index] = entry.Path
+	}
+	want := []string{"a", "a.txt", "a/z"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("Walk paths = %v, want %v", paths, want)
 	}
 }
 
@@ -204,6 +233,14 @@ func TestEncodeIsCanonical(t *testing.T) {
 		`]}`
 	if string(encoded) != want {
 		t.Fatalf("Encode() = %s, want %s", encoded, want)
+	}
+	sourcePaths := make([]string, len(manifest.Entries))
+	for index, entry := range manifest.Entries {
+		sourcePaths[index] = entry.Path
+	}
+	wantSourcePaths := []string{"b.txt", "zlink", "a"}
+	if !reflect.DeepEqual(sourcePaths, wantSourcePaths) {
+		t.Fatalf("Encode() mutated source entry order to %v, want %v", sourcePaths, wantSourcePaths)
 	}
 
 	parsed, err := Parse(encoded)
@@ -303,6 +340,7 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 	}
 	cases := []struct {
 		name string
+		want string
 		data []byte
 	}{
 		{
@@ -325,6 +363,7 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 		},
 		{
 			name: "empty path",
+			want: "path is empty",
 			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
 				{Path: "", Kind: KindDir, Mode: 0o755},
 			}}),
@@ -390,6 +429,12 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 			name: "file non-hex digest",
 			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
 				{Path: "a", Kind: KindFile, Mode: 0o600, Digest: strings.Repeat("g", 64)},
+			}}),
+		},
+		{
+			name: "file digest character below digit range",
+			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
+				{Path: "a", Kind: KindFile, Mode: 0o600, Digest: strings.Repeat("!", 64)},
 			}}),
 		},
 		{
@@ -467,10 +512,24 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if manifest, err := Parse(tc.data); err == nil {
+			manifest, err := Parse(tc.data)
+			if err == nil {
 				t.Fatalf("Parse(%s) = %#v, want error", tc.data, manifest)
 			}
+			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%s) error = %v, want text %q", tc.data, err, tc.want)
+			}
 		})
+	}
+}
+
+func TestParseMalformedJSONWrapsSyntaxError(t *testing.T) {
+	_, err := Parse([]byte(`{`))
+	if err == nil || !strings.Contains(err.Error(), "parse home manifest") {
+		t.Fatalf("Parse error = %v, want parse home manifest error", err)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Fatalf("Parse error = %v, want wrapped *json.SyntaxError", err)
 	}
 }
 
@@ -487,11 +546,15 @@ func TestParseAcceptsEmptyManifest(t *testing.T) {
 func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 	t.Run("read directory failure", func(t *testing.T) {
 		root := t.TempDir()
+		cause := errors.New("readdir boom")
 		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
-			return nil, errors.New("readdir boom")
+			return nil, cause
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read directory") {
-			t.Fatalf("Walk error = %v, want read directory failure", err)
+		if _, err := Walk(
+			root,
+		); err == nil || !strings.Contains(err.Error(), "read directory") ||
+			!errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped read directory failure", err)
 		}
 	})
 
@@ -501,15 +564,19 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		if err := os.WriteFile(child, []byte("x"), 0o600); err != nil {
 			t.Fatalf("write file: %v", err)
 		}
+		cause := errors.New("lstat boom")
 		original := lstatPath
 		stubHomemanifestHook(t, &lstatPath, func(name string) (os.FileInfo, error) {
 			if name == child {
-				return nil, errors.New("lstat boom")
+				return nil, cause
 			}
 			return original(name)
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "stat file.txt") {
-			t.Fatalf("Walk error = %v, want child stat failure", err)
+		if _, err := Walk(
+			root,
+		); err == nil || !strings.Contains(err.Error(), "stat file.txt") ||
+			!errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped child stat failure", err)
 		}
 	})
 
@@ -519,15 +586,19 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		if err := os.Mkdir(nested, 0o750); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
+		cause := errors.New("nested boom")
 		original := readDirectory
 		stubHomemanifestHook(t, &readDirectory, func(name string) ([]os.DirEntry, error) {
 			if name == nested {
-				return nil, errors.New("nested boom")
+				return nil, cause
 			}
 			return original(name)
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read directory") {
-			t.Fatalf("Walk error = %v, want nested read directory failure", err)
+		if _, err := Walk(
+			root,
+		); err == nil || !strings.Contains(err.Error(), "read directory") ||
+			!errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped nested read directory failure", err)
 		}
 	})
 
@@ -546,11 +617,12 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o600); err != nil {
 			t.Fatalf("write file: %v", err)
 		}
+		cause := errors.New("open boom")
 		stubHomemanifestHook(t, &openPath, func(string) (*os.File, error) {
-			return nil, errors.New("open boom")
+			return nil, cause
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "open ") {
-			t.Fatalf("Walk error = %v, want open failure", err)
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "open ") || !errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped open failure", err)
 		}
 	})
 
@@ -559,11 +631,12 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o600); err != nil {
 			t.Fatalf("write file: %v", err)
 		}
+		cause := errors.New("copy boom")
 		stubHomemanifestHook(t, &copyContents, func(io.Writer, io.Reader) (int64, error) {
-			return 0, errors.New("copy boom")
+			return 0, cause
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "hash ") {
-			t.Fatalf("Walk error = %v, want hash failure", err)
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "hash ") || !errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped hash failure", err)
 		}
 	})
 
@@ -572,11 +645,15 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		if err := os.Symlink("target", filepath.Join(root, "link")); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
+		cause := errors.New("readlink boom")
 		stubHomemanifestHook(t, &readlinkPath, func(string) (string, error) {
-			return "", errors.New("readlink boom")
+			return "", cause
 		})
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "read symlink link") {
-			t.Fatalf("Walk error = %v, want readlink failure", err)
+		if _, err := Walk(
+			root,
+		); err == nil || !strings.Contains(err.Error(), "read symlink link") ||
+			!errors.Is(err, cause) {
+			t.Fatalf("Walk error = %v, want wrapped readlink failure", err)
 		}
 	})
 }

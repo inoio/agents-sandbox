@@ -98,8 +98,8 @@ func TestHomeManifestVerbReportsFailure(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	if stderr.Len() == 0 {
-		t.Fatal("stderr is empty, want failure detail")
+	if !strings.Contains(stderr.String(), "stat home root") || !strings.Contains(stderr.String(), missing) {
+		t.Fatalf("stderr = %q, want the walk failure naming the missing root", stderr.String())
 	}
 }
 

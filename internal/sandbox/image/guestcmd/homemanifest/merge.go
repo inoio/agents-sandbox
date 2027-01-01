@@ -58,7 +58,6 @@ type mergePlan struct {
 	writes           []Entry
 	removals         []string
 	dirRemovals      []string
-	directoryModes   map[string]fs.FileMode
 	deletedPaths     map[string]struct{}
 	conflicts        []string
 	kept             int
@@ -83,8 +82,7 @@ type volumeEntry struct {
 func newMergePlan() mergePlan {
 	//exhaustruct:ignore // slices and scalars are zero-value defaults; only the maps are allocated
 	return mergePlan{
-		directoryModes: map[string]fs.FileMode{},
-		deletedPaths:   map[string]struct{}{},
+		deletedPaths: map[string]struct{}{},
 	}
 }
 
@@ -104,11 +102,6 @@ func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
 	baseEntries, theirsEntries, paths := buildMergeIndex(req)
 	plan := newMergePlan()
 	plan.manifestsPresent = req.Base != nil
-	for relative, entry := range theirsEntries {
-		if entry.Kind == KindDir {
-			plan.directoryModes[relative] = entry.Mode
-		}
-	}
 	if err := planMerge(root, req.Base != nil, baseEntries, theirsEntries, paths, &plan); err != nil {
 		return MergeResult{}, err
 	}
@@ -182,15 +175,13 @@ func planMerge(
 			return err
 		}
 	}
-	if len(plan.deletedPaths) > 0 {
-		writes := plan.writes[:0]
-		for _, entry := range plan.writes {
-			if !hasAncestorIn(entry.Path, plan.deletedPaths) {
-				writes = append(writes, entry)
-			}
+	writes := plan.writes[:0]
+	for _, entry := range plan.writes {
+		if !hasAncestorIn(entry.Path, plan.deletedPaths) {
+			writes = append(writes, entry)
 		}
-		plan.writes = writes
 	}
+	plan.writes = writes
 	return nil
 }
 
@@ -212,10 +203,10 @@ func planManifestPath(
 	volume *volumeEntry,
 	exists bool,
 ) error {
-	if hasBase && !hasTheirs {
+	if !hasTheirs {
 		return planImageRemovedPath(plan, relative, baseEntry, volume, exists)
 	}
-	if !hasBase && hasTheirs {
+	if !hasBase {
 		return planImageAddedPath(plan, relative, theirEntry, volume, exists)
 	}
 	return planImageChangedPath(plan, relative, baseEntry, theirEntry, volume, exists)
@@ -305,7 +296,7 @@ func applyPlan(root, source string, plan *mergePlan) error {
 		return err
 	}
 	for _, entry := range plan.writes {
-		blocked, err := applyWrite(root, source, entry, plan.directoryModes)
+		blocked, err := applyWrite(root, source, entry)
 		if err != nil {
 			return err
 		}
@@ -374,7 +365,7 @@ func applyDirRemoval(root, relative string) error {
 	return nil
 }
 
-func applyWrite(root, source string, entry Entry, directoryModes map[string]fs.FileMode) (bool, error) {
+func applyWrite(root, source string, entry Entry) (bool, error) {
 	blocked, err := ancestorBlocks(root, entry.Path)
 	if err != nil {
 		return false, err
@@ -386,14 +377,14 @@ func applyWrite(root, source string, entry Entry, directoryModes map[string]fs.F
 	fullPath := filepath.Join(root, filepath.FromSlash(entry.Path))
 	switch entry.Kind {
 	case KindDir:
-		return false, writeDirectoryEntry(root, entry, fullPath, directoryModes)
+		return false, writeDirectoryEntry(root, entry, fullPath)
 	case KindFile:
-		if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
+		if err := ensureParentDirectories(root, entry.Path, nil); err != nil {
 			return false, err
 		}
 		return false, writeFileEntry(source, entry, fullPath)
 	case KindSymlink:
-		if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
+		if err := ensureParentDirectories(root, entry.Path, nil); err != nil {
 			return false, err
 		}
 		return false, writeSymlinkEntry(entry, fullPath)
@@ -404,8 +395,8 @@ func applyWrite(root, source string, entry Entry, directoryModes map[string]fs.F
 	}
 }
 
-func writeDirectoryEntry(root string, entry Entry, fullPath string, directoryModes map[string]fs.FileMode) error {
-	if err := ensureParentDirectories(root, entry.Path, directoryModes); err != nil {
+func writeDirectoryEntry(root string, entry Entry, fullPath string) error {
+	if err := ensureParentDirectories(root, entry.Path, nil); err != nil {
 		return err
 	}
 	info, err := lstatPath(fullPath)
@@ -541,8 +532,8 @@ func ensureParentDirectories(root, relative string, directoryModes map[string]fs
 
 func hasAncestorIn(relative string, directories map[string]struct{}) bool {
 	segments := strings.Split(relative, "/")
-	for index := 1; index < len(segments); index++ {
-		if _, ok := directories[strings.Join(segments[:index], "/")]; ok {
+	for index := range segments[:len(segments)-1] {
+		if _, ok := directories[strings.Join(segments[:index+1], "/")]; ok {
 			return true
 		}
 	}
@@ -551,8 +542,8 @@ func hasAncestorIn(relative string, directories map[string]struct{}) bool {
 
 func ancestorBlocks(root, relative string) (bool, error) {
 	segments := strings.Split(relative, "/")
-	for index := 1; index < len(segments); index++ {
-		prefix := strings.Join(segments[:index], "/")
+	for index := range segments[:len(segments)-1] {
+		prefix := strings.Join(segments[:index+1], "/")
 		fullPath := filepath.Join(root, filepath.FromSlash(prefix))
 		info, err := lstatPath(fullPath)
 		if errors.Is(err, fs.ErrNotExist) {

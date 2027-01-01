@@ -61,9 +61,13 @@ func guestHelperSourceFiles() []buildContextFile {
 	var files []buildContextFile
 	appendGuestHelperSources(guestHelperSourceDir, &files)
 	sort.Slice(files, func(i, j int) bool {
-		return files[i].name < files[j].name
+		return guestHelperSourceLess(files[i], files[j])
 	})
 	return files
+}
+
+func guestHelperSourceLess(a, b buildContextFile) bool {
+	return a.name < b.name
 }
 
 func appendGuestHelperSources(directory string, files *[]buildContextFile) {

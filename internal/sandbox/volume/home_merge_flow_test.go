@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -299,6 +302,12 @@ func TestSyncHomeManifestOnKeep_MergeFailureLeavesStateAndVolumeUnchanged(t *tes
 			vol, err := applyKeep(t, k, mock, ui, false)
 
 			require.ErrorContains(t, err, configure.wantErr)
+			if configure.execErr != nil {
+				require.ErrorIs(t, err, configure.execErr)
+			}
+			if configure.wantErr == "parse home merge result" {
+				require.Error(t, errors.Unwrap(err))
+			}
 			require.Empty(t, vol)
 			require.Len(t, sandbox.calls, 2)
 			requireChownCall(t, sandbox.calls[1])
@@ -399,18 +408,19 @@ func TestSyncHomeManifestOnKeep_AnnouncesLockWaitAndFails(t *testing.T) {
 	ui := &termiotest.Mock{}
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	lockErr := errors.New("lock busy")
 	acquireVolumeWriteLock = func(
 		_ context.Context, _ state.Key, _ string, onWait func(),
 	) (func(), error) {
 		if onWait != nil {
 			onWait()
 		}
-		return nil, errors.New("lock busy")
+		return nil, lockErr
 	}
 
 	_, err := applyKeep(t, k, mock, ui, false)
 	require.ErrorContains(t, err, "wait for home volume")
-	require.ErrorContains(t, err, "lock busy")
+	require.ErrorIs(t, err, lockErr)
 	require.Contains(t, ui.InfoCalls, fmt.Sprintf(
 		"waiting for the volume edit session on %q to finish before merging the home volume",
 		mergeTestOldVolume,
@@ -426,6 +436,9 @@ func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *test
 	}{
 		{name: "kept entries summarized", kept: 3, wantInfos: []string{
 			"merged the image's home into the volume; kept 3 existing paths",
+		}},
+		{name: "one kept entry summarized", kept: 1, wantInfos: []string{
+			"merged the image's home into the volume; kept 1 existing paths",
 		}},
 		{name: "nothing kept is silent", kept: 0, wantInfos: nil},
 	} {
@@ -470,6 +483,29 @@ func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *test
 	}
 }
 
+func TestSyncHomeManifestOnKeep_MergeWithBaseDoesNotSummarizeKeptPaths(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
+	theirsEncoded := encodedMergeManifest(t, mergeManifest(t, "b"))
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:   mergeTestOldVolume,
+		ImageDigest:  mergeTestOldDigest,
+		HomeManifest: baseEncoded,
+	}))
+	useDockerManifest(t, []byte(theirsEncoded), nil)
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(true, 0, `{"kept":3}`, "", nil)
+	mock := newMergeMock(sandbox)
+	forbidVolumeOperations(t, mock)
+	ui := &termiotest.Mock{}
+
+	_, err := applyKeep(t, k, mock, ui, false)
+
+	require.NoError(t, err)
+	require.Empty(t, ui.InfoCalls)
+}
+
 func TestSyncHomeManifestOnKeep_SkipVMDuplicatesNothing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := mergeTestKey()
@@ -506,20 +542,23 @@ func TestSyncHomeManifestOnKeep_MalformedManifestFailsClosed(t *testing.T) {
 	unsafe := `{"v":1,"e":[{"p":"../escape","k":"file","m":420,"s":1,"t":1,"d":"` +
 		strings.Repeat("a", 64) + `"}]}`
 	for name, testCase := range map[string]struct {
-		stateManifest string
-		imageData     []byte
+		stateManifest     string
+		imageData         []byte
+		stateManifestFail bool
 	}{
 		"malformed image manifest": {
 			stateManifest: validEncoded,
 			imageData:     []byte(`{"v":1,"e":[`),
 		},
 		"malformed state manifest": {
-			stateManifest: `{"v":1,"e":[`,
-			imageData:     []byte(validEncoded),
+			stateManifest:     `{"v":1,"e":[`,
+			imageData:         []byte(validEncoded),
+			stateManifestFail: true,
 		},
 		"unsafe state manifest": {
-			stateManifest: unsafe,
-			imageData:     []byte(validEncoded),
+			stateManifest:     unsafe,
+			imageData:         []byte(validEncoded),
+			stateManifestFail: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -539,6 +578,10 @@ func TestSyncHomeManifestOnKeep_MalformedManifestFailsClosed(t *testing.T) {
 			vol, err := applyKeep(t, k, mock, ui, false)
 
 			require.Error(t, err)
+			if testCase.stateManifestFail {
+				require.ErrorContains(t, err, "recorded home manifest")
+				require.Error(t, errors.Unwrap(err))
+			}
 			require.Empty(t, vol)
 			require.Empty(t, mock.CreatedSandboxes)
 			require.Empty(t, ui.InfoCalls)
@@ -569,6 +612,41 @@ func TestSyncHomeManifestOnKeep_MissingStateIsNoop(t *testing.T) {
 	require.Empty(t, ui.InfoCalls)
 	_, err = state.ReadState(k)
 	require.ErrorIs(t, err, state.ErrStateNotFound)
+}
+
+func TestSyncHomeManifestOnKeep_MissingStatePropagatesRecordError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	lockPath := filepath.Join(configpaths.Get().UserStateDir(), "locks", k.Slug, k.Agent+".lock")
+	require.NoError(t, os.MkdirAll(lockPath, 0o700))
+	mock := newMergeMock(nil)
+	forbidVolumeOperations(t, mock)
+	forbidSandboxCreation(t, mock)
+	ui := &termiotest.Mock{}
+
+	vol, err := applyKeep(t, k, mock, ui, false)
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, "home lock")
+	require.Empty(t, vol)
+	require.Empty(t, mock.CreatedSandboxes)
+}
+
+func TestSyncHomeManifestOnKeep_StateReadErrorWrapsCause(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	statePath := filepath.Join(configpaths.Get().UserStateDir(), k.Slug, k.Agent, "state.yaml")
+	require.NoError(t, os.MkdirAll(statePath, 0o700))
+	mock := newMergeMock(nil)
+	forbidVolumeOperations(t, mock)
+	forbidSandboxCreation(t, mock)
+	ui := &termiotest.Mock{}
+
+	vol, err := applyKeep(t, k, mock, ui, false)
+
+	require.ErrorContains(t, err, "read home state")
+	require.Error(t, errors.Unwrap(err))
+	require.Empty(t, vol)
 }
 
 func TestSyncHomeManifestOnKeep_ChownFailureSurfacesAndLeavesStateUnchanged(t *testing.T) {

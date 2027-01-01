@@ -133,4 +133,6 @@ func TestRecordHomeImageAndManifestMissingStateIsNoOp(t *testing.T) {
 	require.NoError(t, vm.recordHomeImageAndManifest(
 		k, mergeTestNewDigest, "manifest", mergeTestOldVolume, "",
 	))
+	_, err := state.ReadState(k)
+	require.ErrorIs(t, err, state.ErrStateNotFound)
 }

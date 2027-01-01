@@ -367,6 +367,12 @@ func tarWithFile(t *testing.T, name string, content []byte) []byte {
 	return archive.Bytes()
 }
 
+func TestContainerRemoveTimeoutIsTenSeconds(t *testing.T) {
+	if containerRemoveTimeout != 10*time.Second {
+		t.Errorf("containerRemoveTimeout = %v, want 10s", containerRemoveTimeout)
+	}
+}
+
 // TestRealClientReadImageFile pins the no-start container flow: create from the
 // image, copy the requested path out as a tar entry, and force-remove the
 // container after reading the file.
@@ -699,6 +705,9 @@ func TestRealClientReadImageFileCreateError(t *testing.T) {
 	if !strings.Contains(err.Error(), "create container for image agents-sandbox/example:latest") {
 		t.Errorf("ReadImageFile error = %v, want create failure detail", err)
 	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ReadImageFile error = %v, want the daemon failure wrapped", err)
+	}
 }
 
 // TestReadFileFromTarErrors pins the archive corruption and non-regular entry
@@ -708,6 +717,9 @@ func TestReadFileFromTarErrors(t *testing.T) {
 		_, err := readFileFromTar(strings.NewReader("not a tar archive"), "/file")
 		if err == nil || !strings.Contains(err.Error(), "read archive for /file") {
 			t.Fatalf("readFileFromTar error = %v, want archive read failure", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Errorf("readFileFromTar error = %v, want the archive failure wrapped", err)
 		}
 	})
 
@@ -720,6 +732,48 @@ func TestReadFileFromTarErrors(t *testing.T) {
 		_, err := readFileFromTar(bytes.NewReader(truncated), "/file.json")
 		if err == nil || !strings.Contains(err.Error(), "read /file.json from archive") {
 			t.Fatalf("readFileFromTar error = %v, want payload read failure", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Errorf("readFileFromTar error = %v, want the payload read failure wrapped", err)
+		}
+	})
+
+	t.Run("skips non-regular and non-matching entries before the match", func(t *testing.T) {
+		var archive bytes.Buffer
+		writer := tar.NewWriter(&archive)
+		if err := writer.WriteHeader(&tar.Header{
+			Name: "file.json", Mode: 0o755, Typeflag: tar.TypeDir,
+		}); err != nil {
+			t.Fatalf("WriteHeader dir: %v", err)
+		}
+		for _, entry := range []struct {
+			name    string
+			content string
+		}{
+			{name: "other.json", content: "other"},
+			{name: "file.json", content: "wanted"},
+		} {
+			if err := writer.WriteHeader(&tar.Header{
+				Name:     entry.name,
+				Mode:     0o644,
+				Size:     int64(len(entry.content)),
+				Typeflag: tar.TypeReg,
+			}); err != nil {
+				t.Fatalf("WriteHeader %s: %v", entry.name, err)
+			}
+			if _, err := writer.Write([]byte(entry.content)); err != nil {
+				t.Fatalf("Write %s: %v", entry.name, err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		got, err := readFileFromTar(bytes.NewReader(archive.Bytes()), "/file.json")
+		if err != nil {
+			t.Fatalf("readFileFromTar: %v", err)
+		}
+		if string(got) != "wanted" {
+			t.Errorf("readFileFromTar = %q, want %q", got, "wanted")
 		}
 	})
 

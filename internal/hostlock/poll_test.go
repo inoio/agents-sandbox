@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+func TestDefaultPollIntervalIsFiftyMilliseconds(t *testing.T) {
+	if defaultPollInterval != 50*time.Millisecond {
+		t.Errorf("defaultPollInterval = %v, want 50ms", defaultPollInterval)
+	}
+}
+
 func TestPollAcquireRetriesUntilAcquired(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

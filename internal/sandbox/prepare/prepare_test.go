@@ -655,6 +655,99 @@ func TestProjectVMCreationForReadsThePlansValues(t *testing.T) {
 	}
 }
 
+func TestProjectVMCreationForApplyHomeActionStopsOnlyForRealKeeps(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	stopErr := errors.New("stop probe")
+	createErr := errors.New("create probe")
+	action := func(a volume.VolumeAction, recreate bool) reconfigDecision {
+		return reconfigDecision{Recreate: recreate, HomeAction: &a}
+	}
+	tests := []struct {
+		name     string
+		decision reconfigDecision
+		skipVM   bool
+		wantStop bool
+	}{
+		{
+			name:     "recreate keep stops the running VM",
+			decision: action(volume.ActionKeep, true),
+			wantStop: true,
+		},
+		{
+			name:     "no home action does not stop",
+			decision: reconfigDecision{Recreate: true},
+		},
+		{
+			name:     "recreate non-keep action does not stop",
+			decision: action(volume.ActionMigrate, true),
+		},
+		{
+			name:     "recreate false keep does not stop",
+			decision: action(volume.ActionKeep, false),
+		},
+		{
+			name:     "dry run keep does not stop",
+			decision: action(volume.ActionKeep, true),
+			skipVM:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &msbtest.MockMsbClient{}
+			stopCalls := 0
+			mock.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
+				stopCalls++
+				return nil, stopErr
+			}
+			mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+				return nil, createErr
+			}
+			ui := termiotest.NewTestMock(t)
+			plan := reconfigPlan{
+				homeVolume: "home-vol",
+				existingVM: existingProjectVMHandle(testVMKey()),
+				decision:   tc.decision,
+			}
+			home := preparedHome{
+				client:  mock,
+				dclient: docker.Get(),
+				volumes: volume.NewManager(docker.Get()),
+			}
+			creation := projectVMCreationFor(
+				sessionIdentity{key: testVMKey()},
+				image.ImageInfo{Digest: "sha256:new"},
+				home,
+				&plan,
+				tc.skipVM,
+				options.RunOptions{Agent: "opencode2"},
+				&ui,
+			)
+			_, err := creation.ApplyHomeAction(context.Background())
+			if tc.wantStop {
+				if stopCalls != 1 {
+					t.Errorf("stop calls = %d, want 1", stopCalls)
+				}
+				if !errors.Is(err, stopErr) {
+					t.Errorf("ApplyHomeAction error = %v, want the stop failure", err)
+				}
+				return
+			}
+			if stopCalls != 0 {
+				t.Errorf("stop calls = %d, want 0", stopCalls)
+			}
+			if tc.decision.HomeAction != nil && *tc.decision.HomeAction == volume.ActionMigrate {
+				if !errors.Is(err, createErr) {
+					t.Errorf("ApplyHomeAction error = %v, want the create failure", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ApplyHomeAction: %v", err)
+			}
+		})
+	}
+}
+
 // TestEnsureVMStageFailureSkipsFingerprints pins the ensure-vm error path: a
 // failed per-project flock acquisition is returned with no sandbox, and the
 // fingerprints are not persisted, since no VM was created.

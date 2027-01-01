@@ -32,8 +32,7 @@ func markRetainedReplacement(k state.Key, name, seedManifest string, ui termio.L
 			cur.RetainedHomeVolumes = append(cur.RetainedHomeVolumes, name)
 			changed = true
 		}
-		if seedManifest != "" &&
-			(cur.RetainedHomeVolumeManifests == nil || cur.RetainedHomeVolumeManifests[name] != seedManifest) {
+		if seedManifest != "" && cur.RetainedHomeVolumeManifests[name] != seedManifest {
 			if cur.RetainedHomeVolumeManifests == nil {
 				cur.RetainedHomeVolumeManifests = map[string]string{}
 			}
@@ -73,10 +72,7 @@ func clearRetainedRecord(k state.Key, name string, ui termio.Logger) {
 			cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)
 		}
 		if hasManifest {
-			delete(cur.RetainedHomeVolumeManifests, name)
-			if len(cur.RetainedHomeVolumeManifests) == 0 {
-				cur.RetainedHomeVolumeManifests = nil
-			}
+			deleteRetainedManifest(cur, name)
 		}
 		return true, nil
 	}); err != nil {
@@ -87,9 +83,12 @@ func clearRetainedRecord(k state.Key, name string, ui termio.Logger) {
 // clearRetainedReplacement drops name and its seed-manifest entry from cur.
 func clearRetainedReplacement(cur *state.HomeState, name string) {
 	cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)
-	if cur.RetainedHomeVolumeManifests == nil {
-		return
-	}
+	deleteRetainedManifest(cur, name)
+}
+
+// deleteRetainedManifest removes name's seed-manifest entry and clears the map
+// when no entries remain.
+func deleteRetainedManifest(cur *state.HomeState, name string) {
 	delete(cur.RetainedHomeVolumeManifests, name)
 	if len(cur.RetainedHomeVolumeManifests) == 0 {
 		cur.RetainedHomeVolumeManifests = nil
