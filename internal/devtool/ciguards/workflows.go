@@ -22,7 +22,7 @@ func declaredEvents(ciContent string) []string {
 			inOn = true
 			continue
 		}
-		if inOn && topLevelNonSpacePattern.MatchString(line) {
+		if topLevelNonSpacePattern.MatchString(line) {
 			inOn = false
 		}
 		if !inOn {
@@ -38,6 +38,7 @@ func declaredEvents(ciContent string) []string {
 func usedEvents(ciContent string) []string {
 	var events []string
 	for _, line := range splitLines(ciContent) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp.FindAllStringSubmatch treats any negative n as all matches"
 		for _, match := range eventComparisonPattern.FindAllStringSubmatch(line, -1) {
 			events = append(events, match[1])
 		}
@@ -61,14 +62,14 @@ func typesBlock(ciContent string) string {
 	var output []string
 	inPullRequest := false
 	inTypes := false
-	typesIndent := 0
+	var typesIndent int
 	for _, raw := range splitLines(ciContent) {
 		line := commentTailPattern.ReplaceAllString(raw, "")
 		if pullRequestLinePattern.MatchString(line) {
 			inPullRequest = true
 			continue
 		}
-		if inPullRequest && twoSpaceNonSpacePattern.MatchString(line) {
+		if twoSpaceNonSpacePattern.MatchString(line) {
 			if inTypes {
 				return joinLines(output)
 			}
@@ -85,7 +86,7 @@ func typesBlock(ciContent string) string {
 			continue
 		}
 		first := firstNonSpaceIndex(line)
-		if first < 0 || first <= typesIndent {
+		if first <= typesIndent {
 			return joinLines(output)
 		}
 		if typesBlockItemPattern.MatchString(line) {
@@ -427,7 +428,7 @@ func topLevelOnBlock(content string) string {
 			output = append(output, line)
 			continue
 		}
-		if inOn && topLevelNonSpaceNonComment.MatchString(line) {
+		if topLevelNonSpaceNonComment.MatchString(line) {
 			inOn = false
 		}
 		if inOn {
@@ -447,7 +448,7 @@ func pushBranches(ciContent string) string {
 			inPush = true
 			continue
 		}
-		if inPush && twoSpaceNonSpacePattern.MatchString(line) {
+		if twoSpaceNonSpacePattern.MatchString(line) {
 			inPush = false
 		}
 		if inPush && branchesLinePattern.MatchString(line) {

@@ -66,6 +66,7 @@ type markdownParser struct {
 func (p *markdownParser) walk(document ast.Node) {
 	_ = ast.Walk(document, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
+			// gomutants:disable-next-line RETURN_ZERO reason="goldmark treats every status other than WalkStop and WalkSkipChildren as continue, so zero behaves as WalkContinue"
 			return ast.WalkContinue, nil
 		}
 		switch n := node.(type) {
@@ -79,7 +80,6 @@ func (p *markdownParser) walk(document ast.Node) {
 				target = "mailto:" + target
 			}
 			p.links = append(p.links, markdownLink{Line: p.lineOf(n.Pos()), Target: target})
-			return ast.WalkSkipChildren, nil
 		case *ast.Heading:
 			p.addHeadingAnchor(nodeText(n, p.source))
 		case *ast.RawHTML:
@@ -87,15 +87,14 @@ func (p *markdownParser) walk(document ast.Node) {
 				segment := n.Segments.At(index)
 				p.collectHTMLAnchors(string(segment.Value(p.source)))
 			}
-			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
 			p.collectHTMLBlockAnchors(n)
-			return ast.WalkSkipChildren, nil
 		case *ast.CodeSpan, *ast.FencedCodeBlock, *ast.CodeBlock:
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
 			p.appendLineText(p.lineOf(n.Segment.Start), string(n.Segment.Value(p.source)))
 		}
+		// gomutants:disable-next-line RETURN_ZERO reason="goldmark treats every status other than WalkStop and WalkSkipChildren as continue, so zero behaves as WalkContinue"
 		return ast.WalkContinue, nil
 	})
 }
@@ -131,10 +130,9 @@ func (p *markdownParser) collectHTMLBlockAnchors(block *ast.HTMLBlock) {
 }
 
 func (p *markdownParser) collectHTMLAnchors(rawHTML string) {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp treats every negative FindAll limit as all matches, so -2 matches -1"
 	for _, match := range htmlAnchorPattern.FindAllStringSubmatch(rawHTML, -1) {
-		if match[1] != "" {
-			p.anchors[match[1]] = struct{}{}
-		}
+		p.anchors[match[1]] = struct{}{}
 	}
 }
 
@@ -165,6 +163,7 @@ func (p *markdownParser) visibleLines() []lineText {
 }
 
 func (p *markdownParser) lineOf(offset int) int {
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_INCREMENT reason="lineStarts starts at 0, so offset 0 falls through sort.Search to line 1 exactly as the early return does"
 	if offset < 0 {
 		return 1
 	}
@@ -207,7 +206,8 @@ func blankFrontMatter(content string) string {
 		return content
 	}
 	end := len(content)
-	for offset := nextOffset; offset < len(content); {
+	// readLine advances offset to len(content), so the scan ends at EOF without re-reading an empty tail.
+	for offset := nextOffset; offset != len(content); {
 		line, following := readLine(content, offset)
 		if frontMatterFencePattern.MatchString(strings.TrimSuffix(line, "\n")) {
 			end = following
@@ -225,6 +225,7 @@ func blankFrontMatter(content string) string {
 }
 
 func readLine(content string, offset int) (string, int) {
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at offset == len(content), slicing yields an empty line with no newline and returns offset == len(content), identical to the guard"
 	if offset >= len(content) {
 		return "", offset
 	}

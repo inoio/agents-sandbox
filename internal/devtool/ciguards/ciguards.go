@@ -119,14 +119,16 @@ func splitLines(content string) []string {
 		return nil
 	}
 	lines := strings.Split(content, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
+	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 	return lines
 }
 
+var readTextFile = os.ReadFile
+
 func readText(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := readTextFile(path)
 	if err != nil {
 		return ""
 	}
@@ -203,7 +205,7 @@ func parseWorkflowJobs(content string) workflowJobs {
 			inJobs = true
 			continue
 		}
-		if inJobs && topLevelNonSpaceNonComment.MatchString(line) {
+		if topLevelNonSpaceNonComment.MatchString(line) {
 			inJobs = false
 		}
 		if !inJobs {
