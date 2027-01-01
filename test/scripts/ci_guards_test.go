@@ -175,6 +175,28 @@ func TestCIGuards(t *testing.T) {
 		)
 	})
 
+	t.Run("fuzz.yml dispatch input named push is not a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("fuzz.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n    - cron: \"17 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: missing a schedule trigger")
+	})
+
 	t.Run("fuzz.yml missing", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -182,6 +204,28 @@ func TestCIGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		ciGuardsExpect(t, f.root, 1, "fuzz.yml: missing")
+	})
+
+	t.Run("ci.yml workflow_dispatch input named schedule is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("nightly.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"on:\n  schedule:\n    - cron: \"43 2 * * *\"\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: missing a schedule trigger")
 	})
 
 	t.Run("codeql.yml reintroducing a push trigger", func(t *testing.T) {
@@ -216,6 +260,28 @@ func TestCIGuards(t *testing.T) {
 		)
 	})
 
+	t.Run("codeql.yml dispatch input named push is not a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("codeql.yml nested schedule input is not a schedule trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"  schedule:\n    - cron: \"27 4 * * 1\"\n  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      schedule:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: missing a schedule trigger")
+	})
+
 	t.Run("codeql.yml running ruby on pull_request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -225,6 +291,28 @@ func TestCIGuards(t *testing.T) {
 			"github.event_name != 'pull_request' &&",
 		)
 		ciGuardsExpect(t, f.root, 1, "codeql.yml: the matrix does not keep ruby off pull_request")
+	})
+
+	t.Run("codeql.yml adding a language matrix axis beside include", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"      matrix:\n        include:",
+			"      matrix:\n        language: [ruby]\n        include:",
+		)
+		ciGuardsExpect(t, f.root, 1, "extra axis 'language' beside include")
+	})
+
+	t.Run("codeql.yml adding a build-mode matrix axis beside include", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"      matrix:\n        include:",
+			"      matrix:\n        build-mode: [none]\n        include:",
+		)
+		ciGuardsExpect(t, f.root, 1, "extra axis 'build-mode' beside include")
 	})
 
 	t.Run("codeql.yml adding an entry", func(t *testing.T) {
@@ -1126,6 +1214,28 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb.yml: declares pull_request")
 	})
 
+	t.Run("msb workflow dispatch input named pull_request is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n    inputs:\n      pull_request:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("msb workflow nested schedule and dispatch inputs are not triggers", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb.yml",
+			"on:\n  schedule:\n    - cron: \"53 3 * * *\"\n  workflow_dispatch:\n",
+			"on:\n  workflow_call:\n    inputs:\n      schedule:\n        type: boolean\n      workflow_dispatch:\n        type: boolean\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: has neither")
+	})
+
 	t.Run("msb job named schedule is not a trigger", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1239,6 +1349,28 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "  merge_group:\n", "")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
+	})
+
+	t.Run("msb PR workflow nested pull_request input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"on:\n  pull_request:\n  merge_group:\n",
+			"on:\n  workflow_call:\n    inputs:\n      pull_request:\n        type: boolean\n  merge_group:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: has no pull_request trigger")
+	})
+
+	t.Run("msb PR workflow nested merge_group input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"on:\n  pull_request:\n  merge_group:\n",
+			"on:\n  pull_request:\n    inputs:\n      merge_group:\n        type: boolean\n",
+		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not declare merge_group")
 	})
 
@@ -1389,6 +1521,17 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-suite.yml", "  workflow_call:\n", "  workflow_dispatch:\n")
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: has no workflow_call trigger")
+	})
+
+	t.Run("msb shared suite nested workflow_call input is not a trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"on:\n  workflow_call:\n",
+			"on:\n  workflow_dispatch:\n    inputs:\n      workflow_call:\n        type: boolean\n",
+		)
 		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: has no workflow_call trigger")
 	})
 

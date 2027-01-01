@@ -62,6 +62,18 @@ contains_line() {
   return 1
 }
 
+# contains_trimmed_block_line BLOCK LINE: succeed when BLOCK has LINE as a whole
+# line after trimming surrounding whitespace.
+contains_trimmed_block_line() {
+  local line
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ "$line" == "$2" ]] && return 0
+  done <<<"$1"
+  return 1
+}
+
 # has_token BLOCK TOKEN MESSAGE: report MESSAGE when BLOCK lacks TOKEN.
 has_token() {
   [[ "$1" == *"$2"* ]] || report "$3"
@@ -1094,10 +1106,55 @@ top_level_on_block() {
   ' "$1"
 }
 
+# mapping_child_keys BLOCK: print the immediate child keys of the block mapping
+# whose header is BLOCK's first line (`on:` or `matrix:`). The child indent is
+# taken from the first content line after the header, so a key nested deeper
+# (e.g. a `workflow_dispatch.inputs.schedule` or `push` input) is not reported
+# as an immediate child.
+mapping_child_keys() {
+  awk '
+    BEGIN {
+      single = sprintf("%c", 39)
+      double = sprintf("%c", 34)
+      quoted = "[" double single "]*"
+    }
+    NR == 1 { next }
+    {
+      line = $0
+      sub(/[[:space:]]+#.*$/, "", line)
+      if (line ~ /^[[:space:]]*$/) next
+      match(line, /^[[:space:]]*/)
+      indent = RLENGTH
+      rest = substr(line, indent + 1)
+      if (child_indent == "") child_indent = indent
+      if (indent != child_indent) next
+      pattern = "^" quoted "[A-Za-z0-9_-]+" quoted "[[:space:]]*:"
+      if (rest !~ pattern) next
+      sub(/[[:space:]]*:.*$/, "", rest)
+      sub("^" quoted, "", rest)
+      sub(quoted "$", "", rest)
+      print rest
+    }
+  ' <<<"$1"
+}
+
+# on_has_trigger ON_BLOCK TRIGGER...: succeed when ON_BLOCK declares at least
+# one of TRIGGER as an immediate child of `on:`. Nested keys, such as dispatch
+# inputs named `schedule` or `push`, do not count as triggers.
+on_has_trigger() {
+  local block="$1" keys trigger
+  shift
+  keys="$(mapping_child_keys "$block")"
+  for trigger in "$@"; do
+    contains_line "$keys" "$trigger" && return 0
+  done
+  return 1
+}
+
 # --- Triggers and the nightly workflow. ----------------------------------------
 
 # Scheduled work lives in nightly.yml, never in ci.yml.
-if assert_block_on "$CI_YML" && block_matches "$(top_level_on_block "$CI_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+if assert_block_on "$CI_YML" && on_has_trigger "$(top_level_on_block "$CI_YML")" schedule; then
   report "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)"
 fi
 
@@ -1105,13 +1162,13 @@ FUZZ_YML="$ROOT/.github/workflows/fuzz.yml"
 if [[ -f "$FUZZ_YML" ]]; then
   if assert_block_on "$FUZZ_YML"; then
     fuzz_on="$(top_level_on_block "$FUZZ_YML")"
-    if block_matches "$fuzz_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+    if on_has_trigger "$fuzz_on" push; then
       report "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)"
     fi
-    if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$fuzz_on" schedule; then
       report "fuzz.yml: missing a schedule trigger"
     fi
-    if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?workflow_dispatch[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$fuzz_on" workflow_dispatch; then
       report "fuzz.yml: missing a workflow_dispatch trigger"
     fi
   fi
@@ -1121,24 +1178,41 @@ fi
 
 if assert_block_on "$CODEQL_YML"; then
   codeql_on="$(top_level_on_block "$CODEQL_YML")"
-  if block_matches "$codeql_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+  if on_has_trigger "$codeql_on" push; then
     report "codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)"
   fi
   for trigger in pull_request schedule workflow_dispatch; do
-    if ! block_matches "$codeql_on" "^[[:space:]]*[\"']?${trigger}[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$codeql_on" "$trigger"; then
       report "codeql.yml: missing a ${trigger} trigger"
     fi
   done
 fi
 codeql_matrix_line="include: \${{ fromJSON(github.event_name == 'pull_request' && '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"}]' || '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"},{\"language\":\"ruby\",\"build-mode\":\"none\"}]') }}"
-contains_trimmed_line "$CODEQL_YML" "$codeql_matrix_line" \
+codeql_analyze="$(workflow_job_block "$CODEQL_YML" analyze)"
+codeql_matrix="$(awk '
+  /^    strategy:[[:space:]]*$/ { in_strategy = 1; next }
+  in_strategy && /^    [^[:space:]]/ { exit }
+  in_strategy && !in_matrix && /^      matrix:[[:space:]]*$/ { print; in_matrix = 1; next }
+  in_strategy && in_matrix {
+    match($0, /^[[:space:]]*/)
+    if (RLENGTH <= 6) exit
+    print
+  }
+' <<<"$codeql_analyze")"
+while IFS= read -r axis; do
+  [[ -n "$axis" ]] || continue
+  if [[ "$axis" != include ]]; then
+    report "codeql.yml: the matrix does not keep ruby off pull_request (analyze matrix declares an extra axis '$axis' beside include)"
+  fi
+done <<<"$(mapping_child_keys "$codeql_matrix")"
+contains_trimmed_block_line "$codeql_matrix" "$codeql_matrix_line" \
   || report "codeql.yml: the matrix does not keep ruby off pull_request"
 
 NIGHTLY_YML="$ROOT/.github/workflows/nightly.yml"
 if [[ ! -f "$NIGHTLY_YML" ]]; then
   report "nightly.yml: missing (scheduled validations live there)"
 else
-  if assert_block_on "$NIGHTLY_YML" && ! block_matches "$(top_level_on_block "$NIGHTLY_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+  if assert_block_on "$NIGHTLY_YML" && ! on_has_trigger "$(top_level_on_block "$NIGHTLY_YML")" schedule; then
     report "nightly.yml: missing a schedule trigger"
   fi
   for job in integration-fresh integration-podman reviewed-releases coverage vulncheck; do
@@ -1181,10 +1255,10 @@ if [[ -f "$MSB_YML" ]]; then
   msb_yml="$(<"$MSB_YML")"
   if assert_block_on "$MSB_YML"; then
     msb_on="$(top_level_on_block "$MSB_YML")"
-    if block_matches "$msb_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+    if on_has_trigger "$msb_on" pull_request; then
       report "msb.yml: declares pull_request but holds packages: write (the write token must not reach PR code)"
     fi
-    if ! block_matches "$msb_on" "^[[:space:]]*[\"']?(schedule|workflow_dispatch)[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$msb_on" schedule workflow_dispatch; then
       report "msb.yml: has neither a schedule nor a workflow_dispatch trigger (a host-only acceptance tier must stay off the merge path)"
     fi
   fi
@@ -1207,10 +1281,10 @@ if [[ -f "$MSB_PR_YML" ]]; then
   msb_pr_yml="$(<"$MSB_PR_YML")"
   if assert_block_on "$MSB_PR_YML"; then
     msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
-    if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?pull_request[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$msb_pr_on" pull_request; then
       report "msb-pr.yml: has no pull_request trigger (the advisory PR signal is gone)"
     fi
-    if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
+    if ! on_has_trigger "$msb_pr_on" merge_group; then
       report "msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)"
     fi
   fi
@@ -1255,7 +1329,7 @@ if [[ -f "$MSB_PR_YML" ]]; then
     || report "msb-pr.yml: does not pass cache-write: false (a pull request must not export the msb build cache)"
 fi
 if [[ -f "$MSB_SUITE_YML" ]]; then
-  if assert_block_on "$MSB_SUITE_YML" && ! block_matches "$(top_level_on_block "$MSB_SUITE_YML")" "^[[:space:]]*[\"']?workflow_call[\"']?[[:space:]]*:"; then
+  if assert_block_on "$MSB_SUITE_YML" && ! on_has_trigger "$(top_level_on_block "$MSB_SUITE_YML")" workflow_call; then
     report "msb-suite.yml: has no workflow_call trigger (the shared suite body must stay reusable)"
   fi
   if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then
