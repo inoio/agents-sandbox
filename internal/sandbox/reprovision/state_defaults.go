@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configread"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -83,7 +85,9 @@ func loadLauncherTables(defaults []StateDefault, dirs []string, ui termio.Logger
 // dirs winning whole entries by name, and reports whether a launcher file that
 // exists could not be read or decoded: the entries such a file might hold are
 // unknown, so the merge leaves the owned table and its base alone rather than
-// removing servers the launcher wrote before. A missing file is silent.
+// removing servers the launcher wrote before. Reads verify the project layer's
+// approval like every other project input, so a project file changed since the
+// approval holds the merge off like an unreadable one. A missing file is silent.
 func loadLauncherTable(dirs []string, fileName, key string, ui termio.Logger) (map[string]any, bool) {
 	var merged map[string]any
 	incomplete := false
@@ -92,7 +96,7 @@ func loadLauncherTable(dirs []string, fileName, key string, ui termio.Logger) (m
 			continue
 		}
 		path := filepath.Join(dir, fileName)
-		content, err := configread.ReadFile(path)
+		content, err := projectguard.ReadFile(path, configread.ReadFile)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -117,8 +121,13 @@ func loadLauncherTable(dirs []string, fileName, key string, ui termio.Logger) (m
 }
 
 // decodeLauncherTable decodes a launcher table file and returns the object at
-// key, with exact numbers and each entry's value kept whole.
+// key, with exact numbers and each entry's value kept whole. An empty or
+// whitespace-only file holds no table: it is invalid rather than an empty one,
+// so a file truncated to nothing cannot remove the servers a base recorded.
 func decodeLauncherTable(content []byte, key string) (map[string]any, error) {
+	if len(bytes.TrimSpace(content)) == 0 {
+		return nil, errors.New("empty file")
+	}
 	document, ok := decodeStateDocument(content)
 	if !ok {
 		return nil, errors.New("not a JSON object")
@@ -174,7 +183,9 @@ func mergeStateDefault(content, base []byte, def StateDefault) ([]byte, bool, bo
 }
 
 // decodeStateDocument decodes a JSON state document with exact numbers; empty
-// content is an empty object, and anything but a JSON object is not one.
+// content is an empty object, and anything but a JSON object is not one. Input
+// trailing the first value makes a file no document either: a truncated or
+// concatenated one must not read as the value it starts with.
 func decodeStateDocument(content []byte) (map[string]any, bool) {
 	document := map[string]any{}
 	if len(bytes.TrimSpace(content)) > 0 {
@@ -182,6 +193,9 @@ func decodeStateDocument(content []byte) (map[string]any, bool) {
 		decoder.UseNumber()
 		// A JSON null decodes into a nil document: not an object either.
 		if err := decoder.Decode(&document); err != nil || document == nil {
+			return nil, false
+		}
+		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 			return nil, false
 		}
 	}
@@ -284,13 +298,23 @@ func setKeys(document, keys map[string]any) bool {
 
 // applyStateDefaults merges each state default into its file at the store's
 // side, as one code path for Provision's VM home and Materialize's host target
-// (reconcileMainConfig is the same over the same interface). It writes only a
-// file the merge changed, replacing it by rename with mode 0600, and leaves a
-// file that cannot be read or is not a JSON object alone with a warning, base
-// untouched. An owned table's base is recorded only when its launcher files
-// were read completely, so it tracks exactly the entries the launcher wrote.
-func applyStateDefaults(store mainConfigStore, defaults []StateDefault, ui termio.Logger) error {
-	for _, def := range defaults {
+// (reconcileMainConfig is the same over the same interface). A state file or
+// its recorded base at or beneath a configured bind mount — lexically or
+// through a symlink — is left untouched, as the mounted main config is, so the
+// base is never written through a mount. It writes only a file the merge
+// changed, replacing it by rename with mode 0600, and leaves a file that cannot
+// be read or is not a JSON object alone with a warning, base untouched. An
+// owned table's base is recorded only when its launcher files were read
+// completely, so it tracks exactly the entries the launcher wrote.
+func applyStateDefaults(
+	store mainConfigStore, cf *ConfigFiles, resolved map[string]pathResolution, ui termio.Logger,
+) error {
+	mountTargets := provisionedMountTargets(cf.BindMounts)
+	for _, def := range cf.StateDefaults {
+		if resolvedUnderMounts(resolved, mountTargets, def.VMPath) ||
+			resolvedUnderMounts(resolved, mountTargets, def.BasePath) {
+			continue
+		}
 		live, readable := store.read(def.VMPath)
 		if !readable {
 			ui.Warnf("agent state %s cannot be read; leaving it alone", def.VMPath)

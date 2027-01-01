@@ -14,7 +14,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -49,11 +51,13 @@ func TestMergeStateDefaultFillsMissingKeys(t *testing.T) {
 			false,
 			true,
 		},
-		"a non-table projects is replaced":    {`{"projects":"x"}`, true, true},
-		"an undecodable file is left alone":   {`{not json`, false, false},
-		"a non-object document is left alone": {`[1,2]`, false, false},
-		"a null document is left alone":       {`null`, false, false},
-		"a one-byte document is left alone":   {`7`, false, false},
+		"a non-table projects is replaced":          {`{"projects":"x"}`, true, true},
+		"an undecodable file is left alone":         {`{not json`, false, false},
+		"a non-object document is left alone":       {`[1,2]`, false, false},
+		"a null document is left alone":             {`null`, false, false},
+		"a one-byte document is left alone":         {`7`, false, false},
+		"a trailing-input file is left alone":       {`{"foreign":1} junk`, false, false},
+		"a whitespace-only file is an empty object": {"  \n ", true, true},
 	}
 	for name, tc := range cases {
 		merged, changed, ok := mergeStateDefault([]byte(tc.content), nil, StateDefault{Keys: workspaceTrust()})
@@ -193,11 +197,12 @@ func TestMergeStateDefaultOwnedEntriesRemovesDroppedBaseEntry(t *testing.T) {
 
 func TestMergeStateDefaultOwnedEntriesLeavesInvalidStateFileAlone(t *testing.T) {
 	for name, content := range map[string]string{
-		"not JSON": `{not json`,
-		"array":    `[1,2]`,
-		"null":     `null`,
-		"number":   `7`,
-		"string":   `"text"`,
+		"not JSON":       `{not json`,
+		"array":          `[1,2]`,
+		"null":           `null`,
+		"number":         `7`,
+		"string":         `"text"`,
+		"trailing input": `{"mcpServers":{"s":{"command":"x"}}} junk`,
 	} {
 		merged, changed, ok := claudeOwnedState(content, "", decodeTestJSON(t, `{"s":{"command":"x"}}`))
 		if changed || ok || merged != nil {
@@ -388,6 +393,65 @@ func TestLoadLauncherTableSkipsInvalidFilesWithAWarning(t *testing.T) {
 	}
 	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], filepath.Join(broken, "mcp.json")) {
 		t.Errorf("warnings = %v, want one naming %s", ui.WarnCalls, filepath.Join(broken, "mcp.json"))
+	}
+}
+
+// TestLoadLauncherTableRefusesATruncatedOrEmptyLauncherFile pins the strict
+// decode: an empty, whitespace-only, or trailing-input mcp.json holds no table
+// — it is invalid like an undecodable one, so it cannot remove the servers a
+// base recorded — while the valid scopes' entries still merge.
+func TestLoadLauncherTableRefusesATruncatedOrEmptyLauncherFile(t *testing.T) {
+	empty, whitespace, trailing, good := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for dir, content := range map[string]string{
+		empty:      "",
+		whitespace: "  \n\t",
+		trailing:   `{"mcpServers":{"t":{"command":"t"}}} junk`,
+		good:       `{"mcpServers":{"g":{"command":"g"}}}`,
+	} {
+		testutil.WriteFile(t, dir, "mcp.json", content)
+	}
+	ui := termiotest.NewTestMock(t)
+	entries, incomplete := loadLauncherTable([]string{empty, whitespace, trailing, good}, "mcp.json", "mcpServers", &ui)
+	want := decodeTestJSON(t, `{"g":{"command":"g"}}`)
+	if diff := cmp.Diff(want, entries); diff != "" {
+		t.Errorf("loadLauncherTable (-want +got):\n%s", diff)
+	}
+	if !incomplete {
+		t.Error("incomplete = false, want the invalid launcher files holding the merge off")
+	}
+	if len(ui.WarnCalls) != 3 {
+		t.Errorf("warnings = %v, want the empty, whitespace-only, and trailing-input files named", ui.WarnCalls)
+	}
+}
+
+// TestLoadLauncherTableVerifiesTheProjectFile pins the project layer's
+// verify-on-read for the launcher table: a project-scope mcp.json whose bytes
+// differ from the approved ones is refused — the table stays incomplete and the
+// refusal is recorded — while a user dir's file, outside the guard, reads
+// through.
+func TestLoadLauncherTableVerifiesTheProjectFile(t *testing.T) {
+	user, project := t.TempDir(), t.TempDir()
+	approved := []byte(`{"mcpServers":{"s":{"command":"x"}}}`)
+	testutil.WriteFile(t, user, "mcp.json", `{"mcpServers":{"u":{"command":"u"}}}`)
+	testutil.WriteFile(t, project, "mcp.json", string(approved))
+	t.Cleanup(projectguard.Install([]string{project}, map[string]projectguard.Approval{
+		filepath.Join(project, "mcp.json"): projectguard.ApprovalOf(approved),
+	}))
+	testutil.WriteFile(t, project, "mcp.json", `{"mcpServers":{"changed":{"command":"c"}}}`)
+	ui := termiotest.NewTestMock(t)
+	entries, incomplete := loadLauncherTable([]string{user, project}, "mcp.json", "mcpServers", &ui)
+	want := decodeTestJSON(t, `{"u":{"command":"u"}}`)
+	if diff := cmp.Diff(want, entries); diff != "" {
+		t.Errorf("loadLauncherTable (-want +got):\n%s", diff)
+	}
+	if !incomplete {
+		t.Error("incomplete = false, want the changed project file holding the merge off")
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], filepath.Join(project, "mcp.json")) {
+		t.Errorf("warnings = %v, want one naming the changed project file", ui.WarnCalls)
+	}
+	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
+		t.Errorf("Violation() = %v, want the changed project file recorded", projectguard.Violation())
 	}
 }
 
@@ -727,6 +791,52 @@ func TestProvisionRecordsAndRemovesOwnedStateBase(t *testing.T) {
 	}
 }
 
+// TestProvisionLeavesOwnedStateAloneWhenItsBaseIsInBindMount mirrors the main
+// config's rule for the owned table's base: when the base sits at or beneath a
+// configured bind mount, the state file and the base stay untouched instead of
+// the base being written through the mount.
+func TestProvisionLeavesOwnedStateAloneWhenItsBaseIsInBindMount(t *testing.T) {
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	state := `{"mcpServers":{"s":{"command":"x"}}}`
+	base := `{"mcpServers":{"old":{"command":"old"}}}`
+	fs := newProvisionTestFS(map[string][]byte{
+		claudeState: []byte(state),
+		basePath:    []byte(base),
+	})
+	cf := &ConfigFiles{
+		StateDefaults: []StateDefault{{
+			VMPath:   claudeState,
+			BasePath: basePath,
+			Table:    claudeLauncherTable(),
+			Owned:    decodeTestJSON(t, `{"new":{"command":"y"}}`),
+		}},
+		BindMounts: mounts.Mounts{filepath.Dir(basePath): {}},
+	}
+	if _, err := Provision(
+		context.Background(),
+		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
+		cf,
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if fs.Writes[claudeState+stateTempSuffix] != nil {
+		t.Error("the state file was rewritten while its base is in a bind mount")
+	}
+	if fs.Writes[basePath] != nil {
+		t.Error("the base was written through the bind mount")
+	}
+	if slices.Contains(fs.Removed, basePath) {
+		t.Error("the mounted base was removed")
+	}
+	if got := string(fs.Contents[claudeState]); got != state {
+		t.Errorf("state file = %q, want it unchanged", got)
+	}
+	if got := string(fs.Contents[basePath]); got != base {
+		t.Errorf("base = %q, want %q unchanged", got, base)
+	}
+}
+
 func TestMaterializeOwnedStateEntriesAndBase(t *testing.T) {
 	target := t.TempDir()
 	settled := `{"mcpServers":{"guest":{"command":"g"}}}`
@@ -793,6 +903,23 @@ func TestMaterializeStateDefaultLeavesAnInvalidStateFileAlone(t *testing.T) {
 	content, _ := os.ReadFile(filepath.Join(target, ".claude.json"))
 	if string(content) != `{not json` {
 		t.Errorf("state file = %s, want it untouched", content)
+	}
+}
+
+// TestMaterializeLeavesAStateFileInBindMountUntouched pins the lexical half of
+// the mount skip: Materialize has no VM resolution, so a state file at or
+// beneath a configured bind mount is left alone, as the main config is.
+func TestMaterializeLeavesAStateFileInBindMountUntouched(t *testing.T) {
+	target := t.TempDir()
+	cf := &ConfigFiles{
+		StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}},
+		BindMounts:    mounts.Mounts{filepath.Dir(claudeState): {}},
+	}
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".claude.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state file stat = %v, want the mounted state file left untouched", err)
 	}
 }
 

@@ -60,7 +60,7 @@ func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 			}
 		}
 	}
-	if err := applyStateDefaults(store, cf.StateDefaults, termio.DiscardLogger()); err != nil {
+	if err := applyStateDefaults(store, cf, nil, termio.DiscardLogger()); err != nil {
 		return fmt.Errorf("materialize the agent's state defaults: %w", err)
 	}
 	return nil

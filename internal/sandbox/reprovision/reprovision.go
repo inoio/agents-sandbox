@@ -142,7 +142,7 @@ func runProvision(
 			return err
 		}
 	}
-	return applyStateDefaults(store, cf.StateDefaults, ui)
+	return applyStateDefaults(store, cf, resolved, ui)
 }
 
 // checksBeforeFirstWrite runs everything Provision does before its first write

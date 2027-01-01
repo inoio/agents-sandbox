@@ -129,3 +129,12 @@ switch.
   the launcher wrote before.
 - One apply code path serves Provision and Materialize over the shared `mainConfigStore` (as the main config does),
   and a state default's base path is derived once, when the defaults are resolved.
+
+## Decisions (adversarial review of step 2, 2027-01-01)
+
+- The launcher table reads through `projectguard.ReadFile`, so a project-scope `mcp.json` changed since the approval
+  holds the merge off like an unreadable one.
+- The owned table's base is part of the bind-mount checks, as the main config's base is: it is resolved with the
+  other provisioning paths, and a state file or its base at or beneath a mount is left untouched.
+- A launcher file with input trailing its first JSON value, or empty or whitespace-only, is invalid like an
+  undecodable one; a state file with trailing input is left alone; an empty state file is `{}`.
