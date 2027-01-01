@@ -290,6 +290,65 @@ func TestSetKeysSetsEveryKey(t *testing.T) {
 	}
 }
 
+// TestSetKeysIfAbsentFillIsAChange pins the changed flag on a merge whose only
+// fill is an agent.IfAbsent: the flag must rise for the IfAbsent alone, not
+// ride on a plain key beside it.
+func TestSetKeysIfAbsentFillIsAChange(t *testing.T) {
+	document := map[string]any{}
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+	}
+	if !setKeys(document, keys) {
+		t.Fatal("setKeys = false, want the IfAbsent fill reported as a change")
+	}
+	want := map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}}
+	if diff := cmp.Diff(want, document["customApiKeyResponses"]); diff != "" {
+		t.Errorf("customApiKeyResponses (-want +got):\n%s", diff)
+	}
+}
+
+// TestSetKeysKeepsAStoredIfAbsent pins the other side of the whole-value
+// contract: a value the agent recorded under an IfAbsent key is kept
+// byte-for-byte, and a merge that only finds it there changes nothing.
+func TestSetKeysKeepsAStoredIfAbsent(t *testing.T) {
+	recorded := map[string]any{"rejected": []any{"${ANTHROPIC_API_KEY}"}}
+	document := map[string]any{"customApiKeyResponses": recorded}
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+	}
+	if setKeys(document, keys) {
+		t.Error("setKeys = true, want the stored answer left alone")
+	}
+	if diff := cmp.Diff(recorded, document["customApiKeyResponses"]); diff != "" {
+		t.Errorf("customApiKeyResponses (-want +got):\n%s", diff)
+	}
+}
+
+// TestSetKeysIfAbsentDoesNotStopTheLoop: map iteration order is random, so a
+// break where the contract is continue drops the keys after an IfAbsent on some
+// runs; repeated merges catch the orders where the IfAbsent comes first.
+func TestSetKeysIfAbsentDoesNotStopTheLoop(t *testing.T) {
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+		"tip":                   "hello",
+		"projects":              map[string]any{"/workspace": map[string]any{"hasTrustDialogAccepted": true}},
+	}
+	want := map[string]any{
+		"customApiKeyResponses": map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+		"tip":                   "hello",
+		"projects":              map[string]any{"/workspace": map[string]any{"hasTrustDialogAccepted": true}},
+	}
+	for range 50 {
+		document := map[string]any{}
+		if !setKeys(document, keys) {
+			t.Fatal("setKeys = false, want the fill reported as a change")
+		}
+		if diff := cmp.Diff(want, document); diff != "" {
+			t.Fatalf("document (-want +got):\n%s", diff)
+		}
+	}
+}
+
 func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 	other := "/home/dev/.other.json"
 	cf := &ConfigFiles{StateDefaults: []StateDefault{
