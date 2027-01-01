@@ -515,6 +515,7 @@ func TestStepAddHostWorktreeCleanupStaysInTheProject(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeReportsAnUnusableCheckout(t *testing.T) {
+	t.Parallel()
 	for name, unusable := range map[string]struct {
 		prepare func(t *testing.T, project string)
 		cause   error
@@ -546,6 +547,7 @@ func TestStepAddHostWorktreeReportsAnUnusableCheckout(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			project := filepath.Join(t.TempDir(), "project")
 			if err := os.Mkdir(project, 0o750); err != nil {
 				t.Fatal(err)

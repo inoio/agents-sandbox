@@ -17,8 +17,8 @@ const uc4Prompt = "hello"
 // config holds the provider (opencode2), it is the provider the stub serves,
 // with the stub's advertised origin as its baseURL host, so the static apiKey
 // the seed migrates is scoped to exactly the host uc4Scope asserts. Where it
-// holds only settings (oh-my-pi), the seed copies those and the credential
-// comes from the session's read-back, as in UC1. The harness's login store beside it
+// holds only settings (pi and oh-my-pi), the seed imports those and the
+// credential comes from the session's read-back, as in UC1. The harness's login store beside it
 // (Harness.Learn.HostLoginStore) is a value store the seed must never copy.
 func uc4HostConfig(c *Context) (map[string]string, error) {
 	learn, err := learnFacts(c)
@@ -47,7 +47,8 @@ var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: n
 // config's provider baseURL can carry the stub's runtime address.
 //
 // codex takes the default copy: its strict import leaves out a provider that
-// holds a key for a local host, which the stub is.
+// holds a key for a local host, which the stub is. pi's strict import is its
+// settings-only unit, whose summary it accepts without an endpoint question.
 var uc4Journey = Journey{
 	Name:      "uc4-learn-from-host",
 	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},

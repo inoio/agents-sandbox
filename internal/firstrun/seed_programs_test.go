@@ -57,10 +57,7 @@ func TestSeedCopiesTheScriptOfAStatusLineThatIsTakenOver(t *testing.T) {
 	require.NoError(t, err)
 	check := programCheck(t, offers, "statusLine")
 	require.Equal(t, []string{"status.sh"}, check.Scripts)
-	require.Equal(t, []string{
-		"copies its script ~/.claude/hooks/status.sh",
-		"needs node, which the sandbox image lacks",
-	}, check.Notes)
+	require.Equal(t, []string{"copies its script ~/.claude/hooks/status.sh"}, check.Notes)
 	require.True(t, check.NeedsNode)
 	script, err := os.ReadFile(filepath.Join(slugDir, "claude", "hooks", "status.sh"))
 	require.NoError(t, err)

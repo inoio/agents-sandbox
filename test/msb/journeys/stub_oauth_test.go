@@ -110,6 +110,7 @@ func TestStubOAuthServerRefusesTokensItDidNotIssue(t *testing.T) {
 }
 
 func TestStubOAuthServerRejectsUnsafeAuthorizationRedirects(t *testing.T) {
+	t.Parallel()
 	stub, client := startTestOAuthServer(t)
 	redirectURIs := []struct {
 		name string
@@ -128,6 +129,7 @@ func TestStubOAuthServerRejectsUnsafeAuthorizationRedirects(t *testing.T) {
 	}
 	for _, testCase := range redirectURIs {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			target := stub.Origin() + "/authorize?" + url.Values{
 				"redirect_uri":   {testCase.uri},
 				"code_challenge": {pkceChallenge("verifier")},

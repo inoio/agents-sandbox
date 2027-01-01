@@ -1197,6 +1197,44 @@ func TestImportSummaryRepeatsTakingOverWhatRunsAProgram(t *testing.T) {
 	require.Equal(t, []string{"first-run setup: taking over a: runs a program"}, ui.WarnCalls)
 }
 
+func TestImportSummarySaysWhereNodeComesFrom(t *testing.T) {
+	t.Parallel()
+	const base = "needs node, which the default sandbox image lacks – "
+	for name, test := range map[string]struct {
+		nodeAddState firstrun.NodeAddState
+		want         string
+	}{
+		"asks next": {
+			nodeAddState: firstrun.NodeAddAsksNext,
+			want:         base + "you are asked next whether to add it to .agents-sandbox/Dockerfile",
+		},
+		"agreed": {
+			nodeAddState: firstrun.NodeAddAgreed,
+			want:         base + "agents-sandbox adds it to .agents-sandbox/Dockerfile",
+		},
+		"declined": {
+			nodeAddState: firstrun.NodeAddDeclined,
+			want:         base + "left out, you declined adding it",
+		},
+		"user adds": {
+			nodeAddState: firstrun.NodeAddUserAdds,
+			want:         base + "make sure your .agents-sandbox/Dockerfile installs it",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted()
+			offer := claudeOffer(t, `{"statusLine":{"type":"command","command":"~/bin/status.sh"}}`)
+			offer.NodeAddState = test.nodeAddState
+			offer.Programs = map[int]firstrun.ProgramCheck{0: {NeedsNode: true}}
+
+			chooseImportSettings(ui, offer)
+
+			require.Contains(t, ui.questions[0], test.want)
+		})
+	}
+}
+
 func TestImportSummaryWarnsAboutProgramsAndSaysWhatTheyNeed(t *testing.T) {
 	t.Parallel()
 	ui := scripted("c", "a")

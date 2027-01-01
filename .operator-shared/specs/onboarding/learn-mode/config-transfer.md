@@ -234,7 +234,10 @@ structural and secrecy checks.
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
   final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
   Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
-  names its known, checked host. The
+  names its known, checked host. Adding an opencode2 local MCP server command needs a consent naming the exact
+  command (quoted argv, control characters escaped); a command the screen cannot show whole or the import would
+  withhold as credential-like refuses the write-back instead of asking on a shortened line, and a disabled entry's
+  consent says it is switched off and another config layer can switch it on. The
   finding marks each part that needs one as asked in the numbered selection, naming what it authorizes; `Save all`
   opens the selection for an asked part too, and asked parts start under `Leave out`. It also names each reviewed
   integration the write will add, as specified below.
@@ -307,6 +310,7 @@ and [remote-server.md](https://github.com/github/github-mcp-server/blob/main/doc
 
 | Policy row | Host seed | Write-back |
 | --- | --- | --- |
+| `mcp.servers.<id>` or legacy `mcp.<id>`, any grammar-fitting name | Admits `type: "local"`, a non-empty `command` argv of plain strings, at most one turn-off boolean (`disabled`, or the legacy spelling `enabled`), an optional `cwd` kept in `/workspace` (`.` or empty defaults; a `..` segment, `~`, `$HOME`/`${HOME}`, any reference, or an absolute path outside `/workspace` refuses as `value-outside-domain` with "names a file outside the sandbox"), and an optional `environment` table of string values admitted by the env-table rule (`secretshape.IsConfigEnvEntry`): empty values, filesystem paths, and whole `{env:NAME}` values under any key, non-secret scalars under a key that names no stored secret, and values under a safe key name or non-secret-shaped suffix — including any name ending in `PATH` (so `PATH`, `LD_LIBRARY_PATH`, and `CLASSPATH`) and `_OPTIONS` (`NODE_OPTIONS`). The key-name gate applies only to plain scalars and safe-suffix values, so filesystem-path values under `LD_PRELOAD` or `npm_config_script_shell` are admitted and shown. Every other member or value refuses as before (`excluded-path` for a secret-shaped value or a secret-named key with a literal secret, `value-outside-domain` for `codemode`, `timeout`, `protocol`, unknown fields such as `pool`, and wrong types; `{file:…}`, `${NAME}`, and partial references keep their leaf `unauthorized-reference` refusal, a whole `${NAME}` explaining to write `{env:NAME}` because opencode2 sends it verbatim). A whole `{env:NAME}` value resolves from the sandbox environment and is no secret dependency. An entry without a `command` refuses. A local entry under a reviewed server's name dispatches on `type`. | An unchanged group stays fixed. Adding a local server command to an absent or empty slot needs consent naming the exact command (quoted argv, control characters escaped), its admitted `cwd`, and its admitted `environment` entries (`KEY=value`, or `KEY from {env:KEY}` for a whole `{env:KEY}` reference); a command, `cwd`, or environment detail that cannot be shown whole or that the import would withhold as credential-like refuses the save instead of asking on a shortened line, and a disabled entry's consent says it is switched off and another config layer can switch it on; a competing integration, a changed existing command, or an added, changed, or removed `cwd`/environment entry on an existing entry refuses. Write the group intact. No `learn.safe-key-patterns` entry is saved for a command. |
 | `mcp.servers.context7` or legacy `mcp.context7` | Admits `type: "remote"`, the exact endpoint `https://mcp.context7.com/mcp`, and `oauth: false`, all required. The reviewed entry has no other fields. Mixed spellings of this server refuse. | An unchanged group stays fixed. The first server when `mcp` is absent or `{}` needs consent naming the exact endpoint. The native form can also extend `{"servers":{}}`. Write the group intact. |
 | `mcp.servers.github` or legacy `mcp.github` | Admits `type: "remote"`, the endpoint `https://api.githubcopilot.com/mcp/` or `https://api.githubcopilot.com/mcp/readonly`, `oauth: false`, and a `headers` table holding the `Authorization` header alone, all required. The header is a credential header like any other (below): a literal is stored as `MCP_GITHUB_TOKEN`, scoped to `api.githubcopilot.com` and that header; a `Bearer {env:NAME}` reference needs the declaration or the secret offer. An entry without the header, with `oauth` absent or any other value, with another header (the `X-MCP-*` headers choose toolsets and modes and are not reviewed), another path, a data-residency `ghe.com` endpoint, or any other field is an unevaluated path. | As the Context7 row; the consent names every reviewed server's endpoint in the group. A literal token in the header is refused on write-back. |
 | `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
@@ -330,12 +334,25 @@ offering the write and again before committing it. The merge must keep the propo
 and still match what the user reviewed. A proposal whose integration fails these checks is offered without the
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
-A reviewed server's entry in any other shape, a local command among them, is an unevaluated
-path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
-refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+A reviewed server's entry in any other shape is an unevaluated path; a local entry under its name dispatches
+on `type` to the local row. Its environment, `identity`, any `oauth` value but `false`, and every header but the
+credential headers below stay refused, as they do for any server; `oauth: false` is admitted on any server. An `identity` value
+names an `identities` entry whose token the harness sends instead of the server's own OAuth, so it refuses as
+a credential helper ([OpenCode 2 identities](#opencode-2-identities)). Other endpoints,
 OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
+
+**Local server commands.** opencode2's local MCP server commands go through their own question before the summary
+(`SeedOptions.SelectCommands`): the runnable entries are listed with their needs (the node family among them asks
+the node question), the blocked entries with their reasons, and the answer covers each whole entry. Each runnable
+line also names the entry's admitted `cwd` and `environment` entries (values that look like a credential are never
+printed; an unshowable detail blocks the entry), and the same detail appears on the import summary line and in the
+write-back consent. Declined and blocked entries are pruned and named; an imported disabled entry keeps its
+switch-off state with a warning that another config layer can switch it on. Without a terminal the question is not
+asked and the unit refuses, naming the settings whose runnable commands were not consented. A saved `mcp.**` pattern
+neither preselects a command nor answers the question; the reviewed row authorizes the shape, the interactive answer
+is consent to run, and the write-back holds the baseline digest.
 
 ### OpenCode 2 MCP header tokens
 
@@ -413,8 +430,10 @@ that names the host, asked at every import, never preselected by a saved pattern
 `providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
 `npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
 `@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
-provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
-`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
+provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.identity`
+refuses as a credential helper like the `identities` entries: it names an `identities` entry whose token the harness
+sends as the provider's bearer token. `providers.<id>.headers`, `body`, `canonical`, `discovery` and every other
+setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
 (`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
 `ambiguous-document`; two members doing so split it.
 
@@ -431,6 +450,16 @@ refuse as credential helpers (`excluded-path`, with `CredentialHelper`): the see
 never saves them, leaving a changed one out and refusing when a saved pattern covers it. A `command` identity states the
 `runs a program` effect; an `oidc` identity is undecided. The v2.2.5 behavior of `identities` could not be verified
 because v2.2.5 does not declare it.
+
+v2.7.0 (source checked at tag v2.7.0) builds on this table: `providers.<id>.identity` and a remote MCP server's
+`identity` name an `identities` entry whose token the harness sends as the bearer token instead of the setting's own
+credential, and request headers may carry the placeholder `{identity:<id>}` for it
+(`packages/core/src/identity.ts`, schema `src/config/provider.ts` and `src/mcp.ts`). Both fields and the placeholder
+refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
+they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
+an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
+`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; no other 2.7.0
+setting is in scope.
 
 ### Provider key headers
 
@@ -469,7 +498,8 @@ A boolean, null, number, path, URL, short lowercase word, familiar key suffix, o
 does not bypass that decision.
 
 **References are an explicit lexer, not a value shape.** The transfer recognises exactly `${…}`, `{env:…}`,
-and `{file:…}` as references. A leading-`!` command reference and a bare environment-variable identifier
+`{file:…}`, and opencode2's `{identity:<id>}` placeholder as references. A leading-`!` command reference and a
+bare environment-variable identifier
 (a provider's `env_key` value, kimi's `api_key_env`) are **not** references: such a value is an ordinary
 string leaf, transferable only where a policy authorizes its key path. The one place a bare name is
 meaningful is the harness's declared native indirection, where it is an authorized transform *output*
@@ -478,7 +508,9 @@ placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>`
 declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
 the declaration it names must exist and be compatible. The harness's reference semantics decide what a
 form reaches: opencode2 expands `{env:NAME}` but sends `${NAME}` verbatim, so a `${NAME}` reference is
-authorized only when the effective declaration's placeholder is exactly `${NAME}`.
+authorized only when the effective declaration's placeholder is exactly `${NAME}`. No declaration covers an
+identity token, so `{identity:` refuses wherever its value would be taken over, in the seed and the
+write-back alike.
 
 A permitting rule states:
 
@@ -533,7 +565,8 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
-  telemetry helper, and opencode2's `identities` entries are credential helpers; a `command` identity runs a program.
+  telemetry helper, and opencode2's `identities` entries and the `identity` settings that name one are credential
+  helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
   source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
@@ -633,7 +666,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 (`SeedOptions.ChooseSettings`). It is shown even when everything is recommended.
 
 - **What it does not list.** A hook table the hook question decided (declined hooks are pruned), a plugin list the plugin
-  questions cover, and a plugin list the policy admits without a question.
+  questions cover, a plugin list the policy admits without a question, and each local MCP server entry the command
+  question decided (by its exact part path; an entry the review blocks for its shape stays listed).
 - **No summary.** Nothing to list, a unit whose every setting the hook or plugin questions cover, a managed copy that
   exists, or a refusal of the unit as a whole. The walk reports that refusal; a split across files is reported ahead of
   it, since an unauthorized path would hide it. A collision in a unit with no summary is not asked about and refuses as
@@ -979,7 +1013,7 @@ in this contract still applies to what it authorizes.
   pattern ships now; a manual cross-harness extension is a later, optional addition, and the interactive
   surface never writes one.
 - **What it authorizes.** Unknown paths only. It is available for any harness, including one with no
-  reviewed policies, and is orthogonal to the automatic opencode2-only transfer: it is the user's own
+  reviewed policies, and is orthogonal to the automatic strict transfer: it is the user's own
   authorization, not automatic support. It never overrides a path a reviewed policy marks as
   credential-bearing or excluded, and never overrides the shape rules below. User authorization decides
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
@@ -1202,25 +1236,25 @@ private. Existing file-mode and scope/trust rules are not relaxed by transfer au
 
 ## Support and compatibility acceptance
 
-Today the heuristic transfer serves every harness that declares read-back or seed config paths (opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict boundary refuses a harness
-without policies, so enabling it without coverage silently ends automatic transfer for those harnesses.
-Each harness whose config the heuristic transfers today either gets policies for at least its provider
-entry and credential form before the strict path replaces the heuristic, or its loss of automatic transfer
-is an explicit, documented release decision reported per run ("automatic transfer is not supported for
-<harness> yet"). Once the strict path ships, the heuristic remains the path for no harness.
+The strict boundary has reviewed policies for opencode2, claude-code, and codex. With
+`experimental.strict-config-transfer` on, those three seed and write back through their policy; every other harness
+that declares read-back or seed config paths (hermes, kimi-code, oh-my-pi, pi, among others) keeps the heuristic
+transfer, which the strict boundary does not replace for them. Before the strict path replaces the heuristic for a
+harness, that harness either gets policies for at least its provider entry and credential form, or its loss of
+automatic transfer is an explicit, documented release decision. Once the strict path is the default, the heuristic
+remains the path for no harness.
 
-**Scope.** The strict boundary has policies for the initial evidence harness only, with the
-no-weaker-fallback rule and a per-run report for every other harness. That loss of automatic transfer
-for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
-notes. Policies for further harnesses are added one harness at a time. Until a harness has
+**Scope.** Policies for further harnesses are added one harness at a time. Until a harness has
 policies, a user can still transfer a specific path by authorizing it themselves
-(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support.
+(see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support. The
+no-weaker-fallback rule applies when the strict path becomes the default: the loss of automatic transfer
+for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
+notes.
 
-The initial evidence harness is `opencode2`, with v1-compatible and native-v2 forms assessed separately.
-The repository provider journey and both documented permission examples are inputs to the assessment,
-not an automatic grant for arbitrary values at similar paths. Finite enum support does not authorize
-arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domains need concrete reviewed
-rules before they can be enabled; until then those candidates are refused.
+Support for a policy is granted by reviewed evidence, not by a version number. The repository provider journey and
+both documented permission examples are inputs to the assessment, not an automatic grant for arbitrary values at
+similar paths. Finite enum support does not authorize arbitrary resource patterns or dynamic keys. Endpoint-path and
+identifier domains need concrete reviewed rules before they can be enabled; until then those candidates are refused.
 
 The old accepted set is retained only where explicit policies justify it. Compatibility evidence
 separates unit fixtures, documentation examples, and host-validated complete setups. Necessary refusals are documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider

@@ -327,6 +327,13 @@ Inside `make check` that leaves two necessary variants: the unit set (A) and the
 - **Wait on exit, not on the retype interval** (done: `test/msb/journeys` `typeUntilExit`). A poll loop that sleeps
   the 2 s lost-input retype interval before rechecking exit charges every shell command 2 s; `WaitExit` returns as
   soon as the process reaps, keeping the retype cadence only for a lost input. `journeys` fell ~60 s → ~13 s solo.
+- **Give host-side journey tests Context-scoped timeout and poll seams** (done: `test/msb/journeys`). The untagged
+  package's 151 remaining serial tests held its ~8.2 s test body in a ~7.4 s serial chain because `t.Setenv` and
+  package-level `quitPollInterval`/`launcherExitWait`/`animatedDialogSettle` blocked `t.Parallel`.
+  `Context.TimeoutFactor`, `QuitPollInterval`, `LauncherExitWait`, and `AnimatedDialogSettle` (their production
+  defaults pinned in one test each) replace the process-global mutations; new host steps read these from Context.
+  With the tests parallel and their explicit failure timeouts and late-arrival sleeps trimmed, the test body fell
+  ~8.2 s → ~1 s (~10 s → ~3.8 s wall including compile/start), with `go test -race` clean.
 - **Keep guard checks in-process** (done: `devtool ci-guards`, formerly the bash `ci/check-ci-guards.sh`). The bash
   version cut a per-clause `grep`/`awk` helper from ~200 spawned processes per fixture case (99 grep, 75 awk) to
   ~31 `execve` via bash builtins, one cached per-job block extraction, and a single-pass job timeout scan (~0.79 s →

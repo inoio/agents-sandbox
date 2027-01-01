@@ -10,11 +10,17 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
-// The openings of the three reference forms.
+// The openings of the reference forms, and of opencode2's identity placeholder:
+// every occurrence of it refuses like any other reference, since no
+// declaration holds an identity token.
 const (
 	referenceOpenDollar = "${"
 	referenceOpenEnv    = "{env:"
 	referenceOpenFile   = "{file:"
+	// referenceOpenIdentity is the opening of opencode2's {identity:<id>}
+	// placeholder, which fills a named identities entry's token into
+	// provider/MCP header values.
+	referenceOpenIdentity = "{identity:"
 )
 
 // ReferenceForm is the lexical form of a config reference.

@@ -10,10 +10,11 @@ import (
 	"syscall"
 )
 
-// Linux AT_* constants; the syscall package does not export them.
+// Linux AT_* and O_* constants; the syscall package does not export them.
 const (
 	atFDCWD           = -100
 	atSymlinkNofollow = 0x100
+	oPath             = 0x200000
 )
 
 var (
@@ -41,7 +42,9 @@ func openParentDir(path string) (int, string, error) {
 	if absolute {
 		anchor = "/"
 	}
-	dirFD, err := openAt(atFDCWD, anchor, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	// Ancestor descriptors only resolve child names, so O_PATH keeps them
+	// usable when an ancestor grants search without read permission.
+	dirFD, err := openAt(atFDCWD, anchor, oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, "", err
 	}
@@ -60,7 +63,7 @@ func openParentDir(path string) (int, string, error) {
 		nextFD, openErr := openAt(
 			dirFD,
 			component,
-			syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+			oPath|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
 			0,
 		)
 		_ = closeFD(dirFD)

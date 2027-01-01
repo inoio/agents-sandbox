@@ -46,7 +46,6 @@ var (
 		`^[[:space:]]*uses:[[:space:]]*\./\.github/workflows/msb-suite\.yml[[:space:]]*$`,
 	)
 	msbPackagesWritePattern   = regexp.MustCompile(`^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$`)
-	msbCacheWriteTruePattern  = regexp.MustCompile(`^[[:space:]]*cache-write:[[:space:]]*true[[:space:]]*$`)
 	msbCacheWriteFalsePattern = regexp.MustCompile(`^[[:space:]]*cache-write:[[:space:]]*false[[:space:]]*$`)
 	workflowWriteScopePattern = regexp.MustCompile(`^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$`)
 	workflowWriteAllPattern   = regexp.MustCompile(

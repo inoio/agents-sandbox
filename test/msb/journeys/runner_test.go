@@ -3,10 +3,15 @@ package journeys
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -52,15 +57,26 @@ func (f slotAcquireFunc) Acquire() (func(), error) { return f() }
 // counts grants and reports them through Held, without the pool's read of the
 // host's memory, so the tests pass on a host that could not admit a smoke VM.
 type countingSlots struct {
+	mu   sync.Mutex
 	held int
 }
 
 func (s *countingSlots) Acquire() (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.held++
-	return func() { s.held-- }, nil
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.held--
+	}, nil
 }
 
-func (s *countingSlots) Held() int { return s.held }
+func (s *countingSlots) Held() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held
+}
 
 // fixedClock advances one second per call, so step durations are predictable.
 func fixedClock() func() time.Time {
@@ -99,31 +115,48 @@ func TestRunJourneyStopsAtAFailedAction(t *testing.T) {
 	}
 }
 
-func TestRunHarnessCellSchedulesParallelismAndReleasesItsSlot(t *testing.T) {
-	for _, serial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("serial=%t", serial), func(t *testing.T) {
-			parallel := false
-			ran := false
-			slots := &countingSlots{}
-			t.Run("cell", func(t *testing.T) {
-				runHarnessCell(Journey{SerialHarnesses: serial}, func() { parallel = true }, slots, t, func() {
-					ran = true
-					if held := slots.Held(); held != 1 || parallel == serial {
-						t.Errorf("held slots %d, parallel %t, serial %t", held, parallel, serial)
-					}
-				})
-				if held := slots.Held(); held != 1 {
-					t.Errorf("held slots after the cell body = %d, want 1 until its cleanup runs", held)
-				}
-			})
-			if !ran || slots.Held() != 0 {
-				t.Fatalf(
-					"ran %t, held slots %d; want execution and a slot released by the cell's cleanup",
-					ran,
-					slots.Held(),
-				)
+func TestRunHarnessCellAcquiresItsSlotAndReleasesItInCleanup(t *testing.T) {
+	slots := &countingSlots{}
+	ran := false
+	t.Run("cell", func(t *testing.T) {
+		runHarnessCell(slots, t, time.Now, func() {
+			ran = true
+			if held := slots.Held(); held != 1 {
+				t.Errorf("held slots during the cell body = %d, want 1", held)
 			}
 		})
+		if held := slots.Held(); held != 1 {
+			t.Errorf("held slots after the cell body = %d, want 1 until its cleanup runs", held)
+		}
+	})
+	if !ran || slots.Held() != 0 {
+		t.Fatalf(
+			"ran %t, held slots %d; want execution and a slot released by the cell's cleanup",
+			ran,
+			slots.Held(),
+		)
+	}
+}
+
+// TestRunHarnessCellExcludesTheAcquireWaitFromItsDuration pins that the logged
+// cell duration starts after the slot is acquired, so a cell's wait for a VM
+// slot is not reported as cell work.
+func TestRunHarnessCellExcludesTheAcquireWaitFromItsDuration(t *testing.T) {
+	current := time.Unix(0, 0)
+	now := func() time.Time { return current }
+	tb := &recordingTB{}
+	slots := slotAcquireFunc(func() (func(), error) {
+		current = current.Add(30 * time.Second)
+		return func() {}, nil
+	})
+
+	runHarnessCell(slots, tb, now, func() { current = current.Add(2 * time.Second) })
+	for _, cleanup := range slices.Backward(tb.cleanups) {
+		cleanup()
+	}
+
+	if diff := cmp.Diff([]string{"journey cell duration: 2s"}, tb.logs); diff != "" {
+		t.Errorf("logs mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -137,7 +170,7 @@ func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
 	heldDuringTeardown, heldDuringCleanup := -1, -1
 
 	t.Run("cell", func(t *testing.T) {
-		runHarnessCell(Journey{}, func() {}, slots, t, func() {
+		runHarnessCell(slots, t, time.Now, func() {
 			defer func() { heldDuringTeardown = slots.Held() }()
 			t.Cleanup(func() { heldDuringCleanup = slots.Held() })
 		})
@@ -158,6 +191,350 @@ func TestRunHarnessCellHoldsItsSlotThroughTheCellCleanup(t *testing.T) {
 // TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot pins that a refused
 // slot ends the cell: the runner reports the failure through Fatalf and runs
 // neither the cell nor the release the failed acquire never granted.
+func TestScheduleJourneyCellsLinksSharedProjectsAndCallbacks(t *testing.T) {
+	journeys := []Journey{
+		{Name: "shared-a", Harnesses: []string{"opencode2", "codex"}},
+		{Name: "shared-b", Harnesses: []string{"opencode2", "pi"}},
+		{Name: "own-a", Harnesses: []string{"opencode2"}, Steps: []Step{StepOwnProject("owna")}},
+		{
+			Name:      "provider-config",
+			Harnesses: []string{"opencode2", "codex"},
+			Steps:     []Step{StepOwnProjectForProviderConfig("prov")},
+		},
+		{
+			Name:            "login",
+			Harnesses:       []string{"codex"},
+			SerialHarnesses: true,
+			Steps:           []Step{StepOwnProject("login")},
+		},
+		{
+			Name:      "mcp",
+			Harnesses: []string{"codex", "pi"},
+			Steps:     []Step{StepOwnProject("mcp"), StepStartStubOAuthServer()},
+		},
+	}
+	type scheduledCell struct {
+		Name         string
+		Project      string
+		HostCallback bool
+		Predecessors []int
+	}
+	var got []scheduledCell
+	for _, cell := range scheduleJourneyCells(journeys) {
+		got = append(got, scheduledCell{
+			Name:         cell.journey.Name + "/" + cell.harness,
+			Project:      cell.project,
+			HostCallback: cell.hostCallback,
+			Predecessors: cell.predecessors,
+		})
+	}
+	want := []scheduledCell{
+		{Name: "shared-a/opencode2", Project: "opencode2"},
+		{Name: "shared-a/codex", Project: "codex"},
+		{Name: "shared-b/opencode2", Project: "opencode2", Predecessors: []int{0}},
+		{Name: "shared-b/pi", Project: "pi"},
+		{Name: "own-a/opencode2", Project: "opencode2-owna"},
+		{Name: "provider-config/opencode2", Project: "opencode2", Predecessors: []int{2}},
+		{Name: "provider-config/codex", Project: "codex-prov"},
+		{Name: "login/codex", Project: "codex-login", HostCallback: true},
+		{Name: "mcp/codex", Project: "codex-mcp", HostCallback: true, Predecessors: []int{7}},
+		{Name: "mcp/pi", Project: "pi-mcp", HostCallback: true, Predecessors: []int{8}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("schedule mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestScheduleJourneyCellsMarksTheLoginAndMCPCallbackJourneys(t *testing.T) {
+	if !journeyUsesHostCallback(loginJourney) {
+		t.Error("the provider-login journey is not classified as a host-callback journey")
+	}
+	if !journeyUsesHostCallback(mcpLoginJourney) {
+		t.Error("the MCP OAuth journey is not classified as a host-callback journey")
+	}
+}
+
+// TestScheduleJourneyCellsKeepsTheCallbackLinkOffPlainCells pins that only
+// cells which themselves use the fixed host callback ports wait for the last
+// callback cell: a later plain cell on another project runs independently.
+func TestScheduleJourneyCellsKeepsTheCallbackLinkOffPlainCells(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "plain", Harnesses: []string{hermesAgentName}},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int(nil), cells[1].predecessors); diff != "" {
+		t.Errorf("plain cell predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestScheduleJourneyCellsLinksACallbackCellToTheFirstCell pins that the
+// callback link also reaches a cell whose predecessor is the very first cell:
+// the comparison must not exclude index 0.
+func TestScheduleJourneyCellsLinksACallbackCellToTheFirstCell(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "mcp", Harnesses: []string{hermesAgentName}, SerialHarnesses: true},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int{0}, cells[1].predecessors); diff != "" {
+		t.Errorf("callback cell predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestScheduleJourneyCellsDoesNotRepeatACallbackPredecessor pins the dedup:
+// when a cell's project predecessor is already the last callback cell, the
+// callback link is not appended a second time.
+func TestScheduleJourneyCellsDoesNotRepeatACallbackPredecessor(t *testing.T) {
+	t.Parallel()
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "login-a", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+		{Name: "login-b", Harnesses: []string{codexAgentName}, SerialHarnesses: true},
+	})
+	if len(cells) != 2 {
+		t.Fatalf("cells = %d, want 2", len(cells))
+	}
+	if diff := cmp.Diff([]int{0}, cells[1].predecessors); diff != "" {
+		t.Errorf("predecessors mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestJourneyProjectKeySkipsStepsWithoutALabel pins that a step without a
+// project label never selects a project: the key comes from the first labeled
+// step, not the unlabeled step's empty label.
+func TestJourneyProjectKeySkipsStepsWithoutALabel(t *testing.T) {
+	t.Parallel()
+	journey := Journey{Steps: []Step{{Name: "unlabeled"}, StepOwnProject("custom")}}
+	if got := journeyProjectKey(journey, codexAgentName); got != "codex-custom" {
+		t.Errorf("project key = %q, want %q", got, "codex-custom")
+	}
+}
+
+// TestJourneyProjectKeySkipsAProviderConfigStepElsewhere pins that a
+// provider-config project step selects nothing for a harness that does not
+// keep its provider config in the VM: the search continues to the next step.
+func TestJourneyProjectKeySkipsAProviderConfigStepElsewhere(t *testing.T) {
+	t.Parallel()
+	journey := Journey{Steps: []Step{StepOwnProjectForProviderConfig("prov"), StepOwnProject("later")}}
+	if got := journeyProjectKey(journey, opencode2AgentName); got != "opencode2-later" {
+		t.Errorf("project key = %q, want %q", got, "opencode2-later")
+	}
+}
+
+// TestProviderConfigInVMNeedsLearnFacts pins that only a harness whose learn
+// facts keep the provider config in the VM reports true: a harness without
+// learn facts, and one the adapter table does not know, report false instead
+// of dereferencing the missing facts.
+func TestProviderConfigInVMNeedsLearnFacts(t *testing.T) {
+	t.Parallel()
+	if !providerConfigInVM(codexAgentName) {
+		t.Error("codex keeps its provider config in the VM but reports false")
+	}
+	for _, harness := range []string{hermesAgentName, "no-such-harness"} {
+		if providerConfigInVM(harness) {
+			t.Errorf("%s reports the provider config in the VM without learn facts", harness)
+		}
+	}
+}
+
+// TestRunScheduledCellsWaitsForPredecessorsWithoutHoldingASlot pins that a
+// cell waiting for a predecessor has not acquired a VM slot: the predecessor
+// can therefore always get its slot and finish.
+func TestRunScheduledCellsWaitsForPredecessorsWithoutHoldingASlot(t *testing.T) {
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "first", Harnesses: []string{"opencode2"}},
+		{Name: "second", Harnesses: []string{"opencode2"}},
+		{Name: "independent", Harnesses: []string{"codex"}},
+	})
+	slots := &countingSlots{}
+	started := make(chan string, len(cells))
+	hold := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		runScheduledCells(cells, 2, func(cell journeyCell) {
+			release, err := slots.Acquire()
+			if err != nil {
+				t.Errorf("acquire: %v", err)
+				return
+			}
+			defer release()
+			name := cell.journey.Name
+			started <- name
+			if name != "second" {
+				<-hold
+			}
+		})
+	}()
+
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		select {
+		case name := <-started:
+			if name == "second" {
+				t.Fatalf("second started before its predecessor finished")
+			}
+			seen[name] = true
+		case <-time.After(5 * time.Second):
+			t.Fatal("the independent cells did not start")
+		}
+	}
+	if !seen["first"] || !seen["independent"] {
+		t.Fatalf("started cells = %v, want first and independent", seen)
+	}
+	if held := slots.Held(); held != 2 {
+		t.Errorf("held slots while the waiting cell waits = %d, want 2 for the two running cells", held)
+	}
+	close(hold)
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduled cells did not finish")
+	}
+	if name := <-started; name != "second" {
+		t.Errorf("last cell = %q, want second", name)
+	}
+	if held := slots.Held(); held != 0 {
+		t.Errorf("held slots after the schedule = %d, want 0", held)
+	}
+}
+
+// TestRunScheduledCellsQueuesReadyCellsOutsideTheSlotWait pins that the runner
+// starts at most as many cells at once as the harness concurrency allows (at
+// least one) and keeps the remaining ready cells queued in table order, so a
+// healthy queued cell does not start its fixed Acquire timeout before a place
+// frees.
+func TestRunScheduledCellsQueuesReadyCellsOutsideTheSlotWait(t *testing.T) {
+	for _, concurrency := range []int{0, 1} {
+		t.Run(fmt.Sprintf("concurrency %d", concurrency), func(t *testing.T) {
+			cells := scheduleJourneyCells([]Journey{
+				{Name: "first", Harnesses: []string{"opencode2"}},
+				{Name: "second", Harnesses: []string{"opencode2"}},
+				{Name: "independent", Harnesses: []string{"codex"}},
+			})
+			started := make(chan string, len(cells))
+			proceed := make(chan struct{})
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				runScheduledCells(cells, concurrency, func(cell journeyCell) {
+					started <- cell.journey.Name
+					<-proceed
+				})
+			}()
+
+			for _, want := range []string{"first", "second", "independent"} {
+				select {
+				case got := <-started:
+					if got != want {
+						t.Fatalf("started cell = %q, want %q", got, want)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("cell %q did not start", want)
+				}
+				select {
+				case got := <-started:
+					close(proceed)
+					t.Fatalf("cell %q started while %q held the only concurrency place", got, want)
+				case <-time.After(20 * time.Millisecond):
+				}
+				proceed <- struct{}{}
+			}
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the scheduled cells did not finish")
+			}
+		})
+	}
+}
+
+const (
+	scheduleRunFilterHelperEnv   = "AGENTS_SANDBOX_JOURNEYS_TEST_SCHEDULE_HELPER"
+	scheduleRunFilterExpectedEnv = "AGENTS_SANDBOX_JOURNEYS_TEST_SCHEDULE_EXPECTED"
+)
+
+// TestRunScheduledCellsHandlesARunSelectionThatOmitsPredecessors pins that a
+// cell whose predecessor was filtered out by go test's -run still runs: an
+// omitted subtest returns from t.Run without running its body, so the
+// scheduler marks it done rather than waiting for a body that never runs.
+func TestRunScheduledCellsHandlesARunSelectionThatOmitsPredecessors(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		selection string
+		want      string
+	}{
+		{
+			name:      "omit first",
+			selection: `^TestScheduledCellsRunFilterHelper$/(second|third)/shared$`,
+			want:      "second,third",
+		},
+		{
+			name:      "omit middle",
+			selection: `^TestScheduledCellsRunFilterHelper$/(first|third)/shared$`,
+			want:      "first,third",
+		},
+		{
+			name:      "omit first and second",
+			selection: `^TestScheduledCellsRunFilterHelper$/third/shared$`,
+			want:      "third",
+		},
+		{
+			name:      "anchored segments select one cell",
+			selection: `^TestScheduledCellsRunFilterHelper$/^second$/^shared$`,
+			want:      "second",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			command := exec.Command(
+				os.Args[0],
+				"-test.run="+testCase.selection,
+				"-test.timeout=30s",
+			)
+			command.Env = append(
+				os.Environ(),
+				scheduleRunFilterHelperEnv+"=1",
+				scheduleRunFilterExpectedEnv+"="+testCase.want,
+			) //testenv:allow the helper inherits the parent environment and its selection
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("filtered scheduler helper failed: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+// TestScheduledCellsRunFilterHelper is the re-executed body of
+// TestRunScheduledCellsHandlesARunSelectionThatOmitsPredecessors.
+func TestScheduledCellsRunFilterHelper(t *testing.T) {
+	//testenv:allow the test binary re-execs this helper with its mode set
+	if os.Getenv(scheduleRunFilterHelperEnv) == "" {
+		t.Skip("re-exec helper for the scheduler -run test")
+	}
+	cells := scheduleJourneyCells([]Journey{
+		{Name: "first", Harnesses: []string{"shared"}},
+		{Name: "second", Harnesses: []string{"shared"}},
+		{Name: "third", Harnesses: []string{"shared"}},
+	})
+	var ran []string
+	runScheduledCells(cells, 1, func(cell journeyCell) {
+		t.Run(cell.journey.Name+"/"+cell.harness, func(t *testing.T) {
+			ran = append(ran, cell.journey.Name)
+		})
+	})
+	//testenv:allow the parent passes the expected selected cells
+	want := strings.Split(os.Getenv(scheduleRunFilterExpectedEnv), ",")
+	if diff := cmp.Diff(want, ran); diff != "" {
+		t.Errorf("ran mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
 	t.Parallel()
 	tb := &recordingTB{}
@@ -166,7 +543,7 @@ func TestRunHarnessCellFailsTheTestWhenItCannotAcquireASlot(t *testing.T) {
 		return func() { released = true }, driver.ErrMemoryGate
 	})
 
-	runHarnessCell(Journey{}, func() {}, slots, tb, func() { ran = true })
+	runHarnessCell(slots, tb, time.Now, func() { ran = true })
 
 	if len(tb.fatals) != 1 || !strings.Contains(tb.fatals[0], "acquire a harness slot") ||
 		!strings.Contains(tb.fatals[0], driver.ErrMemoryGate.Error()) {

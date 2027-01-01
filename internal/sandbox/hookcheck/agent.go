@@ -25,3 +25,7 @@ var ClaudeCode = Agent{
 // Codex is codex, which sets no variable of its own for a user's hook (its
 // hooks/src/engine/command_runner.rs, rust-v0.180.0).
 var Codex = Agent{ScriptsDir: ".codex/hooks", variables: nil, prefixes: nil}
+
+// OpenCode2 is opencode2, which runs a local MCP server's command as argv with
+// no shell, sets no variable of its own for it, and reads no script directory.
+var OpenCode2 = Agent{ScriptsDir: "", variables: nil, prefixes: nil}

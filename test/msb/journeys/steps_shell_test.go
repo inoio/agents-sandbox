@@ -373,6 +373,7 @@ func (session *recordingCleanupShell) Close() {
 }
 
 func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name         string
 		code         int
@@ -384,6 +385,7 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 		{name: "drain stalls", drainStalled: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			session := &recordingCleanupShell{drainStalled: test.drainStalled}
 			code, outputComplete, err := finishCleanupShell(
 				session,
@@ -587,6 +589,7 @@ func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
 }
 
 func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T) {
+	t.Parallel()
 	shellPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skipf("bash is not installed: %v", err)
@@ -604,6 +607,7 @@ func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T
 		{name: "failure", command: "false", wantCode: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			session := driver.MustStartUnderPTY(t, home, []string{
 				"HOME=" + home,
@@ -627,6 +631,7 @@ func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T
 }
 
 func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("history setup failed")
 	for _, test := range []struct {
 		name              string
@@ -670,6 +675,7 @@ func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			session := &recordingHistoryShell{
 				writeError: test.writeError, commandWriteError: test.commandWriteError, markerErrors: test.markerErrors,
 			}

@@ -73,7 +73,7 @@ func TestStepRouteLoginKeyToStubNeedsAnEnvRoute(t *testing.T) {
 }
 
 func TestStepApproveEnvLoginKeyAcceptsTheDialog(t *testing.T) {
-	shortStepBudget(t)
+	t.Parallel()
 	approval := exposedLoginKeys[claudeCodeAgentName].envRoute.Approval
 	script := "stty raw -echo; printf '" + approval.Marker + "\\n'; " +
 		"select=$(head -c 3); printf 'moved\\n'; " +
@@ -81,6 +81,7 @@ func TestStepApproveEnvLoginKeyAcceptsTheDialog(t *testing.T) {
 		`[ "$select" = "$(printf '\033[A')" ] && [ "$confirm" = "$(printf '\r')" ] && printf '` +
 		testReadyMarker + `\n'; sleep 5`
 	c := loginKeyContext(t)
+	c.TimeoutFactor = shortStepBudget(t)
 	c.Session = driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := approveEnvLoginKey(c, approval, testReadyMarker, 10*time.Second); err != nil {
 		t.Fatal(err)
@@ -92,12 +93,13 @@ func TestStepApproveEnvLoginKeyReportsADialogThatNeverShows(t *testing.T) {
 	c := loginKeyContext(t)
 	c.Session = driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf '"+testReadyMarker+"\\n'; sleep 5")
 	approval := exposedLoginKeys[claudeCodeAgentName].envRoute.Approval
-	if err := approveEnvLoginKey(c, approval, testReadyMarker, 500*time.Millisecond); err == nil {
+	if err := approveEnvLoginKey(c, approval, testReadyMarker, 20*time.Millisecond); err == nil {
 		t.Fatal("approving succeeded although no dialog showed")
 	}
 }
 
 func TestLoginKeyTurnProblemNeedsThePlaceholderOnEveryTurn(t *testing.T) {
+	t.Parallel()
 	route := *exposedLoginKeys[claudeCodeAgentName].envRoute
 	placeholder := envsecret.PlaceholderFor("ANTHROPIC_API_KEY")
 	turn := StubRequest{
@@ -118,6 +120,7 @@ func TestLoginKeyTurnProblemNeedsThePlaceholderOnEveryTurn(t *testing.T) {
 		"other key": {turn, other},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if err := loginKeyTurnProblem(requests, route.Header, placeholder); err == nil {
 				t.Fatal("the check passed")
 			}

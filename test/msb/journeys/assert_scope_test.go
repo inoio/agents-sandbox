@@ -125,6 +125,7 @@ func TestStepAssertNoLearnedCredential(t *testing.T) {
 }
 
 func TestStepAssertNoLearnedCredentialRejectsDeclinedValueFromEveryConfigScope(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		kind configpaths.ScopeKind
@@ -134,6 +135,7 @@ func TestStepAssertNoLearnedCredentialRejectsDeclinedValueFromEveryConfigScope(t
 		{name: "project", kind: configpaths.ScopeProject},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, claudeCodeAgentName, claudeCodeHarness)
 			perSlugDir, err := journeyScopeDir(c)
 			if err != nil {
@@ -190,6 +192,7 @@ func TestAssertCredentialValueAbsentReportsScopeInspectionErrors(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentReportsWalkErrors(t *testing.T) {
+	// Not parallel: replaces the package-level walk seam.
 	dir := t.TempDir()
 	file := filepath.Join(dir, "settings.json")
 	writeTestFile(t, file, "{}")
@@ -235,6 +238,7 @@ func TestAssertCredentialValueAbsentSkipsDirectories(t *testing.T) {
 }
 
 func TestAssertCredentialValueAbsentReportsFileReadErrors(t *testing.T) {
+	// Not parallel: replaces the package-level read seam.
 	dir := t.TempDir()
 	writeTestFile(t, filepath.Join(dir, "settings.json"), "{}")
 	originalRead := readCredentialScopeFile
@@ -304,6 +308,7 @@ func TestLearnStepsNeedTheHarnesssLearnFacts(t *testing.T) {
 }
 
 func TestAssertSecretScopeComparesTheValueHostsAndHeaders(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		file string
 		want []string
@@ -322,6 +327,7 @@ func TestAssertSecretScopeComparesTheValueHostsAndHeaders(t *testing.T) {
 		"a malformed file":   {"TOKEN: [h.example\n", []string{"authorization"}, "decode"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte(tc.file), 0o600); err != nil {
 				t.Fatal(err)

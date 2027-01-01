@@ -13,11 +13,17 @@ import (
 
 const unanalysable = "the command cannot be analysed"
 
-// available are the shell builtins and the programs of the managed base image
-// that do not run code named by their arguments. awk, sed, find, tar, and
-// rsync do, so they are not listed.
+// shellBuiltins are the builtins of the shell that have no program of their
+// own, so only a shell can run them.
+var shellBuiltins = strings.Fields(`
+	: break cd continue exit export local read return set shift unset
+`)
+
+// available are the programs of the managed base image that do not run code
+// named by their arguments. awk, sed, find, tar, and rsync do, so they are not
+// listed.
 var available = strings.Fields(`
-	: [ break cd continue echo exit export false local printf pwd read return set shift test true unset
+	[ echo false printf pwd test true
 	basename cat column cp curl cut date dig dirname file git grep head jq ls mkdir mv nc notify-send
 	openssl pgrep
 	pkill ps realpath rg rm sleep sort sponge tail tee touch tr tree uniq uuidgen wc wget yq
@@ -39,16 +45,18 @@ var gitReadOnly = strings.Fields(`branch diff log ls-files rev-parse show status
 // branchListing are the arguments with which git branch only lists.
 var branchListing = strings.Fields(`--show-current --list --all --remotes -a -r -v -vv`)
 
+const gitProgram = "git"
+
 // codeOptions are the options that make an otherwise listed program run code or
 // read its arguments from a file.
 var codeOptions = map[string][]string{
-	"curl": {"-K", "--config"},
-	"git":  {"--ext-diff", "--textconv"},
-	"nc":   {"-c", "-e", "--exec", "--sh-exec", "--lua-exec"},
-	"rg":   {"--pre", "--hostname-bin"},
-	"sort": {"--compress-program"},
-	"wget": {"-e", "--execute", "--config", "--use-askpass"},
-	"yq":   {"--security-enable-system-operator"},
+	"curl":     {"-K", "--config"},
+	gitProgram: {"--ext-diff", "--textconv"},
+	"nc":       {"-c", "-e", "--exec", "--sh-exec", "--lua-exec"},
+	"rg":       {"--pre", "--hostname-bin"},
+	"sort":     {"--compress-program"},
+	"wget":     {"-e", "--execute", "--config", "--use-askpass"},
+	"yq":       {"--security-enable-system-operator"},
 }
 
 // quotableName is a program name a reason may repeat: it reaches a terminal.
@@ -69,6 +77,8 @@ var sandboxPath = regexp.MustCompile(`^(/dev/(null|stderr|stdout)|(/tmp|/workspa
 
 const (
 	outsideReason = "names a file outside the sandbox"
+	// OutsideReason is the reason a word that names a file outside the sandbox refuses.
+	OutsideReason = outsideReason
 )
 
 // Command returns why command cannot run in the sandbox, or "" when every
@@ -129,15 +139,25 @@ func NamesHostPath(command string) bool {
 // Exec is Command for the exec form of a handler, where no shell reads the
 // program or its arguments.
 func Exec(program string, arguments []string) string {
+	quoted, ok := ExecText(program, arguments)
+	if !ok {
+		return unanalysable
+	}
+	return Command(quoted)
+}
+
+// ExecText renders an argv command as a shell command line whose words a shell
+// reads literally, for the text checks. ok is false when a word cannot be quoted.
+func ExecText(program string, arguments []string) (string, bool) {
 	var quoted []string
 	for _, word := range append([]string{program}, arguments...) {
 		quotedWord, err := syntax.Quote(word, syntax.LangBash)
 		if err != nil {
-			return unanalysable
+			return "", false
 		}
 		quoted = append(quoted, quotedWord)
 	}
-	return Command(strings.Join(quoted, " "))
+	return strings.Join(quoted, " "), true
 }
 
 func call(words []*syntax.Word) string {
@@ -159,14 +179,14 @@ func call(words []*syntax.Word) string {
 		return called + " drives the host desktop"
 	case slices.Contains(runsOtherCode, name):
 		return called + " runs other code"
-	case !slices.Contains(available, name):
+	case !slices.Contains(available, name) && !slices.Contains(shellBuiltins, name):
 		return called + " is not in the sandbox image"
 	}
 	return arguments(name, words[1:])
 }
 
 func arguments(name string, words []*syntax.Word) string {
-	if name == "git" {
+	if name == gitProgram {
 		if len(words) == 0 {
 			return ""
 		}

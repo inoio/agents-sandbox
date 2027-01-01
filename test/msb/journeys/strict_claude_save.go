@@ -71,8 +71,8 @@ const (
 func StepRunClaudeCommand(command, saved string) Step {
 	return stepRunClaudeCommandWithRunner(command, saved, runInShellAside, slashCommandTiming{
 		attempts:    slashCommandAttempts,
-		submitPause: scaled(slashCommandSubmitPause),
-		effectWait:  scaled(slashCommandEffectWait),
+		submitPause: slashCommandSubmitPause,
+		effectWait:  slashCommandEffectWait,
 	})
 }
 
@@ -80,12 +80,15 @@ func stepRunClaudeCommandWithRunner(
 	command, saved string, runShell worktreeShellRunner, timing slashCommandTiming,
 ) Step {
 	return Step{Name: "the user runs " + command, Run: func(c *Context) error {
+		runTiming := timing
+		runTiming.submitPause = c.scaled(runTiming.submitPause)
+		runTiming.effectWait = c.scaled(runTiming.effectWait)
 		ses, err := session(c)
 		if err != nil {
 			return err
 		}
 		check := "grep -qF " + shellQuote(saved) + " " + claudeGuestSettings
-		done, err := submitUntilEffective(ses, command, timing, func() (bool, error) {
+		done, err := submitUntilEffective(ses, command, runTiming, func() (bool, error) {
 			code, _, checkErr := runShell(c, check)
 			return code == 0, checkErr
 		})

@@ -1,8 +1,8 @@
 name: msb (pull request)
 
 # The pull-request signal for the KVM-only `msb` suites: the same
-# `msb-suite.yml` body the nightly runs, on a pull request whose change can
-# affect a real harness start. `devtool classify-changes`'s `harness` output is
+# `msb-suite.yml` body the nightly runs, as parallel smoke and journeys jobs, on
+# a pull request whose change can affect a real harness start. `devtool classify-changes`'s `harness` output is
 # the gate (agent profiles, the launcher run path, the runner image, the SDK adapter,
 # reprovisioning, the suite itself, the module pin), so a docs-, CI-, or state-only pull request
 # does not pay for twelve VMs.
@@ -72,10 +72,17 @@ jobs:
     name: msb
     needs: [harness]
     if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
+    # Run smoke and journeys as sibling jobs: fail-fast off keeps one suite's
+    # failure from cancelling the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [smoke, journeys]
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
+      suite: ${{ matrix.suite }}
       cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}
       cache-write: false

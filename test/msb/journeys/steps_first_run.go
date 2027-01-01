@@ -42,7 +42,7 @@ func StepDeclineHostProvisioning() Step {
 		}
 		if err := ses.WaitForMarker(
 			hostProvisioningQuestion,
-			scaled(driver.TuiReadyTimeout),
+			c.scaled(driver.TuiReadyTimeout),
 		); err != nil {
 			return fmt.Errorf("the host-config provisioning question was not asked: %w", err)
 		}
@@ -62,7 +62,7 @@ func StepAssertFirstRunOffered(choice firstrun.Choice) Step {
 		}
 		if err := ses.WaitForMarker(
 			string(choice),
-			scaled(driver.TuiReadyTimeout),
+			c.scaled(driver.TuiReadyTimeout),
 		); err != nil {
 			return fmt.Errorf("first-run menu did not offer %q: %w", choice, err)
 		}
@@ -72,15 +72,20 @@ func StepAssertFirstRunOffered(choice firstrun.Choice) Step {
 
 // StepAnswerStrictImport answers what the strict import asks about the stub
 // provider: it accepts the summary and takes over the endpoint. A harness
-// without a reviewed transfer policy asks nothing.
+// without a reviewed transfer policy asks nothing. pi's settings-only unit
+// holds no endpoint and stores no key until its models rows land, so its user
+// answers the summary alone.
 func StepAnswerStrictImport() Step {
 	return Step{
-		Name: "the user accepts what a strict import asks, if the harness has one",
+		Name: "the user answers what a strict import asks, if the harness has one",
 		Run: func(c *Context) error {
 			if _, reviewed := transfer.PolicyFor(c.Agent); !reviewed {
 				return nil
 			}
 			return runSteps(c, func() []Step {
+				if c.Agent == piAgentName {
+					return []Step{StepAcceptImportSummary("Take over:", "harmless:")}
+				}
 				return []Step{
 					StepAcceptImportSummary("stored as a secret for " + stubHost),
 					StepTakeOverEndpoint(stubProviderHost),

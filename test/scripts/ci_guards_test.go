@@ -836,8 +836,36 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb nightly no longer exporting the cache", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb.yml", "cache-write: true", "cache-write: false")
-		ciGuardsExpect(t, f.root, 1, "msb.yml: no longer exports the msb build cache")
+		f.replace(".github/workflows/msb.yml", "cache-write: ${{ matrix.suite == 'smoke' }}", "cache-write: false")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not export the msb build cache from exactly one suite")
+	})
+
+	t.Run("msb nightly exporting the cache from both suites", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "cache-write: ${{ matrix.suite == 'smoke' }}", "cache-write: true")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not export the msb build cache from exactly one suite")
+	})
+
+	t.Run("msb nightly matrix allowing fail-fast", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "      fail-fast: false\n", "      fail-fast: true\n")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix is missing fail-fast: false")
+	})
+
+	t.Run("msb nightly matrix dropping the both-suites default", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", `'["smoke","journeys"]'`, `'["smoke"]'`)
+		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix does not pin the fromJSON fan-out")
+	})
+
+	t.Run("msb nightly dropping the matrix suite forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "suite: ${{ matrix.suite }}", "suite: both")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix suite")
 	})
 
 	t.Run("msb nightly dropping the shared suite call", func(t *testing.T) {
@@ -951,6 +979,27 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not pass cache-write: false")
 	})
 
+	t.Run("msb PR workflow matrix allowing fail-fast", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "      fail-fast: false\n", "      fail-fast: true\n")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
+	})
+
+	t.Run("msb PR workflow matrix dropping a suite", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "suite: [smoke, journeys]", "suite: [smoke]")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out")
+	})
+
+	t.Run("msb PR workflow dropping the matrix suite forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "suite: ${{ matrix.suite }}", "suite: both")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix suite")
+	})
+
 	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -981,6 +1030,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/msb-suite.yml", "timeout-minutes", false)
 		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: 'msb' is missing a job-level timeout-minutes")
+	})
+
+	t.Run("msb shared suite colliding logs artifact names", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-suite.yml", "name: msb-logs-${{ inputs.suite }}", "name: msb-logs")
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the suite logs artifact name does not include the suite")
 	})
 
 	t.Run("this repository", func(t *testing.T) {
@@ -1459,10 +1515,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}
     uses: ./.github/workflows/msb-suite.yml
     with:
+      suite: ${{ matrix.suite }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
-      cache-write: true
+      cache-write: ${{ matrix.suite == 'smoke' }}
 `
 
 // ciGuardsMSBPRContent is the path-scoped pull-request caller: read-only,
@@ -1500,11 +1561,16 @@ jobs:
     name: msb
     needs: [harness]
     if: ${{ github.event_name != 'merge_group' && needs.harness.outputs.required == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [smoke, journeys]
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
+      suite: ${{ matrix.suite }}
       cache-write: false
 `
 
@@ -1518,6 +1584,10 @@ jobs:
   msb:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    steps:
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msb-logs-${{ inputs.suite }}
 `
 
 // ciGuardsCIContent mirrors the real ci.yml's structure: job keys at two-space

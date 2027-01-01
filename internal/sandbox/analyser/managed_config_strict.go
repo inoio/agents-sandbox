@@ -154,7 +154,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	if !ok {
 		return nil
 	}
-	requires := referencedNames(write.written)
+	requires := referencedNames(policy, write.changes, write.written)
 	for _, credential := range write.credentials {
 		requires = append(requires, credential.EnvVar)
 	}
@@ -388,7 +388,8 @@ func withoutIntegrations(result transfer.WriteBackResult, changes [][]string) []
 }
 
 func isIntegrationConsent(consent transfer.Consent) bool {
-	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentPlugin
+	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentMCPCommand ||
+		consent.Kind == transfer.ConsentPlugin
 }
 
 // strictWrite is the per-slug managed config a strict write-back proposes, with
@@ -493,11 +494,14 @@ func effectAt(effect *configdecode.TransferDocument, changes [][]string) []*conf
 }
 
 // referencedNames returns the env-var names the written values reference, so
-// the apply step checks again that a secret declares each.
-func referencedNames(written []*configdecode.TransferValue) []string {
+// the apply step checks again that a secret declares each. A sandbox
+// environment entry is not such a dependency.
+func referencedNames(
+	policy transfer.WriteBackPolicy, changes [][]string, written []*configdecode.TransferValue,
+) []string {
 	var names []string
-	for _, value := range written {
-		names = append(names, transfer.ReferenceNames(value)...)
+	for index, value := range written {
+		names = append(names, transfer.ReferenceNamesExcept(policy, changes[index], value)...)
 	}
 	return names
 }
@@ -1220,6 +1224,8 @@ func describeConsents(consents []transfer.Consent) string {
 			what = "the provider " + consent.Provider
 		case transfer.ConsentMCP:
 			what = "the remote MCP server at " + consent.Integration
+		case transfer.ConsentMCPCommand:
+			what = "the local MCP server command " + boundedConsentCommand(consent.Integration)
 		case transfer.ConsentPlugin:
 			what = "the executable plugin " + consent.Integration + " (provides session-history tools)"
 		case transfer.ConsentPermission:
@@ -1245,6 +1251,19 @@ func describeConsents(consents []transfer.Consent) string {
 		described = append(described, what)
 	}
 	return strings.Join(described, ", ")
+}
+
+// maxConsentCommandRunes bounds the command a consent line prints.
+const maxConsentCommandRunes = 200
+
+// boundedConsentCommand escapes control characters and bounds the command to
+// the display limit.
+func boundedConsentCommand(text string) string {
+	escaped := []rune(termio.EscapeControl(text))
+	if len(escaped) <= maxConsentCommandRunes {
+		return string(escaped)
+	}
+	return string(escaped[:maxConsentCommandRunes-1]) + "…"
 }
 
 // permissionModeMeaning says what the agent does without asking in a mode.

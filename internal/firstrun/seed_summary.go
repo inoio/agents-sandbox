@@ -28,6 +28,11 @@ type SummaryOffer struct {
 	// settings left out because their value collides with a secret.
 	//exhaustruct:optional
 	ConfigDir string
+	// NodeAddState reports whether the launcher can add node to the project
+	// Dockerfile and where its question stands, which the summary's node need
+	// note names.
+	//exhaustruct:optional
+	NodeAddState NodeAddState
 }
 
 // SummaryAnswer is the user's answer to a SummaryOffer.
@@ -126,6 +131,10 @@ func (run seedRun) offerSettings(
 		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
 		return
 	}
+	if collected.unconsentedCommands {
+		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
+		return
+	}
 	answer := opts.ChooseSettings(offer)
 	switch {
 	case answer.Refusal != "":
@@ -164,8 +173,11 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 		key := setting.Paths[0][0]
 		admittedPlugins := (key == keyPlugin || key == keyPlugins) && len(setting.Consent) == 0 &&
 			setting.Refusal == nil
+		askedCommand := slices.ContainsFunc(collected.askedCommands[setting.File], func(path []string) bool {
+			return slices.Equal(path, setting.Paths[0])
+		})
 		if key == keyHooks && collected.hooks[setting.File].fingerprint != "" ||
-			slices.Contains(collected.askedPlugins[setting.File], key) || admittedPlugins {
+			slices.Contains(collected.askedPlugins[setting.File], key) || admittedPlugins || askedCommand {
 			covered[index] = true
 		}
 	}
@@ -176,7 +188,8 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 // settings need authorized and the secrets they store.
 func (collected *declarations) record(offer SummaryOffer, review transfer.ImportReview) {
 	collected.leftOut = review.LeftOutPaths
-	_, collected.nodeSettings = nodeSettings(offer, review)
+	_, summaryNodeSettings := nodeSettings(offer, review)
+	collected.nodeSettings = append(collected.nodeSettings, summaryNodeSettings...)
 	for index, setting := range review.Settings {
 		if offer.Hidden[index] {
 			continue

@@ -209,7 +209,7 @@ func StepAssertCodexHookOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(hookQuestion, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(hookQuestion, c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the hook offer was not asked: %w", err)
 		}
 		if err := codexHookOfferProblem(driver.StripANSI(ses.Output())); err != nil {
@@ -284,7 +284,7 @@ func StepAssertCodexConfigSaved() Step {
 // continue".
 func StepTrustCodexHooks() Step {
 	return Step{Name: "codex asks to review the hooks, and the user trusts them", Run: func(c *Context) error {
-		return approveEnvLoginKey(c, codexHooksReview, codexComposerHint, scaled(driver.TuiReadyTimeout))
+		return approveEnvLoginKey(c, codexHooksReview, codexComposerHint, c.scaled(driver.TuiReadyTimeout))
 	}}
 }
 
@@ -371,7 +371,7 @@ func StepAssertCodexAsksNoReview() Step {
 		if err != nil {
 			return err
 		}
-		if err := waitOutputQuiet(ses, codexReviewSettle, scaled(driver.TuiReadyTimeout)); err != nil {
+		if err := waitOutputQuiet(ses, codexReviewSettle, c.scaled(driver.TuiReadyTimeout)); err != nil {
 			return err
 		}
 		if strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(codexHooksReview.Marker)) {
