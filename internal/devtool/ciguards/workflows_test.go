@@ -23,6 +23,16 @@ func TestChangesPipes(t *testing.T) {
 		{name: "marked", block: "          echo hi | cat # pipe-guard: ok: example\n"},
 		{name: "block scalar", block: "        run: |-\n          echo hi\n"},
 		{name: "pipe", block: "          echo hi | grep -q hi\n", want: []string{"          echo hi | grep -q hi"}},
+		{
+			name:  "marked line before pipe",
+			block: "          echo hi | cat # pipe-guard: ok: example\n          echo hi | grep -q hi\n",
+			want:  []string{"          echo hi | grep -q hi"},
+		},
+		{
+			name:  "comment line before pipe",
+			block: "          # a | b\n          echo hi | grep -q hi\n",
+			want:  []string{"          echo hi | grep -q hi"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,6 +53,26 @@ func TestJoinContinuations(t *testing.T) {
 	}
 	if got := joinContinuations("git diff \\\n"); got != "git diff  " {
 		t.Fatalf("joinContinuations trailing continuation = %q", got)
+	}
+	if got := joinContinuations("\\\n"); got != " " {
+		t.Fatalf("joinContinuations single-character continuation = %q, want a single space", got)
+	}
+}
+
+func TestDeclaredEvents(t *testing.T) {
+	t.Parallel()
+	content := "on:\n  push:\njobs:\n  schedule:\n    runs-on: ubuntu-latest\n"
+	if got := declaredEvents(content); !slices.Equal(got, []string{"push"}) {
+		t.Fatalf("declaredEvents = %q, want [push]", got)
+	}
+}
+
+func TestTopLevelOnBlock(t *testing.T) {
+	t.Parallel()
+	content := "on:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+	want := "on:\n  push:\n    branches: [main]"
+	if got := topLevelOnBlock(content); got != want {
+		t.Fatalf("topLevelOnBlock = %q, want %q", got, want)
 	}
 }
 
@@ -70,6 +100,156 @@ func TestTypesBlock(t *testing.T) {
 	block = typesBlock(blockContent)
 	if want := "    types:\n      - opened\n      - labeled"; block != want {
 		t.Fatalf("typesBlock block sequence = %q, want %q", block, want)
+	}
+}
+
+func TestTypesBlockBoundaries(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "types outside pull_request are ignored",
+			content: "on:\n  push:\n    types: [opened]\n",
+			want:    "",
+		},
+		{
+			name:    "sibling trigger ends pull_request without leaking its types",
+			content: "on:\n  pull_request:\n  push:\n    types: [opened]\n",
+			want:    "",
+		},
+		{
+			name:    "sibling trigger ends pull_request and scanning resumes for a later pull_request",
+			content: "on:\n  pull_request:\n  push:\n  pull_request:\n    types: [opened]\n",
+			want:    "    types: [opened]",
+		},
+		{
+			name:    "sibling trigger after a types block returns at the block boundary",
+			content: "on:\n  pull_request:\n    types:\n      - opened\n  schedule:\n      - cron: x\n",
+			want:    "    types:\n      - opened",
+		},
+		{
+			name:    "sibling key at the types indent returns before later list items",
+			content: "on:\n  pull_request:\n    types:\n      - opened\n    branches:\n      - sneaky\n",
+			want:    "    types:\n      - opened",
+		},
+		{
+			name:    "types block at end of content is returned",
+			content: "on:\n  pull_request:\n    types:\n      - opened\n",
+			want:    "    types:\n      - opened",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := typesBlock(tc.content); got != tc.want {
+				t.Fatalf("typesBlock = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckWorkflowTimeoutsSkipsNonYAMLFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(workflows, "notes.txt"),
+		[]byte(ciGuardsUntimedWorkflowContent),
+		0o600,
+	); err != nil {
+		t.Fatalf("write notes: %v", err)
+	}
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	if len(c.violations) != 0 {
+		t.Fatalf("violations = %q, want none", c.violations)
+	}
+}
+
+func TestCheckWorkflowTimeoutsContinuesPastNonYAMLFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workflows, "a-notes.txt"), []byte("not a workflow\n"), 0o600); err != nil {
+		t.Fatalf("write notes: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(workflows, "b-pages.yml"),
+		[]byte(ciGuardsUntimedWorkflowContent),
+		0o600,
+	); err != nil {
+		t.Fatalf("write workflow: %v", err)
+	}
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	want := "b-pages.yml: 'build' is missing a job-level timeout-minutes"
+	if len(c.violations) != 1 || c.violations[0] != want {
+		t.Fatalf("violations = %q, want [%q]", c.violations, want)
+	}
+}
+
+func TestCheckWorkflowTimeoutsContinuesPastNonRegularFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(workflows, "a-fifo.yml"), 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(workflows, "b-pages.yml"),
+		[]byte(ciGuardsUntimedWorkflowContent),
+		0o600,
+	); err != nil {
+		t.Fatalf("write workflow: %v", err)
+	}
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	want := "b-pages.yml: 'build' is missing a job-level timeout-minutes"
+	if len(c.violations) != 1 || c.violations[0] != want {
+		t.Fatalf("violations = %q, want [%q]", c.violations, want)
+	}
+}
+
+func TestCheckWorkflowReadErrorContinuesToLaterFiles(t *testing.T) {
+	root := t.TempDir()
+	workflows := filepath.Join(root, ".github", "workflows")
+	if err := os.MkdirAll(workflows, 0o750); err != nil {
+		t.Fatalf("create workflows dir: %v", err)
+	}
+	for _, name := range []string{"a.yml", "b.yml"} {
+		if err := os.WriteFile(
+			filepath.Join(workflows, name),
+			[]byte("on:\n  workflow_dispatch:\n"),
+			0o600,
+		); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	previous := readWorkflowFile
+	readWorkflowFile = func(string) ([]byte, error) {
+		return nil, errors.New("permission denied")
+	}
+	t.Cleanup(func() { readWorkflowFile = previous })
+	c := &checker{root: root, violations: nil}
+	c.checkWorkflowTimeouts()
+	want := []string{
+		"a.yml: cannot read workflow file: permission denied",
+		"b.yml: cannot read workflow file: permission denied",
+	}
+	if !slices.Equal(c.violations, want) {
+		t.Fatalf("violations = %q, want %q", c.violations, want)
 	}
 }
 
@@ -167,5 +347,13 @@ func TestPushBranches(t *testing.T) {
 	block := "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n    tags: [v*]\n"
 	if got := pushBranches(block); got != "    branches:\n      - main\n      - 'release/*'" {
 		t.Fatalf("pushBranches block = %q", got)
+	}
+	following := "on:\n  push:\n    branches: [main, 'release/*']\n  pull_request:\n    branches: [not-push]\n"
+	if got := pushBranches(following); got != "    branches: [main, 'release/*']" {
+		t.Fatalf("pushBranches followed by sibling trigger = %q", got)
+	}
+	listItems := "on:\n  push:\n    branches:\n      - main\n      - 'release/*'\n    tags:\n      - v1\n"
+	if got := pushBranches(listItems); got != "    branches:\n      - main\n      - 'release/*'" {
+		t.Fatalf("pushBranches list items after branches = %q", got)
 	}
 }
