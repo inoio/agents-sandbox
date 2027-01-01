@@ -71,6 +71,9 @@ func TestRunPush(t *testing.T) {
 			if stderr != want || stdout != "" {
 				t.Fatalf("stdout = %q, stderr = %q, want %q", stdout, stderr, want)
 			}
+			if before == "" && len(runner.calls) != 0 {
+				t.Fatalf("git calls = %v, want none for an empty before", runner.calls)
+			}
 		})
 	}
 }
