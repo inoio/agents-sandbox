@@ -167,6 +167,13 @@ type HomeState struct {
 	// may reuse it.
 	RetainedHomeVolumes []string `yaml:"retained_home_volumes,omitempty"`
 
+	// RetainedHomeVolumeManifests maps each retained replacement volume to the
+	// canonical home manifest of the image it was seeded from, so reusing it
+	// keeps that seed baseline instead of recording the current image's
+	// manifest. Absent when the seed baseline is unknown (a pre-manifest image
+	// or an older retained record).
+	RetainedHomeVolumeManifests map[string]string `yaml:"retained_home_volume_manifests,omitempty"`
+
 	// ResourcePressure records a detected VM resource-limit hit and whether the
 	// user has answered a raise offer for it, so the same hit is not re-offered
 	// (see specs/resources/resource-limit-proposal.md).

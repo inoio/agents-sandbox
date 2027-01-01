@@ -89,8 +89,9 @@ func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "retained", Agent: "opencode"}
 	require.NoError(t, seedHomeState(key, state.HomeState{
-		HomeVolume:          "old",
-		RetainedHomeVolumes: []string{"other-retained", "new"},
+		HomeVolume:                  "old",
+		RetainedHomeVolumes:         []string{"other-retained", "new"},
+		RetainedHomeVolumeManifests: map[string]string{"other-retained": "manifest-other", "new": "manifest-new"},
 	}))
 
 	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, ""))
@@ -99,6 +100,9 @@ func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
 	require.NoError(t, err)
 	if diff := cmp.Diff([]string{"other-retained"}, persisted.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"other-retained": "manifest-other"}, persisted.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 

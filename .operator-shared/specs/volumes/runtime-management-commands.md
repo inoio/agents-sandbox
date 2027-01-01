@@ -126,8 +126,13 @@ portability features.
   cleared with a warning only on the real path; a dry run writes no state), without prefilling or chowning the reused
   volume so its existing files stay byte for byte unchanged, and tells the user it is leaving them unchanged; a
   retained volume is never reused when it is the operation's source or the recorded home — that edit creates a fresh
-  replacement. The commit that records a reused volume as the home clears that record and leaves other retained
-  records intact; any failure after the reuse never removes the reused volume.
+  replacement. The retention also records the seed image's canonical home manifest for a fresh replacement;
+  reusing a retained replacement commits that seed manifest as `HomeManifest` rather than the current image's
+  manifest, so files only in a rebuilt image are not marked synchronized and a later keep merge still treats them as
+  new. When the seed baseline is unknown (an older retained record or an image without a manifest), the reused
+  replacement records an empty `HomeManifest` instead of the current image's manifest. The commit that records a
+  reused volume as the home clears that record and its seed manifest entry and leaves other retained records intact;
+  any failure after the reuse never removes the reused volume.
   Only `volume edit` reuses a retained replacement — `migrate` and `reset` always create a fresh replacement and
   leave the retained records protecting their volumes. `--rm` removes the source through the shared removal path
   (releasing its retention records) and never removes the volume the operation just committed. A replacement name

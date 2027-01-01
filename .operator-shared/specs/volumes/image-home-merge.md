@@ -115,11 +115,16 @@ image) as a warning that leaves the state untouched so the next run retries; mal
 fails closed and touches neither the volume nor the state. An image with no manifest file records the digest alone
 without a merge.
 
-## Recording manifests on fresh, reset, and migrate
+## Recording manifests on fresh, reset, migrate, and edit
 
-A fresh home volume, a `reset`, and a `migrate` record the current image's canonical manifest in the new state when
-one is readable; an absent manifest leaves `HomeManifest` empty, and another read failure warns and leaves it empty.
-The state digest and manifest describe the image the new volume was built from.
+A fresh home volume, a `reset`, a `migrate`, and a fresh `volume edit` replacement record the current image's
+canonical manifest in the new state when one is readable; an absent manifest leaves `HomeManifest` empty, and another
+read failure warns and leaves it empty. The state digest and manifest describe the image the new volume was built
+from. A retained replacement keeps the seed manifest of the image it was originally prefilled from in
+`HomeState.RetainedHomeVolumeManifests`; when a retried `volume edit` reuses it, the commit records that seed manifest
+(not the current image's manifest), and when the seed baseline is unknown it records an empty manifest. A rebuilt
+image's files are therefore not marked synchronized, and a later keep merge compares against the seed baseline (or
+takes the pre-manifest rule when empty) and copies the new image's files.
 
 ## Documentation contract
 

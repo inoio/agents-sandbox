@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -294,6 +295,7 @@ func (vm *Manager) commitHomeVolumePlan(
 		prior := new(state.HomeState)
 		if plan.state != nil {
 			prior.RetainedHomeVolumes = slices.Clone(plan.state.RetainedHomeVolumes)
+			prior.RetainedHomeVolumeManifests = maps.Clone(plan.state.RetainedHomeVolumeManifests)
 		}
 		recoveredState = applyRecoveredHomeState(prior, plan.volume, info.Digest, true, fingerprints)
 	}
@@ -349,9 +351,11 @@ func applyRecoveredHomeState(
 	learn := cur.Learn
 	if rebuild {
 		retained := slices.Clone(cur.RetainedHomeVolumes)
+		retainedManifests := maps.Clone(cur.RetainedHomeVolumeManifests)
 		*cur = state.NewHomeState(recoveredVolume, digest)
 		*cur = fingerprints.Apply(*cur)
 		cur.RetainedHomeVolumes = retained
+		cur.RetainedHomeVolumeManifests = retainedManifests
 	} else {
 		cur.HomeVolume = recoveredVolume
 		cur.ImageDigest = digest
@@ -404,6 +408,7 @@ func (vm *Manager) EnsureNewHome(
 		volName := HomeVolumeName(k)
 		hs := fingerprints.Apply(state.NewHomeState(volName, info.Digest))
 		hs.RetainedHomeVolumes = slices.Clone(observed.RetainedHomeVolumes)
+		hs.RetainedHomeVolumeManifests = maps.Clone(observed.RetainedHomeVolumeManifests)
 		ui.Infof("dry-run-vm: would create and prefill home volume %q (deferred to the next run with a VM)", volName)
 		return volName, hs, nil
 	}
@@ -439,6 +444,7 @@ func (vm *Manager) EnsureNewHome(
 			return false, errors.New("learning session changed concurrently; retry the run to resolve its home")
 		}
 		hs.RetainedHomeVolumes = slices.Clone(cur.RetainedHomeVolumes)
+		hs.RetainedHomeVolumeManifests = maps.Clone(cur.RetainedHomeVolumeManifests)
 		*cur = hs
 		return true, nil
 	}); err != nil {

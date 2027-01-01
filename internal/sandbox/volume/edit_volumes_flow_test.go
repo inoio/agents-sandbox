@@ -2,9 +2,11 @@ package volume
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image/guestcmd/homemanifest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -226,6 +229,200 @@ func TestCmdEdit_MainPath(t *testing.T) {
 	// Should have created the home volume
 	if len(mock.CreatedSandboxes) == 0 {
 		t.Error("expected sandbox creation for edit")
+	}
+}
+
+func TestCmdEditReusedRetainedReplacementPreservesSeedManifest(t *testing.T) {
+	baseManifest := mergeManifest(t, "a")
+	baseEncoded := encodedMergeManifest(t, baseManifest)
+	theirsManifest := mergeManifest(t, "b")
+	theirsManifest.Entries = append(theirsManifest.Entries, mergeTestBOnlyEntry())
+	theirsEncoded := encodedMergeManifest(t, theirsManifest)
+	for _, tc := range []struct {
+		name      string
+		manifests map[string]string
+		want      string
+	}{
+		{name: "known seed records image A baseline", manifests: map[string]string{"retained": baseEncoded}, want: baseEncoded},
+		{name: "unknown seed records empty baseline", manifests: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			k := state.Key{Slug: "testproj-editSeed", Agent: "opencode"}
+			const retained = "retained"
+			manifests := tc.manifests
+			if manifests != nil {
+				manifests = map[string]string{retained: tc.manifests["retained"]}
+			}
+			seedHomeState(k, state.HomeState{
+				HomeVolume:                  "recorded-vol",
+				ImageDigest:                 "sha256:old",
+				RetainedHomeVolumes:         []string{retained},
+				RetainedHomeVolumeManifests: manifests,
+			})
+			mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+			mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+				return nil, errors.New("CreateVolume must not run when the retained replacement is reused")
+			}
+			mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+				return &msbtest.MockSandbox{}, nil
+			}
+			refs := useDockerManifest(t, []byte(theirsEncoded), nil)
+
+			err := CmdEdit(context.Background(), docker.Get(), k, "",
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest},
+				false, false, ui,
+			)
+			if err != nil {
+				t.Fatalf("CmdEdit: %v", err)
+			}
+			if len(*refs) != 0 {
+				t.Errorf("manifest reads = %v, want none for a reused replacement", *refs)
+			}
+			st, readErr := state.ReadState(k)
+			if readErr != nil {
+				t.Fatalf("ReadState: %v", readErr)
+			}
+			if st.HomeManifest != tc.want {
+				t.Errorf("HomeManifest = %q, want %q", st.HomeManifest, tc.want)
+			}
+			if st.ImageDigest != mergeTestNewDigest {
+				t.Errorf("ImageDigest = %q, want %q", st.ImageDigest, mergeTestNewDigest)
+			}
+			if len(st.RetainedHomeVolumes) != 0 || len(st.RetainedHomeVolumeManifests) != 0 {
+				t.Errorf(
+					"retained state = (%v, %v), want both cleared",
+					st.RetainedHomeVolumes, st.RetainedHomeVolumeManifests,
+				)
+			}
+		})
+	}
+}
+
+func mergeTestBOnlyEntry() homemanifest.Entry {
+	return homemanifest.Entry{
+		Path:          "b-only.txt",
+		Kind:          homemanifest.KindFile,
+		Mode:          0o644,
+		Size:          1,
+		MtimeUnixNano: 1,
+		Digest:        strings.Repeat("c", 64),
+	}
+}
+
+func TestCmdEditReusedRetainedReplacementMergesAgainstSeedBaseline(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editSeedMerge", Agent: "opencode"}
+	const retained = "retained-seed-merge"
+	baseManifest := mergeManifest(t, "a")
+	baseEncoded := encodedMergeManifest(t, baseManifest)
+	theirsManifest := mergeManifest(t, "b")
+	theirsManifest.Entries = append(theirsManifest.Entries, mergeTestBOnlyEntry())
+	slices.SortFunc(theirsManifest.Entries, func(a, b homemanifest.Entry) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	theirsEncoded := encodedMergeManifest(t, theirsManifest)
+	seedHomeState(k, state.HomeState{
+		HomeVolume:                  "recorded-vol",
+		ImageDigest:                 "sha256:old",
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: baseEncoded},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+		return nil, errors.New("CreateVolume must not run when the retained replacement is reused")
+	}
+	mock.ImageInspectFn = func(context.Context, string) (*msb.ImageConfig, error) {
+		return &msb.ImageConfig{Digest: mergeTestNewDigest}, nil
+	}
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{}, nil
+	}
+	refs := useDockerManifest(t, []byte(theirsEncoded), nil)
+	info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "", info, false, false, ui); err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if len(*refs) != 0 {
+		t.Fatalf("manifest reads during reuse = %v, want none", *refs)
+	}
+
+	sandbox := newMergeSandbox()
+	sandbox.result = msbtest.NewTestResult(true, 0, "{}", "", nil)
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return sandbox, nil
+	}
+	vol, err := NewManager(docker.Get()).ApplyHomeAction(
+		context.Background(), mock, k, retained, info, ActionKeep, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("keep merge after reuse: %v", err)
+	}
+	if vol != retained {
+		t.Errorf("home volume = %q, want %q", vol, retained)
+	}
+	if len(sandbox.calls) != 2 {
+		t.Fatalf("merge sandbox calls = %d, want home-merge and chown", len(sandbox.calls))
+	}
+	var request homemanifest.MergeRequest
+	if err := json.Unmarshal(sandbox.calls[0].req.StdinBytes, &request); err != nil {
+		t.Fatalf("parse merge request: %v", err)
+	}
+	if request.Base == nil || !reflect.DeepEqual(*request.Base, baseManifest) {
+		t.Errorf("merge base = %#v, want image A seed manifest %#v", request.Base, baseManifest)
+	}
+	if !reflect.DeepEqual(request.Theirs, theirsManifest) {
+		t.Errorf("merge theirs = %#v, want image B manifest %#v", request.Theirs, theirsManifest)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeManifest != theirsEncoded {
+		t.Errorf("HomeManifest after merge = %q, want %q", st.HomeManifest, theirsEncoded)
+	}
+}
+
+func TestCmdEditRetainsSeedManifestOnFailedSession(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRetainedSeed", Agent: "opencode"}
+	seedManifest := mergeManifest(t, "a")
+	seedEncoded := encodedMergeManifest(t, seedManifest)
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:old"})
+	var replacement string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		replacement = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	mock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{AttachErr: errors.New("attach dropped")}, nil
+	}
+	refs := useDockerManifest(t, []byte(seedEncoded), nil)
+	info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: mergeTestNewDigest}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "", info, false, false, ui)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want preserved-session error")
+	}
+	if !strings.Contains(err.Error(), "did not verify a transfer") {
+		t.Fatalf("CmdEdit error = %v, want preserved-session error", err)
+	}
+	if !slices.Contains(*refs, mergeTestNewDigest) {
+		t.Errorf("manifest reads = %v, want the seed image %q", *refs, mergeTestNewDigest)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{replacement}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(
+		map[string]string{replacement: seedEncoded},
+		st.RetainedHomeVolumeManifests,
+	); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 

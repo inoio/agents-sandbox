@@ -265,8 +265,9 @@ func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	k := state.Key{Slug: "retainedproj", Agent: "opencode"}
 	require.NoError(t, seedHomeState(k, state.HomeState{
-		HomeVolume:          "gone-vol",
-		RetainedHomeVolumes: []string{"kept-vol"},
+		HomeVolume:                  "gone-vol",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
 	}))
 	client := &msbtest.MockMsbClient{
 		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
@@ -284,10 +285,12 @@ func TestEnsureNewHome_KeepsRetainedHomeVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, "gone-vol", volName)
 	require.Equal(t, []string{"kept-vol"}, hs.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{"kept-vol": "manifest-kept"}, hs.RetainedHomeVolumeManifests)
 	persisted, err := state.ReadState(k)
 	require.NoError(t, err)
 	require.Equal(t, volName, persisted.HomeVolume)
 	require.Equal(t, []string{"kept-vol"}, persisted.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{"kept-vol": "manifest-kept"}, persisted.RetainedHomeVolumeManifests)
 }
 
 func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) {
@@ -301,13 +304,19 @@ func TestEnsureNewHome_SkipVMPreservesObservedRetainedHomeVolumes(t *testing.T) 
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		true,
 		state.Fingerprints{},
-		state.HomeState{RetainedHomeVolumes: []string{"kept-vol"}},
+		state.HomeState{
+			RetainedHomeVolumes:         []string{"kept-vol"},
+			RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
+		},
 		&termiotest.Mock{},
 	)
 
 	require.NoError(t, err)
 	if diff := cmp.Diff([]string{"kept-vol"}, hs.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"kept-vol": "manifest-kept"}, hs.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -1450,8 +1459,9 @@ func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
 	const retained = "agents-sandbox-home-widget-aaa-opencode-10"
 	key := state.Key{Slug: "adoptedretained", Agent: "opencode"}
 	require.NoError(t, seedHomeState(key, state.HomeState{
-		RecoveredHomeVolume: recovered,
-		RetainedHomeVolumes: []string{retained},
+		RecoveredHomeVolume:         recovered,
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: "manifest-retained"},
 	}))
 	mock := &msbtest.MockMsbClient{}
 	mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
@@ -1472,6 +1482,7 @@ func TestResolveHomeVolume_RecoveryKeepsRetainedHomeVolumes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recovered, persisted.HomeVolume)
 	require.Equal(t, []string{retained}, persisted.RetainedHomeVolumes)
+	require.Equal(t, map[string]string{retained: "manifest-retained"}, persisted.RetainedHomeVolumeManifests)
 }
 
 func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t *testing.T) {
@@ -1482,8 +1493,9 @@ func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t
 	)
 	key := state.Key{Slug: "retained-recovery", Agent: "opencode"}
 	require.NoError(t, seedHomeState(key, state.HomeState{
-		HomeVolume:          "gone-vol",
-		RetainedHomeVolumes: []string{retained},
+		HomeVolume:                  "gone-vol",
+		RetainedHomeVolumes:         []string{retained},
+		RetainedHomeVolumeManifests: map[string]string{retained: "manifest-retained"},
 	}))
 	restore := recoverHomeState
 	t.Cleanup(func() { recoverHomeState = restore })
@@ -1515,6 +1527,9 @@ func TestResolveHomeVolume_FailedRecoveryTransactionCarriesRetainedHomeVolumes(t
 	require.Equal(t, live, volName)
 	if diff := cmp.Diff([]string{retained}, hs.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{retained: "manifest-retained"}, hs.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 
@@ -2395,8 +2410,9 @@ func TestRecoverHomeStateRetiresAMismatchedLearn(t *testing.T) {
 
 func TestRecoverHomeStateKeepsRetainedAcrossAdoptionRebuild(t *testing.T) {
 	prior := state.HomeState{
-		RecoveredHomeVolume: "new-home",
-		RetainedHomeVolumes: []string{"kept-vol"},
+		RecoveredHomeVolume:         "new-home",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest-kept"},
 	}
 
 	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", true, state.Fingerprints{})
@@ -2406,6 +2422,9 @@ func TestRecoverHomeStateKeepsRetainedAcrossAdoptionRebuild(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"kept-vol"}, got.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(map[string]string{"kept-vol": "manifest-kept"}, got.RetainedHomeVolumeManifests); diff != "" {
+		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }
 

@@ -350,9 +350,17 @@ func volumeOp(
 		return err
 	}
 
+	// A fresh replacement is seeded from the current image; a reused retained
+	// replacement keeps the manifest of the image it was originally prefilled
+	// from (empty when that seed baseline is unknown), never the current image's.
+	seedManifest := st.RetainedHomeVolumeManifests[newVolumeName]
+	if !reused {
+		seedManifest = vm.imageManifestForRecord(ctx, info, ui)
+	}
+
 	if err := cbs.main(client, dclient, oldVolume, newVolumeName); err != nil {
 		if _, preserved := errors.AsType[*editSessionPreservedError](err); preserved {
-			markRetainedReplacement(k, newVolumeName, ui)
+			markRetainedReplacement(k, newVolumeName, seedManifest, ui)
 			return err
 		}
 		if !reused {
@@ -363,7 +371,7 @@ func volumeOp(
 
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
-	homeManifest := vm.imageManifestForRecord(ctx, info, ui)
+	homeManifest := seedManifest
 	if err := commitNewHomeVolume(
 		k,
 		st.HomeVolume,
@@ -374,7 +382,9 @@ func volumeOp(
 		cbs.guard,
 		homeManifest,
 	); err != nil {
-		return handleCommitFailure(ctx, client, vm, k, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui)
+		return handleCommitFailure(
+			ctx, client, vm, k, newVolumeName, seedManifest, err, cbs.preserveReplacementOnCommitFailure, ui,
+		)
 	}
 	// If the operation replaced a volume an identity adoption preserved, its
 	// claim is spent; retire it so it is not left stale.
@@ -793,14 +803,14 @@ func handleCommitFailure(
 	client msb.Client,
 	vm *Manager,
 	k state.Key,
-	name string,
+	name, seedManifest string,
 	commitErr error,
 	preserve bool,
 	ui termio.Logger,
 ) error {
 	if preserve && !state.WriteInstalled(commitErr) {
 		preserved := &editCommitPreservedError{volume: name, cause: commitErr}
-		markRetainedReplacement(k, name, ui)
+		markRetainedReplacement(k, name, seedManifest, ui)
 		return preserved
 	}
 	vm.cleanupUncommittedVolume(ctx, client, name, commitErr, ui)

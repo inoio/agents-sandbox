@@ -17,18 +17,30 @@ import (
 // preserved-replacement error, so a failed write (or a vanished state
 // document, which this writer must not create) only warns that volume prune
 // may reclaim the volume.
-func markRetainedReplacement(k state.Key, name string, ui termio.Logger) {
+func markRetainedReplacement(k state.Key, name, seedManifest string, ui termio.Logger) {
 	statePresent := false
 	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
 		}
 		statePresent = true
-		if cur.HomeVolume == name || slices.Contains(cur.RetainedHomeVolumes, name) {
+		if cur.HomeVolume == name {
 			return false, nil
 		}
-		cur.RetainedHomeVolumes = append(cur.RetainedHomeVolumes, name)
-		return true, nil
+		changed := false
+		if !slices.Contains(cur.RetainedHomeVolumes, name) {
+			cur.RetainedHomeVolumes = append(cur.RetainedHomeVolumes, name)
+			changed = true
+		}
+		if seedManifest != "" &&
+			(cur.RetainedHomeVolumeManifests == nil || cur.RetainedHomeVolumeManifests[name] != seedManifest) {
+			if cur.RetainedHomeVolumeManifests == nil {
+				cur.RetainedHomeVolumeManifests = map[string]string{}
+			}
+			cur.RetainedHomeVolumeManifests[name] = seedManifest
+			changed = true
+		}
+		return changed, nil
 	})
 	if err != nil {
 		ui.Warnf(
@@ -52,10 +64,20 @@ func markRetainedReplacement(k state.Key, name string, ui termio.Logger) {
 // can still be protected.
 func clearRetainedRecord(k state.Key, name string, ui termio.Logger) {
 	if err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
-		if !slices.Contains(cur.RetainedHomeVolumes, name) {
+		inList := slices.Contains(cur.RetainedHomeVolumes, name)
+		_, hasManifest := cur.RetainedHomeVolumeManifests[name]
+		if !inList && !hasManifest {
 			return false, nil
 		}
-		cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)
+		if inList {
+			cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)
+		}
+		if hasManifest {
+			delete(cur.RetainedHomeVolumeManifests, name)
+			if len(cur.RetainedHomeVolumeManifests) == 0 {
+				cur.RetainedHomeVolumeManifests = nil
+			}
+		}
 		return true, nil
 	}); err != nil {
 		ui.Warnf("failed to clear the retained-replacement record for volume %q: %v", name, err)
