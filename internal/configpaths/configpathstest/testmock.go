@@ -47,8 +47,8 @@ func WithMockConfigPaths(t *testing.T) {
 // installed.
 //
 // The opt-in is scoped to the installed mock and reset by cleanup with it, so it
-// does not leak across tests. Only the msb-tagged harness uses it; every other
-// test keeps the temp baseDir.
+// does not leak across tests. The msb-tagged harness and the MSBHome guard
+// tests use it; every other test keeps the temp baseDir.
 func WithMockConfigPathsMSBHomeFromEnv(t *testing.T) {
 	t.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only affects the stack trace a failing test reports, so removing it cannot change observable test behaviour"
 	withMockConfigPaths(t, true)
