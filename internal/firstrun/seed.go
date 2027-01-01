@@ -55,7 +55,24 @@ const managedConfigMode = 0o644
 // the user did not accept, a symlink leaving the home, and the files past the seed cap are skipped and
 // reported. A nil error therefore means every candidate was seeded or silently
 // skipped.
+//
+// A claude-code import names the user-scope and this-checkout local-scope MCP
+// servers of its host state file `~/.claude.json` (under the host's
+// CLAUDE_CONFIG_DIR when the host sets it) as not imported, reading only their
+// names; an import that returns an error reports no note, since it names its
+// own outcome.
 func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
+	result, err := seedFromHost(f, paths, hostHome, opts)
+	if f.Agent == claudeCodeName && err == nil {
+		result.NotImported = append(result.NotImported, claudeMCPNote(
+			hostHome, claudeConfigDirFromHost(opts.LookupEnv), paths.WorkspaceRoot())...)
+	}
+	return result, err
+}
+
+// seedFromHost is SeedFromHost's import itself; the exported entry appends
+// claude-code's state-file note while the import reports no error.
+func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	if f.Slug == "" {
 		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")
 	}
@@ -710,7 +727,8 @@ type SeedResult struct {
 	// LeftOutPlugins are the plugins the user left out of the import.
 	LeftOutPlugins []string
 	// NotImported is everything of the imported config files that stays on the
-	// host, in the order the report lists it.
+	// host, plus claude-code's state-file MCP servers, in the order the report
+	// lists it.
 	NotImported []NotImported
 	// CreatedSecrets names the secrets the seed created from host environment
 	// variables the user accepted.

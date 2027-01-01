@@ -251,7 +251,7 @@ These parts of your host config were not imported:
     apiKeyHelper: cannot be taken over: it holds a credential
     statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
     Stop hook: say drives the host desktop
-To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.
+To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, copy it into the listed directory.
 Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
 ```
 
@@ -261,7 +261,16 @@ line (`Notification hooks (2)`). Each file is the managed copy in the
 slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
 copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is
 listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
-into. A long list is cut off per file. The list is not saved to a file.
+into. A line that already says how to add its part stands for that instruction, and the footer's edit applies where a
+line names none. A long list is cut off per file. The list is not saved to a file.
+
+claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves; a
+relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
+there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
+withheld, and such a server's line names no server. To add one in the sandbox, run `claude mcp add --scope user`
+there. Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
+bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
+line.
 
 ### Settings that run a program
 
