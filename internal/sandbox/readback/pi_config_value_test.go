@@ -79,6 +79,53 @@ func TestParsePiConfigValueReadsPisGrammar(t *testing.T) {
 	}
 }
 
+// TestPiConfigRefsNamesPisInterpolation pins the names of the tokens pi's own
+// resolver interpolates out of any text, what a file whose references the
+// reference screen cannot decode needs: bare and braced spellings keep names,
+// the $$ and $! escapes stay out of it.
+func TestPiConfigRefsNamesPisInterpolation(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string][]string{
+		"a plain literal":           nil,
+		"only escapes":              nil,
+		"a bare reference":          {"ACME_KEY"},
+		"a braced reference":        {"ACME_KEY"},
+		"a bare and a braced name":  {"A", "B_GOAL"},
+		"a braced name pi skips":    nil,
+		"names of every spelling":   {"a", "B", "Numbers"},
+		"two spellings of one name": {"ACME_KEY", "ACME_KEY"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, want, PiConfigRefs(piRefsTextFor(name)))
+		})
+	}
+}
+
+// piRefsTextFor pairs each PiConfigRefs case with its text, so the table keys
+// name what the token pass reads instead of the refs it returns.
+func piRefsTextFor(name string) string {
+	switch name {
+	case "a plain literal":
+		return "plain text beside it"
+	case "only escapes":
+		return "$$top $!next"
+	case "a bare reference":
+		return "Bearer $ACME_KEY"
+	case "a braced reference":
+		return "Bearer ${ACME_KEY}"
+	case "a bare and a braced name":
+		return "$A and ${B_GOAL}"
+	case "a braced name pi skips":
+		return `${not-env}`
+	case "names of every spelling":
+		return "$a ${B} ${not-env} $1x tokencount $Numbers"
+	case "two spellings of one name":
+		return "$ACME_KEY and ${ACME_KEY} interpolated"
+	}
+	return name
+}
+
 // TestPiUnescapeResolvesTheEscapes pins the unescape pi applies when it
 // composes a literal: $$ to a dollar, $! to a bang, every other dollar alone.
 func TestPiUnescapeResolvesTheEscapes(t *testing.T) {

@@ -58,6 +58,12 @@ func TestReferencedVariablesNamesEveryReferenceForm(t *testing.T) {
 				`"headers":{"Authorization":"Bearer $MCP_TOKEN"}}}}`,
 			names: []string{"MCP_TOKEN"},
 		},
+		"pi's bare interpolation in its own model list": {
+			path: ".pi/agent/models.json",
+			content: `{"providers":{"acme":{"models":[{"id":"m",` +
+				`"input":["$MODAL_ONE"]}]}}}`,
+			names: []string{"MODAL_ONE"},
+		},
 		"a pi file that does not decode yields the references of its text": {
 			path:    ".pi/agent/models.json",
 			content: `{"providers":{"acme":{"apiKey":"$ACME_KEY",`,

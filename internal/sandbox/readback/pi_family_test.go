@@ -486,3 +486,26 @@ func TestOhMyPiReadsADollarAsPartOfTheValue(t *testing.T) {
 		{"ACME_API_KEY", "", "literal-$SUFFIX-123456", nil},
 	}, classify(".omp/agent/models.yml", document))
 }
+
+// TestPiFamilyFileNamesTheFilesPisGrammarCovers pins the predicate the
+// reference screen reads pi's bare interpolation through.
+func TestPiFamilyFileNamesTheFilesPisGrammarCovers(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		path string
+		want bool
+	}{
+		"pi's provider file":        {path: ".pi/agent/models.json", want: true},
+		"pi's mcp file":             {path: ".pi/agent/mcp.json", want: true},
+		"its config scope spelling": {path: "pi/models.json", want: true},
+		"its fork's models file":    {path: ".omp/agent/models.yml", want: true},
+		"its settings file":         {path: ".pi/agent/settings.json", want: false},
+		"another agent's file":      {path: ".config/opencode/opencode.json", want: false},
+		"an unrelated json":         {path: "models.json", want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, PiFamilyFile(test.path))
+		})
+	}
+}
