@@ -532,7 +532,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, qwen-code: the strict-pi-seed journey drives pi's settings.json seed; pi's provider and MCP files take their own journeys with their rows (#1461)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, qwen-code: the strict-pi-seed journey drives pi's settings.json and models.json seed; pi's MCP file takes its own journey with its rows (#1461)
 
 ```gherkin
 Scenario: strict-pi-seed
@@ -542,16 +542,25 @@ Scenario: strict-pi-seed
   And the experimental learn gate is on
   And the strict config transfer is on
   And the host holds the harness's own config
+  And the host environment sets JOURNEYS_ACME_API_KEY
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
   When the user switches the raw host-config copy off for learning
   # check
-  When the user accepts the import summary, which names Leave out:, packages, httpProxy, runs pi packages; install them in the sandbox, sends model requests and keys through a proxy
+  Then the seed offers the secret by variable, host and header, never by value
+  When the user lets the seed create the secret
+  # check
+  When the user accepts the import summary, which names providers.acme.baseUrl, providers.acme.apiKey, providers.ollama-host.baseUrl, providers.ollama-host.apiKey, providers.acme.models, Leave out:, providers.acme.headers, providers.acme.compat, providers.ollama-local.baseUrl, providers.ollama-local.apiKey, providers.ollama-local.models, packages, httpProxy, runs pi packages; install them in the sandbox, sends model requests and keys through a proxy
+  When the user takes over defaultProvider
+  When the user takes over an endpoint the question warns about
+  When the user takes over the host-gateway endpoints of ollama-host, stub
   And the user declines a new home volume, if the launcher offers one
   Then the harness TUI comes up
   # check
-  And the per-slug scope holds the imported settings without pi's state or the left-out settings
+  And the per-slug scope holds the imported settings and providers without pi's state or the left-out settings
+  # check
+  And the VM's variable JOURNEYS_ACME_API_KEY holds a value other than the host's
   When the user sends the prompt "journeys pi strict-seed turn"
   # check
   Then the harness shows the stub's reply

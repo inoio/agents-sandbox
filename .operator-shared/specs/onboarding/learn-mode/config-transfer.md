@@ -44,7 +44,8 @@ exists and cannot be read, or exceeds the read cap, leaves the screen incomplete
 the report names the config file. An absent file names nothing.
 
 A variable is named by a `${NAME}` or `{env:NAME}` reference outside the hooks, a provider's `env` list, or codex's
-`env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), whether or not the unit
+`env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), pi's own bare `$NAME`
+interpolation in its provider and MCP files included, whether or not the unit
 imports the setting; a file that does not decode names what its text references. Literal credentials are those the
 home read-back finds and those the walk classifies, every setting counted as consented to
 (`transfer.ClassifiedCredentials`), so a refused unit is screened too. Also screened are the values a secret-named key or

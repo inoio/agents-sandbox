@@ -115,7 +115,8 @@ env_key = "` + upstreamCodexEnvVar + `"
 		hostEnv: map[string]string{upstreamCodexEnvVar: upstreamCodexKey},
 		dialog: func() []Step {
 			return []Step{
-				stepAssertSecretOffer(upstreamCodexEnvVar, upstreamCodexHost, upstreamCodexKey),
+				stepAssertSecretOffer(
+					upstreamCodexEnvVar+" -> "+upstreamCodexHost+" (authorization header only)", upstreamCodexKey),
 				StepAcceptSecretOffer(),
 				StepAcceptImportSummary("model_provider"),
 				// The provider's id is the user's own, so its host is not reviewed

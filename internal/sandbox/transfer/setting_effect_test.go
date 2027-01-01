@@ -66,6 +66,15 @@ var refusingRows = map[string][]string{
 		"npmCommand|selfUpdateCommand",
 		"prompts",
 		"themes",
+		"providers.*.headers",
+		"providers.*.compat",
+		"providers.*.oauth",
+		"providers.*.modelOverrides|imageModelOverrides|classifierModelOverrides",
+		"providers.*.models.baseUrl",
+		"providers.*.models.headers",
+		"providers.*.models.compat",
+		"providers.*.models.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.models.cost.tiers",
 	},
 }
 
