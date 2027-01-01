@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"fmt"
 	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -9,6 +10,9 @@ import (
 const (
 	// notSelectedReason is why something the user did not choose stays on the host.
 	notSelectedReason = "you left it out"
+	// notSelectedReasonPlural is notSelectedReason for a line that counts
+	// several hooks.
+	notSelectedReasonPlural = "you left them out"
 	// notInstalledReason is why a chosen hook of a refused install stays.
 	notInstalledReason = "not installed, see the warning above"
 	// pluginDir is where a local plugin's file belongs, below the managed
@@ -50,14 +54,51 @@ func notImportedPlugin(plugin transfer.Plugin, hostPath string) NotImported {
 	return NotImported{Item: "plugin `" + plugin.Shown + "`", Reason: reason, File: hostPath}
 }
 
+// notImportedHooks are the leftovers of one file's hooks, named per event and
+// reason without their commands: hooks one reason kept out of one event share
+// a line that counts them.
 func notImportedHooks(hooks []transfer.Hook, hostPath string) []NotImported {
-	parts := make([]NotImported, 0, len(hooks))
+	type hookLine struct {
+		event, reason string
+	}
+	var lines []hookLine
+	seen := map[hookLine]bool{}
+	counts := map[hookLine]int{}
 	for _, hook := range hooks {
+		onLine := hookLine{event: hook.Event, reason: hook.Reason}
+		if !seen[onLine] {
+			seen[onLine] = true
+			lines = append(lines, onLine)
+		}
+		counts[onLine]++
+	}
+	parts := make([]NotImported, 0, len(lines))
+	for _, onLine := range lines {
 		parts = append(parts, NotImported{
-			Item: hook.Event + " hook `" + hook.Shown + "`", Reason: hook.Reason, File: hostPath,
+			Item:   hookItem(onLine.event, counts[onLine]),
+			Reason: hookReason(onLine.reason, counts[onLine]),
+			File:   hostPath,
 		})
 	}
 	return parts
+}
+
+// hookItem names the hooks of one event: "<Event> hook", or with their count
+// when several of them stay on the host.
+func hookItem(event string, count int) string {
+	if count > 1 {
+		return fmt.Sprintf("%s hooks (%d)", event, count)
+	}
+	return event + " hook"
+}
+
+// hookReason states why the hooks of a line stay, in the line's number: the
+// choice to leave hooks out reads "you left them out" for several.
+func hookReason(reason string, count int) string {
+	if count > 1 && reason == notSelectedReason {
+		return notSelectedReasonPlural
+	}
+	return reason
 }
 
 // inManagedDir names each part's file in the managed directory, which holds the

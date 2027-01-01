@@ -168,7 +168,7 @@ func (run seedRun) installCodexHooks(
 	refused := func(problem string) codexHookChoice {
 		choice.outcome.Problems = append(choice.outcome.Problems, problem)
 		//exhaustruct:ignore // only what stays on the host remains to report
-		choice.selected = selectedHooks{report: run.refusedReport(choice.selected)}
+		choice.selected = selectedHooks{report: refusedReport(choice.selected)}
 		return choice
 	}
 	if present := run.presentCodexHooks(); present != "" {
@@ -203,16 +203,15 @@ func (run seedRun) installCodexHooks(
 	return choice
 }
 
-// refusedReport is every hook of a refused install, screened again because the
-// config may have named a credential since the question.
-func (run seedRun) refusedReport(selected selectedHooks) []transfer.Hook {
+// refusedReport is every hook of a refused install: the ones the question
+// already reported, plus the chosen hooks the install could not take.
+func refusedReport(selected selectedHooks) []transfer.Hook {
 	report := slices.Clone(selected.report)
 	for _, hook := range selected.chosen {
 		hook.Reason = notInstalledReason
 		report = append(report, hook)
 	}
-	//exhaustruct:ignore // only the blocked hooks are wanted
-	return transfer.HookReview{Blocked: report}.Withholding(run.holdsCredential).Blocked
+	return report
 }
 
 // writeCodexHooks writes the scripts before the hooks.json that calls them, and

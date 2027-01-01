@@ -250,12 +250,13 @@ These parts of your host config were not imported:
   /home/you/.config/agents-sandbox/<repo-slug>/claude/settings.json
     apiKeyHelper: cannot be taken over: it holds a credential
     statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
-    Stop hook `say done`: say drives the host desktop
+    Stop hook: say drives the host desktop
 To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.
 Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
 ```
 
-Each file is the managed copy in the
+Hooks are listed by event and reason, without their commands; several hooks of one event and one reason share a counted
+line (`Notification hooks (2)`). Each file is the managed copy in the
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). `<repo-slug>` is this checkout's repo
 slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
 copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is

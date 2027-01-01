@@ -716,13 +716,17 @@ The first-run report ends with one list (`SeedResult.NotImported`, plus the decl
 stays on the host: settings the summary left out, MCP server commands, hooks and plugins, each once, with its reason,
 under the managed file it can be added to by hand (a local plugin or skill: the directory to copy it into). It is
 repeated after the session, which scrolls the setup away, and is not persisted. A setting's reason is the summary's
-(`SummaryAnswer.Reasons`). No value is shown: a hook or command holding a config credential is withheld. Host strings
-are escaped, and both the lines per file and their length are bounded.
+(`SummaryAnswer.Reasons`). Hooks name no command: hooks of one event and one reason share a line, `<Event> hook: <reason>`,
+and several count theirs, `<Event> hooks (2): <reason>`, with the reason agreeing ("you left it out" becomes "you left
+them out"). No value is shown: a command or setting value holding a config credential is withheld, and no hook reason
+repeats a command either — it is one of the reasons the hooks question states, none of which holds more than a plain
+program name, a script's line, or a variable's name. Host strings are escaped, and both the lines per file and their
+length are bounded.
 
 The config's parts are listed only when the unit imported, also when nothing of it remained to install, never after
-"Import nothing" or a refusal. Codex's hooks are apart from the unit: a refused install lists them, screened again,
-while a case that keeps them from being reviewed at all (a managed `hooks.json`, unreadable configs or secret files)
-reports only its problem line. State the agent recorded about itself keeps its own line and is not listed.
+"Import nothing" or a refusal. Codex's hooks are apart from the unit: a refused install lists them too, while a case
+that keeps them from being reviewed at all (a managed `hooks.json`, unreadable configs or secret files) reports only its
+problem line. State the agent recorded about itself keeps its own line and is not listed.
 
 ### Removed credentials
 

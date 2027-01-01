@@ -32,12 +32,10 @@ func TestStrictSeedListsEveryHookTheUserDeclinedBesideTheBlockedOnes(t *testing.
 
 	require.NoError(t, err)
 	file := filepath.Join(slugDir, "claude", "settings.json")
-	require.Len(t, result.NotImported, 2)
-	require.Equal(t, NotImported{
-		Item: "Stop hook `echo finished`", Reason: notSelectedReason, File: file,
-	}, result.NotImported[1])
-	require.Equal(t, file, result.NotImported[0].File)
-	require.NotEqual(t, notSelectedReason, result.NotImported[0].Reason)
+	require.Equal(t, []NotImported{
+		{Item: "Notification hook", Reason: "osascript drives the host desktop", File: file},
+		{Item: "Stop hook", Reason: notSelectedReason, File: file},
+	}, result.NotImported)
 }
 
 func TestStrictSeedListsTheLocalMCPServersLeftOut(t *testing.T) {
@@ -82,7 +80,7 @@ func TestStrictSeedWithholdsACredentialAHookCommandHolds(t *testing.T) {
 		`"Notification":[{"hooks":[{"type":"command","command":"echo plainvalue42"}]}]}}`
 	var offered []transfer.Hook
 
-	_, result, err := claudeCodeStrictSeedWith(t, settings, SeedOptions{
+	slugDir, result, err := claudeCodeStrictSeedWith(t, settings, SeedOptions{
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
 			offered = append(append(offered, offer.Runnable...), offer.Blocked...)
 			return offer.Runnable, true
@@ -91,14 +89,15 @@ func TestStrictSeedWithholdsACredentialAHookCommandHolds(t *testing.T) {
 	})
 
 	require.NoError(t, err)
+	file := filepath.Join(slugDir, "claude", "settings.json")
 	require.NotEmpty(t, offered)
-	require.NotEmpty(t, result.NotImported)
 	for _, hook := range offered {
 		require.NotContains(t, hook.Shown, "plainvalue42")
 	}
-	for _, part := range result.NotImported {
-		require.NotContains(t, part.Item+part.Reason, "plainvalue42")
-	}
+	require.Equal(t, []NotImported{
+		{Item: "Stop hook", Reason: "holds a credential of your config", File: file},
+		{Item: "Notification hook", Reason: "holds a credential of your config", File: file},
+	}, result.NotImported)
 }
 
 func TestCodexSeedListsTheSettingsLeftOutOfAConfigNothingRemainsOf(t *testing.T) {
@@ -116,7 +115,7 @@ func TestCodexSeedListsTheSettingsLeftOutOfAConfigNothingRemainsOf(t *testing.T)
 	require.Equal(t, "approval_policy", result.NotImported[0].Item)
 }
 
-func TestCodexSeedListsTheHooksOfARefusedInstallWithoutNewCredentials(t *testing.T) {
+func TestCodexSeedListsTheHooksOfARefusedInstall(t *testing.T) {
 	host := newCodexHost(t, map[string]string{
 		".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"},` +
 			`{"type":"command","command":"echo finished"},{"type":"command","command":"echo plainvalue42"}]}]}}`,
@@ -130,13 +129,10 @@ func TestCodexSeedListsTheHooksOfARefusedInstallWithoutNewCredentials(t *testing
 
 	require.ErrorContains(t, err, "config changed")
 	require.Zero(t, result.CodexHooks.Imported)
-	require.Len(t, result.NotImported, 3)
-	var items []string
-	for _, part := range result.NotImported {
-		items = append(items, part.Item)
-		require.NotContains(t, part.Item+part.Reason, "plainvalue42")
-	}
-	require.Contains(t, items, "Stop hook `echo finished`")
+	require.Equal(t, []NotImported{
+		{Item: "Stop hook", Reason: "say drives the host desktop", File: host.managed("hooks.json")},
+		{Item: "Stop hooks (2)", Reason: notInstalledReason, File: host.managed("hooks.json")},
+	}, result.NotImported)
 }
 
 func TestStrictSeedListsNothingWhenTheUserImportsNothing(t *testing.T) {

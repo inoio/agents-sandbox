@@ -2715,8 +2715,8 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 
 	infos := strings.Join(ui.InfoCalls, "\n")
 	for _, want := range []string{
-		"    Stop hook `say done`: say drives the host desktop",
-		"    Notification hook `osascript -e 1`: osascript drives the host desktop",
+		"    Stop hook: say drives the host desktop",
+		"    Notification hook: osascript drives the host desktop",
 	} {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
