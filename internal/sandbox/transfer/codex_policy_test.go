@@ -1331,7 +1331,7 @@ func TestCodexReviewedMCPServerURLIsVisibleInTheImportSummary(t *testing.T) {
 	require.Equal(t, AdviseTakeOver, setting.Advice)
 	require.Contains(t, setting.Reason, address)
 	require.Empty(t, setting.Consent)
-	require.Equal(t, "a table with 2 entries", setting.Shown)
+	require.Equal(t, "a table with 2 entries: `bearer_token_env_var`, `url`", setting.Shown)
 }
 
 // An unreviewed MCP server line shows only its type, never the URL that may
@@ -1346,7 +1346,7 @@ func TestCodexUnreviewedMCPServerLineShowsOnlyItsType(t *testing.T) {
 	require.Empty(t, result.Refusals)
 	setting := namedSetting(t, result, "mcp_servers.remote")
 	require.Nil(t, setting.Refusal)
-	require.Equal(t, "a table with 1 entry", setting.Shown)
+	require.Equal(t, "a table with 1 entry: `url`", setting.Shown)
 }
 
 // Other credential fields of an MCP server stay refused, whether their values
