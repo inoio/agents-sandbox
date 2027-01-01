@@ -121,11 +121,13 @@ var documentedConfigs = []documentedConfig{
 			"hooks: unsupported-path",
 		},
 		asked: []string{
-			"leave out blocked hook PostToolUse",
+			"import hook PostToolUse",
 			"leave out blocked hook Notification",
 		},
+		takes: []string{
+			"hooks.PostToolUse",
+		},
 		leftOutHooks: []string{
-			"PostToolUse",
 			"Notification",
 		},
 	},

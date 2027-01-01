@@ -82,8 +82,9 @@ const (
 )
 
 // Command returns why command cannot run in the sandbox, or "" when every
-// program it calls is there, none runs further code, and no word names a path
-// of the host. It is a filter over the text, not a proof of what runs.
+// program it calls is there or of the node family the offered node block
+// provides, none runs further code, and no word names a path of the host. It is
+// a filter over the text, not a proof of what runs.
 func Command(command string) string {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
@@ -160,6 +161,30 @@ func ExecText(program string, arguments []string) (string, bool) {
 	return strings.Join(quoted, " "), true
 }
 
+// nodeBlockCommands are the programs a shell finds once the offered node block
+// is in the image. It installs no nodejs.
+var nodeBlockCommands = []string{Node, "npm", "npx"}
+
+// CallsNodeProgram reports whether command calls a program of the node family,
+// which the managed base image lacks and the offered node block provides. A
+// command that does not parse calls none.
+func CallsNodeProgram(command string) bool {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		// An assignment alone is a call with no words.
+		if call, ok := node.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			name, literal := literalText(call.Args[0])
+			found = found || literal && slices.Contains(nodeBlockCommands, name)
+		}
+		return true
+	})
+	return found
+}
+
 func call(words []*syntax.Word) string {
 	// An assignment alone calls nothing.
 	if len(words) == 0 {
@@ -179,7 +204,8 @@ func call(words []*syntax.Word) string {
 		return called + " drives the host desktop"
 	case slices.Contains(runsOtherCode, name):
 		return called + " runs other code"
-	case !slices.Contains(available, name) && !slices.Contains(shellBuiltins, name):
+	case !slices.Contains(available, name) && !slices.Contains(shellBuiltins, name) &&
+		!slices.Contains(nodeBlockCommands, name):
 		return called + " is not in the sandbox image"
 	}
 	return arguments(name, words[1:])

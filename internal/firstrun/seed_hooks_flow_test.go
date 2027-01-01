@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -486,6 +487,45 @@ func TestStrictSeedImportsNodeHooksUnlessTheyAreTurnedDown(t *testing.T) {
 			managed := managedClaudeSettings(t, slugDir)
 			require.Equal(t, test.imported, strings.Contains(managed, "done.js"), managed)
 			require.Contains(t, managed, "echo hi")
+		})
+	}
+}
+
+const npxHooks = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+	`{"type":"command","command":"npx prettier --check"},` +
+	`{"type":"command","command":"echo hi"}]}]}}`
+
+// A hook that calls a program of the node family is offered like a hook that
+// runs a node script: the node question decides about the selected ones.
+func TestStrictSeedImportsHooksCallingTheNodeFamilyUnlessNodeIsTurnedDown(t *testing.T) {
+	for name, test := range map[string]struct {
+		ask, accept, imported bool
+	}{
+		"accepted":      {ask: true, accept: true, imported: true},
+		"turned down":   {ask: true, accept: false, imported: false},
+		"nobody to ask": {ask: false, accept: false, imported: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var offered []transfer.Hook
+			opts := SeedOptions{SelectHooks: importAllHooks}
+			if test.ask {
+				opts.ImportNodeHooks = func(hooks []transfer.Hook) bool { offered = hooks; return test.accept }
+			}
+
+			slugDir, result, err := claudeCodeStrictSeedIn(t, npxHooks, nil, opts)
+
+			require.NoError(t, err)
+			require.Equal(t, test.ask, len(offered) == 1, "only the hook that needs node: %v", offered)
+			require.Equal(t, test.imported, len(result.NodeHooks) == 1, result.NodeHooks)
+			managed := managedClaudeSettings(t, slugDir)
+			require.Equal(t, test.imported, strings.Contains(managed, "npx prettier"), managed)
+			require.Contains(t, managed, "echo hi")
+			if !test.imported {
+				require.Empty(t, cmp.Diff([]transfer.Hook{{
+					Event: "Stop", Shown: "npx prettier --check", Reason: needsNodeReason,
+					Command: "npx prettier --check",
+				}}, result.LeftOutHooks), "the left-out report names the reason")
+			}
 		})
 	}
 }

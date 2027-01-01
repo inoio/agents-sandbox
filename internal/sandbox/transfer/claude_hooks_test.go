@@ -35,7 +35,7 @@ func TestReviewHooksSplitsHandlersByWhetherTheyCanRun(t *testing.T) {
 	require.Equal(t, []Hook{
 		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: "", Command: "echo done", Position: 1},
 		{Event: "Stop", Matcher: "", Shown: "prompt: Are the tests green?", Reason: "", Position: 2},
-		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: "", Position: 4},
+		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: "", Command: "printf", Position: 4},
 	}, review.Runnable)
 	require.Equal(t, []Hook{
 		{
@@ -266,6 +266,25 @@ func TestReviewHooksJudgesTheExecFormByProgramAndArguments(t *testing.T) {
 	t.Parallel()
 	require.Empty(t, reviewStopHandler(t, `{"type":"command","command":"git","args":["status"]}`).Reason)
 	require.NotEmpty(t, reviewStopHandler(t, `{"type":"command","command":"git","args":["commit"]}`).Reason)
+}
+
+// The node family runs once the offered node block is accepted, so a hook that
+// calls it is offered like a hook that runs a node script, in both forms. The
+// exec form keeps its program in Command, which the node question reads.
+func TestReviewHooksAdmitsTheNodeFamily(t *testing.T) {
+	t.Parallel()
+	for handler, wantCommand := range map[string]string{
+		`{"type":"command","command":"npx prettier --check"}`:              "npx prettier --check",
+		`{"type":"command","command":"npm run build"}`:                     "npm run build",
+		`{"type":"command","command":"node build.js"}`:                     "node build.js",
+		`{"type":"command","command":"npx","args":["prettier","--check"]}`: "npx",
+		`{"type":"command","command":"node","args":["build.js"]}`:          "node",
+	} {
+		hook := reviewStopHandler(t, handler)
+
+		require.Empty(t, hook.Reason, handler)
+		require.Equal(t, wantCommand, hook.Command, handler)
+	}
 }
 
 // One valid handler must not carry a table with an unknown part.

@@ -835,7 +835,7 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   under the lock, and a script without an answer stays out. `--yes` and a run without a terminal cannot ask, and keep
   yesterday's screening whole. A status line's script and a skill's files screen without a question, and keep yesterday's
   screen there too, except that a declined script is not copied. The default image has no node, so hooks that run a script by `node` (name or
-  shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
+  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
   selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
   first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
   does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
