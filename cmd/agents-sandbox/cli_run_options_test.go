@@ -2064,6 +2064,35 @@ func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
 	}
 }
 
+// Only the secret offer defaults to yes: each of these lets the host's code or
+// an unreviewed file into the sandbox.
+func TestImportQuestionsAboutCodeDefaultToNo(t *testing.T) {
+	var commands firstrun.CommandOffer
+	var hooks firstrun.HookOffer
+	oneCommand, oneHook := commands, hooks
+	oneCommand.Runnable = make([]transfer.Command, 1)
+	oneHook.Runnable = make([]transfer.Hook, 1)
+	questions := map[string]func(ui *defaultRecorder){
+		"skill":               func(ui *defaultRecorder) { importSkill(ui, firstrun.SkillOffer{}) },
+		"plugin":              func(ui *defaultRecorder) { choosePlugin(ui, firstrun.PluginOffer{}) },
+		"no runnable command": func(ui *defaultRecorder) { selectRunnableCommands(ui, commands) },
+		"one command":         func(ui *defaultRecorder) { chooseEachCommand(ui, oneCommand) },
+		"no runnable hook":    func(ui *defaultRecorder) { selectRunnableHooks(ui, hooks) },
+		"one hook":            func(ui *defaultRecorder) { chooseEachHook(ui, oneHook) },
+	}
+	for name, ask := range questions {
+		t.Run(name, func(t *testing.T) {
+			ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true}, defaults: nil}
+
+			ask(ui)
+
+			if !slices.Equal(ui.defaults, []bool{false}) {
+				t.Errorf("defaults = %v, want one question defaulting to no", ui.defaults)
+			}
+		})
+	}
+}
+
 func TestCreateReferencedSecretsDeclinesWhenThePromptFails(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
 

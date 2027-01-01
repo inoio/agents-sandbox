@@ -340,7 +340,7 @@ func importSkill(ui termio.Confirmer, offer firstrun.SkillOffer) bool {
 	}
 	lines = append(lines, "The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. "+
 		"No leaves the skill on your host.")
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
 }
 
@@ -368,7 +368,7 @@ func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.Plug
 		)
 	}
 	lines = append([]string{question}, append(lines, answerNo)...)
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	switch {
 	case err != nil:
 		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
@@ -444,7 +444,7 @@ func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]
 	}
 	if len(offer.Runnable) == 0 {
 		lines = append(lines, "Import the rest of the file without them? They stay in your host config.")
-		accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		return nil, err == nil && accepted
 	}
 	lines = append(lines, "These can run there:")
@@ -485,7 +485,7 @@ func chooseEachCommand(ui termio.Confirmer, offer firstrun.CommandOffer) []trans
 	var chosen []transfer.Command
 	for _, command := range offer.Runnable {
 		lines := append([]string{"Import this command?"}, runnableCommandLines(command, offer.NodeAddState)...)
-		accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		if err != nil {
 			return nil
 		}
@@ -548,7 +548,7 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 	}
 	if len(offer.Runnable) == 0 {
 		lines = append(lines, "Import the rest of the file without them? They stay in your host config.")
-		accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		return nil, err == nil && accepted
 	}
 	lines = append(lines, "These can run there:")
@@ -704,7 +704,7 @@ func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Ho
 	var chosen []transfer.Hook
 	for _, hook := range offer.Runnable {
 		lines := append([]string{"Import this hook?"}, runnableHookLines(offer, hook)...)
-		accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		if err != nil {
 			return nil
 		}
