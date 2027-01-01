@@ -1176,3 +1176,22 @@ func TestNotReadMarksOnlyTheUnreadEntriesRefusal(t *testing.T) {
 		t.Error("another refusal is marked as not read")
 	}
 }
+
+func TestClaudeDefaultModeOffListWordWithoutAChangeStaysUnreviewed(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	document := parsedEffect(t, `{"permissions":{"defaultMode":"yolo"}}`)
+	held, err := FingerprintEffect(policy, document)
+	require.NoError(t, err)
+	keyPath := []string{"permissions", "defaultMode"}
+
+	for name, ctx := range map[string]*PolicyContext{
+		"no context":            nil,
+		"carried by a baseline": {Direction: TransferWriteBack, Document: document, Baseline: held},
+	} {
+		decision := claudeDefaultModeDecision(keyPath, lookupMember(document, keyPath...), ctx)
+
+		require.Equal(t, Unreviewed, decision.Disposition, name)
+	}
+}
