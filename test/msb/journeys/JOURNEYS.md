@@ -566,6 +566,72 @@ Scenario: strict-pi-seed
   And the user answers the exit prompt with Discard
 ```
 
+## strict-pi-save
+
+Runs on: pi
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, qwen-code: the strict-pi-save journey saves pi's settings.json write-back; the other harnesses have their own save journeys (#1461)
+
+```gherkin
+Scenario: strict-pi-save
+  Given the journey runs on a project of its own (strictpisave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
+  # check
+  Then the seed offers the secret by variable, host and header, never by value
+  When the user lets the seed create the secret
+  # check
+  When the user accepts the import summary, which names providers.acme.baseUrl, providers.acme.apiKey, providers.ollama-host.baseUrl, providers.ollama-host.apiKey, providers.acme.models, mcpServers.docs, mcpServers.local, Leave out:, packages, httpProxy
+  When the user takes over defaultProvider
+  When the user takes over an endpoint the question warns about
+  When the user takes over the host-gateway endpoints of ollama-host, stub
+  And the user declines a new home volume, if the launcher offers one
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the imported settings and providers without pi's state or the left-out settings
+  When the guest edits the managed files
+  And the user sends the prompt "journeys pi save settings"
+  # check
+  Then the harness shows the stub's reply
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Discard
+  # check
+  Then the per-slug settings hold the seed's theme after the decline
+  When the user stops the project VM
+  When the user runs `agents-sandbox run --learn`
+  And the user declines a new home volume, if the launcher offers one
+  When the guest edits the managed files
+  And the user sends the prompt "journeys pi save settings"
+  # check
+  Then the harness shows the stub's reply
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt and accepts the managed config selection
+  # check
+  Then the per-slug scope holds the saved theme and the seed's provider and MCP values
+  # check
+  And the save names the provider and MCP changes per file
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the reset home holds no old-home sentinel and the saved theme
+  When the user quits the harness and the launcher exits 0
+```
+
 ## run-setup-instructions
 
 Runs on: claude-code

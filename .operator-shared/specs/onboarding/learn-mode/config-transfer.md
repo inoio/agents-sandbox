@@ -22,7 +22,7 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`) or `run --learn` ([activation](../learn-mode.md)). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code, codex, pi) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
 seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings, the
 reviewed security settings named in its [config contract](#codex-configtoml), and a new provider with its key and
@@ -187,8 +187,10 @@ structural and secrecy checks.
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted. A new provider is absent from both the baseline and the
   current launch config; for claude-code any of its key, auth token or base URL there makes it existing, and a
-  second credential refuses. All three harnesses save a new provider with its key; a changed endpoint or key of
-  an existing provider refuses. Choosing a subset of parts does not bypass these whole-unit refusals.
+  second credential refuses. Every policy with a write-back saves a new provider with its key; a changed endpoint or key of
+  an existing provider refuses. For pi the new provider's entry is a change of its own `models.json`, so the save names it
+  per file beside the settings and its selector over it is the asked change; a provider entry the seed imported is one
+  the baseline already holds. Choosing a subset of parts does not bypass these whole-unit refusals.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
   endpoint comparison covers it. It is set
   aside at its topmost path without reading what is below it, so its content is never copied unless the user chooses its line; the managed file keeps
@@ -441,6 +443,30 @@ upper-case hex of the exact (server name, header name) pair so folding server or
 keeps the name its declaration or offer names. A server with `oauth.clientSecret`, `oauth.authServerMetadataUrl`, or
 `auth.provider` is left out (the secret goes to a metadata-selected or provider-credential endpoint); stdio servers'
 `command`, `args`, `cwd`, and `env` are fixed left out with the `runs a program` reason. `$schema` drops.
+
+### pi write-back
+
+pi is a write-back policy from #1461 whose unit is the `ConfigUnit` above and whose managed file is `settings.json`,
+so the save writes reviewed `settings.json` rows alone and keeps `models.json` and `mcp.json` in
+`UnitFiles`. The session's candidate walks the unit through the shared boundary; the baseline drops what pi records
+about its own use (the state keys read-back shares) at both ends, so a state-only rewrite of the merged file writes
+nothing. The rows carry the save shapes above:
+reviewed preferences and added restrictions (`images.blockImages: true`, `defaultTools` narrowing and removal
+entries) save themselves preselected; any change at `defaultProjectTrust` and `enableAnalytics`, a removal of a
+restriction, and a changed endpoint, key or header of a provider or MCP server entry the baseline holds refuse the
+unit (`writeback-changed`) unless a consent admits it; switching pi's inactive tools on and switching image blocking
+off ask individually, beside a selector — `defaultProvider`, a `defaultModel` pair, a qualified `enabledModels`
+entry, a provider-qualified `modelThinkingLevels` key, the provider entry the baseline lacks, or the credential the
+baseline holds no key for — changed to a provider whose provider-file entry the baseline holds none of: the consent
+names the provider without a host, because pi's endpoint comes from its provider file, and a header credential's
+consent names the derived secret and its host. An uncompared list row whose
+element pi matches wider than one provider (`enabledModels`) offers its whole value as one asked line; a value whose
+key or value cannot be shown safely is named in the left-out warning instead. `extensions`, the settings pi fixed out
+on import, and `skills` naming host paths are left out of every save as their own policy left-out, and the settings
+nobody reviewed are offered as asked lines unchanged. Every other change of `models.json` and `mcp.json` — a
+provider's display name, `api` or `authHeader`, a server's flag — is a change of its file, so
+`withoutOtherMembers` names it per file with the *only settings in `settings.json` are saved* warning and it does not
+block the reviewed settings.
 
 ### Model names and endpoint paths
 

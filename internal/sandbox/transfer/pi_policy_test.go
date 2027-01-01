@@ -901,8 +901,141 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 
 	require.Nil(t, piTransferPolicy().SpellingPairs())
 	require.Equal(t, CompareNone, piTransferPolicy().Compare([]string{"settings"}))
-	require.Equal(t, CompareExact, piTransferPolicy().Compare([]string{"defaultProvider"}))
+	require.Equal(t, CompareNone, piTransferPolicy().Compare([]string{"defaultProvider"}))
+	require.Equal(t, CompareExact, piTransferPolicy().Compare([]string{"defaultProjectTrust"}))
+	require.Equal(t, CompareExact, piTransferPolicy().Compare([]string{"enableAnalytics"}))
+	require.Equal(t, CompareAppend, piTransferPolicy().Compare([]string{"defaultTools"}))
+	require.Equal(t, CompareHeld, piTransferPolicy().Compare([]string{"images", "blockImages"}))
 	require.True(t, piTransferPolicy().StaticSegment([]string{"compaction", "reserveTokens"}))
 	require.False(t, piTransferPolicy().StaticSegment([]string{"modelThinkingLevels", "corp"}))
 	require.True(t, piTransferPolicy().UnitMember(piSettingsPath))
+}
+
+// piConsentFingerprint is the write-back baseline fingerprint of the unit
+// members in content, for the consent guards' baseline comparison.
+func piConsentFingerprint(t *testing.T, content map[string]string) EffectFingerprint {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor(piPolicyName)
+	require.True(t, ok)
+	files := make([]UnitFile, 0, len(content))
+	for _, member := range policy.UnitFiles() {
+		if body, held := content[member]; held {
+			files = append(files, UnitFile{Path: member, Content: []byte(body)})
+		}
+	}
+	effect, refusal := UnitEffect(policy, files)
+	require.Nil(t, refusal)
+	fingerprint, err := FingerprintEffect(policy, effect)
+	require.NoError(t, err)
+	return fingerprint
+}
+
+// TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem pins the guards of
+// the save's consent rows: a wrong kind, an unpaired plain model term, a list
+// whose qualified entries the baseline already holds, an unqualified thinking
+// key, a provider path outside its table, and a plain header each grant no
+// consent, while the matching row value still does.
+func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
+	t.Parallel()
+	numberAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: scalar}
+	}
+	stringAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}
+	}
+	entries := func(elements ...*configdecode.TransferValue) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferArray, Elements: elements}
+	}
+	boolAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: scalar}
+	}
+	consentOf := func(fn rowConsent, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) bool {
+		_, ok := fn(opencode2Policy{}, keyPath, node, ctx)
+		return ok
+	}
+	baseline := piConsentFingerprint(t, map[string]string{
+		piSettingsPath: `{"images":{"blockImages":false}}`,
+		piModelsPath:   `{"providers":{"stub":{"baseUrl":"https://stub.example/v1","apiKey":"sk-stub"}}}`,
+	})
+	acmeDocument := piDocument(t, `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1"}}}`)
+	allowedBaseline := piConsentFingerprint(t, map[string]string{piSettingsPath: `{"images":{"blockImages":true}}`})
+	heldContext := &PolicyContext{Baseline: baseline}
+	allowedContext := &PolicyContext{Baseline: allowedBaseline}
+	emptyDocument := &PolicyContext{Document: piDocument(t, `{}`)}
+
+	// defaultProvider asks about a string value alone.
+	require.False(t, consentOf(piDefaultProviderConsent, []string{"defaultProvider"}, numberAt("1"), nil))
+	require.True(t, consentOf(piDefaultProviderConsent, []string{"defaultProvider"}, stringAt("acme"), nil))
+	// defaultModel asks for a pair pi restores with a provider: a qualified id,
+	// or a plain term beside the sibling defaultProvider.
+	require.False(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, numberAt("1"), nil))
+	require.False(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("cls-opus"), emptyDocument))
+	require.True(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("acme/model"), emptyDocument))
+	require.True(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("claude-opus-4-6"),
+		&PolicyContext{Document: piDocument(t, `{"defaultProvider":"acme"}`)}))
+	// enabledModels asks for a qualified entry the baseline holds none of.
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"}, numberAt("1"), nil))
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"}, entries(numberAt("1")), nil))
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("stub/stub")), heldContext))
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"}, entries(stringAt("plain")), nil))
+	require.True(
+		t,
+		consentOf(
+			piEnabledModelsConsent,
+			[]string{"enabledModels"},
+			entries(stringAt("stub/stub"), stringAt("acme/model")),
+			heldContext,
+		),
+	)
+	// A thinking key asks when it names its provider, never for a plain id.
+	require.False(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "qwen3:8b"}, nil, nil))
+	require.True(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "corp/model"}, nil, nil))
+	// A tools value asks only about pi's own widening, never about a narrowing
+	// or a plain list.
+	require.False(t, consentOf(piToolsActivationConsent, []string{"defaultTools"}, stringAt("read"), nil))
+	require.True(t, consentOf(piToolsActivationConsent, []string{"defaultTools"}, entries(stringAt("+codemode")), nil))
+	require.False(t, consentOf(piToolsActivationConsent, []string{"defaultTools"},
+		entries(stringAt("read"), stringAt("-bash")), nil))
+	// Image blocking asks for a baseline-held true that the save switches off.
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, numberAt("1"), nil))
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonTrue), nil))
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonFalse),
+		&PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{piSettingsPath: `{}`})}))
+	require.False(
+		t,
+		consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonFalse), heldContext),
+	)
+	require.True(
+		t,
+		consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonFalse), allowedContext),
+	)
+	// The provider and key consents hold only on their own paths.
+	require.False(t, consentOf(piNewProviderConsent, []string{"providers"}, nil, nil))
+	require.False(t, consentOf(piNewProviderConsent, []string{"modelThinkingLevels", "stub"}, nil, nil))
+	require.True(t, consentOf(piNewProviderConsent, []string{"providers", "acme"}, nil, nil))
+	require.False(t, consentOf(piNewKeyConsent, []string{"providers", "acme"}, nil, nil))
+	require.False(t, consentOf(piNewKeyConsent, []string{"providers", "acme", "headers"}, nil, nil))
+	require.True(t, consentOf(piNewKeyConsent, []string{"providers", "acme", "apiKey"}, nil,
+		&PolicyContext{Document: piDocument(t, `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1"}}}`)}))
+	// A plain header, and a server header over an entry the rules review, are
+	// the consent's own kinds; a hostless one names no host.
+	require.False(t, consentOf(piHeaderConsent, []string{"providers", "acme", "headers", "X-Title"},
+		stringAt("agents-sandbox journeys"), &PolicyContext{Document: acmeDocument}))
+	require.True(t, consentOf(piHeaderConsent, []string{"providers", "acme", "headers", "Authorization"},
+		stringAt("Bearer token"), &PolicyContext{Document: acmeDocument}))
+	require.False(t, consentOf(piMCPServerConsent, []string{"mcpServers"}, nil, nil))
+	require.True(t, consentOf(piMCPServerConsent, []string{"mcpServers", "docs"}, &configdecode.TransferValue{
+		Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{
+			{Key: piMCPEndpointKey, Value: stringAt("https://mcp.example.net/mcp")},
+		},
+	}, nil))
+	// A provider without a reviewed endpoint names no host on its consent.
+	consent, ok := piCredentialConsent(
+		&PolicyContext{Document: piDocument(t, `{"providers":{"corp":{}}}`)},
+		"corp",
+		false,
+	)
+	require.True(t, ok)
+	require.Empty(t, consent.Host)
 }
