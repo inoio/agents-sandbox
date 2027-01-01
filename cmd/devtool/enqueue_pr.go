@@ -41,7 +41,7 @@ Environment:
   ENQUEUE_PR_SETTLE_SECONDS  How long a failed check watch waits before re-reading the PR's head, in whole seconds (default: 20).
   ENQUEUE_PR_API_VERSION     REST API version for the async merge (default: 2026-03-10).
 
-Exit status: 0 when every PR is merged or was enqueued (with --stack or --native-stack: merged); 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED review decision (or one that cannot be read), does not carry a review of its current content (or the review gate cannot read it), its head or base moved on every watch attempt, or the enqueue request failed; 2 on a usage error.
+Exit status: 0 when every PR is merged or was enqueued (with --stack or --native-stack: merged); 1 when a PR's checks failed, a PR has merge conflicts, was closed, has a base outside the stack, was dropped from the queue, still has a CHANGES_REQUESTED review decision (or one that cannot be read), does not carry a review of its current content (or the review gate cannot read it), its head or base moved on every watch attempt, a native-stack member's head moved after its watch, the native stack's trunk base moved, or the enqueue request failed; 2 on a usage error.
 `
 
 const expectedPullRequestNumber = "expected a pull request number"

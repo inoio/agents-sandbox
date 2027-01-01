@@ -362,23 +362,35 @@ func resolveStackTrunkBase(ctx context.Context, runner Runner, pr int, fallback 
 	return *stack.Base.Ref, nil
 }
 
-// BranchRequiredCheckContexts returns the required status check contexts from
-// the effective rulesets of branch.
-func BranchRequiredCheckContexts(ctx context.Context, runner Runner, branch string) ([]string, error) {
+// RequiredStatusCheck is one required status check context and, when pinned,
+// the GitHub App integration that must produce it.
+type RequiredStatusCheck struct {
+	Context       string
+	IntegrationID int64
+}
+
+// BranchRequiredStatusChecks returns the required status checks from the
+// effective rulesets of branch, preserving each check's pinned App integration.
+func BranchRequiredStatusChecks(
+	ctx context.Context,
+	runner Runner,
+	branch string,
+) ([]RequiredStatusCheck, error) {
 	path := fmt.Sprintf("repos/{owner}/{repo}/rules/branches/%s", url.PathEscape(branch))
 	rules, err := APIPaginatedSlurp[struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredStatusChecks []struct {
-				Context string `json:"context"`
+				Context       string `json:"context"`
+				IntegrationID *int64 `json:"integration_id"`
 			} `json:"required_status_checks"`
 		} `json:"parameters"`
 	}](ctx, runner, path)
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]struct{})
-	contexts := make([]string, 0)
+	seen := make(map[RequiredStatusCheck]struct{})
+	checks := make([]RequiredStatusCheck, 0)
 	for _, rule := range rules {
 		if rule.Type != "required_status_checks" {
 			continue
@@ -387,15 +399,33 @@ func BranchRequiredCheckContexts(ctx context.Context, runner Runner, branch stri
 			if check.Context == "" {
 				return nil, errors.New("required status check context is empty")
 			}
-			if _, ok := seen[check.Context]; ok {
+			required := RequiredStatusCheck{Context: check.Context, IntegrationID: 0}
+			if check.IntegrationID != nil {
+				required.IntegrationID = *check.IntegrationID
+			}
+			if _, ok := seen[required]; ok {
 				continue
 			}
-			seen[check.Context] = struct{}{}
-			contexts = append(contexts, check.Context)
+			seen[required] = struct{}{}
+			checks = append(checks, required)
 		}
 	}
-	slices.Sort(contexts)
-	return contexts, nil
+	slices.SortFunc(checks, compareRequiredStatusChecks)
+	return checks, nil
+}
+
+func compareRequiredStatusChecks(a, b RequiredStatusCheck) int {
+	if comparison := strings.Compare(a.Context, b.Context); comparison != 0 {
+		return comparison
+	}
+	switch {
+	case a.IntegrationID < b.IntegrationID:
+		return -1
+	case a.IntegrationID > b.IntegrationID:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // IssueComments reads every issue comment on pr.

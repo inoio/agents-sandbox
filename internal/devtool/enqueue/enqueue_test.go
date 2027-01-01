@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -1864,25 +1865,33 @@ func stackMember(number int, state, mergedAt string) stackFixtureMember {
 const testStackNumber = 900
 
 func stackRoute(members ...stackFixtureMember) *ghRoute {
-	encoded, err := json.Marshal(struct {
-		Number int `json:"number"`
-		Base   struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-		PullRequests []stackFixtureMember `json:"pull_requests"`
-	}{
-		Number: testStackNumber,
-		Base: struct {
-			Ref string `json:"ref"`
-		}{Ref: "main"},
-		PullRequests: members,
-	})
-	if err != nil {
-		panic(err)
+	return stackRouteBases([]string{"main"}, members...)
+}
+
+func stackRouteBases(bases []string, members ...stackFixtureMember) *ghRoute {
+	results := make([]fakeResult, len(bases))
+	for index, base := range bases {
+		encoded, err := json.Marshal(struct {
+			Number int `json:"number"`
+			Base   struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+			PullRequests []stackFixtureMember `json:"pull_requests"`
+		}{
+			Number: testStackNumber,
+			Base: struct {
+				Ref string `json:"ref"`
+			}{Ref: base},
+			PullRequests: members,
+		})
+		if err != nil {
+			panic(err)
+		}
+		results[index] = okResult(string(encoded))
 	}
 	return newRoute(
 		exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
-		okResult(string(encoded)),
+		results...,
 	)
 }
 
@@ -3901,4 +3910,501 @@ func TestPollQueueMembersTracksStateChange(t *testing.T) {
 	if lastStates[0] != "OPEN" {
 		t.Fatalf("lastStates = %v, want [OPEN]", lastStates)
 	}
+}
+
+func newWatchRunner(
+	ctx context.Context,
+	fake *fakeGH,
+	sleeper *fakeSleeper,
+) (*runner, *bytes.Buffer, *bytes.Buffer) {
+	if sleeper == nil {
+		sleeper = &fakeSleeper{}
+	}
+	var stdout, stderr bytes.Buffer
+	current := &runner{
+		ctx:      ctx,
+		options:  testOptions(42),
+		ghRunner: fake,
+		monitor:  checks.NewMonitor(fake),
+		sleeper:  sleeper,
+		stdout:   &stdout,
+		stderr:   &stderr,
+	}
+	return current, &stdout, &stderr
+}
+
+func TestNativeStackBaseResults(t *testing.T) {
+	t.Run("returns the trunk base", func(t *testing.T) {
+		fake := newFakeGH(stackRoute(stackMember(41, "open", "")))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.nativeStackBase(testStackNumber)
+
+		if base != "main" || !ok || stderr.Len() != 0 {
+			t.Fatalf("nativeStackBase = (%q, %t), stderr %q", base, ok, stderr.String())
+		}
+	})
+
+	t.Run("read error reports", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			failResult(1, "gh: stack down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.nativeStackBase(testStackNumber)
+
+		if base != "" || ok {
+			t.Fatalf("nativeStackBase = (%q, %t), want empty and false", base, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: stack down")
+		assertContains(t, "stderr", stderr.String(), "stack 900: could not read its trunk base")
+	})
+
+	t.Run("empty base reports", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"absent base": `{}`,
+			"empty ref":   `{"base":{"ref":""}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeGH(newRoute(
+					exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+					okResult(body),
+				))
+				current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+				base, ok := current.nativeStackBase(testStackNumber)
+
+				if base != "" || ok {
+					t.Fatalf("nativeStackBase = (%q, %t), want empty and false", base, ok)
+				}
+				assertContains(t, "stderr", stderr.String(), "stack 900: could not read its trunk base")
+			})
+		}
+	})
+}
+
+func TestVerifyNativeStackBaseActions(t *testing.T) {
+	t.Run("same base is stable", func(t *testing.T) {
+		fake := newFakeGH(stackRoute(stackMember(41, "open", "")))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsStable {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsStable", action)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("moved base fails with retry diagnostic", func(t *testing.T) {
+		fake := newFakeGH(stackRouteBases([]string{"release/1.0"}, stackMember(41, "open", "")))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		assertContains(
+			t,
+			"stdout",
+			stdout.String(),
+			"its trunk base moved from main to release/1.0; run the landing again",
+		)
+	})
+
+	t.Run("base read failure fails", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+			failResult(1, "gh: stack down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		if action := current.verifyNativeStackBase(testStackNumber, "main"); action != watchRefsFail {
+			t.Fatalf("verifyNativeStackBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its trunk base")
+	})
+}
+
+func TestReadWatchBaseResults(t *testing.T) {
+	t.Run("returns base on success", func(t *testing.T) {
+		fake := newFakeGH(baseRoute(42, "main"))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "main" || !ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchBase = (%q, %t), stderr %q", base, ok, stderr.String())
+		}
+	})
+
+	t.Run("rejects empty base", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":""}`),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok {
+			t.Fatalf("readWatchBase = (%q, %t), want empty and false", base, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("reports command stderr on read error", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok {
+			t.Fatalf("readWatchBase = (%q, %t), want empty and false", base, ok)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("canceled context returns false without diagnostic", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fake := newFakeGH()
+		current, _, stderr := newWatchRunner(ctx, fake, nil)
+
+		base, ok := current.readWatchBase(42)
+
+		if base != "" || ok || stderr.Len() != 0 {
+			t.Fatalf("readWatchBase = (%q, %t), stderr %q", base, ok, stderr.String())
+		}
+	})
+}
+
+func TestWatchAttemptBaseFailureReturnsFinished(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json baseRefName"),
+		failResult(1, "gh: base down\n"),
+		okResult(`{"baseRefName":"main"}`),
+	))
+	current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+	head, finished, ok := current.watchAttempt(42)
+
+	if head != "" || !finished || ok {
+		t.Fatalf("watchAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+	}
+}
+
+func TestWatchAttemptOnBaseActions(t *testing.T) {
+	t.Run("ref verification failure is fatal", func(t *testing.T) {
+		fake := newSingle(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, finished, ok := current.watchAttemptOnBase(42, "main", true, 0)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("watchAttemptOnBase = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+	})
+
+	t.Run("canceled pending sleep is fatal", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, checksPending()))
+		current, _, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{err: context.Canceled})
+
+		head, finished, ok := current.watchAttemptOnBase(42, "main", true, 0)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("watchAttemptOnBase = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+	})
+}
+
+func TestAcquireSnapshotActions(t *testing.T) {
+	t.Run("cancelled context fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		fake := newSingle()
+		current, _, _ := newWatchRunner(ctx, fake, nil)
+		attempts := 0
+
+		snapshot, action := current.acquireSnapshot(42, "main", &attempts)
+
+		if action != snapshotFail || snapshot.Required != checks.RequiredPending ||
+			len(snapshot.MissingRequired) != 0 || len(snapshot.FailedRequired) != 0 {
+			t.Fatalf("acquireSnapshot = (%+v, %v), want zero snapshot and snapshotFail", snapshot, action)
+		}
+	})
+
+	t.Run("success resets no checks attempts", func(t *testing.T) {
+		fake := newSingle()
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+		attempts := 5
+
+		snapshot, action := current.acquireSnapshot(42, "main", &attempts)
+
+		if action != snapshotReady || attempts != 0 || snapshot.Required != checks.RequiredPass {
+			t.Fatalf(
+				"acquireSnapshot = (%+v, %v), attempts %d; want ready pass and reset attempts",
+				snapshot,
+				action,
+				attempts,
+			)
+		}
+	})
+}
+
+func TestVerifyWatchRefsActions(t *testing.T) {
+	t.Run("moved head with conflict fails", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "old-head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+
+	t.Run("moved head without conflict retries attempt", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "MERGEABLE", "CLEAN"),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "old-head", "main", true, 0)
+
+		if head != "" || action != watchRefsRetryAttempt {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsRetryAttempt", head, action)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to new-head")
+	})
+
+	t.Run("untracked base returns stable head", func(t *testing.T) {
+		fake := newSingle(headRoute(42, "head"))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", false, 0)
+
+		if head != "head" || action != watchRefsStable {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want head and watchRefsStable", head, action)
+		}
+	})
+
+	t.Run("base read error fails with command stderr", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				failResult(1, "gh: base down\n"),
+			),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("empty base fails", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				okResult(`{"baseRefName":""}`),
+			),
+		)
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("canceled base read fails", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fake := newSingle(headRoute(42, "head"))
+		fake.onCall = cancelOnNthBaseRead(cancel, 1)
+		current, _, stderr := newWatchRunner(ctx, fake, nil)
+
+		head, action := current.verifyWatchRefs(42, "head", "main", true, 0)
+
+		if head != "" || action != watchRefsFail {
+			t.Fatalf("verifyWatchRefs = (%q, %v), want empty and watchRefsFail", head, action)
+		}
+		assertNotContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+}
+
+func TestSettleFailedAttemptOutcomes(t *testing.T) {
+	t.Run("empty head confirms as moved", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, ""),
+			conflictRoute(42, "MERGEABLE", "CLEAN"),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "", "main", []string{"lint"}, false)
+
+		if head != "" || finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, false, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to ?; watching the new commit")
+	})
+
+	t.Run("moved head with conflict is fatal", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "new-head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+		)
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "old-head", "main", []string{"lint"}, false)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its head moved to new-head")
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+
+	t.Run("base move retries without confirmation read", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			newRoute(
+				containsArgs("pr view 42 --json baseRefName"),
+				okResult(`{"baseRefName":"release/1.0"}`),
+			),
+			checksReadRoute(42, checksPass()),
+		)
+		current, stdout, _ := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "head", "main", []string{"lint"}, true)
+
+		if head != "" || finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, false, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its base moved to release/1.0")
+		assertNotContains(t, "stdout", stdout.String(), "its checks changed after the watch")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 0 {
+			t.Errorf("checks reads = %d, want 0 after a base move", count)
+		}
+	})
+
+	t.Run("changed confirmation with conflict is fatal", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "head"),
+			conflictRoute(42, "CONFLICTING", "DIRTY"),
+			checksReadRoute(42, checksPass()),
+		)
+		current, stdout, stderr := newWatchRunner(context.Background(), fake, &fakeSleeper{})
+
+		head, finished, ok := current.settleFailedAttempt(42, "head", "main", []string{"lint"}, false)
+
+		if head != "" || !finished || ok {
+			t.Fatalf("settleFailedAttempt = (%q, %t, %t), want empty, true, false", head, finished, ok)
+		}
+		assertContains(t, "stdout", stdout.String(), "its checks changed after the watch; watching again")
+		assertContains(t, "stderr", stderr.String(), "has merge conflicts")
+	})
+}
+
+func TestVerifySettleBaseActions(t *testing.T) {
+	t.Run("read error fails with command stderr", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			failResult(1, "gh: base down\n"),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsFail {
+			t.Fatalf("verifySettleBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "gh: base down")
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("empty base fails", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":""}`),
+		))
+		current, _, stderr := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsFail {
+			t.Fatalf("verifySettleBase = %v, want watchRefsFail", action)
+		}
+		assertContains(t, "stderr", stderr.String(), "could not read its base branch")
+	})
+
+	t.Run("moved base retries", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			containsArgs("pr view 42 --json baseRefName"),
+			okResult(`{"baseRefName":"release/1.0"}`),
+		))
+		current, stdout, _ := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsRetryAttempt {
+			t.Fatalf("verifySettleBase = %v, want watchRefsRetryAttempt", action)
+		}
+		assertContains(t, "stdout", stdout.String(), "its base moved to release/1.0")
+	})
+
+	t.Run("same base is stable", func(t *testing.T) {
+		fake := newFakeGH(baseRoute(42, "main"))
+		current, _, _ := newWatchRunner(context.Background(), fake, nil)
+
+		action := current.verifySettleBase(42, "main")
+
+		if action != watchRefsStable {
+			t.Fatalf("verifySettleBase = %v, want watchRefsStable", action)
+		}
+	})
+}
+
+func cancelOnNthBaseRead(cancel context.CancelFunc, target int) func([]string) {
+	calls := 0
+	return func(args []string) {
+		if strings.Join(args, " ") != "pr view 42 --json baseRefName" {
+			return
+		}
+		calls++
+		if calls == target {
+			cancel()
+		}
+	}
+}
+
+func countBaseReads(fake *fakeGH) int {
+	calls := 0
+	for _, call := range fake.joinedCalls() {
+		if call == "pr view 42 --json baseRefName" {
+			calls++
+		}
+	}
+	return calls
 }

@@ -742,7 +742,7 @@ func TestPullRequestBase(t *testing.T) {
 	}
 }
 
-func TestBranchRequiredCheckContexts(t *testing.T) {
+func TestBranchRequiredStatusChecks(t *testing.T) {
 	t.Run("unions sorts dedupes and filters rule types across pages", func(t *testing.T) {
 		var gotArgs string
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
@@ -764,16 +764,41 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 				]
 			]`, nil
 		})
-		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "release/1.2")
+		checks, err := BranchRequiredStatusChecks(context.Background(), runner, "release/1.2")
 		if err != nil {
-			t.Fatalf("BranchRequiredCheckContexts: %v", err)
+			t.Fatalf("BranchRequiredStatusChecks: %v", err)
 		}
-		want := []string{"hermetic", "integration (docker build)", "lint", "test"}
-		if !slices.Equal(contexts, want) {
-			t.Fatalf("contexts = %v, want %v", contexts, want)
+		want := []RequiredStatusCheck{
+			{Context: "hermetic", IntegrationID: 0},
+			{Context: "integration (docker build)", IntegrationID: 0},
+			{Context: "lint", IntegrationID: 15368},
+			{Context: "test", IntegrationID: 15368},
+		}
+		if !slices.Equal(checks, want) {
+			t.Fatalf("checks = %v, want %v", checks, want)
 		}
 		if gotArgs != "[api repos/{owner}/{repo}/rules/branches/release%2F1.2 --paginate --slurp]" {
 			t.Fatalf("args = %s", gotArgs)
+		}
+	})
+
+	t.Run("keeps distinct pinned producers for the same context sorted", func(t *testing.T) {
+		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+			return `[[{"type":"required_status_checks","parameters":{"required_status_checks":[
+				{"context":"lint","integration_id":200},
+				{"context":"lint","integration_id":100}
+			]}}]]`, nil
+		})
+		checks, err := BranchRequiredStatusChecks(context.Background(), runner, "main")
+		if err != nil {
+			t.Fatalf("BranchRequiredStatusChecks: %v", err)
+		}
+		want := []RequiredStatusCheck{
+			{Context: "lint", IntegrationID: 100},
+			{Context: "lint", IntegrationID: 200},
+		}
+		if !slices.Equal(checks, want) {
+			t.Fatalf("checks = %v, want %v", checks, want)
 		}
 	})
 
@@ -781,9 +806,9 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
 			return `[[{"type":"deletion"}]]`, nil
 		})
-		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "main")
-		if err != nil || len(contexts) != 0 {
-			t.Fatalf("contexts = %v, %v; want empty, nil", contexts, err)
+		checks, err := BranchRequiredStatusChecks(context.Background(), runner, "main")
+		if err != nil || len(checks) != 0 {
+			t.Fatalf("checks = %v, %v; want empty, nil", checks, err)
 		}
 	})
 
@@ -798,8 +823,8 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 				runner := RunnerFunc(func(context.Context, ...string) (string, error) {
 					return body, nil
 				})
-				if _, err := BranchRequiredCheckContexts(context.Background(), runner, "main"); err == nil {
-					t.Fatalf("BranchRequiredCheckContexts accepted %s", body)
+				if _, err := BranchRequiredStatusChecks(context.Background(), runner, "main"); err == nil {
+					t.Fatalf("BranchRequiredStatusChecks accepted %s", body)
 				}
 			})
 		}
@@ -810,10 +835,56 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
 			return "", wantErr
 		})
-		if _, err := BranchRequiredCheckContexts(context.Background(), runner, "main"); !errors.Is(err, wantErr) {
+		if _, err := BranchRequiredStatusChecks(context.Background(), runner, "main"); !errors.Is(err, wantErr) {
 			t.Fatalf("error = %v, want %v", err, wantErr)
 		}
 	})
+}
+
+func TestCompareRequiredStatusChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b RequiredStatusCheck
+		want int
+	}{
+		{
+			name: "context less",
+			a:    RequiredStatusCheck{Context: "lint", IntegrationID: 1},
+			b:    RequiredStatusCheck{Context: "test", IntegrationID: 0},
+			want: -1,
+		},
+		{
+			name: "context greater",
+			a:    RequiredStatusCheck{Context: "test", IntegrationID: 0},
+			b:    RequiredStatusCheck{Context: "lint", IntegrationID: 1},
+			want: 1,
+		},
+		{
+			name: "same context lower app id",
+			a:    RequiredStatusCheck{Context: "lint", IntegrationID: 100},
+			b:    RequiredStatusCheck{Context: "lint", IntegrationID: 200},
+			want: -1,
+		},
+		{
+			name: "same context higher app id",
+			a:    RequiredStatusCheck{Context: "lint", IntegrationID: 200},
+			b:    RequiredStatusCheck{Context: "lint", IntegrationID: 100},
+			want: 1,
+		},
+		{
+			name: "equal",
+			a:    RequiredStatusCheck{Context: "lint", IntegrationID: 100},
+			b:    RequiredStatusCheck{Context: "lint", IntegrationID: 100},
+			want: 0,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := compareRequiredStatusChecks(testCase.a, testCase.b); got != testCase.want {
+				t.Fatalf("compareRequiredStatusChecks() = %d, want %d", got, testCase.want)
+			}
+		})
+	}
 }
 
 func TestCollaboratorPermission(t *testing.T) {

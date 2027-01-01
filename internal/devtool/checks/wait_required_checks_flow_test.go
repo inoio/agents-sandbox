@@ -161,8 +161,20 @@ func TestWaitRefusesBaseMovementBetweenPolls(t *testing.T) {
 	if !strings.Contains(stderr, "base moved from main to release/1.0") {
 		t.Errorf("stderr = %q, want base movement diagnostic", stderr)
 	}
+	if count := strings.Count(stderr, "base moved from main to release/1.0"); count != 1 {
+		t.Errorf("base movement diagnostics = %d, want 1; stderr = %q", count, stderr)
+	}
 	if stdout != "" {
 		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	checksReads := 0
+	for _, call := range fake.calls {
+		if strings.HasPrefix(call, "pr checks ") {
+			checksReads++
+		}
+	}
+	if checksReads != 1 {
+		t.Errorf("checks reads = %d, want 1 before the base change refuses waitForHead", checksReads)
 	}
 }
 

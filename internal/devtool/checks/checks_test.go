@@ -917,6 +917,80 @@ func TestWaitForHeadReturnsNoRefWhenRetryStops(t *testing.T) {
 	}
 }
 
+func TestWaitForHeadRefusesBaseMovement(t *testing.T) {
+	fake := &fakeGH{refReplies: []ghReply{refReply(testHead, "release/1.0")}}
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	var stdout, stderr bytes.Buffer
+	w := &waiter{
+		ctx: context.Background(),
+		options: Options{
+			PullRequest: 42,
+			HeadSHA:     testHead,
+			Timeout:     time.Second,
+			Interval:    time.Second,
+			MaxBackoff:  time.Second,
+		},
+		runner:   fake,
+		monitor:  NewMonitor(fake),
+		sleeper:  &recordingSleeper{clock: clock},
+		stdout:   &stdout,
+		stderr:   &stderr,
+		headSHA:  testHead,
+		baseRef:  "main",
+		deadline: poll.NewDeadline(clock, time.Second),
+		backoff:  poll.NewBackoff(time.Second, time.Second),
+	}
+
+	ref, ok := w.waitForHead()
+
+	if ok || ref != (gh.PullRequestRef{}) {
+		t.Fatalf("waitForHead = (%+v, %t), want zero ref and false", ref, ok)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "base moved from main to release/1.0") {
+		t.Errorf("stderr = %q, want base movement diagnostic", stderr.String())
+	}
+}
+
+func TestSettleRefusesBaseMovement(t *testing.T) {
+	fake := &fakeGH{refReplies: []ghReply{refReply(testHead, "release/1.0")}}
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	var stdout, stderr bytes.Buffer
+	w := &waiter{
+		ctx: context.Background(),
+		options: Options{
+			PullRequest: 42,
+			HeadSHA:     testHead,
+			Timeout:     time.Second,
+			Interval:    time.Second,
+			MaxBackoff:  time.Second,
+		},
+		runner:   fake,
+		monitor:  NewMonitor(fake),
+		sleeper:  &recordingSleeper{clock: clock},
+		stdout:   &stdout,
+		stderr:   &stderr,
+		headSHA:  testHead,
+		baseRef:  "main",
+		deadline: poll.NewDeadline(clock, time.Second),
+		backoff:  poll.NewBackoff(time.Second, time.Second),
+	}
+
+	retry, passed := w.settle(verdict{kind: verdictPass})
+
+	if retry || passed {
+		t.Fatalf("settle = (%t, %t), want false, false", retry, passed)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "base moved from main to release/1.0") {
+		t.Errorf("stderr = %q, want base movement diagnostic", stderr.String())
+	}
+}
+
 func TestChecksVerdictRequiredOnlyOmitsAdvisory(t *testing.T) {
 	fake := &fakeGH{
 		rulesFallback: &ghReply{stdout: rulesReplyFor("lint").stdout},
