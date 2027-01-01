@@ -584,7 +584,7 @@ Scenario: strict-pi-save
   And the experimental learn gate is on
   And the strict config transfer is on
   And the host holds the harness's own config
-  And the launcher is configured with the harness's stub settings
+  And the host environment sets JOURNEYS_ACME_API_KEY
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu

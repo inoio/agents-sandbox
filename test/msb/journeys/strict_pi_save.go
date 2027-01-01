@@ -65,11 +65,24 @@ func piSaveGuestEdits() string {
 }
 
 // piSaveProviderNameEdit and piSaveMCPEnabledEdit are the sed scripts the guest
-// edit applies, keyed on the seed's exact spelling.
+// edit applies to the pretty-printed files the launcher writes into the VM.
 var (
-	piSaveProviderNameEdit = `s/"name":"Acme"/"name":"` + piSaveProviderName + `"/`
-	piSaveMCPEnabledEdit   = `s/"docs":{"enabled":false/"docs":{"enabled":true/`
+	piSaveProviderNameEdit = `s/"name": "Acme"/"name": "` + piSaveProviderName + `"/`
+	piSaveMCPEnabledEdit   = `s/"enabled": false/"enabled": true/`
 )
+
+// keepingManagedModels runs step with the stub's home files dropped, so the VM
+// holds the models file the seed imported, which declares the stub provider
+// itself. A stub file at that path replaces it, and its literal key refuses the
+// whole write-back unit.
+func keepingManagedModels(step Step) Step {
+	run := step.Run
+	step.Run = func(c *Context) error {
+		c.Harness.Stub.HomeFiles = nil
+		return run(c)
+	}
+	return step
+}
 
 // StepEditPiSaveFiles applies the journey's guest edits beside the session
 // shell, the way a user rewriting pi's files by hand would, and verifies the
@@ -99,11 +112,11 @@ var strictPiSaveJourney = Journey{
 	Steps: []Step{
 		Given(StepOwnProject("strictpisave")),
 		And(StepFreshHome()),
-		And(StepSeedStub()),
+		And(keepingManagedModels(StepSeedStub())),
 		And(StepEnableLearnMode()),
 		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedHostConfig(piSeedHostConfig)),
-		And(StepConfigureLauncherEnv()),
+		And(StepSetHostEnv(piSeedAccessKeyEnvVar, piSeedAccessValue)),
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),

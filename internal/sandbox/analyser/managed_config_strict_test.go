@@ -3273,3 +3273,25 @@ func TestStrictPiWriteBackTreatsPresentMembersAsPresent(t *testing.T) {
 	require.Equal(t, "light", saved["theme"])
 	require.Empty(t, ui.WarnCalls)
 }
+
+// A boolean under a credential-shaped key, such as a provider's authHeader, is
+// no credential: it must not hide every other `true` and keep a changed
+// boolean setting from being saved.
+func TestStrictPiWriteBackSavesABooleanBesideAProviderAuthHeader(t *testing.T) {
+	const models = `{"providers":{"acme":{"name":"Acme","baseUrl":"https://llm.example.net/v1",` +
+		`"authHeader":true,"apiKey":"sk-acme-key"}}}`
+	const settings = `{"radiusIntroShown":true,"quietStartup":false,"theme":"dark"}`
+	facts, ui := piStrictFacts(t, map[string]string{piSettingsRel: settings, piModelsRel: models},
+		map[string]string{
+			piSettingsRel: `{"radiusIntroShown":true,"quietStartup":true,"theme":"dark"}`,
+			piModelsRel:   models,
+		})
+	writePerSlugPiSettings(t, facts.Paths, settings)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, ui.WarnCalls)
+	saved, err := configdecode.Decode(configdecode.FormatJSON, []byte(piManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, true, saved["quietStartup"])
+}

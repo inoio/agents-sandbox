@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -48,14 +49,45 @@ func TestPiSaveGuestEditsTargetTheSeedSpellings(t *testing.T) {
 	}
 }
 
-// TestPiSaveProviderNameEditTargetsOneName pins the sed script on the seed's
-// provider spelling, so the journey's edit rewrites only that one.
-func TestPiSaveProviderNameEditTargetsOneName(t *testing.T) {
+// TestPiSaveGuestEditScriptsRewriteThePrettyPrintedFiles pins the sed scripts
+// on the spelling the launcher writes into the VM: an edit that matches nothing
+// leaves the journey's provider and MCP assertions vacuous.
+func TestPiSaveGuestEditScriptsRewriteThePrettyPrintedFiles(t *testing.T) {
 	t.Parallel()
-	if piSaveProviderNameEdit != `s/"name":"Acme"/"name":"`+piSaveProviderName+`"/` {
-		t.Fatal(piSaveProviderNameEdit)
+	cases := []struct{ script, input, want string }{
+		{piSaveProviderNameEdit, `      "name": "Acme",`, `      "name": "` + piSaveProviderName + `",`},
+		{piSaveMCPEnabledEdit, `      "enabled": false,`, `      "enabled": true,`},
 	}
-	if count := strings.Count(piSaveSettingsDocument(), `"name":"Acme"`); count != 0 {
-		t.Errorf("the settings document names the provider %d times, want none", count)
+	for _, testCase := range cases {
+		command := exec.Command("sed", testCase.script)
+		command.Stdin = strings.NewReader(testCase.input + "\n")
+		output, err := command.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSuffix(string(output), "\n"); got != testCase.want {
+			t.Errorf("sed %q on %q = %q, want %q", testCase.script, testCase.input, got, testCase.want)
+		}
+	}
+}
+
+// TestSeedStubKeepingManagedModelsProvisionsNoModelsFile pins that the save
+// journey's VM holds the seed's imported models file: a stub home file at that
+// path replaces it, and its literal key refuses the whole write-back unit.
+func TestSeedStubKeepingManagedModelsProvisionsNoModelsFile(t *testing.T) {
+	t.Parallel()
+	c := &Context{Harness: piHarness()}
+	var provisioned map[string]string
+	inner := Step{Name: "seed", Run: func(c *Context) error {
+		if c.Harness.Stub.HomeFiles != nil {
+			provisioned = c.Harness.Stub.HomeFiles("http://stub.invalid")
+		}
+		return nil
+	}}
+	if err := keepingManagedModels(inner).Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := provisioned[piModelsPath]; found {
+		t.Errorf("the stub still provisions %s", piModelsPath)
 	}
 }
