@@ -115,6 +115,7 @@ func functionalPaths(paths []string) []string {
 type sweepFileContribution struct {
 	fingerprint string
 	lines       int
+	changed     []string
 }
 
 type sweepContribution struct {
@@ -158,6 +159,7 @@ func compareContribution(
 		contribution.files[file.Filename] = sweepFileContribution{
 			fingerprint: fingerprint,
 			lines:       lines,
+			changed:     patchChangedLines(file.Patch),
 		}
 		contribution.totalLines += lines
 	}
@@ -165,13 +167,40 @@ func compareContribution(
 }
 
 func normalizedPatch(patch string) string {
-	lines := strings.Split(patch, "\n")
-	for index, line := range lines {
+	return strings.Join(patchChangedLines(patch), "\n")
+}
+
+func patchChangedLines(patch string) []string {
+	var changed []string
+	inHunk := false
+	for line := range strings.SplitSeq(patch, "\n") {
 		if strings.HasPrefix(line, "@@") {
-			lines[index] = "@@"
+			inHunk = true
+			continue
+		}
+		if !inHunk {
+			continue
+		}
+		if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
+			changed = append(changed, line)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return changed
+}
+
+func symmetricLineDifference(previous, current []string) int {
+	counts := make(map[string]int, len(previous))
+	for _, line := range previous {
+		counts[line]++
+	}
+	common := 0
+	for _, line := range current {
+		if counts[line] > 0 {
+			counts[line]--
+			common++
+		}
+	}
+	return len(previous) + len(current) - 2*common
 }
 
 func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
@@ -186,7 +215,7 @@ func (current sweepContribution) changedSince(previous sweepContribution) (int, 
 		}
 		if oldFile.fingerprint != file.fingerprint {
 			semantic = true
-			lines += max(file.lines-oldFile.lines, oldFile.lines-file.lines)
+			lines += symmetricLineDifference(oldFile.changed, file.changed)
 		}
 	}
 	for filename, oldFile := range previous.files {

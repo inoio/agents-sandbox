@@ -2834,8 +2834,16 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
 		h.setReviews(42, review)
-		h.setCompare("main", "old", sweepComparePayload(10, "old"))
-		h.setCompare("main", "new", sweepComparePayload(7, "new"))
+		h.setCompare(
+			"main",
+			"old",
+			sweepComparePayload(10, "@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10)),
+		)
+		h.setCompare(
+			"main",
+			"new",
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7)),
+		)
 
 		score := evaluateCandidateScore(t, h)
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 )
 
@@ -122,8 +123,15 @@ func TestFunctionalPaths(t *testing.T) {
 }
 
 func TestCompareContributionChangedSince(t *testing.T) {
-	file := func(fingerprint string, lines int) sweepFileContribution {
-		return sweepFileContribution{fingerprint: fingerprint, lines: lines}
+	file := func(fingerprint string, lines int, changed ...string) sweepFileContribution {
+		return sweepFileContribution{fingerprint: fingerprint, lines: lines, changed: changed}
+	}
+	numberedLines := func(prefix string, count int) []string {
+		result := make([]string, count)
+		for index := range result {
+			result[index] = prefix + strconv.Itoa(index)
+		}
+		return result
 	}
 	contribution := func(files map[string]sweepFileContribution) sweepContribution {
 		total := 0
@@ -134,8 +142,9 @@ func TestCompareContributionChangedSince(t *testing.T) {
 	}
 
 	t.Run("identical contribution is unchanged", func(t *testing.T) {
-		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
-		current := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
+		changed := numberedLines("+line", 10)
+		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10, changed...)})
+		current := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10, changed...)})
 		lines, semantic := current.changedSince(previous)
 		if lines != 0 || semantic {
 			t.Fatalf("changedSince() = %d/%v, want 0/false", lines, semantic)
@@ -143,8 +152,13 @@ func TestCompareContributionChangedSince(t *testing.T) {
 	})
 
 	t.Run("shrunk file counts only reverted lines", func(t *testing.T) {
-		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
-		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 7)})
+		previousLines := numberedLines("+line", 10)
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 10, previousLines...),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 7, previousLines[:7]...),
+		})
 		lines, semantic := current.changedSince(previous)
 		if lines != 3 || !semantic {
 			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
@@ -152,20 +166,53 @@ func TestCompareContributionChangedSince(t *testing.T) {
 	})
 
 	t.Run("grown file counts only added lines", func(t *testing.T) {
-		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 7)})
-		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 10)})
+		shared := numberedLines("+line", 7)
+		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 7, shared...)})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 10, append(append([]string{}, shared...), numberedLines("+new", 3)...)...),
+		})
 		lines, semantic := current.changedSince(previous)
 		if lines != 3 || !semantic {
 			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
 		}
 	})
 
-	t.Run("changed file with unchanged line count is semantic with zero delta", func(t *testing.T) {
-		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
-		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 10)})
+	t.Run("rewritten file counts replaced lines despite unchanged line count", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 100, numberedLines("+old", 100)...),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 100, numberedLines("+new", 100)...),
+		})
 		lines, semantic := current.changedSince(previous)
-		if lines != 0 || !semantic {
-			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		if lines != 200 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 200/true", lines, semantic)
+		}
+	})
+
+	t.Run("partial rewrite counts only differing changed lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 3, "+keep", "-old", "+before"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 3, "+keep", "-old", "+after"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
+
+	t.Run("duplicate changed lines use per-line counts", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 3, "+same", "+same", "+old"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 2, "+same", "+new"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 3 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
 		}
 	})
 
@@ -207,12 +254,12 @@ func TestCompareContributionChangedSince(t *testing.T) {
 
 	t.Run("multiple changed files sum their deltas", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{
-			"a.go": file("fp1", 10),
-			"b.go": file("fp1", 5),
+			"a.go": file("fp1", 10, numberedLines("+a", 10)...),
+			"b.go": file("fp1", 5, numberedLines("+b", 5)...),
 		})
 		current := contribution(map[string]sweepFileContribution{
-			"a.go": file("fp2", 13),
-			"b.go": file("fp2", 8),
+			"a.go": file("fp2", 13, numberedLines("+a", 13)...),
+			"b.go": file("fp2", 8, numberedLines("+b", 8)...),
 		})
 		lines, semantic := current.changedSince(previous)
 		if lines != 6 || !semantic {
@@ -346,6 +393,36 @@ func TestCompareContributionFingerprint(t *testing.T) {
 		}
 	})
 
+	t.Run("changed context does not change the fingerprint", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload(
+				"modified",
+				"diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -10,4 +10,4 @@\n context one\n-old\n+new\n context two",
+				"sha1",
+			),
+		)
+		contextChanged := compareContributionPayload(
+			t,
+			filePayload(
+				"modified",
+				"diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -40,4 +40,4 @@ func renamed()\n different context\n-old\n+new\n other context",
+				"sha1",
+			),
+		)
+		if first.files["a.go"].fingerprint != contextChanged.files["a.go"].fingerprint {
+			t.Fatalf(
+				"fingerprints differ across context changes: %q vs %q",
+				first.files["a.go"].fingerprint,
+				contextChanged.files["a.go"].fingerprint,
+			)
+		}
+		lines, semantic := contextChanged.changedSince(first)
+		if lines != 0 || semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/false", lines, semantic)
+		}
+	})
+
 	t.Run("changed added content changes the fingerprint", func(t *testing.T) {
 		first := compareContributionPayload(
 			t,
@@ -357,6 +434,42 @@ func TestCompareContributionFingerprint(t *testing.T) {
 		)
 		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
 			t.Fatal("fingerprints should differ when added content changes")
+		}
+		lines, semantic := changed.changedSince(first)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
+
+	t.Run("changed deleted content changes the fingerprint", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		changed := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-older\n+new", "sha1"),
+		)
+		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
+			t.Fatal("fingerprints should differ when deleted content changes")
+		}
+		lines, semantic := changed.changedSince(first)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
+
+	t.Run("hunk lines that look like file headers remain content", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n---deleted\n+++added", "sha1"),
+		)
+		changed := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n---deleted\n+++other", "sha1"),
+		)
+		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
+			t.Fatal("hunk lines beginning with --- and +++ should remain content")
 		}
 	})
 
