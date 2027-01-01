@@ -73,7 +73,12 @@ func piMCPServerEffect(
 			return runsProgram(piMCPRunsProgram)
 		}
 	}
-	if kind := lookupChild(node, "type"); kind != nil && kind.Kind == configdecode.TransferString &&
+	kind := lookupChild(node, "type")
+	if kind == nil {
+		return harmless
+	}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar never spells the stdio word"
+	if kind.Kind == configdecode.TransferString &&
 		kind.Scalar == piMCPStdioType {
 		return runsProgram(piMCPRunsProgram)
 	}
@@ -84,10 +89,14 @@ func piMCPServerEffect(
 // absent import, stdio is fixed left out with its program reason, and any
 // other word asks about the import.
 func piMCPTypeDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
-	if node.Kind == configdecode.TransferString && node.Scalar == piMCPStdioType {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar never spells the stdio word"
+	if node.Kind == configdecode.TransferString &&
+		node.Scalar == piMCPStdioType {
 		return refuseOutsideDomain(piMCPRunsProgram)
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(piMCPTypes, node.Scalar))
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="no reviewed type word is a number, boolean, or null word"
+	return wordIn(node, node.Kind == configdecode.TransferString &&
+		slices.Contains(piMCPTypes, node.Scalar))
 }
 
 // piMCPTypeEffect states the effect of a server type: stdio runs a program,
@@ -109,13 +118,20 @@ func piMCPTypeEffect(
 }
 
 // piMCPTimeoutDecision admits a positive number of seconds, the schema's
-// exclusive minimum zero.
+// exclusive minimum zero. The parse hands zero for a word it cannot read and
+// ±Inf past the float range, so the zero and infinity terms refuse them and
+// the parse's own error need not be looked at.
 func piMCPTimeoutDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferNumber {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	seconds, err := strconv.ParseFloat(node.Scalar, 64)
-	if err != nil || seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="strconv.ParseFloat only special-cases bitSize 32, so any other size behaves as the float64 one"
+	seconds, _ := strconv.ParseFloat(node.Scalar, 64)
+	if seconds <= 0 || math.IsNaN(seconds) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the zero term refuses every negative value, so the infinity term only ever sees the positive one"
+	if math.IsInf(seconds, 0) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return allow()

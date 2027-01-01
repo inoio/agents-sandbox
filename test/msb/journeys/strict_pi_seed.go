@@ -436,7 +436,9 @@ func piSeedMCPProblem(managed string) error {
 	if url != piSeedMCPURL {
 		return fmt.Errorf("want the imported remote server's URL, got %q:\n%s", url, managed)
 	}
-	if enabled, found := docs["enabled"]; !found || enabled != false {
+	// The managed server keeps the host's disabled flag as written; a missing
+	// flag reads nil, which compares unequal to the written false.
+	if docs["enabled"] != false {
 		return fmt.Errorf("want the imported remote server disabled as written:\n%s", managed)
 	}
 	if _, found := servers["local"]; found {

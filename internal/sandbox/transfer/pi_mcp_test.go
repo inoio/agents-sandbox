@@ -55,6 +55,7 @@ func TestPiMCPSeedImportsTheReviewedRemoteServer(t *testing.T) {
 	require.Equal(t, "tok-docs-1234", credential.Value)
 	require.Equal(t, []string{"mcp.example.com"}, credential.Hosts)
 	require.Equal(t, []string{"authorization"}, credential.HeaderFields)
+	require.Equal(t, "mcp-docs", credential.Provider)
 }
 
 // TestPiMCPSeedNamesTheCredentialHeadersThePlanStates pins the secret names of
@@ -266,6 +267,10 @@ func TestPiMCPSeedRefusesTheHeaderShapesItCannotHold(t *testing.T) {
 			`{"mcpServers":{"docs":{"headers":{"X-Token":"a"}}}}`,
 			"mcpServers.docs.headers.X-Token: credential-unclassified: " + piMCPHostlessKey,
 		},
+		"a url that is no string": {
+			`{"mcpServers":{"docs":{"url":7,"headers":{"X-Token":"a"}}}}`,
+			"mcpServers.docs.headers.X-Token: credential-unclassified: " + piMCPHostlessKey,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -411,6 +416,14 @@ func TestPiMCPSeedJudgesTheReviewedFieldDomains(t *testing.T) {
 			document: piMCPDocument(`{"url":"https://mcp.example.com/mcp","timeout":0}`),
 			refusals: []string{"mcpServers.docs.timeout: value-outside-domain"},
 		},
+		"a negative fraction of a second refuses": {
+			document: piMCPDocument(`{"url":"https://mcp.example.com/mcp","timeout":-0.5}`),
+			refusals: []string{"mcpServers.docs.timeout: value-outside-domain"},
+		},
+		"a fractional timeout imports": {
+			document: piMCPDocument(`{"url":"https://mcp.example.com/mcp","timeout":0.5}`),
+			refusals: []string{},
+		},
 		"a wrong kind of timeout refuses": {
 			document: piMCPDocument(`{"url":"https://mcp.example.com/mcp","timeout":"60"}`),
 			refusals: []string{"mcpServers.docs.timeout: value-outside-domain"},
@@ -478,6 +491,11 @@ func TestPiMCPEffectsStateWhatTheImportAsks(t *testing.T) {
 			effect:     EffectRunsProgram,
 			reasonPart: "runs a program",
 		},
+		"a typed http server": {
+			document: piMCPDocument(`{"type":"http"}`),
+			keyPath:  []string{"mcpServers", "docs"},
+			effect:   EffectHarmless,
+		},
 		"a reviewed description": {
 			document: piMCPDocument(`{"url":"https://mcp.example.com/mcp","description":"Docs server"}`),
 			keyPath:  []string{"mcpServers", "docs", "description"},
@@ -513,6 +531,9 @@ func TestPiMCPDecisionHelpersJudgeWrongKinds(t *testing.T) {
 		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "60"}))
 	require.Equal(t, refuse(ReasonValueOutsideDomain), piMCPTimeoutDecision(
 		&configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "nan"}))
+	// a number may spell the range words inf and nan as its scalar text.
+	require.Equal(t, refuse(ReasonValueOutsideDomain), piMCPTimeoutDecision(
+		&configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "inf"}))
 	require.Equal(t, refuse(ReasonValueOutsideDomain), piMCPTypeDecision(nil, wrongKind, nil))
 
 	require.Equal(t, undecided, piMCPServerEffect(nil, wrongKind, nil))
