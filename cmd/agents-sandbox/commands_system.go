@@ -202,6 +202,11 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 			if err := applyPreviewHome(); err != nil {
 				return err
 			}
+			// CheckAll provisions the runtime under the private home; a home too
+			// long for the sandbox sockets is refused before that install.
+			if socketErr := checkRuntimeSocketPath(); socketErr != nil {
+				return socketErr
+			}
 			if !doctor.CheckAll(cmd.Context(), docker.Get(), ui) {
 				return errors.New("preflight failed")
 			}

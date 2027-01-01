@@ -58,11 +58,13 @@ func smokeRootBase() string {
 const SmokeRootReuseEnv = "AGENTS_SANDBOX_SMOKE_ROOT"
 
 // A sandbox's control-socket path is microsandbox's private home (MsbHomeUnderRoot)
-// plus a fixed suffix microsandbox appends; it must stay below a Unix socket's
-// sun_path limit (104 bytes on macOS, the tighter of the two targets) or every
-// harness fails before its TUI with "sandbox runtime socket path is too long".
+// plus a fixed suffix microsandbox appends
+// ("/run/sandboxes/<24-digit hash>/control.sock"); it must stay below a Unix
+// socket's sun_path limit (104 bytes on macOS, the tighter of the two targets)
+// or every harness fails before its TUI with "sandbox runtime socket path is too
+// long".
 const (
-	sandboxSocketPathSuffix = 50
+	sandboxSocketPathSuffix = 52
 	sunPathLimit            = 104
 )
 

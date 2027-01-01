@@ -26,7 +26,22 @@ func CheckSocketPathLength() error {
 	if !runtimeClientIsReal() {
 		return nil
 	}
-	return checkSocketPathLength(PrivateHome(), unixSocketPathCapacity)
+	// microsandbox binds under the home's symlink-resolved path, so that is
+	// what the budget measures.
+	return checkSocketPathLength(resolveBoundHome(PrivateHome()), unixSocketPathCapacity)
+}
+
+// resolveBoundHome resolves the symlinks of path's existing ancestors and
+// leaves the components below as they are: the path microsandbox binds under.
+// The path itself need not exist yet.
+func resolveBoundHome(path string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved
+	}
+	// Resolution stops at "/" or ".", both of which EvalSymlinks resolves even
+	// when the suffix below them is missing.
+	return filepath.Join(resolveBoundHome(filepath.Dir(path)), filepath.Base(path))
 }
 
 func checkSocketPathLength(home string, capacity int) error {

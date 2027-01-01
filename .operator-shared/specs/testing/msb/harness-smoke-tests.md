@@ -262,7 +262,7 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
   and rejects a derived path that does not fit a Unix socket's `sun_path` (104 bytes on macOS, the tighter
   target), so a long `TMPDIR` — macOS's default is ~49 bytes — would fail every harness before its TUI with
   "sandbox runtime socket path is too long"; a created root (fresh or reused) is validated against the budget and
-  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 50-byte
+  rejected when it does not fit, and a fast unit test pins the default and the budget (`msb` appends a fixed 52-byte
   suffix and rejects a home above 55 bytes on Linux, microsandbox v0.7.8). The override exists because `/tmp` is a
   RAM-backed tmpfs where systemd mounts it as one, which the 10+ GiB image cache would exhaust or spend the RAM; the
   Makefile points it at the disk-backed `$(MSB_REUSE_ROOT)`;

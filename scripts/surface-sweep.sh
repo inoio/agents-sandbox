@@ -42,8 +42,9 @@ if [[ "$ROOT" != /* ]]; then
   ROOT="$(pwd -P)/$ROOT"
 fi
 # microsandbox derives its control socket from <XDG_DATA_HOME>/agents-sandbox/msb
-# and appends a fixed suffix; the sum must stay below sun_path (104).
-SOCKET_SUFFIX=50
+# and appends a fixed suffix ("/run/sandboxes/<24-digit hash>/control.sock");
+# the sum must stay below sun_path (104).
+SOCKET_SUFFIX=52
 SUN_PATH_LIMIT=104
 
 socket_path_len() {

@@ -312,9 +312,10 @@ var prepareMSBRuntime = msbruntime.PrepareRuntime
 var checkRuntimeSocketPath = msbruntime.CheckSocketPathLength
 
 // refuseLongSocketPath fails a command that would create a sandbox when none can
-// start, before it asks anything. Previews and the other commands stay usable.
+// start, before it asks anything. Dry runs create no sandbox and stay usable, as
+// do the other commands.
 func refuseLongSocketPath(cmd *cobra.Command) error {
-	if !commandNeedsMSBRuntime(cmd) || !commandRefreshesImageCache(cmd) || runoptions.ResolveMode(cmd).Previews() {
+	if !commandNeedsMSBRuntime(cmd) || !commandRefreshesImageCache(cmd) || runoptions.ResolveMode(cmd).SkipsVM() {
 		return nil
 	}
 	return checkRuntimeSocketPath()

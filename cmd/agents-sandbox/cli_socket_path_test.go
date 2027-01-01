@@ -18,7 +18,7 @@ func rejectRuntimeSocketPath(t *testing.T) {
 }
 
 func TestSandboxCreatingCommandsRefuseALongSocketPathBeforePreparing(t *testing.T) {
-	for _, args := range [][]string{{}, {cmdRun}, {cmdShell}, {cmdRun, "--dry-run-vm"}} {
+	for _, args := range [][]string{{}, {cmdRun}, {cmdShell}} {
 		initTestProjectDir(t)
 		rejectRuntimeSocketPath(t)
 		original := prepareMSBRuntime
@@ -38,8 +38,8 @@ func TestSandboxCreatingCommandsRefuseALongSocketPathBeforePreparing(t *testing.
 	}
 }
 
-func TestPreviewAndReadOnlyCommandsIgnoreALongSocketPath(t *testing.T) {
-	for _, args := range [][]string{{cmdRun, "--dry-run"}, {"list"}} {
+func TestDryRunAndReadOnlyCommandsIgnoreALongSocketPath(t *testing.T) {
+	for _, args := range [][]string{{cmdRun, "--dry-run"}, {cmdRun, "--dry-run-vm"}, {"list"}} {
 		initTestProjectDir(t)
 		rejectRuntimeSocketPath(t)
 		cmd, _ := setupCommandFixtures(t, args...)

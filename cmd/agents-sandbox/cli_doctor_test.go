@@ -111,3 +111,23 @@ func TestDoctorReportsAPrivateHomeError(t *testing.T) {
 		t.Fatalf("doctor error = %v, want the private-home failure", err)
 	}
 }
+
+func TestDoctorRefusesARuntimeHomeTooLongForSocketsBeforeInstalling(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "doctor")
+	rejectRuntimeSocketPath(t)
+	var checksRan bool
+	origCheck := doctor.SetCheckAll(func(context.Context, docker.Client, termio.Logger) bool {
+		checksRan = true
+		return true
+	})
+	t.Cleanup(func() { doctor.SetCheckAll(origCheck) })
+
+	err := cmd.Execute()
+
+	if !errors.Is(err, errSocketPathTooLong) {
+		t.Errorf("doctor error = %v, want the socket path refusal", err)
+	}
+	if checksRan {
+		t.Error("doctor ran the prerequisite checks, which install the runtime, under a refused home")
+	}
+}

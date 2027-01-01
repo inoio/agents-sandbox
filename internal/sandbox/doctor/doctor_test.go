@@ -409,18 +409,3 @@ func TestCheckAllReportsMsbRuntimeFailureWithDocsLink(t *testing.T) {
 		t.Errorf("expected the engine check still reported alongside the runtime failure, got %q", joinedMessages)
 	}
 }
-
-func TestCheckAllFailsWhenTheRuntimeHomeIsTooLongForSockets(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	mockEnsureInstalled(t, false)
-	mockCheckDocker(t, true)
-	refusal := errors.New("runtime home too long")
-	previous := SetSocketPathCheck(func() error { return refusal })
-	t.Cleanup(func() { SetSocketPathCheck(previous) })
-
-	results := collectChecks(context.Background(), docker.Get())
-
-	if !slices.ContainsFunc(results.errs, func(err error) bool { return errors.Is(err, refusal) }) {
-		t.Errorf("collectChecks() errors = %v, want the socket path refusal", results.errs)
-	}
-}
