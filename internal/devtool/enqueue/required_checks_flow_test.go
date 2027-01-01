@@ -142,6 +142,67 @@ func TestRunNoChecksRetryObservesHeadMove(t *testing.T) {
 	}
 }
 
+func TestRunNoChecksRetryObservesBaseMove(t *testing.T) {
+	noReport := failResult(1, "no checks reported\n")
+	base := newRoute(
+		containsArgs("pr view 42 --json baseRefName"),
+		okResult(`{"baseRefName":"main"}`),
+		okResult(`{"baseRefName":"main"}`),
+		okResult(`{"baseRefName":"release/1.0"}`),
+	)
+	fake := newSingle(base, checksReadRoute(42, noReport, noReport, checksPass()))
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+	assertStatus(t, result, 0)
+	assertContains(t, "stdout", result.stdout, "its base moved to release/1.0; waiting on the new base")
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+		t.Errorf("checks reads = %d, want 3 across the no-checks retries and base move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second, 2 * time.Second}) {
+		t.Errorf("sleeps = %v, want two no-checks retry delays before the base move", sleeper.delays)
+	}
+	if !fake.hasCall("sha=head-42") {
+		t.Errorf("enqueue did not pin the watched head: %v", fake.joinedCalls())
+	}
+	if !fake.hasCall("merge-async") {
+		t.Errorf("PR was not enqueued after the base move cleared")
+	}
+}
+
+func TestNativeStackNoChecksRetryObservesTrunkBaseMove(t *testing.T) {
+	noReport := failResult(1, "no checks reported\n")
+	fake := newMulti([]int{41},
+		pullStackRoute(41),
+		stackRouteBases(
+			[]string{"main", "main", "release/1.0"},
+			stackMember(41, "open", ""),
+		),
+		checksReadRoute(41, noReport, noReport),
+	)
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), nativeOptions(41), fake, nil, sleeper)
+
+	assertStatus(t, result, 1)
+	assertContains(
+		t,
+		"stdout",
+		result.stdout,
+		"stack 900: its trunk base moved from main to release/1.0; run the landing again",
+	)
+	if count := fake.countExact("pr", "checks", "41", "--json", "name,bucket,startedAt"); count != 2 {
+		t.Errorf("checks reads = %d, want 2 across the no-checks retries and trunk move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second, 2 * time.Second}) {
+		t.Errorf("sleeps = %v, want two no-checks retry delays before the trunk move", sleeper.delays)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("stack landed after its trunk base moved: %v", fake.joinedCalls())
+	}
+}
+
 func TestRunNoChecksRetryStopsWhenPRLeavesOpen(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string

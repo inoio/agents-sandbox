@@ -474,6 +474,7 @@ type snapshotAction int
 const (
 	snapshotReady snapshotAction = iota
 	snapshotRetry
+	snapshotRetryTemporary
 	snapshotFail
 )
 
@@ -499,7 +500,10 @@ func (r *runner) watchAttemptOnBase(
 	trackBase bool,
 	stackNumber int,
 ) (string, bool, bool) {
-	headBefore := r.headCommit(pr)
+	headBefore, ok := r.readWatchHead(pr)
+	if !ok {
+		return "", true, false
+	}
 	retryAttempts := 0
 	for {
 		if !r.refuseIfConflicted(pr) {
@@ -509,6 +513,8 @@ func (r *runner) watchAttemptOnBase(
 		switch action {
 		case snapshotFail:
 			return "", true, false
+		case snapshotRetryTemporary:
+			continue
 		case snapshotRetry, snapshotReady:
 		}
 		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base, trackBase, stackNumber)
@@ -540,8 +546,10 @@ func (r *runner) watchAttemptOnBase(
 }
 
 func (r *runner) readWatchBase(pr int) (string, bool) {
-	base, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
-	if r.ctx.Err() != nil {
+	base, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
 		return "", false
 	}
 	// PullRequestBase returns an empty base on error, so errors enter here too.
@@ -555,6 +563,45 @@ func (r *runner) readWatchBase(pr int) (string, bool) {
 	return base, true
 }
 
+func (r *runner) readWatchHead(pr int) (string, bool) {
+	head, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestHead(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return "", false
+	}
+	if err != nil {
+		if temporarySnapshotReadError(err) {
+			writeCommandStderr(r.stderr, err)
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+			return "", false
+		}
+		return "", true
+	}
+	return head, true
+}
+
+// readTemporaryRef runs a GitHub ref read, retrying temporary HTTP failures up
+// to waitForChecksAttempts times with RetryDelay between attempts. The returned
+// ok is false when the context ended or a retry sleep was interrupted.
+func (r *runner) readTemporaryRef(read func() (string, error)) (string, error, bool) {
+	for attempt := 0; ; attempt++ {
+		value, err := read()
+		if r.ctx.Err() != nil {
+			return "", err, false
+		}
+		if err == nil || !temporarySnapshotReadError(err) {
+			return value, err, true
+		}
+		if attempt >= waitForChecksAttempts {
+			return "", err, true
+		}
+		if !r.sleep(r.options.RetryDelay) {
+			return "", err, false
+		}
+	}
+}
+
 func (r *runner) acquireSnapshot(pr int, base string, retryAttempts *int) (checks.Snapshot, snapshotAction) {
 	snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
 	if r.ctx.Err() != nil {
@@ -565,8 +612,9 @@ func (r *runner) acquireSnapshot(pr int, base string, retryAttempts *int) (check
 		// gomutants:disable-next-line RETURN_ZERO reason="snapshotReady is the zero snapshotAction value, so *new(snapshotAction) equals snapshotReady"
 		return snapshot, snapshotReady
 	}
+	noChecks := strings.Contains(err.Error(), "no checks reported")
 	temporary := temporarySnapshotReadError(err)
-	if !strings.Contains(err.Error(), "no checks reported") && !temporary {
+	if !noChecks && !temporary {
 		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
 		return checks.Snapshot{}, snapshotFail
@@ -585,10 +633,13 @@ func (r *runner) acquireSnapshot(pr int, base string, retryAttempts *int) (check
 	if !r.sleep(r.options.RetryDelay) {
 		return checks.Snapshot{}, snapshotFail
 	}
+	if temporary && !noChecks {
+		return checks.Snapshot{}, snapshotRetryTemporary
+	}
 	return checks.Snapshot{}, snapshotRetry
 }
 
-// temporarySnapshotReadError reports whether a failed checks read is worth
+// temporarySnapshotReadError reports whether a failed GitHub read is worth
 // retrying: a gh command that exited with a transient HTTP status (a 5xx, 408,
 // or 429). Client errors, malformed output, and missing configuration are
 // permanent.
@@ -622,7 +673,10 @@ func (r *runner) verifyWatchRefs(
 	trackBase bool,
 	stackNumber int,
 ) (string, watchRefsAction) {
-	headNow := r.headCommit(pr)
+	headNow, ok := r.readWatchHead(pr)
+	if !ok {
+		return "", watchRefsFail
+	}
 	if headNow == "" || headNow != headBefore {
 		r.reportMovedHead(pr, headNow)
 		if !r.refuseIfConflicted(pr) {
@@ -645,8 +699,10 @@ func (r *runner) verifyWatchRefs(
 }
 
 func (r *runner) verifyTrackedBase(pr int, base string) watchRefsAction {
-	baseNow, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
-	if r.ctx.Err() != nil {
+	baseNow, err, ok := r.readTemporaryRef(func() (string, error) {
+		return gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	})
+	if !ok || r.ctx.Err() != nil {
 		return watchRefsFail
 	}
 	// PullRequestBase returns an empty base on error, so errors enter here too.
@@ -1457,7 +1513,7 @@ func (r *runner) reportStackMembersReadFailure(stackNumber int) {
 	fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
 }
 
-func (r *runner) nativeStackBase(stackNumber int) (string, bool) {
+func (r *runner) readNativeStackBase(stackNumber int) (string, error) {
 	var stack struct {
 		Base *struct {
 			Ref *string `json:"ref"`
@@ -1470,13 +1526,20 @@ func (r *runner) nativeStackBase(stackNumber int) (string, bool) {
 		"api",
 		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", stackNumber),
 	); err != nil {
+		return "", err
+	}
+	if stack.Base != nil && stack.Base.Ref != nil {
+		return *stack.Base.Ref, nil
+	}
+	return "", nil
+}
+
+func (r *runner) nativeStackBase(stackNumber int) (string, bool) {
+	base, err := r.readNativeStackBase(stackNumber)
+	if err != nil {
 		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
 		return "", false
-	}
-	base := ""
-	if stack.Base != nil && stack.Base.Ref != nil {
-		base = *stack.Base.Ref
 	}
 	if base == "" {
 		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
@@ -1486,8 +1549,19 @@ func (r *runner) nativeStackBase(stackNumber int) (string, bool) {
 }
 
 func (r *runner) verifyNativeStackBase(stackNumber int, base string) watchRefsAction {
-	current, ok := r.nativeStackBase(stackNumber)
-	if !ok {
+	current, err, ok := r.readTemporaryRef(func() (string, error) {
+		return r.readNativeStackBase(stackNumber)
+	})
+	if !ok || r.ctx.Err() != nil {
+		return watchRefsFail
+	}
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
+		return watchRefsFail
+	}
+	if current == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
 		return watchRefsFail
 	}
 	if current != base {
