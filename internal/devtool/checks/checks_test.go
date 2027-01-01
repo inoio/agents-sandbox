@@ -841,6 +841,7 @@ func TestWaitForHeadReturnsNoRefWhenRetryStops(t *testing.T) {
 		stdout:   &stdout,
 		stderr:   &stderr,
 		headSHA:  testHead,
+		baseRef:  "",
 		deadline: poll.NewDeadline(clock, time.Second),
 		backoff:  poll.NewBackoff(time.Second, time.Second),
 	}

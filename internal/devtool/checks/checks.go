@@ -95,6 +95,7 @@ type waiter struct {
 	stdout   io.Writer
 	stderr   io.Writer
 	headSHA  string
+	baseRef  string
 	deadline poll.Deadline
 	backoff  *poll.Backoff
 }
@@ -120,6 +121,7 @@ func Wait(
 		stdout:   stdout,
 		stderr:   stderr,
 		headSHA:  strings.ToLower(options.HeadSHA),
+		baseRef:  "",
 		deadline: poll.NewDeadline(deps.Clock, options.Timeout),
 		backoff:  poll.NewBackoff(options.Interval, options.MaxBackoff),
 	}
@@ -159,7 +161,7 @@ func (w *waiter) run() int {
 			}
 			return 1
 		}
-		retry, passed := w.settle(result, ref)
+		retry, passed := w.settle(result)
 		if retry {
 			continue
 		}
@@ -197,11 +199,14 @@ func (w *waiter) waitForHead() (gh.PullRequestRef, bool) {
 			)
 			return gh.PullRequestRef{}, false
 		}
+		if !w.checkBase(ref) {
+			return gh.PullRequestRef{}, false
+		}
 		return ref, true
 	}
 }
 
-func (w *waiter) settle(result verdict, ref gh.PullRequestRef) (bool, bool) {
+func (w *waiter) settle(result verdict) (bool, bool) {
 	refAfter, err := readRef(w.ctx, w.runner, w.deadline, w.options.PullRequest)
 	if err != nil {
 		delay := w.backoff.Next()
@@ -224,14 +229,7 @@ func (w *waiter) settle(result verdict, ref gh.PullRequestRef) (bool, bool) {
 		)
 		return false, false
 	}
-	if refAfter.BaseRef != ref.BaseRef {
-		fmt.Fprintf(
-			w.stderr,
-			"wait-for-checks: PR #%d base moved from %s to %s during the wait; rerun for the new base\n",
-			w.options.PullRequest,
-			ref.BaseRef,
-			refAfter.BaseRef,
-		)
+	if !w.checkBase(refAfter) {
 		return false, false
 	}
 	if result.kind == verdictPass {
@@ -245,6 +243,24 @@ func (w *waiter) settle(result verdict, ref gh.PullRequestRef) (bool, bool) {
 		strings.Join(result.failed, ","),
 	)
 	return false, false
+}
+
+func (w *waiter) checkBase(ref gh.PullRequestRef) bool {
+	if w.baseRef == "" {
+		w.baseRef = ref.BaseRef
+		return true
+	}
+	if ref.BaseRef != w.baseRef {
+		fmt.Fprintf(
+			w.stderr,
+			"wait-for-checks: PR #%d base moved from %s to %s during the wait; rerun for the new base\n",
+			w.options.PullRequest,
+			w.baseRef,
+			ref.BaseRef,
+		)
+		return false
+	}
+	return true
 }
 
 func (w *waiter) retry(delay time.Duration, message string) bool {

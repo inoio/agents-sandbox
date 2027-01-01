@@ -136,6 +136,34 @@ func TestWaitRefusesBaseMovement(t *testing.T) {
 	}
 }
 
+func TestWaitRefusesBaseMovementBetweenPolls(t *testing.T) {
+	fake := &requiredWaitFake{
+		refs: []ghReply{
+			refReply(testHead, "main"),
+			refReply(testHead, "release/1.0"),
+		},
+		rules: []ghReply{rulesReplyFor("lint")},
+		checks: []ghReply{
+			{stdout: checksJSON(checkEntry("lint", "pending", ""))},
+			allPass(),
+		},
+	}
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	sleeper := &recordingSleeper{clock: clock}
+
+	status, stdout, stderr := runWaitWithRunner(t, Options{Interval: time.Second}, fake, clock, sleeper)
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1; stdout %q", status, stdout)
+	}
+	if !strings.Contains(stderr, "base moved from main to release/1.0") {
+		t.Errorf("stderr = %q, want base movement diagnostic", stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+}
+
 func runWaitWithRunner(
 	t *testing.T,
 	options Options,
