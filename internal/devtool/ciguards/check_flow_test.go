@@ -1014,6 +1014,13 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
 	})
 
+	t.Run("msb PR workflow matrix dropping the group-a journeys shard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: group-a", "shard: group-c")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the group-a journeys shard")
+	})
+
 	t.Run("msb PR workflow matrix dropping a journeys shard", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
