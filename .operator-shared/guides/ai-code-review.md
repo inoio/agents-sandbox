@@ -171,8 +171,8 @@ content it reviewed, so it cannot certify the pushed head. Nothing is posted for
 Before that push, commit all changes intended for the push, then resolve the PR's base repository and branch once
 from `gh pr view <n> --json url,baseRefName` (the PR URL names the base repository, and for a stacked or release PR
 the branch is not `main`), match the `<owner>/<repo>` from the PR URL against a `git remote -v` URL, and fetch the
-branch into that remote's tracking ref with `scripts/fetch-base.sh <remote> <base-branch>` and pin the fetched commit:
-`base_ref="$(scripts/fetch-base.sh <remote> <base-branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`
+branch into that remote's tracking ref with `scripts/devtool.sh fetch-base <remote> <base-branch>` and pin the fetched commit:
+`base_ref="$(scripts/devtool.sh fetch-base <remote> <base-branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`
 (the fetch runs with hooks disabled and automatic maintenance suppressed), so both checks evaluate the same
 snapshot even if another fetch moves the tracking ref. Pass the pinned commit quoted to
 `scripts/check-base-merge.sh "$base"` (rerun the check if HEAD changes) and
@@ -183,7 +183,7 @@ only the changed Go packages
 the base cannot be resolved) and exits immediately when none changed.
 The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
 (resolving a symbolic remote-tracking base such as `origin/HEAD` to its target branch and using the fully qualified
-tracking ref `fetch-base.sh` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA
+tracking ref `devtool fetch-base` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA
 or an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits
 without compiling, so run `make compile-all` separately when you need a fresh-base compile check. A passing trial merge

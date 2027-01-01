@@ -146,14 +146,14 @@ The migration is complete. Thirty-five harnesses live in the Go `test/scripts` p
 `event-base`, `check`,
 `changelog`, `shell-portability`, `deadcode`, `surface-sweep`, `envelope`,
 `coverage-patch`,
-`check-base-merge`, `fetch-base`, and `with-run-lock` — each
-driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (twenty-two through `RunDevtool`:
+`check-base-merge`, and `with-run-lock` — each
+driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript`, or `devtool` through `RunDevtool` (twenty-three through `RunDevtool`:
 `changed-files`, `changed-packages`, `changed-targets`, `open-backport-pr`, `backport-audit`,
 `pr-review-gate`, `pr-review-state`, `pr-review-record`, `pr-review-resolve`,
 `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-checks`,
 `journeys-summary`, `check-docs`, `brain-check`, `rebase-status`,
 `upstream-drift`, `new-changelog-fragment`,
-`classify-changes`, `cleanup-merged-branches`, and `ci-guards`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
+`classify-changes`, `cleanup-merged-branches`, `ci-guards`, and `fetch-base`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
 `check-base-merge`, `fetch-base`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
 exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `RunDevtool`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
@@ -166,8 +166,9 @@ standalone tools stay bash for the same reason they always did; the documentatio
 package `internal/devtool/docscheck` behind `devtool check-docs` (with `devtool docs-linkcheck` composing it and
 `devtool docs-examples`), the change classifier is now
 the Go package `internal/devtool/classify` behind `devtool classify-changes`, merged-branch cleanup is
-`internal/devtool/cleanup` behind `devtool cleanup-merged-branches`, and the CI guard checker is
-`internal/devtool/ciguards` behind `devtool ci-guards`.
+`internal/devtool/cleanup` behind `devtool cleanup-merged-branches`, the CI guard checker is
+`internal/devtool/ciguards` behind `devtool ci-guards`, and the hooks-disabled base-branch fetch helper is
+`internal/devtool/basefetch` behind `devtool fetch-base`.
 
 A fake command re-execs the race-instrumented test binary, and a race-instrumented process sleeps
 `atexit_sleep_ms` (1000 ms by default) on a clean exit — to give other threads time to report a

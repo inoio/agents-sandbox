@@ -94,7 +94,7 @@ tests never execute is the failure mode this catches.
 fail-open warning when `codecov/patch` at the head is failing, pending, missing, or unreadable without changing its
 verdict, and `make check-branch-changes` prints a `make coverage-patch` reminder after a passing selection rather
 than running the full instrumented suite in the fast loop.
-Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/fetch-base.sh <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
+Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/devtool.sh fetch-base <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
 disabled, automatic maintenance suppressed) and pass the pinned commit quoted:
 `make coverage-patch PKGS=./... BASE="$base"` once at the final head (clear any exported scoped `PKGS` so the profile
 covers the whole module), or `make coverage-patch-changed BASE="$base"` while iterating to check only the changed Go packages
@@ -113,7 +113,7 @@ computes the coverage of the production Go lines the branch diff `BASE...HEAD` a
 without a slash is resolved relative to the working directory rather than `PATH`; a path that is not an executable
 file exits 2); the test suite builds the helper once and passes it through this override for every case. Before fetching
 an `origin/` base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully
-qualified tracking ref printed by `fetch-base.sh` is used for the merge-base and diff so a tag or local branch named like
+qualified tracking ref printed by `devtool fetch-base` is used for the merge-base and diff so a tag or local branch named like
 `origin/<base>` cannot shadow it. The script also runs directly
 against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
 origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`
@@ -142,3 +142,20 @@ merged with its base branch. A branch behind its base can still show a spurious 
 local check is clean; if Codecov reports one, align the branch with its base (merge or rebase) and rerun rather than
 merging pre-emptively. Read the profile `make coverage` writes, never one taken with `-coverpkg`: CI measures each
 package by its own tests only, so a line only another package's tests execute is a patch miss.
+
+## Base fetch and resolution
+
+`internal/devtool/basefetch` behind `devtool fetch-base` owns the hooks-disabled fetch and base-name
+resolution shared by `coverage-patch` and `check-base-merge`. `devtool fetch-base [--repo DIR] <remote> <branch>`
+resolves the repository (default CWD), verifies it is a Git repository, fetches `refs/heads/<branch>` from
+`<remote>` into `refs/remotes/<remote>/<branch>` with an empty temporary `core.hooksPath` and
+`--no-auto-maintenance`, then prints `refs/remotes/<remote>/<branch>`. Every helper Git command strips inherited
+`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, and pathspec-mode
+variables while honoring repository-local config. Usage, directory, repository, and fetch errors exit 2; success
+exits 0. Base resolution treats a full 40- or 64-hex SHA or a `refs/...` name as given; otherwise, when `origin`
+exists, it normalizes an unprefixed base to `origin/<base>` unless it already names another configured remote.
+When fetching is enabled and the normalized base is under `origin/`, it resolves a symbolic remote-tracking ref
+such as `origin/HEAD` to its target branch, fetches that branch, and resolves the tip through the fully qualified
+fetched ref so a colliding tag or local branch cannot shadow it. A failed fetch or unresolved base returns the
+fetch or resolve error with the normalized base name. `test/scripts/fetch_base_test.go` drives the real CLI
+through `RunDevtool`, while package unit tests cover the runner seams and environment filtering.

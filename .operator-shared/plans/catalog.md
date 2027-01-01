@@ -41,6 +41,3 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-31-opencode2-commands.md`
   - Description: Plan for #1407: opencode2 local MCP commands first, `cwd`/`environment` right after so the docs example imports, `formatter` entries next, scripts import last.
   - Read If: #1407 or #1458 step M; opencode2 strict-transfer `mcp`/`formatter` rows; the command offer; a per-profile hookcheck agent.
-- `plans/2027-01-01-fetch-base-devtool.md`, `plans/2027-01-01-fetch-base-devtool-plan.md`
-  - Description: Design and TDD plan for porting scripts/fetch-base.sh to devtool fetch-base over internal/devtool/basefetch.
-  - Read If: Porting fetch-base; basefetch runner, hooks-disabled fetch, base normalization, or base-fetch CLI tests.
