@@ -638,7 +638,19 @@ func (r *sweepRun) readEvents(candidate sweepCandidate) ([]gh.IssueEvent, int) {
 			firstLine(commandErrorText(err)),
 		))
 	}
-	return events, 0
+	timeline, err := gh.APIPaginatedRaw[gh.IssueEvent](
+		r.ctx,
+		r.deps.GH,
+		fmt.Sprintf("repos/{owner}/{repo}/issues/%d/timeline", candidate.number),
+	)
+	if err != nil {
+		return nil, r.fail(fmt.Sprintf(
+			"could not read PR #%d timeline: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	return append(events, timeline...), 0
 }
 
 func (r *sweepRun) hasRecentTrigger(
@@ -750,7 +762,8 @@ func latestReviewedHead(
 	reviews []gh.Review,
 	comments []gh.IssueComment,
 ) (string, int64) {
-	latestEpoch := int64(-1)
+	latestOrder := int64(-1)
+	reviewEpoch := int64(-1)
 	head := ""
 	for _, review := range reviews {
 		if review.Login() != sweepCodeRabbitLogin || review.CommitID == "" {
@@ -760,12 +773,13 @@ func latestReviewedHead(
 			continue
 		}
 		at, err := parseTimestamp(review.SubmittedAt)
-		// gomutants:disable-next-line BRANCH_IF reason="parseTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestEpoch of -1, so letting it fall through selects nothing"
+		// gomutants:disable-next-line BRANCH_IF reason="parseTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestOrder of -1, so letting it fall through selects nothing"
 		if err != nil {
 			continue
 		}
-		if at.Unix() > latestEpoch {
-			latestEpoch = at.Unix()
+		if at.Unix() > latestOrder {
+			latestOrder = at.Unix()
+			reviewEpoch = at.Unix()
 			head = review.CommitID
 		}
 	}
@@ -778,21 +792,44 @@ func latestReviewedHead(
 			continue
 		}
 		at, err := commentTimestamp(comment)
-		// gomutants:disable-next-line BRANCH_IF reason="commentTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestEpoch of -1, so letting it fall through selects nothing"
+		// gomutants:disable-next-line BRANCH_IF reason="commentTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestOrder of -1, so letting it fall through selects nothing"
 		if err != nil {
 			continue
 		}
-		if at.Unix() > latestEpoch {
-			latestEpoch = at.Unix()
+		if at.Unix() > latestOrder {
+			latestOrder = at.Unix()
 			head = commit
+			reviewEpoch = summaryReviewEpoch(comment)
 		}
 	}
-	return head, latestEpoch
+	return head, reviewEpoch
+}
+
+func summaryReviewEpoch(comment gh.IssueComment) int64 {
+	created, err := parseTimestamp(comment.CreatedAt)
+	if err != nil {
+		// Without a creation time, any base change counts as after the review
+		// so the comparison stays neutral.
+		return -1
+	}
+	return created.Unix()
+}
+
+func baseChangeEvent(event string) bool {
+	switch event {
+	case "base_ref_changed",
+		"base_ref_force_pushed",
+		"automatic_base_change_succeeded",
+		"automatic_base_change_failed":
+		return true
+	default:
+		return false
+	}
 }
 
 func baseChangedSince(events []gh.IssueEvent, reviewEpoch int64) bool {
 	for _, event := range events {
-		if event.Event != "base_ref_changed" {
+		if !baseChangeEvent(event.Event) {
 			continue
 		}
 		at, err := parseTimestamp(event.CreatedAt)
