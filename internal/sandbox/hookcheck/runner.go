@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// nodeCommands are the programs of the node family a harness starts without a
-// shell. The managed base image lacks node, so the import offers node for them.
+// nodeCommands are the programs of the node family the managed base image
+// lacks and the offered node block installs. The import offers node for them,
+// whether a shell reads the command or a harness starts it without one.
 var nodeCommands = []string{Node, "nodejs", "npm", "npx"}
 
 var (
