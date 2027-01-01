@@ -338,7 +338,8 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 				text += " (" + detail + ")"
 				whole = t.showable(text)
 			}
-		case setting.part.mcpServer != "" && lookupChild(node, keyURL) != nil:
+		case setting.part.mcpServer != "" && isClaudeMCPDocument(setting.file) &&
+			lookupChild(node, keyURL) != nil:
 			if address := lookupChild(node, keyURL); address.Kind == configdecode.TransferString {
 				text, whole = address.Scalar, t.showable(address.Scalar)
 			}

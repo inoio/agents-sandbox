@@ -753,7 +753,9 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   new file at the locked walk refuses the unit.
 - **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
   installs only when every listed setting is recommended for taking over; otherwise the
-  refusal names the others and `--setup`.
+  refusal names the others and `--setup`. A setting whose refusal is marked `NotRead` (one the harness does not read, or
+  a claude-code projected state-file MCP server, which only the summary's choice can take over) is left out and reported
+  instead of refusing the unit.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
@@ -971,14 +973,18 @@ URL. Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a 
 A literal credential in `env`, `url` or `args` leaves the server out, with a message naming `env.secret.yaml` and
 `${NAME}`: no host scopes it. Whole `${NAME}` references in `env` stay and resolve from the sandbox environment and are
 no secret dependency; any `${VAR:-default}`, `{env:NAME}` or other reference in `env`, and any `${NAME}` or other
-reference in `url`, `command` or `args`, leaves the server out. A header that is a credential or a reference needs a
-secret and leaves the server out with the reason naming `env.secret.yaml` and `${NAME}`; a plain non-credential header
-is admitted. Literal credentials of the projection join the [screened values](#screened-values), also for a server left
-out, read from the projection only; a left-out server stays on the host and is named with its reason.
+reference in `url`, `command` or `args`, leaves the server out. A header travels only when its name is on the reviewed
+plain-header list (`readback.IsPlainPiHeaderName`) and its value holds no credential or reference; any other header — a
+credential or reference, or a name off the plain list such as `X-Honeycomb-Team` or `X-Pat` — needs a secret and leaves
+the server out with the reason naming `env.secret.yaml` and `${NAME}`. Literal credentials of the projection join the
+[screened values](#screened-values), also for a server left out, read from the projection only; a left-out server stays
+on the host and is named with its reason.
 
-The strict write-back reads neither `~/.claude.json` nor `mcp.json`; the `mcpServers` table of `settings.json` stays
-refused as [above](#claude-code-settingsjson). Without `strict-config-transfer`, step 1's not-imported note stays and
-no server is imported.
+Without a terminal (`ChooseSettings` nil) the projection's servers are left out and reported as `NotRead` while
+`settings.json` still imports; no empty `mcp.json` is installed. The strict write-back reads neither `~/.claude.json`
+nor `mcp.json`; the `mcpServers` table of `settings.json` stays refused as
+[above](#claude-code-settingsjson). Without `strict-config-transfer`, step 1's not-imported note stays and no server is
+imported.
 
 ### codex `config.toml`
 

@@ -114,6 +114,29 @@ func TestStrictSeedClaudeMCPLeavesOutServersNeedingASecretWithReason(t *testing.
 	require.Contains(t, byItem["mcpServers.helper"].Reason, "headersHelper")
 }
 
+// Without a terminal the settings.json import must proceed as before while the
+// projected state-file servers are left out and reported, not refusing the unit.
+func TestStrictSeedClaudeMCPWithoutATerminalLeavesServersOutAndImportsSettings(t *testing.T) {
+	state := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"},` +
+		`"tools":{"command":"npx"},"bad":{"command":"npx","oauth":true}}}`
+	slugDir, _, result, err := claudeMCPStrictSeed(t,
+		state, "/home/you/work/widget", SeedOptions{})
+
+	require.NoError(t, err)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "sonnet")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "mcp.json"))
+	require.Equal(t, []string{"mcpServers.bad", "mcpServers.docs", "mcpServers.tools"},
+		sortedStrings(result.LeftOutSettings))
+	require.Len(t, result.NotImported, 3)
+	reportFile := filepath.Join(slugDir, "claude", "mcp.json")
+	for _, note := range result.NotImported {
+		require.Equal(t, reportFile, note.File)
+		require.Contains(t, note.Reason, "without a terminal")
+	}
+}
+
 func TestStrictSeedClaudeMCPUnreadableStateFileImportsNoServerAndSaysSo(t *testing.T) {
 	slugDir, _, result, err := claudeMCPStrictSeed(t,
 		`{"mcpServers":{"secret":{"command":"cat /etc/secret"}},"trailing`, "",

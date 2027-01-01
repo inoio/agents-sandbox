@@ -173,6 +173,11 @@ type PolicyContext struct {
 	// a policy can still tell a value referred to one of them.
 	//exhaustruct:optional
 	LeftOut [][]string
+	// Unattended is true when no terminal can ask about a setting the user
+	// tier leaves open, so a policy may refuse an optional entry to be left out
+	// and reported instead of failing its unit.
+	//exhaustruct:optional
+	Unattended bool
 }
 
 // CompareMode is how the write-back compares a path with the baseline.
@@ -368,6 +373,11 @@ type TransferRequest struct {
 	// setting, which leaves what the walk refuses in any case.
 	//exhaustruct:optional
 	authorizeAll bool
+	// Unattended is true when no terminal can ask the user about an unreviewed
+	// setting; a policy may leave such an optional entry out instead of refusing
+	// its unit.
+	//exhaustruct:optional
+	Unattended bool
 	// Baseline is the recorded start effect, when a write-back asks whether a
 	// credential is unchanged.
 	//exhaustruct:optional
@@ -702,6 +712,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 			UnitDocuments:       req.UnitDocuments,
 			Baseline:            req.Baseline,
 			LeftOut:             req.LeftOut,
+			Unattended:          req.Unattended,
 		},
 		walk:               &walk,
 		assumeAuthorized:   req.authorizeAll,

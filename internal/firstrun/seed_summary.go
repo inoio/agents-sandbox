@@ -95,6 +95,7 @@ func (run seedRun) offerSettings(
 	}
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	request, results, readable := run.unitRequest(policy, members, patterns, declared, nil)
+	request.Shared.Unattended = opts.ChooseSettings == nil
 	// Recorded also when nothing is asked: the lock must see the same files.
 	collected.seen = unitFingerprints(results)
 	if len(readable) != len(members) {
@@ -326,7 +327,7 @@ func annotateClaudeMCPScopes(review transfer.ImportReview, scopes map[string]str
 		} else {
 			setting.Shown += " (" + scope + " scope)"
 		}
-		if setting.Refusal != nil {
+		if setting.Refusal != nil && !setting.Refusal.NotRead() {
 			refusal := *setting.Refusal
 			if refusal.Meaning == "" {
 				refusal.Meaning = scope + " scope"

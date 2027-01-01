@@ -84,7 +84,7 @@ value. Logins are not imported — sign in inside the sandbox.
 | Agent | The import copies | A learning session saves |
 | --- | --- | --- |
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
-| Claude Code | The reviewed rows of `~/.claude/settings.json`; the MCP servers of `~/.claude.json` without header credentials; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
+| Claude Code | The reviewed rows of `~/.claude/settings.json`; the MCP servers of `~/.claude.json` with reviewed plain headers only; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
 | pi | The reviewed rows of `~/.pi/agent/settings.json` and the reviewed providers of `~/.pi/agent/models.json` | Nothing: the reviewed save for pi has not landed, so a session's changed pi setting is reported instead. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
@@ -188,11 +188,13 @@ reviewed; a server with any other member such as `headersHelper` or `oauth` is l
 program and is not preselected. A remote `url` must be `https` with a literal DNS host, no userinfo, query or fragment.
 A literal credential in `env`, `url` or `args` leaves the server out, as does a reference in `url`, `command`, `args`
 or a `${VAR:-default}` or `{env:NAME}` in `env`; a whole `${NAME}` in `env` stays and resolves from the sandbox
-environment. A server with a header credential or header reference is left out with a reason naming `env.secret.yaml`
-and `${NAME}`. A file that is unreadable, over its size bound or not JSON imports no server and is named without its
-content. An existing `claude/mcp.json` is never overwritten. The menu also offers "Learn from my host setup" when the
-only host config is such a server, and the recorded decision's hash covers only the projected servers, so Claude Code's
-other state writes do not re-open the menu.
+environment. A header is copied only when its name is a reviewed plain header (`Accept`, `X-Title`, and the few like
+them) and its value is no credential or reference; any other header, such as `X-Honeycomb-Team` or `X-Pat`, leaves the
+server out with a reason naming `env.secret.yaml` and `${NAME}`. A file that is unreadable, over its size bound or not
+JSON imports no server and is named without its content. An existing `claude/mcp.json` is never overwritten. Without a
+terminal the `settings.json` settings still import and the state-file servers are left out and listed as not imported.
+The menu also offers "Learn from my host setup" when the only host config is such a server, and the recorded decision's
+hash covers only the projected servers, so Claude Code's other state writes do not re-open the menu.
 
 ### Choosing what to import
 

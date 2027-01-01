@@ -15,6 +15,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
@@ -62,10 +63,15 @@ const (
 	// mcpServers table out: claude-code reads its MCP servers from its state
 	// file, not from settings.json.
 	claudeMCPServersNotReadMeaning = "claude-code does not read servers from settings.json"
-	claudeMCPProjectionFile        = ".claude.json"
-	claudeMCPManagedFile           = "mcp.json"
-	keyArgs                        = "args"
-	keyURL                         = "url"
+	// claudeMCPProjectionUnchosenMeaning is why an import without a terminal
+	// leaves the projected state-file servers out: they can be taken over only
+	// in the import summary, which needs a terminal.
+	claudeMCPProjectionUnchosenMeaning = "needs your decision in the import summary, and without a terminal " +
+		"nothing is asked"
+	claudeMCPProjectionFile = ".claude.json"
+	claudeMCPManagedFile    = "mcp.json"
+	keyArgs                 = "args"
+	keyURL                  = "url"
 )
 
 // claudeMCPAllowedTypes are the MCP server types claude-code documents.
@@ -445,10 +451,11 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
-// NotRead reports a refusal of an entry the harness does not read from the file,
-// which an import may leave out without asking.
+// NotRead reports a refusal of an entry an import may leave out without asking:
+// one the harness does not read from the file, or one only the import summary's
+// choice can take over when no terminal can ask.
 func (r TransferRefusal) NotRead() bool {
-	return r.Meaning == claudeMCPServersNotReadMeaning
+	return r.Meaning == claudeMCPServersNotReadMeaning || r.Meaning == claudeMCPProjectionUnchosenMeaning
 }
 
 // claudeMCPServersNotRead decides the mcpServers table itself. The seed
@@ -485,6 +492,9 @@ func claudeMCPProjectionDecision(
 		decision.ChildrenDecided = true
 		return decision
 	case 2:
+		if ctx.Unattended {
+			return claudeMCPRefuse(ReasonValueOutsideDomain, claudeMCPProjectionUnchosenMeaning)
+		}
 		return claudeMCPServerEntryDecision(node)
 	default:
 		return claudeMCPServerMemberDecision(keyPath, node, ctx)
@@ -705,8 +715,9 @@ func claudeMCPDollarReferencesOnly(value string) bool {
 }
 
 // claudeMCPHeadersDecision decides a projected server's headers table and each
-// entry. Header credentials and references need a secret and are left out
-// until header tokens are imported.
+// entry. Only a reviewed plain header travels; any other header name, and a
+// credential or reference in a plain header, needs a secret and leaves the
+// server out until header tokens are imported.
 func claudeMCPHeadersDecision(keyPath []string, node *configdecode.TransferValue) Decision {
 	if len(keyPath) == 3 {
 		if node.Kind != configdecode.TransferObject {
@@ -726,22 +737,23 @@ func claudeMCPHeadersDecision(keyPath []string, node *configdecode.TransferValue
 	if !httpHeaderName.MatchString(header) || slices.Contains(mcpNeverCopiedHeaders, strings.ToLower(header)) {
 		return claudeMCPRefuse(ReasonMCPHeaderUnsupported, "has a header agents-sandbox does not import")
 	}
+	if !readback.IsPlainPiHeaderName(header) {
+		return claudeMCPCredentialHeaderRefusal()
+	}
 	value := node.Scalar
 	if strings.TrimSpace(value) == "" {
 		return claudeMCPAllow()
 	}
-	if claudeMCPCredentialHeader(header) || claudeMCPTextCredential(value) || holdsReference(value) ||
-		strings.Contains(value, "${") {
-		return claudeMCPRefuse(ReasonExcludedPath,
-			"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
-				"reference it as `${NAME}`")
+	if claudeMCPTextCredential(value) || holdsReference(value) || strings.Contains(value, "${") {
+		return claudeMCPCredentialHeaderRefusal()
 	}
 	return claudeMCPAllow()
 }
 
-func claudeMCPCredentialHeader(header string) bool {
-	return strings.EqualFold(header, "authorization") || strings.EqualFold(header, "x-api-key") ||
-		mcpCredentialHeader(header)
+func claudeMCPCredentialHeaderRefusal() Decision {
+	return claudeMCPRefuse(ReasonExcludedPath,
+		"holds a header credential, which needs a secret; declare it in `env.secret.yaml` and "+
+			"reference it as `${NAME}`")
 }
 
 func claudeMCPAllow() Decision {

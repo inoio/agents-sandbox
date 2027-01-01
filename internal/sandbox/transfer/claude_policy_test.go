@@ -1165,12 +1165,15 @@ func TestClaudeCodeDefaultModeOffersAnOffListWord(t *testing.T) {
 	}
 }
 
-// Only the refusal of the entries claude-code does not read may be left out
-// without asking.
-func TestNotReadMarksOnlyTheUnreadEntriesRefusal(t *testing.T) {
-	unread := TransferRefusal{Meaning: claudeMCPServersNotReadMeaning}
-	if !unread.NotRead() {
-		t.Error("the unread entries' refusal is not marked as not read")
+// Only the refusals an import may leave out without asking are marked NotRead.
+func TestNotReadMarksOnlyTheRefusalsTheImportMayLeaveOut(t *testing.T) {
+	for name, refusal := range map[string]TransferRefusal{
+		"unread entries":      {Meaning: claudeMCPServersNotReadMeaning},
+		"unchosen projection": {Meaning: claudeMCPProjectionUnchosenMeaning},
+	} {
+		if !refusal.NotRead() {
+			t.Errorf("the %s refusal is not marked as not read", name)
+		}
 	}
 	if FileRefusal(ReasonValueOutsideDomain).NotRead() {
 		t.Error("another refusal is marked as not read")
@@ -1202,9 +1205,9 @@ func TestClaudeCodePolicyAdmitsTheProjectedStateFileMCPTables(t *testing.T) {
 			`"env":{"NODE_ENV":"production","TOKEN":"${TOKEN}","MCP_ENDPOINT":"https://${HOST}/mcp",` +
 			`"PATH":"${HOME}/tools"}}}}`,
 		"empty header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
-			`"headers":{"X-Tenant":""}}}}`,
+			`"headers":{"X-Title":""}}}}`,
 		"plain header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
-			`"headers":{"X-Tenant":"prod"}}}}`,
+			`"headers":{"X-Title":"prod"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1213,6 +1216,24 @@ func TestClaudeCodePolicyAdmitsTheProjectedStateFileMCPTables(t *testing.T) {
 			require.Empty(t, result.Refusals, name)
 			require.Empty(t, result.Dependencies, name)
 			require.NotEmpty(t, result.Content, name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutHeadersWhoseNamesAreNotPlain(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{"X-Honeycomb-Team", "X-Pat", "X-Tenant"} {
+		t.Run(header, func(t *testing.T) {
+			t.Parallel()
+			document := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+				`"headers":{"` + header + `":"plainvalue"}}}}`
+			result := claudeMCPSeed(t, document)
+
+			require.Len(t, result.Refusals, 1, header)
+			require.Contains(t, result.Refusals[0].Explanation(), "env.secret.yaml", header)
+			require.Contains(t, result.Refusals[0].Explanation(), "${NAME}", header)
+			require.NotContains(t, result.Refusals[0].Explanation(), "plainvalue", header)
+			require.Empty(t, result.Content, header)
 		})
 	}
 }
@@ -1249,6 +1270,10 @@ func TestClaudeCodeProjectionLeavesOutCredentialsWithoutAHost(t *testing.T) {
 			`"headers":{"Authorization":"Bearer opaque-token-value"}}}}`,
 		"header reference": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
 			`"headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}`,
+		"plain header literal": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"X-Title":"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
+		"plain header reference": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"X-Title":"Bearer ${DOCS_TOKEN}"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1420,6 +1445,11 @@ func TestClaudeCodeProjectionDecisionsDirectlyCoverTheGuards(t *testing.T) {
 		[]string{"mcpServers"}, servers, &PolicyContext{
 			Direction: TransferSeed, Path: claudeMCPProjectionPath, Document: document,
 		}).Disposition)
+	unattended := policy.Decides([]string{"mcpServers", "docs"}, server, &PolicyContext{
+		Direction: TransferSeed, Path: claudeMCPProjectionPath, Document: document, Unattended: true,
+	})
+	require.Equal(t, Refuse, unattended.Disposition)
+	require.True(t, TransferRefusal{Meaning: unattended.Meaning}.NotRead())
 	number := &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "5"}
 	require.Equal(t, Refuse, claudeMCPEnvDecision(
 		[]string{"mcpServers", "docs", "env", "A"}, number).Disposition)

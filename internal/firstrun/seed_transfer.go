@@ -321,21 +321,35 @@ func (run seedRun) transferSeedUnit(
 				"If a config override replaces it, edit the config your agent actually uses.", run.targetDir)
 		return unit
 	}
-	for _, file := range walked {
-		unit.droppedState = append(unit.droppedState, droppedState(file.result)...)
-		switch {
-		case !file.copied:
-			unit.checkedOnly = append(unit.checkedOnly, file.hostPath)
-		case len(file.result.Content) != 0:
-			// A TOML file that held only state and hooks has nothing left to copy.
-			unit.installs = append(unit.installs, file)
-		}
-	}
+	run.collectInstalls(walked, &unit)
 	if len(unit.installs) > 0 {
 		// A pattern no copy installs under would authorize nothing yet.
 		unit.acceptedPatterns = decl.raw
 	}
 	return unit
+}
+
+// collectInstalls records what each walked member contributes to the unit.
+func (run seedRun) collectInstalls(walked []transferredFile, unit *transferUnit) {
+	for _, file := range walked {
+		unit.droppedState = append(unit.droppedState, droppedState(file.result)...)
+		switch {
+		case !file.copied:
+			unit.checkedOnly = append(unit.checkedOnly, file.hostPath)
+		case len(file.result.Content) != 0 && !emptyClaudeMCPProjection(run.agentName, file):
+			// A TOML file that held only state and hooks, or a claude-code
+			// projection whose servers all stayed on the host, has nothing
+			// left to copy.
+			unit.installs = append(unit.installs, file)
+		}
+	}
+}
+
+// emptyClaudeMCPProjection reports whether the member is claude-code's
+// projected state file with no server left in it after the import's choices.
+func emptyClaudeMCPProjection(agentName string, file transferredFile) bool {
+	return agentName == claudeCodeName && isClaudeStatePath(file.hostPath) &&
+		file.result.Original != nil && len(file.result.Original.Root.Members) == 0
 }
 
 // droppedState names the state a member's walk removed.
@@ -441,7 +455,7 @@ func (run seedRun) unitRequest(
 			PrunePlugins:  transfer.PluginSelection{Fingerprint: "", Left: nil},
 			PruneCommands: transfer.CommandSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.
-			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Baseline: nil,
+			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Unattended: false, Baseline: nil,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			hostPath := members[readable[position]].hostPath
