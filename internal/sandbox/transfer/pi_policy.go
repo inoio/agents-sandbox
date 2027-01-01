@@ -1,6 +1,6 @@
 package transfer
 
-// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|undecided|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision, undecided the zero settingEffect, and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
 	"math"
@@ -99,7 +99,7 @@ func piModelGlob(term string) bool {
 // pi builds in. The thinking level of a model another provider supplies is not
 // reviewed until that provider's own file imports.
 func piReviewModelKey(key string) bool {
-	if !piModelID.MatchString(key) || piTokenShapedModel(key) || strings.Contains(key, ":") {
+	if !piModelID.MatchString(key) || piTokenShapedModel(key) {
 		return false
 	}
 	provider, _, qualified := piModelProviderOf(key)
@@ -124,7 +124,8 @@ func piBuiltinTool(name string) bool {
 // piBuiltinExtension reports whether name loads a built-in extension in the
 // +builtin:<id> form pi's resources carry.
 func piBuiltinExtension(name string) bool {
-	return strings.HasPrefix(name, "+") && slices.Contains(piBuiltinExtensions, name[1:])
+	id, added := strings.CutPrefix(name, "+")
+	return added && slices.Contains(piBuiltinExtensions, id)
 }
 
 // piRemovesTool reports whether an entry of the tools or resources list removes
@@ -195,21 +196,23 @@ var piPlainStringRow = valueRow(func(node *configdecode.TransferValue) Decision 
 	return wordIn(node, piReviewedPlainString(node.Scalar))
 })
 
-// piReviewedPlainString reports whether text is a plain string of that shape
-// and no opaque run, around 32 reference-free characters that read as a token.
+// piReviewedPlainString reports whether text is no opaque run that reads as a
+// token, around 32 reference-free characters the walk's reference and
+// unknown-word rules share: an opaque run the row copies wordlessly could be
+// a credential, so it stays with the user tier.
 func piReviewedPlainString(text string) bool {
-	return !holdsReference(text) && !opaqueModelName.MatchString(text)
+	return !opaqueModelName.MatchString(text)
 }
 
 // piProviderDecision admits the pinned built-in provider ids.
 func piProviderDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && slices.Contains(piBuiltinProviders, node.Scalar) {
+	if node.Kind != configdecode.TransferString {
+		return refuseNonString(node)
+	}
+	if slices.Contains(piBuiltinProviders, node.Scalar) {
 		return allow()
 	}
-	if node.Kind == configdecode.TransferString {
-		return unreviewed()
-	}
-	return refuseNonString(node)
+	return unreviewed()
 }
 
 // piProviderEffect asks about a provider outside the allowlist and takes pi's
@@ -324,7 +327,7 @@ func piModelTerm(reference string) Decision {
 	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if qualified && slices.Contains(piBuiltinProviders, provider) {
+	if slices.Contains(piBuiltinProviders, provider) {
 		return allow()
 	}
 	return unreviewed()
@@ -525,7 +528,7 @@ func piInactiveToolReason(node *configdecode.TransferValue) string {
 	case toolSearch:
 		return "switches on pi's tool-search tool"
 	default:
-		// gomutants:disable-next-line RETURN_EMPTY_STRING reason="no named tool widens the startup set, so empty is the reason marker"
+		// No named tool widens the startup set, so empty is the reason marker.
 		return ""
 	}
 }

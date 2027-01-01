@@ -75,6 +75,12 @@ func TestPiBuiltinProviderAllowListIsPinnedAndSorted(t *testing.T) {
 	require.Len(t, piBuiltInToolNames, 10)
 	require.True(t, sort.StringsAreSorted(piBuiltinExtensions))
 	require.Len(t, piBuiltinExtensions, 4)
+	if diff := cmp.Diff(
+		[]string{"bash", "edit", "find", "grep", "ls", "powershell", "read", "write"},
+		piStartupTools,
+	); diff != "" {
+		t.Errorf("piStartupTools (-want +got):\n%s", diff)
+	}
 }
 
 // TestPiSeedAdmitsTheSettingsItReviews walks the reviewed settings of pi's
@@ -118,6 +124,24 @@ func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
 			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
+		},
+		"numbers at their reviewed lower bounds": {
+			document: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
+				`"httpIdleTimeoutMs":0,"branchSummary":{"reserveTokens":0},` +
+				`"compaction":{"reserveTokens":9007199254740991,"keepRecentTokens":0,` +
+				`"modelOverrides":{"claude-opus-4-6":{"reserveTokens":0,"keepRecentTokens":0}}}}`,
+			content: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
+				`"httpIdleTimeoutMs":0,"branchSummary":{"reserveTokens":0},` +
+				`"compaction":{"reserveTokens":9007199254740991,"keepRecentTokens":0,` +
+				`"modelOverrides":{"claude-opus-4-6":{"reserveTokens":0,"keepRecentTokens":0}}}}`,
+		},
+		"numbers at their reviewed upper bounds": {
+			document: `{"editorPaddingX":3,"autocompleteMaxVisible":20,"fullscreenWheelScrollLines":100}`,
+			content:  `{"editorPaddingX":3,"autocompleteMaxVisible":20,"fullscreenWheelScrollLines":100}`,
+		},
+		"exclude markings": {
+			document: `{"extensions":["!builtin:*"]}`,
+			content:  `{"extensions":["!builtin:*"]}`,
 		},
 		"a model id of the sibling provider": {
 			document: `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
@@ -294,6 +318,60 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 				"defaultModel: value-outside-domain: pi reads defaultModel as one exact model id, never a pattern",
 			},
 		},
+		"foreign +extensions": {
+			document: `{"extensions":["+corp"]}`,
+			refusals: []string{
+				"extensions: value-outside-domain: loads extension code nobody reviewed; add it in the sandbox",
+			},
+		},
+		"bare built-in extensions": {
+			document: `{"extensions":["builtin:mcp"]}`,
+			refusals: []string{
+				"extensions: value-outside-domain: loads extension code nobody reviewed; add it in the sandbox",
+			},
+		},
+		"model entries of the wrong shape": {
+			document: `{"enabledModels":["gpt-5:crazy"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a list entry without a provider segment": {
+			document: `{"enabledModels":["/no-provider"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a token-shaped list entry": {
+			document: `{"enabledModels":["0a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"numbers over their reviewed bounds": {
+			document: `{"outputPad":2,"editorPaddingX":4,"autocompleteMaxVisible":21,"fullscreenWheelScrollLines":101,` +
+				`"compaction":{"reserveTokens":9007199254740992}}`,
+			refusals: []string{
+				"outputPad: value-outside-domain",
+				"editorPaddingX: value-outside-domain",
+				"autocompleteMaxVisible: value-outside-domain",
+				"fullscreenWheelScrollLines: value-outside-domain",
+				"compaction.reserveTokens: value-outside-domain",
+			},
+		},
+		"numbers under their reviewed bounds": {
+			document: `{"outputPad":-1,"editorPaddingX":-1,"autocompleteMaxVisible":2,"fullscreenWheelScrollLines":0,` +
+				`"httpIdleTimeoutMs":-1,"branchSummary":{"reserveTokens":-1},` +
+				`"compaction":{"reserveTokens":-1,"modelOverrides":{"claude-opus-4-6":{"keepRecentTokens":-1}}}}`,
+			refusals: []string{
+				"outputPad: value-outside-domain",
+				"editorPaddingX: value-outside-domain",
+				"autocompleteMaxVisible: value-outside-domain",
+				"fullscreenWheelScrollLines: value-outside-domain",
+				"httpIdleTimeoutMs: value-outside-domain",
+				"branchSummary.reserveTokens: value-outside-domain",
+				"compaction.reserveTokens: value-outside-domain",
+				"compaction.modelOverrides.claude-opus-4-6.keepRecentTokens: value-outside-domain",
+			},
+		},
+		"a reference in a plain string": {
+			document: `{"markdown":{"codeBlockIndent":"${piSecretsToken}"}}`,
+			refusals: []string{"markdown.codeBlockIndent: unauthorized-reference"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -328,14 +406,17 @@ func TestPiSeedAsksAboutTheSettingsNobodyReviewed(t *testing.T) {
 		"a custom provider":                   `{"defaultProvider":"corp"}`,
 		"a custom model":                      `{"defaultModel":"corp/claude"}`,
 		"a model beside a custom provider":    `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`,
-		"a custom enabled model":              `{"enabledModels":["corp/*","stub"]}`,
+		"a custom enabled model":              `{"enabledModels":["corp/model"]}`,
 		"a custom thinking key":               `{"modelThinkingLevels":{"corp/model":"high"}}`,
+		"a glob thinking key":                 `{"modelThinkingLevels":{"model*":"low"}}`,
+		"an empty legacy skills table":        `{"skills":{}}`,
 		"a legacy migration key":              `{"queueMode":"one-at-a-time","websockets":false,` + `"showCacheMissNotices":false,"retry":{"maxDelayMs":2000}}`,
 		"the legacy skills table":             `{"skills":{"enableSkillCommands":true}}`,
 		"an unreviewed tool name":             `{"defaultTools":["read","bash","journeys-search"]}`,
 		"an unqualified enabled model":        `{"enabledModels":["stub"]}`,
 		"a glob enabled model":                `{"enabledModels":["claude-*"]}`,
 		"an unqualified enabled model suffix": `{"enabledModels":["stub:low"]}`,
+		"a word at a number-or-word row":      `{"fullscreenWheelScrollLines":"duck"}`,
 		"an opaque theme":                     `{"theme":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}`,
 		"an opaque indent":                    `{"markdown":{"codeBlockIndent":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}`,
 		"an opaque override key":              `{"compaction":{"modelOverrides":{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"keepRecentTokens":1}}}}`,
@@ -422,6 +503,11 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			effect: EffectRestricts, recommend: AdviseTakeOver,
 			reason: "pi starts with only the tools the list names",
 		},
+		"a plain list of two tools": {
+			document: `{"defaultTools":["read","bash"]}`, keyPath: []string{"defaultTools"},
+			effect: EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi starts with only the tools the list names",
+		},
 		"the full starting set spelled plain": {
 			document: `{"defaultTools":["bash","edit","find","grep","ls","powershell","read","write"]}`,
 			keyPath:  []string{"defaultTools"},
@@ -480,6 +566,10 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			effect: EffectUndecided, recommend: AdviseNothing,
 			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
 		},
+		"pi's own provider selector": {
+			document: `{"defaultProvider":"openrouter"}`, keyPath: []string{"defaultProvider"},
+			effect: EffectUndecided, recommend: AdviseNothing, reason: "",
+		},
 		"pi's own enabled models": {
 			document: `{"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"]}`,
 			keyPath:  []string{"enabledModels"},
@@ -510,6 +600,15 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			document: `{"queueMode":"one-at-a-time"}`, keyPath: []string{"queueMode"},
 			effect: EffectUndecided, recommend: AdviseNothing,
 			reason: "turns into steeringMode when pi loads it",
+		},
+		"a reviewed theme": {
+			document: `{"theme":"dark"}`, keyPath: []string{"theme"},
+			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an off-list theme": {
+			document: `{"theme":"MyTheme"}`, keyPath: []string{"theme"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "uses a value agents-sandbox has not reviewed",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -594,6 +693,12 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	entries := func(elements ...*configdecode.TransferValue) *configdecode.TransferValue {
 		return &configdecode.TransferValue{Kind: configdecode.TransferArray, Elements: elements}
 	}
+	numberAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: scalar}
+	}
+	stringAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}
+	}
 	existingMember := func(key string, value *configdecode.TransferValue) configdecode.TransferMember {
 		return configdecode.TransferMember{Key: key, Value: value}
 	}
@@ -646,6 +751,17 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 			piEntryList(entries(wrongKind), piDefaultToolsEntry),
 			refuse(ReasonValueOutsideDomain),
 		},
+		"a list's element decides as its entry": {
+			piListDecision([]string{"enabledModels"}, stringAt("corp/model"), context, piModelTermEntry),
+			unreviewed(),
+		},
+		"an unpaired model beside a non-string provider decides by itself": {
+			piTable.decide(
+				[]string{"defaultModel"}, stringAt("claude-opus-4-6"),
+				&PolicyContext{Document: piDocument(t, `{"defaultProvider":7}`)},
+			),
+			allow(),
+		},
 		"the list helper refuses a value of the wrong kind at its own path": {
 			piListDecision([]string{"defaultTools"}, wrongKind, context, piDefaultToolsEntry),
 			refuse(ReasonValueOutsideDomain),
@@ -691,10 +807,23 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 
 	require.Equal(t, harmless, piEnabledModelsEffect(nil, entries(wrongKind), nil),
 		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piEnabledModelsEffect(nil, entries(numberAt("corp/model")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, one it names either")
+	require.Equal(t, harmless, piDefaultModelEffect(nil, wrongKind, piDocument(t, `{"defaultProvider":"corp"}`)),
+		"a wrong-kind value is the walk's to refuse, so the effect judges none of it")
 	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(wrongKind), nil),
 		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(numberAt("+codemode")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, itself named either")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(numberAt("-1")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, a removal either")
+	require.Equal(t, harmless, piExtensionsEffect(nil, wrongKind, nil),
+		"a wrong-kind value is the walk's to refuse, so the effect judges none of it")
 
 	require.Nil(t, piTransferPolicy().SpellingPairs())
 	require.Equal(t, CompareNone, piTransferPolicy().Compare([]string{"settings"}))
+	require.Equal(t, CompareExact, piTransferPolicy().Compare([]string{"defaultProvider"}))
+	require.True(t, piTransferPolicy().StaticSegment([]string{"compaction", "reserveTokens"}))
+	require.False(t, piTransferPolicy().StaticSegment([]string{"modelThinkingLevels", "corp"}))
 	require.True(t, piTransferPolicy().UnitMember(piSettingsPath))
 }
