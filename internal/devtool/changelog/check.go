@@ -1,8 +1,6 @@
 package changelog
 
 import (
-	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -164,16 +162,12 @@ func sortedDirectoryEntries(directory string) []os.DirEntry {
 }
 
 func readFirstLine(filePath string) (string, error) {
-	file, err := os.Open(filePath)
+	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = file.Close() }()
-	line, err := bufio.NewReader(file).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	return strings.TrimSuffix(line, "\n"), nil
+	firstLine, _, _ := strings.Cut(string(content), "\n")
+	return firstLine, nil
 }
 
 type changedEntry struct {

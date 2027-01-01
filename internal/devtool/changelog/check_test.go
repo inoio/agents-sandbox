@@ -405,12 +405,40 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 	})
 	t.Run("unreadable held fragment fails", func(t *testing.T) {
 		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root can read mode-000 files")
+		}
 		dir := newCheckFixture(t, "held/432.added.md")
 		if err := os.Chmod(filepath.Join(dir, "changelog.d", "held", "432.added.md"), 0o000); err != nil {
 			t.Fatalf("chmod fragment: %v", err)
 		}
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "cannot read fragment")
+	})
+	t.Run("slug skips ignored fragments", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "README.md")
+		result := runCheck(t, CheckOptions{
+			Root:        dir,
+			ChangedFile: changedStatusFile(t, "A\tchangelog.d/README.md"),
+			PullRequest: "999",
+		})
+		assertCheckStatus(t, result, 0)
+	})
+	t.Run("slug skips malformed fragment names", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "note.md")
+		result := runCheck(t, CheckOptions{
+			Root:        dir,
+			ChangedFile: changedStatusFile(t, "A\tchangelog.d/note.md"),
+			PullRequest: "999",
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "does not match")
+		if strings.Contains(result.stdout+result.stderr, "pull-request number") {
+			t.Fatalf("malformed name must not produce a slug violation: %q", result.stdout+result.stderr)
+		}
 	})
 }
 
