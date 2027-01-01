@@ -119,7 +119,7 @@ func TestRunMergeGroup(t *testing.T) {
 	})
 }
 
-func TestRunPullRequest(t *testing.T) {
+func TestRunPullRequestSuccess(t *testing.T) {
 	t.Parallel()
 	t.Run("fetches base with no-tags and prints merge base", func(t *testing.T) {
 		t.Parallel()
@@ -204,7 +204,10 @@ func TestRunPullRequest(t *testing.T) {
 			t.Fatalf("(status, stdout) = (%d, %q)", status, stdout)
 		}
 	})
+}
 
+func TestRunPullRequestUndecidableInputs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		options Options
@@ -240,6 +243,27 @@ func TestRunPullRequest(t *testing.T) {
 		})
 	}
 
+	t.Run("empty merge-base output is undecidable", func(t *testing.T) {
+		t.Parallel()
+		var runner fakeRunner
+		callIndex := 0
+		runner.run = func(got call) (proc.Output, error) {
+			callIndex++
+			if callIndex == 1 {
+				return proc.Output{}, nil
+			}
+			return proc.Output{Stdout: "\n"}, nil
+		}
+		stdout, stderr, status := runWith(t, &runner, Options{Event: "pull_request", BaseRef: "main", SHA: "head"})
+		if status != 1 || stdout != "" ||
+			stderr != "event-base: pull_request: no merge base for origin/main and head\n" {
+			t.Fatalf("(status, stdout, stderr) = (%d, %q, %q)", status, stdout, stderr)
+		}
+	})
+}
+
+func TestRunPullRequestGitFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("fetch failure forwards stderr and propagates status", func(t *testing.T) {
 		t.Parallel()
 		var runner fakeRunner
@@ -294,24 +318,6 @@ func TestRunPullRequest(t *testing.T) {
 		}
 		if stderr != "event-base: pull_request: no merge base for origin/main and head\n" {
 			t.Fatalf("stderr = %q", stderr)
-		}
-	})
-
-	t.Run("empty merge-base output is undecidable", func(t *testing.T) {
-		t.Parallel()
-		var runner fakeRunner
-		callIndex := 0
-		runner.run = func(got call) (proc.Output, error) {
-			callIndex++
-			if callIndex == 1 {
-				return proc.Output{}, nil
-			}
-			return proc.Output{Stdout: "\n"}, nil
-		}
-		stdout, stderr, status := runWith(t, &runner, Options{Event: "pull_request", BaseRef: "main", SHA: "head"})
-		if status != 1 || stdout != "" ||
-			stderr != "event-base: pull_request: no merge base for origin/main and head\n" {
-			t.Fatalf("(status, stdout, stderr) = (%d, %q, %q)", status, stdout, stderr)
 		}
 	})
 
