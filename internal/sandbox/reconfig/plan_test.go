@@ -894,20 +894,28 @@ func TestPlanReconfigNamesTheChangedMemory(t *testing.T) {
 	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
 
 	d := PlanReconfig(cfg, planImage(), options.RunOptions{Memory: "16G"},
-		ChangeFlags{BootMaxMemoryGrew: true}, "")
+		ChangeFlags{BootMaxMemoryGrew: true, HostMaxMemoryMiB: 32768}, "")
 
-	found := false
-	for _, change := range d.Changes {
-		if change.Label != changeLabelMemoryAboveBootMax {
-			continue
-		}
-		found = true
-		if change.Old != "4096M" || change.New != "16G" {
-			t.Errorf("memory change = %+v, want old 4096M and new 16G", change)
-		}
+	if diff := cmp.Diff([]Change{
+		{Label: changeLabelMemoryAboveBootMax, Old: "4096M", New: "16G"},
+	}, d.Changes); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
 	}
-	if !found {
-		t.Errorf("changes = %+v, want a %q change", d.Changes, changeLabelMemoryAboveBootMax)
+}
+
+// TestPlanReconfigClampsTheNamedMemoryToTheHostMaximum pins that the new memory
+// shown in the change line is what a recreated VM actually gets: a request above
+// the host's maximum boots clamped to it.
+func TestPlanReconfigClampsTheNamedMemoryToTheHostMaximum(t *testing.T) {
+	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
+
+	d := PlanReconfig(cfg, planImage(), options.RunOptions{Memory: "32G"},
+		ChangeFlags{BootMaxMemoryGrew: true, HostMaxMemoryMiB: 16384}, "")
+
+	if diff := cmp.Diff([]Change{
+		{Label: changeLabelMemoryAboveBootMax, Old: "4096M", New: "16384M"},
+	}, d.Changes); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
 	}
 }
 

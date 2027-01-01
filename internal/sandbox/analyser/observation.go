@@ -323,8 +323,8 @@ func EgressEntriesCover(entries []string, host string) bool {
 func interceptionWrite(agentName string) Write {
 	return Write{
 		Scope: ScopePerSlugUser,
-		Text: "A hostname entry only works on a connection the sandbox decrypts and re-encrypts to insert " +
-			"secrets, so this turns that on.",
+		Text: "A hostname entry works on plain HTTP, and on HTTPS connections the sandbox decrypts and " +
+			"re-encrypts to verify the host name, so this turns decryption on.",
 		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
 		Action: &ConfigKeyWrite{Key: lockKey(agentName, "intercept-tls"), Value: string(network.InterceptOn)},
 	}
@@ -416,9 +416,10 @@ func lockScopeText(agentName string) string {
 }
 
 // hostnameRuleNeedsDecryption states in plain words what a hostname egress
-// entry requires the sandbox to do for secret substitution.
-const hostnameRuleNeedsDecryption = "a hostname entry only works on a connection the sandbox decrypts and " +
-	"re-encrypts to insert secrets"
+// entry needs for HTTPS: the sandbox decrypts and re-encrypts the connection to
+// verify the host name, while plain HTTP works without decryption.
+const hostnameRuleNeedsDecryption = "a hostname entry works on plain HTTP, and on HTTPS connections the " +
+	"sandbox decrypts and re-encrypts to verify the host name"
 
 // egressAllowText states when the lock takes effect and names the used hosts it
 // cannot open: a host that is both allowlisted and in tls-bypass stays blocked,

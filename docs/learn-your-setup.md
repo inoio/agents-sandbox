@@ -79,8 +79,8 @@ value. Fix what it names and run `agents-sandbox run --setup` again;
 The import and everything a learning session saves go to your per-slug user config
 (`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
 recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
-value. Logins are not imported — sign in inside the sandbox. When a host import brings in no key, the setup output says
-before the session starts that codex will ask for a sign-in.
+value. Logins are not imported — sign in inside the sandbox. When a host import succeeds without a key, the setup
+output says before the session starts that no key was imported and codex may ask for a sign-in.
 
 | Agent | The import copies | A learning session saves |
 | --- | --- | --- |
@@ -884,10 +884,10 @@ so every clone of it shares the same settings. It proposes:
   repository's other agents keep their policy and are not locked to hosts only this agent needs. A
   tunnel whose every TLS handshake failed stays in the set as a conservative fallback, but does not count as verified
   service use. A tunnel still known only by IP is not added. The review lists every destination, and the entries you
-  already allow, before you apply it. A hostname entry only works on a connection the sandbox decrypts and
-  re-encrypts to insert secrets, so the lock also sets the agent's `intercept-tls: on` unless it is already on or
-  `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code, qwen-code, or
-  grok-build), the
+  already allow, before you apply it. A hostname entry works on plain HTTP, and on HTTPS connections the sandbox
+  decrypts and re-encrypts to verify the host name, so the lock also sets the agent's `intercept-tls: on` unless it
+  is already on or `disable-strict` is set. When the agent is signed in (claude-code, codex, opencode2, pi, kimi-code,
+  qwen-code, or grok-build), the
   lock also keeps the host its sign-in renews its token at, even if this session did not renew it, so the agent does
   not lose access once its token expires. The review marks these as kept for the agent's login. A host your current
   policy does not let through is not added: a warning after the review names it, so you can allow it yourself or sign

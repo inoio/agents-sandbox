@@ -524,7 +524,10 @@ func TestObservationNetworkLockTurnsInterceptionOn(t *testing.T) {
 	intercept := configWrite(t, findings[0], "network.intercept-tls")
 	require.Equal(t, ScopePerSlugUser, intercept.Scope)
 	require.Equal(t, string(network.InterceptOn), intercept.ConfigKey().Value)
-	require.Contains(t, intercept.Text, "decrypts and re-encrypts")
+	require.Contains(t, intercept.Text, "plain HTTP")
+	require.Contains(t, intercept.Text, "decrypts and re-encrypts to verify the host name")
+	require.NotContains(t, intercept.Text, "only works")
+	require.NotContains(t, intercept.Text, "to insert secrets")
 	require.NotContains(t, intercept.Text, "TLS interception")
 	require.NotContains(t, intercept.Text, "strict-hostname mode")
 }
@@ -1027,6 +1030,10 @@ func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
 		findings := ObservationFindings(loginSession(narrowed(intercept)))
 		require.Contains(t, loginNotice(t, findings).Text,
 			"tls-bypass, so the sandbox does not decrypt them", intercept)
+		require.Contains(t, loginNotice(t, findings).Text,
+			"decrypts and re-encrypts to verify the host name", intercept)
+		require.NotContains(t, loginNotice(t, findings).Text, "only works", intercept)
+		require.NotContains(t, loginNotice(t, findings).Text, "to insert secrets", intercept)
 		require.Contains(t, loginNotice(t, findings).Text, "stay blocked: platform.claude.com.", intercept)
 		require.Equal(t, []string{"platform.claude.com"}, findings[len(findings)-1].Evidence.Destinations)
 	}

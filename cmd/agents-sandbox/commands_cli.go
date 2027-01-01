@@ -195,7 +195,7 @@ func seedSetupFromHost(
 			strings.Join(secret.Path, "."), secret.Host, headerScopeText([]transfer.HeaderSecret{secret}))
 	}
 	reportLeftOutSettings(ui, facts.Agent, opts.Setup, seeded)
-	reportCodexSignIn(ui, facts.Agent, seeded)
+	reportCodexSignIn(ui, facts.Agent, seeded, err != nil)
 	if len(seeded.DroppedState) > 0 {
 		ui.Infof("first-run setup: left out what %s recorded about its own use on your host: %s",
 			facts.Agent, strings.Join(seeded.DroppedState, ", "))
@@ -255,15 +255,15 @@ func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seede
 	}
 }
 
-// reportCodexSignIn tells the user before the session starts that codex asks
-// for a sign-in when the import brought in no key, because its login store is
-// never imported.
-func reportCodexSignIn(ui termio.Logger, agentName string, seeded firstrun.SeedResult) {
-	if agentName != codexAgent || seeded.Secrets > 0 || len(seeded.CreatedSecrets) > 0 ||
-		len(seeded.HeaderSecrets) > 0 {
+// reportCodexSignIn tells the user before the session starts that a successful
+// import brought in no key, because codex's login store is never imported, so
+// codex may ask for a sign-in.
+func reportCodexSignIn(ui termio.Logger, agentName string, seeded firstrun.SeedResult, importFailed bool) {
+	if importFailed || seeded.ImportDeclined || agentName != codexAgent || seeded.Secrets > 0 ||
+		len(seeded.CreatedSecrets) > 0 || len(seeded.HeaderSecrets) > 0 {
 		return
 	}
-	ui.Info("first-run setup: no key was imported; codex will ask for a sign-in when it starts")
+	ui.Info("first-run setup: no key was imported; codex may ask for a sign-in when it starts")
 }
 
 func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {

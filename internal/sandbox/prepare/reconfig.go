@@ -201,6 +201,7 @@ func buildReconfigPlan(
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
+			HostMaxMemoryMiB:  vm.BootMaxMemoryMiB(),
 		},
 		homeVol,
 	)

@@ -202,6 +202,10 @@ type ChangeFlags struct {
 	// higher memory maximum than the live one (the host gained RAM), so a
 	// recreate can apply memory above the live maximum.
 	BootMaxMemoryGrew bool
+	// HostMaxMemoryMiB is the memory maximum a freshly created VM boots with
+	// (the host's RAM); zero means unknown. A requested memory above it is shown
+	// clamped to it, matching the creation-side clamp.
+	HostMaxMemoryMiB uint32
 }
 
 // PlanReconfig computes the reconfiguration plan given the current VM config
@@ -250,7 +254,7 @@ func PlanReconfig(
 	// is clamped live, since a recreate would hit the same maximum and repeat on
 	// every launch.
 	if flags.BootMaxMemoryGrew && memoryAboveBootMax(cfg, opts) {
-		d.addRecreate(memoryAboveBootMaxChange(cfg, opts))
+		d.addRecreate(memoryAboveBootMaxChange(cfg, opts, flags.HostMaxMemoryMiB))
 	}
 
 	// Port publish state (serve-only) must match; a mismatch requires recreate
@@ -354,12 +358,18 @@ func imageChange(cfg *msb.SandboxConfig, image naming.ImageIdentity, flags Chang
 	return Change{Label: changeLabelImage}
 }
 
-// memoryAboveBootMaxChange describes the memory raise that needs a recreate.
-func memoryAboveBootMaxChange(cfg *msb.SandboxConfig, opts options.RunOptions) Change {
+// memoryAboveBootMaxChange describes the memory raise that needs a recreate,
+// naming the memory a freshly created VM actually gets after clamping to the
+// host maximum.
+func memoryAboveBootMaxChange(cfg *msb.SandboxConfig, opts options.RunOptions, hostMaxMemoryMiB uint32) Change {
+	want := options.ParseMemory(opts.Memory)
+	if hostMaxMemoryMiB > 0 {
+		want = min(want, hostMaxMemoryMiB)
+	}
 	return SizeChange(
 		changeLabelMemoryAboveBootMax,
 		cfg.MemoryMiB,
-		options.ParseMemory(opts.Memory),
+		want,
 		"",
 		opts.Memory,
 	)

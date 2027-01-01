@@ -583,14 +583,16 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	}
 }
 
-// TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported pins that
-// setup warns before the session when codex has no key, since its login store
-// is never imported, and stays quiet when a provider key was imported.
-func TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported(t *testing.T) {
-	const message = "first-run setup: no key was imported; codex will ask for a sign-in when it starts"
+// TestRunFirstRunMenuSaysCodexMayAskForASignInWhenNoKeyWasImported pins that
+// setup warns before the session when a successful import left codex without a
+// key, since its login store is never imported, and stays quiet when a provider
+// key was imported or the import failed.
+func TestRunFirstRunMenuSaysCodexMayAskForASignInWhenNoKeyWasImported(t *testing.T) {
+	const message = "first-run setup: no key was imported; codex may ask for a sign-in when it starts"
 	for name, test := range map[string]struct {
-		config string
-		want   bool
+		config      string
+		want        bool
+		wantWarning string
 	}{
 		"no key": {
 			config: "model = \"gpt-5\"\n",
@@ -600,6 +602,11 @@ func TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported(t *testin
 			config: "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n" +
 				"experimental_bearer_token = \"sk-corp-secret-value\"\n",
 			want: false,
+		},
+		"failed import": {
+			config:      "model =\n",
+			want:        false,
+			wantWarning: "seeding from your host config was incomplete",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -628,6 +635,10 @@ func TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported(t *testin
 
 			if got := slices.Contains(ui.InfoCalls, message); got != test.want {
 				t.Errorf("info messages = %q, contains sign-in notice = %v, want %v", ui.InfoCalls, got, test.want)
+			}
+			if test.wantWarning != "" &&
+				!strings.Contains(strings.Join(ui.WarnCalls, "\n"), test.wantWarning) {
+				t.Errorf("warnings = %q, want %q", ui.WarnCalls, test.wantWarning)
 			}
 			if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "sk-corp-secret-value") {
 				t.Errorf("info messages = %q, leaked the provider key", ui.InfoCalls)
