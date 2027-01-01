@@ -250,6 +250,68 @@ func TestRenderSummary(t *testing.T) {
 	}
 }
 
+func TestRenderBuildTimings(t *testing.T) {
+	t.Parallel()
+	report := Report{
+		Builds: []Build{
+			{Agent: "opencode2", Project: "opencode2-selected", Duration: "21.133s"},
+			{Agent: "pi", Project: "pi&more", Duration: "2m 4s"},
+		},
+		FirstCell: "2m3s",
+		Cells:     []Cell{{Journey: "j", Harness: "opencode2", Action: "pass", Duration: "1s"}},
+	}
+
+	markdown := RenderMarkdown(report, "")
+	for _, want := range []string{
+		"### Build timings",
+		"First journey cell started 2m3s after suite start.",
+		"| opencode2 | opencode2-selected | 21.133s |",
+		"| pi | pi&more | 2m 4s |",
+	} {
+		if !strings.Contains(markdown, want) {
+			t.Errorf("markdown missing %q:\n%s", want, markdown)
+		}
+	}
+	if strings.Index(markdown, "### Build timings") > strings.Index(markdown, "### j") {
+		t.Errorf("build timings should render before the journey tables:\n%s", markdown)
+	}
+
+	html := RenderHTML(report, "")
+	for _, want := range []string{
+		"<h2>Build timings</h2>",
+		"<p>First journey cell started 2m3s after suite start.</p>",
+		"<td>opencode2</td><td>opencode2-selected</td><td>21.133s</td>",
+		"<td>pi</td><td>pi&amp;more</td><td>2m 4s</td>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("html missing %q:\n%s", want, html)
+		}
+	}
+
+	summary := RenderSummary(report, "")
+	for _, want := range []string{
+		"journeys: build opencode2 image for project opencode2-selected in 21.133s\n",
+		"journeys: build pi image for project pi&more in 2m 4s\n",
+		"journeys: first cell 2m3s after suite start\n",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary missing %q:\n%s", want, summary)
+		}
+	}
+
+	empty := Report{Cells: []Cell{{Journey: "j", Harness: "h", Action: "pass", Duration: "1s"}}}
+	for name, rendered := range map[string]string{
+		"markdown": RenderMarkdown(empty, ""),
+		"html":     RenderHTML(empty, ""),
+		"summary":  RenderSummary(empty, ""),
+	} {
+		if strings.Contains(rendered, "Build timings") || strings.Contains(rendered, "first cell") ||
+			strings.Contains(rendered, "journeys: build") {
+			t.Errorf("%s rendered timing output without timing data:\n%s", name, rendered)
+		}
+	}
+}
+
 func TestRenderMarkdownOptionalSections(t *testing.T) {
 	t.Parallel()
 	if got, want := RenderMarkdown(Report{}, ""),

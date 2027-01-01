@@ -160,6 +160,30 @@ func TestCellElapsedUsesTheLastUsableOutputLine(t *testing.T) {
 	}
 }
 
+func TestParseBuildTimings(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt codex image for project codex in 1m2s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt opencode2 image for project opencode2-selected in 21.133s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    launcher.go:259: prebuilt opencode2 image for project opencode2 in 5s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/b","Output":"    launcher.go:259: prebuilt cell image for project ignored in 5s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys","Output":"    journeys_msb_test.go:88: first journey cell started 2m3s after suite start\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/b","Elapsed":1}`,
+	}...)
+
+	wantBuilds := []Build{
+		{Agent: "codex", Project: "codex", Duration: "1m2s"},
+		{Agent: "opencode2", Project: "opencode2", Duration: "5s"},
+		{Agent: "opencode2", Project: "opencode2-selected", Duration: "21.133s"},
+	}
+	if diff := cmp.Diff(wantBuilds, report.Builds); diff != "" {
+		t.Errorf("builds mismatch (-want +got):\n%s", diff)
+	}
+	if report.FirstCell != "2m3s" {
+		t.Errorf("FirstCell = %q, want 2m3s", report.FirstCell)
+	}
+}
+
 func TestParseReadError(t *testing.T) {
 	t.Parallel()
 	_, err := Parse(&failingReader{})
