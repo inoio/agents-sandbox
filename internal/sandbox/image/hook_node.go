@@ -1,7 +1,8 @@
 package image
 
 // NodeMarker is the comment line a project Dockerfile can place in its final
-// stage to have the pinned Node (node, npm, npx) copied into the image there.
+// stage to have the pinned Node (node, npm, npx, and nodejs) copied into the
+// image there.
 // It follows the docker marker mechanics: exact, final-stage-only spelling, the
 // first line replaces itself with nodeMergeBlock's copy, heredoc bodies are
 // read through, and an earlier-stage marker is reported as ignored. There is no
