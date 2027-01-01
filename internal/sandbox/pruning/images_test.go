@@ -1493,6 +1493,17 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 // sweep: a failing removal is warned about and skipped, while the other
 // candidates are still removed and reported.
 func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
+	for name, verboseInUse := range map[string]bool{"explicit prune": false, "auto-prune": true} {
+		t.Run(name, func(t *testing.T) {
+			assertRemovalFailureWarns(t, verboseInUse)
+		})
+	}
+}
+
+// assertRemovalFailureWarns runs a sweep whose one removal fails for a reason
+// other than the image being in use.
+func assertRemovalFailureWarns(t *testing.T, verboseInUse bool) {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	old := time.Now().Add(-48 * time.Hour)
 	ui := &termiotest.Mock{}
@@ -1510,7 +1521,7 @@ func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui, false)
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui, verboseInUse)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
