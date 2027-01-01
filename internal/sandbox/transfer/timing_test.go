@@ -25,13 +25,15 @@ const timingAttempts = 3
 func measureCPU[R any](t *testing.T, run func() R) (R, time.Duration) {
 	t.Helper()
 	previous := debug.SetGCPercent(-1)
+	defer func() {
+		debug.SetGCPercent(previous)
+		if previous >= 0 {
+			runtime.GC()
+		}
+	}()
 	start := processCPUTime(t)
 	result := run()
 	elapsed := processCPUTime(t) - start
-	debug.SetGCPercent(previous)
-	if previous >= 0 {
-		runtime.GC()
-	}
 	return result, elapsed
 }
 
@@ -85,6 +87,24 @@ func TestRetryTimingStopsAtTheFirstAcceptableSample(t *testing.T) {
 	}, func(value int) bool { return value == 3 })
 	require.Equal(t, 3, got)
 	require.Equal(t, 3, taken)
+}
+
+func TestMeasureCPURestoresGCAfterAnEarlyExit(t *testing.T) {
+	original := debug.SetGCPercent(100)
+	t.Cleanup(func() { debug.SetGCPercent(original) })
+	debug.SetGCPercent(100)
+
+	func() {
+		defer func() {
+			require.Equal(t, "sample failed", recover())
+		}()
+		measureCPU(t, func() int {
+			panic("sample failed")
+		})
+	}()
+
+	restored := debug.SetGCPercent(100)
+	require.Equal(t, 100, restored)
 }
 
 func TestRetryTimingReturnsTheLastSampleAfterExhaustingAttempts(t *testing.T) {
