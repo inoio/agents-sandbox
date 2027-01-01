@@ -287,9 +287,9 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 [Secrets]({% link configuration/secrets.md %}).
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
-  as [for hooks](#claude-code-hooks). The offered lines install the Node 24 of pi's image; when the build needs an extra CA (`build-ca-certificates`,
-  or a sandbox's proxy CA) they install Debian's Node `20.x`, which may be too old for current npm tools. Answer no and the settings that need Node stay out. If the
-  import asked you about Node for your hooks, that answer applies and you are not asked again.
+  as [for hooks](#claude-code-hooks): the offered Dockerfile carries the `# agents-sandbox:node` marker, which copies the
+  Node 24 of pi's image; the copy downloads nothing, so no build-CA setup matters. Answer no and the settings that need
+  Node stay out. If the import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
 - A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
@@ -392,17 +392,20 @@ sourced files or other programs, and it does not look into Python and Node scrip
 can still fail.
 
 The default sandbox image has no Node.js. Hooks that call a Node script or a Node program (`node`, `nodejs`, `npm`,
-`npx`) are listed with the others and marked. If your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
-that installs Node, and records your answer as
+`npx`) are listed with the others and marked; with agents whose image installs Node itself (`pi`) none is marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one with
+the `# agents-sandbox:node` marker, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
-project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
-the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+project, so if you commit it, your team gets Node in the image too. The next build copies the Node 24 of the pi image
+in at the marker; with `--no-rebuild` the hooks fail until you rebuild. Answer no and those hooks stay out, while the
+other chosen hooks are imported.
 
 The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
 checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
-a Dockerfile and your image lacks Node, add the lines to its final stage, before a non-root `USER` instruction since
-they need root, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to
-create it.
+a Dockerfile and your image lacks Node, add the `# agents-sandbox:node` line to its final stage, before the steps that
+need node, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to create
+it. A Dockerfile an earlier version of the import wrote with a `RUN` install keeps building; replacing that block with
+the marker line is how it takes the pinned release.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
 Left out are, with the reason shown: other scripts, programs the image lacks such as `deno`, host desktop tools such as

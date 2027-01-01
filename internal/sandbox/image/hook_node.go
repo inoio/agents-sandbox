@@ -1,34 +1,16 @@
 package image
 
-// NodeBlock is what adds node to a project Dockerfile for hooks that need it. It
-// installs the same Node release as the managed node stage, and does nothing
-// where node, npm and npx are there already.
-const NodeBlock = "# node for imported hooks and commands (added by agents-sandbox)\n" +
-	"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || { \\\n" +
-	"    NODE_VERSION=" + nodeVersion + "; \\\n" +
-	`    case "$(uname -m)" in \
-      x86_64) NODE_ARCH=x64 ;; \
-      aarch64) NODE_ARCH=arm64 ;; \
-      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
-    esac; \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
-      | tar -xz -C /usr/local --strip-components=1; }
-`
+// NodeMarker is the comment line a project Dockerfile can place in its final
+// stage to have the pinned Node (node, npm, npx) copied into the image there.
+// It follows the docker marker mechanics: exact, final-stage-only spelling, the
+// first line replaces itself with nodeMergeBlock's copy, heredoc bodies are
+// read through, and an earlier-stage marker is reported as ignored. There is no
+// config key to the marker and nothing for it to download, so a build behind a
+// configured CA needs no variant of its own.
+const NodeMarker = "# agents-sandbox:node"
 
-// DebianNodeBlock is NodeBlock with Debian's older node, for a build behind a
-// configured build CA: apt downloads over plain HTTP, while the project body
-// does not trust that CA.
-const DebianNodeBlock = "# node for imported hooks and commands (added by agents-sandbox)\n" +
-	"RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || " +
-	"{ apt-get update && " +
-	"apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*; }\n"
+// NodeDockerfile is the project Dockerfile the launcher offers to create when
+// imported hooks or settings need node: the managed base with the marker.
+const NodeDockerfile = managedFrom + NodeMarker + "\n"
 
-// The project Dockerfiles that add node to the managed base.
-const (
-	NodeDockerfile       = managedFrom + NodeBlock
-	DebianNodeDockerfile = managedFrom + DebianNodeBlock
-
-	managedFrom = "FROM " + managedBaseRef + ":latest\n"
-)
+const managedFrom = "FROM " + managedBaseRef + ":latest\n"

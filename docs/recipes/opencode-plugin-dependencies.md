@@ -57,35 +57,21 @@ another tool, such as `bun`, manages the directory and updates only its own lock
 
 ## Add node to the image
 
-The `opencode2` image contains no node or npm. Add them in your project's `.agents-sandbox/Dockerfile`:
+The `opencode2` image contains no node or npm. Place the `# agents-sandbox:node` comment line in your project's
+`.agents-sandbox/Dockerfile`, in its final stage before the steps that need node:
 
 ```dockerfile
 # .agents-sandbox/Dockerfile
 FROM agents-sandbox/runner-base:latest
-RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || { \
-    NODE_VERSION=v24.24.0; \
-    case "$(uname -m)" in \
-      x86_64) NODE_ARCH=x64 ;; \
-      aarch64) NODE_ARCH=arm64 ;; \
-      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
-    esac; \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
-      | tar -xz -C /usr/local --strip-components=1; }
+# agents-sandbox:node
 ```
 
-This installs Node `v24.24.0` from nodejs.org, unless the image already has `node`, `npm`, and `npx`. The download
-uses HTTPS, and your Dockerfile's final stage does not trust the CA of a TLS-intercepting proxy by itself; see
-[Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %}).
-
-The download uses HTTPS, which your Dockerfile does not trust behind a TLS-intercepting proxy. If you set
-`build-ca-certificates` (see [Launcher configuration]({% link configuration/launcher.md %})), use Debian's older Node
-`20.x` instead, which apt fetches over plain HTTP:
-
-```dockerfile
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
-```
+The launcher replaces the marker line with a copy of the Node 24 (`node`, `npm`, `npx`) that the managed `pi` image
+installs, so the steps after the marker see it and the build downloads nothing: the copy carries the tool stage's
+install into the image, and the download happens in the launcher's tool stage, which already trusts the CA of a
+TLS-intercepting build. See [Runner Image]({% link runner-image.md %}#node-and-the-agent) for the marker's mechanics,
+and replace a line of an older recipe that installed node with `RUN` by the marker line. A Dockerfile that still holds
+that `RUN` install keeps building.
 
 Every project whose sandbox should load the plugins needs this. See [Runner Image]({% link runner-image.md %}) for how
 the project Dockerfile is built.

@@ -860,14 +860,18 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   under the lock, and a script without an answer stays out. `--yes` and a run without a terminal cannot ask, and keep
   yesterday's screening whole. A status line's script and a skill's files screen without a question, and keep yesterday's
   screen there too, except that a declined script is not copied. The default image has no node, so hooks that run a script by `node` (name or
-  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
-  selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
-  first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
-  does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
-  approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
-  lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
-  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). With `build-ca-certificates`
-  configured or a CA discovered (`image.DiscoversBuildCA`) both are the Debian variants (`image.DebianNodeBlock`/`DebianNodeDockerfile`), with a line saying why. The file is written only after the seed admitted the hooks,
+  shebang) or call a program of the node family (`node`, `nodejs`, `npm`, `npx`) are marked (`HookOffer.NeedsNode`, kept
+  empty for a profile whose image installs node itself) and, after the selection, `SeedOptions.ImportNodeHooks` decides
+  about the selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`, the managed base with
+  the `# agents-sandbox:node` marker) only where none exists, and asks first, naming the hooks; declining drops them and
+  keeps the rest of the selection. It never edits an existing one and does not read it for node, so a Dockerfile holding
+  the earlier offered RUN install keeps building and gets no second ask. There, and where it cannot create one (no
+  project config at the checkout root, since one approval covers one dir, or a linked config dir), the hooks are
+  imported without a question and the user is told the marker line (`image.NodeMarker`) to add to the final stage,
+  before the steps that need node, or, where neither this run's
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). There is no build-CA variant: the
+  marker copies the tool stage's node install, whose download happens before the project body, so the body downloads
+  nothing for it. The file is written only after the seed admitted the hooks,
   created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk

@@ -93,11 +93,15 @@ func TestParseProjectDockerfileSplitsTheFinalStage(t *testing.T) {
 // no final FROM is not a body marker: without a final stage there is no body to
 // inject into, so the content signal must stay off.
 func TestParseProjectDockerfileNoFromMarkerIsNotABodyMarker(t *testing.T) {
-	for _, marker := range []string{dockerMarker, dockerComposeMarker} {
+	for _, marker := range []string{dockerMarker, dockerComposeMarker, NodeMarker} {
 		project := []byte("RUN echo hi\n" + marker + "\n")
 		p := parseProjectDockerfile(project)
 		if p.marker != "" {
 			t.Errorf("marker = %q, want none (a no-FROM file has no final-stage body)", p.marker)
+		}
+		if p.hasNodeMarker || p.nodeMarkerAt >= 0 {
+			t.Errorf("hasNodeMarker/nodeMarkerAt = %v/%d, want none (a no-FROM marker is not a body marker)",
+				p.hasNodeMarker, p.nodeMarkerAt)
 		}
 		if p.asksDocker() || p.asksCompose() {
 			t.Error("asksDocker/asksCompose = true, want false: a no-FROM marker is not a body marker")
@@ -108,9 +112,10 @@ func TestParseProjectDockerfileNoFromMarkerIsNotABodyMarker(t *testing.T) {
 	}
 }
 
-// TestParseProjectDockerfileMarkerKinds pins that the parser records both
-// recognized final-stage marker kinds, positions the block at the first one,
-// and ignores near-misses, earlier stages, heredocs, and continuations.
+// TestParseProjectDockerfileMarkerKinds pins that the parser records the
+// recognized final-stage marker kinds, positions each marker's block at the
+// first line of its kind, and ignores near-misses, earlier stages, heredocs,
+// and continuations.
 func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -119,6 +124,8 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 		wantAt      int
 		wantDocker  bool
 		wantCompose bool
+		wantNode    bool
+		wantNodeAt  int
 	}{
 		{
 			name:       "docker marker",
@@ -126,6 +133,7 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantMarker: dockerMarker,
 			wantAt:     1,
 			wantDocker: true,
+			wantNodeAt: -1,
 		},
 		{
 			name:        "compose marker",
@@ -133,6 +141,7 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantMarker:  dockerComposeMarker,
 			wantAt:      0,
 			wantCompose: true,
+			wantNodeAt:  -1,
 		},
 		{
 			name:        "compose marker first positions the block",
@@ -141,6 +150,7 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantAt:      1,
 			wantDocker:  true,
 			wantCompose: true,
+			wantNodeAt:  -1,
 		},
 		{
 			name:        "docker marker first positions the block",
@@ -149,6 +159,7 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantAt:      0,
 			wantDocker:  true,
 			wantCompose: true,
+			wantNodeAt:  -1,
 		},
 		{
 			name:        "both marker kinds are recorded from any final-stage position",
@@ -157,31 +168,56 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			wantAt:      0,
 			wantDocker:  true,
 			wantCompose: true,
+			wantNodeAt:  -1,
 		},
 		{
-			name:    "case variant is not a marker",
-			project: "FROM debian:trixie-slim\n# Agents-Sandbox:docker-compose\n",
-			wantAt:  -1,
+			name:       "node marker",
+			project:    "FROM debian:trixie-slim\nRUN echo hi\n# agents-sandbox:node\n",
+			wantAt:     -1,
+			wantNode:   true,
+			wantNodeAt: 1,
 		},
 		{
-			name:    "earlier-stage compose marker is not a final-stage marker",
-			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\nRUN echo hi\n",
-			wantAt:  -1,
+			name:       "node marker first keeps the docker marker's own position",
+			project:    "FROM debian:trixie-slim\nRUN echo hi\n# agents-sandbox:node\nRUN echo mid\n# agents-sandbox:docker\n",
+			wantMarker: dockerMarker,
+			wantAt:     3,
+			wantDocker: true,
+			wantNode:   true,
+			wantNodeAt: 1,
 		},
 		{
-			name:    "heredoc compose marker is inert",
-			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker-compose\nEOF\n",
-			wantAt:  -1,
+			name:        "node marker with a compose marker keeps each position",
+			project:     "FROM debian:trixie-slim\n# agents-sandbox:node\n# agents-sandbox:docker-compose\n",
+			wantMarker:  dockerComposeMarker,
+			wantAt:      1,
+			wantCompose: true,
+			wantNode:    true,
+			wantNodeAt:  0,
 		},
 		{
-			name:    "continuation swallows compose marker",
-			project: "FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:docker-compose\nRUN echo bye\n",
-			wantAt:  -1,
+			name:       "earlier-stage node marker is not a final-stage marker",
+			project:    "FROM debian:trixie-slim AS x\n# agents-sandbox:node\nFROM debian:trixie-slim\nRUN echo hi\n",
+			wantAt:     -1,
+			wantNodeAt: -1,
 		},
 		{
-			name:    "no FROM records no marker",
-			project: "RUN echo hi\n# agents-sandbox:docker-compose\n",
-			wantAt:  -1,
+			name:       "heredoc node marker is inert",
+			project:    "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:node\nEOF\n",
+			wantAt:     -1,
+			wantNodeAt: -1,
+		},
+		{
+			name:       "continuation swallows node marker",
+			project:    "FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:node\nRUN echo bye\n",
+			wantAt:     -1,
+			wantNodeAt: -1,
+		},
+		{
+			name:       "case variant node marker is not a marker",
+			project:    "FROM debian:trixie-slim\n# Agents-Sandbox:node\n",
+			wantAt:     -1,
+			wantNodeAt: -1,
 		},
 	}
 	for _, tc := range cases {
@@ -193,6 +229,10 @@ func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
 			if p.hasDockerMarker != tc.wantDocker || p.hasComposeMarker != tc.wantCompose {
 				t.Errorf("hasDockerMarker/hasComposeMarker = %v/%v, want %v/%v",
 					p.hasDockerMarker, p.hasComposeMarker, tc.wantDocker, tc.wantCompose)
+			}
+			if p.hasNodeMarker != tc.wantNode || p.nodeMarkerAt != tc.wantNodeAt {
+				t.Errorf("hasNodeMarker/nodeMarkerAt = %v/%d, want %v/%d",
+					p.hasNodeMarker, p.nodeMarkerAt, tc.wantNode, tc.wantNodeAt)
 			}
 			if got := p.asksDocker(); got != tc.wantDocker {
 				t.Errorf("asksDocker() = %v, want %v", got, tc.wantDocker)

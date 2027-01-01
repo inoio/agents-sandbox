@@ -57,7 +57,7 @@ func TestNodeAdditionCreatesOnlyWhatTheUserAgreedTo(t *testing.T) {
 	}
 	for _, want := range []string{
 		"node ~/.claude/hooks/done.js", "Write `" + path, "FROM agents-sandbox/runner-base:latest",
-		"apt-get install", "your team",
+		image.NodeMarker, "your team",
 	} {
 		if !strings.Contains(ui.ConfirmCalls[0], want) {
 			t.Errorf("prompt = %q, want %q", ui.ConfirmCalls[0], want)
@@ -96,7 +96,7 @@ func assertNodeNotice(t *testing.T, ui *termiotest.Mock, wants ...string) {
 	t.Helper()
 	warnings := strings.Join(ui.WarnCalls, "\n")
 	for _, want := range append([]string{
-		"these imported hooks need node", "node ~/.claude/hooks/done.js", "apt-get install", "rebuild",
+		"these imported hooks need node", "node ~/.claude/hooks/done.js", image.NodeMarker, "rebuild",
 		"a PreToolUse check among them does not block",
 	}, wants...) {
 		if !strings.Contains(warnings, want) {
@@ -111,7 +111,7 @@ func assertNodeNotice(t *testing.T, ui *termiotest.Mock, wants ...string) {
 // assertLinesForExistingDockerfile checks the advice for a file the user has.
 func assertLinesForExistingDockerfile(t *testing.T, ui *termiotest.Mock) {
 	t.Helper()
-	assertNodeNotice(t, ui, "If your image lacks it", "in its final stage and before a non-root USER instruction")
+	assertNodeNotice(t, ui, "If your image lacks it", "in its final stage before the steps that need node")
 	if warnings := strings.Join(ui.WarnCalls, "\n"); strings.Contains(warnings, "FROM ") {
 		t.Errorf("warnings = %q, want no second FROM for an existing Dockerfile", warnings)
 	}
@@ -570,7 +570,7 @@ func TestWarnNodeNeededAddsToADockerfileTheRunDoesNotRead(t *testing.T) {
 			assertLinesForExistingDockerfile(t, ui)
 			path := filepath.Join(
 				configpaths.WithProjectLayer(configpaths.Get()).ProjectConfigDirAbs(), configpaths.DockerFileName)
-			want := "add these lines to " + path
+			want := "add a `" + image.NodeMarker + "` line to " + path
 			if name == "at the checkout root, from a subdirectory" {
 				want = "from the checkout root"
 			}
@@ -819,45 +819,4 @@ func TestNodeAdditionKeepsADeclinedAnswerForTheSettings(t *testing.T) {
 	require.False(t, addition.offer(ui, nodeHook))
 	require.False(t, addition.offerSettings(ui, []string{"`statusLine`: node s.js"}))
 	require.Len(t, ui.ConfirmCalls, 1)
-}
-
-func TestNodeAdditionInstallsDebianNodeWhenABuildCAIsConfigured(t *testing.T) {
-	path := projectDockerfile(t, "")
-	ui := acceptingUI()
-	addition := newNodeAddition(configpaths.Get())
-	addition.buildCA = true
-	if !addition.offer(ui, nodeHook) {
-		t.Fatal("want an accepted offer")
-	}
-	for _, want := range []string{indented(image.DebianNodeDockerfile), debianNodeNotice} {
-		if !strings.Contains(ui.ConfirmCalls[0], want) {
-			t.Errorf("prompt = %q, want %q", ui.ConfirmCalls[0], want)
-		}
-	}
-	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, image.DebianNodeDockerfile, string(content))
-}
-
-func TestNodeLinesForAnExistingDockerfileFollowTheBuildCA(t *testing.T) {
-	for name, test := range map[string]struct {
-		buildCA     bool
-		want        string
-		wantsNotice bool
-	}{
-		"no build CA": {buildCA: false, want: image.NodeBlock, wantsNotice: false},
-		"build CA":    {buildCA: true, want: image.DebianNodeBlock, wantsNotice: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
-			ui := acceptingUI()
-			addition := newNodeAddition(configpaths.Get())
-			addition.buildCA = test.buildCA
-			warnNodeNeeded(ui, addition, nodeHook)
-			warnings := strings.Join(ui.WarnCalls, "\n")
-			require.Contains(t, warnings, indented(test.want))
-			require.Equal(t, test.wantsNotice, strings.Contains(warnings, debianNodeNotice))
-		})
-	}
 }
