@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -95,6 +97,36 @@ func TestFirstRunMenuReportsBuildFactsError(t *testing.T) {
 	)
 
 	require.Error(t, err)
+}
+
+// TestReportCodexSignInOnlyWhenNoKeyWasImported pins when the sign-in notice
+// appears: only for codex and only when the import brought in no secret.
+func TestReportCodexSignInOnlyWhenNoKeyWasImported(t *testing.T) {
+	t.Parallel()
+	const notice = "first-run setup: no key was imported; codex will ask for a sign-in when it starts"
+	for name, test := range map[string]struct {
+		agent  string
+		seeded firstrun.SeedResult
+		want   bool
+	}{
+		"codex without a key": {agent: "codex", want: true},
+		"another agent":       {agent: "opencode2"},
+		"seeded secret":       {agent: "codex", seeded: firstrun.SeedResult{Secrets: 1}},
+		"created secret":      {agent: "codex", seeded: firstrun.SeedResult{CreatedSecrets: []string{"KEY"}}},
+		"header secret": {
+			agent:  "codex",
+			seeded: firstrun.SeedResult{HeaderSecrets: []transfer.HeaderSecret{{Path: []string{"mcp", "h"}}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := &termiotest.Mock{}
+
+			reportCodexSignIn(ui, test.agent, test.seeded)
+
+			require.Equal(t, test.want, slices.Contains(ui.InfoCalls, notice), "info = %v", ui.InfoCalls)
+		})
+	}
 }
 
 // TestFirstRunMenuWarnsWhenSeedingIsIncomplete pins the host-seed failure path:

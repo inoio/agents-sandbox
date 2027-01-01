@@ -583,6 +583,59 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	}
 }
 
+// TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported pins that
+// setup warns before the session when codex has no key, since its login store
+// is never imported, and stays quiet when a provider key was imported.
+func TestRunFirstRunMenuSaysCodexWillAskForASignInWhenNoKeyWasImported(t *testing.T) {
+	const message = "first-run setup: no key was imported; codex will ask for a sign-in when it starts"
+	for name, test := range map[string]struct {
+		config string
+		want   bool
+	}{
+		"no key": {
+			config: "model = \"gpt-5\"\n",
+			want:   true,
+		},
+		"imported key": {
+			config: "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n" +
+				"experimental_bearer_token = \"sk-corp-secret-value\"\n",
+			want: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			captureSessionRun(t)
+			root, ui := setupRunMocks(
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex",
+			)
+			hostHome, err := configpaths.Get().UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".codex")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "config.toml", test.config)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = learnFromHostAndAccept
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if got := slices.Contains(ui.InfoCalls, message); got != test.want {
+				t.Errorf("info messages = %q, contains sign-in notice = %v, want %v", ui.InfoCalls, got, test.want)
+			}
+			if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "sk-corp-secret-value") {
+				t.Errorf("info messages = %q, leaked the provider key", ui.InfoCalls)
+			}
+		})
+	}
+}
+
 // TestRunFirstRunMenuSeedsPiSettingsAndStartsLearning drives the production
 // seam for pi's settings-only unit: the menu choice seeds the per-slug managed
 // scope, pi's own state stays out of the copy, and the settings a host copy

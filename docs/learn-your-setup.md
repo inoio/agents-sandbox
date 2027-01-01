@@ -79,7 +79,8 @@ value. Fix what it names and run `agents-sandbox run --setup` again;
 The import and everything a learning session saves go to your per-slug user config
 (`~/.config/agents-sandbox/<repo-slug>/`), shared by every clone of the repository. The import stores a credential it
 recognises as a secret in the per-slug `env.secret.yaml`, and the config holds a reference to it rather than the
-value. Logins are not imported — sign in inside the sandbox.
+value. Logins are not imported — sign in inside the sandbox. When a host import brings in no key, the setup output says
+before the session starts that codex will ask for a sign-in.
 
 | Agent | The import copies | A learning session saves |
 | --- | --- | --- |
