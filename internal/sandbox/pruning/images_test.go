@@ -1315,7 +1315,7 @@ func TestPruneDockerImagesDryRunListsCandidatesWithoutRemoving(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1356,7 +1356,7 @@ func TestPruneDockerImagesRemovesEachCandidateIndividually(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1397,7 +1397,7 @@ func TestPruneDockerImagesSkipsCandidateRetaggedBeforeRemoval(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1426,7 +1426,7 @@ func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui)
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1470,7 +1470,7 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1510,7 +1510,7 @@ func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui)
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1527,6 +1527,90 @@ func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
 	}
 }
 
+// TestPruneDockerImagesLogsInUseConflictVerboselyAndContinues pins that an
+// image still in use is an expected skip during a verbose (auto-prune) sweep:
+// the conflict is logged verbosely without a phase warning, and the remaining
+// candidates are still removed.
+func TestPruneDockerImagesLogsInUseConflictVerboselyAndContinues(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	old := time.Now().Add(-48 * time.Hour)
+	ui := &termiotest.Mock{}
+	conflict := cerrdefs.ErrConflict.WithMessage(
+		"conflict: unable to delete sha256:inuse - image is being used by stopped container abc",
+	)
+	mock := &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:inuse", old),
+				managedDanglingImage("sha256:removed", old),
+			}}, nil
+		},
+		ImageRemoveFn: func(_ context.Context, id string, _ mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			if id == "sha256:inuse" {
+				return mobyclient.ImageRemoveResult{}, conflict
+			}
+			return mobyclient.ImageRemoveResult{}, nil
+		},
+	}
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, ui, true)
+	if err != nil {
+		t.Fatalf("pruneDockerImages: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("count = %d, want 1 (only the removable candidate)", count)
+	}
+	gotNames := make([]string, 0, len(details))
+	for _, detail := range details {
+		gotNames = append(gotNames, detail.Name)
+	}
+	if diff := cmp.Diff([]string{"sha256:removed"}, gotNames, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("details = %v, want only the removed image (-want +got):\n%s", details, diff)
+	}
+	if diff := cmp.Diff([]string(nil), ui.WarnCalls, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("warnings = %v, want none for an in-use skip (-want +got):\n%s", ui.WarnCalls, diff)
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(line string) bool {
+		return strings.Contains(line, "sha256:inuse") && strings.Contains(line, "image is being used")
+	}) {
+		t.Errorf("verbose calls = %v, want the in-use conflict named", ui.VerboseCalls)
+	}
+}
+
+// TestPruneImagesWarnsOnInUseDockerConflict pins that the explicit image prune
+// still tells the user about an in-use conflict rather than only logging it
+// verbosely.
+func TestPruneImagesWarnsOnInUseDockerConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	old := time.Now().Add(-48 * time.Hour)
+	conflict := cerrdefs.ErrConflict.WithMessage(
+		"conflict: unable to delete sha256:inuse - image is being used by stopped container abc",
+	)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
+				managedDanglingImage("sha256:inuse", old),
+			}}, nil
+		},
+		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			return mobyclient.ImageRemoveResult{}, conflict
+		},
+	})
+	ui := &termiotest.Mock{}
+	report, err := PruneImages(context.Background(), docker.Get(), PruneState{}, false, ui)
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if report.DockerImagesPruned != 0 {
+		t.Errorf("DockerImagesPruned = %d, want 0", report.DockerImagesPruned)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(warn string) bool {
+		return strings.Contains(warn, "sha256:inuse") && strings.Contains(warn, "image is being used")
+	}) {
+		t.Errorf("warnings = %v, want a warning naming the in-use image", ui.WarnCalls)
+	}
+}
+
 // TestPruneDockerImagesReportsDetails pins the StaleEntry shape a docker
 // candidate produces: Type StaleTypeDockerImage, Name = image id, no slug, and
 // StaleFor measured from Created.
@@ -1540,7 +1624,7 @@ func TestPruneDockerImagesReportsDetails(t *testing.T) {
 			}}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1585,7 +1669,7 @@ func TestPruneDockerImagesHonorsAge(t *testing.T) {
 			return mobyclient.ImageRemoveResult{}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, age, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, age, false, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
@@ -1612,7 +1696,7 @@ func TestPruneDockerImagesListErrorReturnsError(t *testing.T) {
 			return mobyclient.ImageListResult{}, errBoom
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, false, &termiotest.Mock{}, false)
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("expected the list error, got %v", err)
 	}
@@ -1668,7 +1752,7 @@ func TestPruneDockerImagesExcludesFreshManagedImages(t *testing.T) {
 			}}, nil
 		},
 	}
-	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{})
+	count, details, err := pruneDockerImages(context.Background(), mock, 24*time.Hour, true, &termiotest.Mock{}, false)
 	if err != nil {
 		t.Fatalf("pruneDockerImages: %v", err)
 	}
