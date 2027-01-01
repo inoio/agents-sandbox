@@ -619,8 +619,9 @@ func claudeMCPArgDecision(value string) Decision {
 }
 
 // claudeMCPEnvDecision decides a projected server's env table and each entry:
-// a whole ${NAME} stays and resolves from the sandbox environment, a literal
-// credential or another reference leaves the server out.
+// a ${NAME} reference stays when its literal remainder holds no credential,
+// resolving from the sandbox environment; a literal credential or another
+// reference leaves the server out.
 func claudeMCPEnvDecision(keyPath []string, node *configdecode.TransferValue) Decision {
 	if len(keyPath) == 3 {
 		if node.Kind != configdecode.TransferObject {
@@ -638,16 +639,45 @@ func claudeMCPEnvDecision(keyPath []string, node *configdecode.TransferValue) De
 	}
 	value := node.Scalar
 	if holdsReference(value) || strings.Contains(value, "${") {
-		if claudeMCPDollarReferencesOnly(value) {
-			return claudeMCPAllow()
+		if !claudeMCPDollarReferencesOnly(value) {
+			meaning, _ := claudeMCPReferenceMeaning(keyEnv, value)
+			return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
 		}
-		meaning, _ := claudeMCPReferenceMeaning(keyEnv, value)
-		return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
+		if claudeMCPLiteralRemainderLeaks(keyPath[3], value) {
+			return claudeMCPCredentialRefusal(keyEnv)
+		}
+		return claudeMCPAllow()
 	}
 	if secretshape.TableLeaksValue(keyEnv, map[string]any{keyPath[3]: value}) {
 		return claudeMCPCredentialRefusal(keyEnv)
 	}
 	return claudeMCPAllow()
+}
+
+// claudeMCPLiteralRemainderLeaks reports whether the literal text outside the
+// value's ${NAME} references leaks a credential under key, judging every piece
+// and the joined remainder by the env-table rule. A value holding only
+// references leaves no literal text. claudeMCPDollarReferencesOnly has already
+// admitted the references.
+func claudeMCPLiteralRemainderLeaks(key, value string) bool {
+	leaks := func(literal string) bool {
+		return secretshape.TableLeaksValue(keyEnv, map[string]any{key: literal})
+	}
+	var joined strings.Builder
+	rest := value
+	for {
+		before, after, found := strings.Cut(rest, referenceOpenDollar)
+		if !found {
+			joined.WriteString(rest)
+			return leaks(rest) || leaks(joined.String())
+		}
+		joined.WriteString(before)
+		if leaks(before) {
+			return true
+		}
+		_, tail, _ := strings.Cut(after, "}")
+		rest = tail
+	}
 }
 
 // claudeMCPDollarReferencesOnly reports whether value holds only closed

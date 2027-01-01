@@ -1199,7 +1199,8 @@ func TestClaudeCodePolicyAdmitsTheProjectedStateFileMCPTables(t *testing.T) {
 		"remote http":  `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`,
 		"remote alias": `{"mcpServers":{"docs":{"type":"streamable-http","url":"https://docs.example/mcp"}}}`,
 		"stdio command": `{"mcpServers":{"tools":{"command":"npx","args":["-y","pkg"],` +
-			`"env":{"NODE_ENV":"production","TOKEN":"${TOKEN}","ENDPOINT":"https://${HOST}/mcp"}}}}`,
+			`"env":{"NODE_ENV":"production","TOKEN":"${TOKEN}","MCP_ENDPOINT":"https://${HOST}/mcp",` +
+			`"PATH":"${HOME}/tools"}}}}`,
 		"empty header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
 			`"headers":{"X-Tenant":""}}}}`,
 		"plain header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
@@ -1259,6 +1260,36 @@ func TestClaudeCodeProjectionLeavesOutCredentialsWithoutAHost(t *testing.T) {
 			require.Contains(t, explanation, "${NAME}", name)
 			require.NotContains(t, explanation, "opaque-token-value", name)
 			require.NotEmpty(t, result.Refusals[0].Location, name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutCredentialsBesideEnvReferences(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"token after reference under credential key": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"env":{"TOKEN":"${TOKEN}ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
+		"token wrapped around reference": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"env":{"FOO":"x${A}ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay"}}}}`,
+		"token split around reference": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"env":{"PATH":"ghp_aaaaaaaaaa${A}aaaaaaaaaaaaaaaaaaaa"}}}}`,
+		"literal beside reference under credential key": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"env":{"TOKEN":"${TOKEN}literal"}}}}`,
+		"token beside reference in args": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"args":["x${A}ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay"]}}}`,
+		"token split around reference in args": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"args":["ghp_aaaaaaaaaa${A}aaaaaaaaaaaaaaaaaaaa"]}}}`,
+		"token beside reference in url": `{"mcpServers":{"docs":{"type":"http",` +
+			`"url":"https://mcp.example.com/x${A}ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaay"}}}`,
+		"token split around reference in url": `{"mcpServers":{"docs":{"type":"http",` +
+			`"url":"https://mcp.example.com/ghp_aaaaaaaaaa${A}aaaaaaaaaaaaaaaaaaaa"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, document)
+
+			require.Len(t, result.Refusals, 1, name)
+			require.Empty(t, result.Content, name)
 		})
 	}
 }
