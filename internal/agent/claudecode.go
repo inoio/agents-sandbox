@@ -29,6 +29,11 @@ const claudeEnvKeyVar = "ANTHROPIC_API_KEY"
 // it stores for the injected value is the placeholder itself.
 const claudeEnvKeyPlaceholder = "${" + claudeEnvKeyVar + "}"
 
+// claudeEnvKeyDefaultRecord is how claude-code records the answer for a secret
+// declared without a placeholder, whose injected value is "$MSB_" plus the
+// variable name: its last 20 characters.
+const claudeEnvKeyDefaultRecord = "SB_" + claudeEnvKeyVar
+
 // claudeCodeStatePath is claude-code's global state file, home-relative.
 const claudeCodeStatePath = ".claude.json"
 
@@ -132,7 +137,9 @@ func (claudeCodeProfile) StateDefaults() []StateDefault {
 				"projects": map[string]any{mounts.WorkspaceMountPath: map[string]any{
 					"hasTrustDialogAccepted": true,
 				}},
-				"customApiKeyResponses": IfAbsent{"approved": []string{claudeEnvKeyPlaceholder}},
+				"customApiKeyResponses": IfAbsent{"approved": []string{
+					claudeEnvKeyPlaceholder, claudeEnvKeyDefaultRecord,
+				}},
 			},
 		},
 	}

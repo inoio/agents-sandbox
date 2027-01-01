@@ -185,7 +185,7 @@ func TestMergeStateDefaultsKeepsStoredEnvKeyAnswers(t *testing.T) {
 		"a state file without the object gains the approval": {
 			`{"numStartups":3}`,
 			true,
-			map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+			map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}", "SB_ANTHROPIC_API_KEY"}},
 		},
 		"a stored answer survives the merge of an otherwise changed file": {
 			`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"],"approved":["` +

@@ -633,7 +633,7 @@ func TestLoadConfigFilesCarriesTheEnvKeyPreApproval(t *testing.T) {
 		t.Fatalf("Keys = %v, want the env-key approval beside the trust", cf.StateDefaults[0].Keys)
 	}
 	approved, _ := map[string]any(responses)["approved"].([]string)
-	if !slices.Equal(approved, []string{"${ANTHROPIC_API_KEY}"}) {
+	if !slices.Equal(approved, []string{"${ANTHROPIC_API_KEY}", "SB_ANTHROPIC_API_KEY"}) {
 		t.Errorf("Keys = %v, approved = %v, want the placeholder", cf.StateDefaults[0].Keys, approved)
 	}
 	if _, ok := cf.StateDefaults[0].Keys["projects"]; !ok {

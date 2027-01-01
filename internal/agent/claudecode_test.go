@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 func TestClaudeCodeLookup(t *testing.T) {
@@ -169,8 +170,12 @@ func TestClaudeCodePreApprovesTheEnvKeyPlaceholder(t *testing.T) {
 		t.Fatalf("Keys = %v, want the env-key approval beside the trust", defaults[0].Keys)
 	}
 	approved, _ := map[string]any(responses)["approved"].([]string)
-	if !slices.Equal(approved, []string{"${ANTHROPIC_API_KEY}"}) {
-		t.Errorf("approved = %v, want the placeholder", approved)
+	// claude-code records the last 20 characters: of the reference form, and of
+	// the default placeholder a secret without its own gets.
+	for _, injected := range []string{"${ANTHROPIC_API_KEY}", envsecret.DefaultPlaceholderPrefix + "ANTHROPIC_API_KEY"} {
+		if record := injected[len(injected)-20:]; !slices.Contains(approved, record) {
+			t.Errorf("approved = %q, want the record %q of %q", approved, record, injected)
+		}
 	}
 	projects, _ := defaults[0].Keys["projects"].(map[string]any)
 	workspace, _ := projects["/workspace"].(map[string]any)
