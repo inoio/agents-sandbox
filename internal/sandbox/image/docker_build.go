@@ -491,6 +491,15 @@ func buildCASourcePaths() []string {
 	return productionBuildCASourcePaths()
 }
 
+// DiscoversBuildCA reports whether a discovered source holds a certificate, which
+// a build trusts in its tool stages without any configuration.
+func DiscoversBuildCA() bool {
+	// Without configured files assembly skips what it cannot read, so it cannot
+	// fail and an error would leave the bundle empty anyway.
+	bundle, _ := assembleBuildCACertificates(nil, "", buildCASourcePaths())
+	return bundle != ""
+}
+
 // assembleBuildCACertificates returns the PEM bundle the runner-image tool
 // stages trust: the configured extra CA files in order, then the discovered
 // sources. A configured file that is unreadable or holds no certificate fails

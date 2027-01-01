@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -170,6 +171,9 @@ func runSetupMenu(
 	return reservation, nil
 }
 
+// discoversBuildCA is a seam: tests must not read the CA of the machine they run on.
+var discoversBuildCA = image.DiscoversBuildCA
+
 func seedSetupFromHost(
 	ui loggerPrompterUI,
 	facts firstrun.Facts,
@@ -178,6 +182,7 @@ func seedSetupFromHost(
 	opts options.RunOptions,
 ) {
 	node := newNodeAddition(paths)
+	node.buildCA = len(opts.BuildCACertificates) > 0 || discoversBuildCA()
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:
