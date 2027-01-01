@@ -115,15 +115,86 @@ func TestHasTerminalProbeTargetsStdin(t *testing.T) {
 
 func TestSelectWithoutADefaultAsksAgainOnAnEmptyLine(t *testing.T) {
 	stderr := &bytes.Buffer{}
-	ui := New(strings.NewReader("\nr\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui := New(strings.NewReader("\nnot a choice\nt\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
 	ui.(*printer).isTerminal = func(int) bool { return true }
 
-	got, err := ui.Select("What to do?", []Choice{{Label: "Remove", Key: "r", Description: "Remove it"}}, "")
-	if err != nil || got != "r" {
-		t.Fatalf("got %q, %v; want r", got, err)
+	choices := []Choice{
+		{Label: "Take over", Key: "t", Description: "copy it into the sandbox"},
+		{Label: "Leave out", Key: "l", Description: "it stays on your host"},
 	}
-	if strings.Contains(stderr.String(), "default") {
+	got, err := ui.Select("What to do?", choices, "")
+	if err != nil || got != "t" {
+		t.Fatalf("got %q, %v; want t", got, err)
+	}
+	if !strings.Contains(stderr.String(), "no default: enter one of t, l: ") {
+		t.Errorf("want the no-default question with the choice keys, got %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "invalid input ''") {
+		t.Errorf("the bare Enter is no wrong answer, got %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), " (default)") || strings.Contains(stderr.String(), "default [") {
 		t.Errorf("want no default line, got %q", stderr.String())
+	}
+}
+
+// TestSelectKeepsTheInvalidInputComplaintForAWrongAnswer pins that a line that
+// is not a choice keeps the invalid-input complaint: the no-default question is
+// for the bare Enter alone.
+func TestSelectKeepsTheInvalidInputComplaintForAWrongAnswer(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	ui := New(strings.NewReader("x\nl\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui.(*printer).isTerminal = func(int) bool { return true }
+
+	choices := []Choice{
+		{Label: "Take over", Key: "t", Description: "copy it into the sandbox"},
+		{Label: "Leave out", Key: "l", Description: "it stays on your host"},
+	}
+	got, err := ui.Select("What to do?", choices, "")
+	if err != nil || got != "l" {
+		t.Fatalf("got %q, %v; want l", got, err)
+	}
+	if !strings.Contains(stderr.String(), "invalid input 'x', please try again: ") {
+		t.Errorf("want the invalid-input complaint, got %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "no default:") {
+		t.Errorf("a wrong answer is not a bare Enter, got %q", stderr.String())
+	}
+}
+
+// TestSelectWithoutChoicesKeepsTheInvalidInputComplaint pins the degenerate
+// Select with no choices: the no-default question would name nothing, so an
+// empty line keeps the invalid-input complaint until the retries run out.
+func TestSelectWithoutChoicesKeepsTheInvalidInputComplaint(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	ui := New(strings.NewReader("\n\n\n\n\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui.(*printer).isTerminal = func(int) bool { return true }
+
+	_, err := ui.Select("What to do?", nil, "")
+	if !errors.Is(err, errTooManyInvalidInputs) {
+		t.Fatalf("got err %v; want the too-many-invalid-inputs error", err)
+	}
+	if !strings.Contains(stderr.String(), "invalid input ''") {
+		t.Errorf("want the invalid-input complaint, got %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "no default:") {
+		t.Errorf("the question would name no choice, got %q", stderr.String())
+	}
+}
+
+// TestSelectNamesASingleChoiceOnABareEnter pins the boundary of the no-default
+// question: one choice is already enough to name it.
+func TestSelectNamesASingleChoiceOnABareEnter(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	ui := New(strings.NewReader("\nk\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui.(*printer).isTerminal = func(int) bool { return true }
+
+	choices := []Choice{{Label: "Keep", Key: "k", Description: "Keep the worktree"}}
+	got, err := ui.Select("What to do?", choices, "")
+	if err != nil || got != "k" {
+		t.Fatalf("got %q, %v; want k", got, err)
+	}
+	if !strings.Contains(stderr.String(), "no default: enter one of k: ") {
+		t.Errorf("want the no-default question naming the single choice, got %q", stderr.String())
 	}
 }
 
