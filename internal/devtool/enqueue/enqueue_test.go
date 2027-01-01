@@ -1015,6 +1015,33 @@ func TestRunCheckWaitConfirmationPendingRewatch(t *testing.T) {
 	}
 }
 
+func TestTemporarySnapshotReadError(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		err       error
+		temporary bool
+	}{
+		{name: "502 gateway error", err: &proc.Error{Stderr: "gh: HTTP 502: Bad Gateway\n"}, temporary: true},
+		{name: "500 server error", err: &proc.Error{Stderr: "gh: HTTP 500: server error\n"}, temporary: true},
+		{name: "429 rate limit", err: &proc.Error{Stderr: "gh: HTTP 429: Too Many Requests\n"}, temporary: true},
+		{name: "408 timeout", err: &proc.Error{Stderr: "gh: HTTP 408: Request Timeout\n"}, temporary: true},
+		{name: "401 bad credentials", err: &proc.Error{Stderr: "gh: HTTP 401: Bad credentials\n"}, temporary: false},
+		{name: "404 not found", err: &proc.Error{Stderr: "gh: HTTP 404: Not Found\n"}, temporary: false},
+		{name: "parse error", err: fmt.Errorf("unrecognized checks payload"), temporary: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := temporarySnapshotReadError(testCase.err); got != testCase.temporary {
+				t.Fatalf(
+					"temporarySnapshotReadError(%v) = %t, want %t",
+					testCase.err,
+					got,
+					testCase.temporary,
+				)
+			}
+		})
+	}
+}
+
 func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 	t.Run("watch read failure reports gh stderr", func(t *testing.T) {
 		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 401: Bad credentials\n")))
@@ -1039,6 +1066,113 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		}
 		if len(gate.calls) != 1 {
 			t.Errorf("gate calls = %d, want 1 without a recheck after an unexpected watch failure", len(gate.calls))
+		}
+	})
+
+	t.Run("temporary read failure retries then enqueues", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(
+			42,
+			failResult(4, "gh: HTTP 502: Bad Gateway\n"),
+			checksPass(),
+		))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 0)
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 2 {
+			t.Errorf("checks reads = %d, want 2", count)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want one retry delay", sleeper.delays)
+		}
+		if !fake.hasCall("merge-async") {
+			t.Errorf("PR was not enqueued after the temporary read failure cleared")
+		}
+	})
+
+	t.Run("temporary read failure stops after bounded retries", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 500: server error\n")))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: HTTP 500: server error")
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 31 {
+			t.Errorf("checks reads = %d, want 31", count)
+		}
+		if len(sleeper.delays) != 30 {
+			t.Errorf("sleeps = %d, want 30", len(sleeper.delays))
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("PR was enqueued after a temporary read failure exhausted retries")
+		}
+	})
+
+	t.Run("temporary read failure stops on cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 502: Bad Gateway\n")))
+		fake.onCall = func(args []string) {
+			if strings.Join(args, " ") == "pr checks 42 --json name,bucket,startedAt" {
+				cancel()
+			}
+		}
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(ctx, testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none after cancellation", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after cancellation", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after cancellation")
+		}
+	})
+
+	t.Run("temporary read failure retry sleep cancellation stops", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, failResult(4, "gh: HTTP 502: Bad Gateway\n")))
+		sleeper := &fakeSleeper{delays: nil, err: context.Canceled}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+			t.Errorf("sleeps = %v, want the single cancelled retry delay", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after a cancelled retry sleep", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after a cancelled retry sleep")
+		}
+	})
+
+	t.Run("malformed checks output fails immediately", func(t *testing.T) {
+		fake := newSingle(checksReadRoute(42, okResult(`not json`)))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1", count)
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none for malformed output", sleeper.delays)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after malformed checks output")
 		}
 	})
 
@@ -4141,7 +4275,7 @@ func TestAcquireSnapshotActions(t *testing.T) {
 		}
 	})
 
-	t.Run("success resets no checks attempts", func(t *testing.T) {
+	t.Run("success resets retry attempts", func(t *testing.T) {
 		fake := newSingle()
 		current, _, _ := newWatchRunner(context.Background(), fake, nil)
 		attempts := 5

@@ -4,6 +4,7 @@ package enqueue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -499,12 +500,12 @@ func (r *runner) watchAttemptOnBase(
 	stackNumber int,
 ) (string, bool, bool) {
 	headBefore := r.headCommit(pr)
-	noChecksAttempts := 0
+	retryAttempts := 0
 	for {
 		if !r.refuseIfConflicted(pr) {
 			return "", true, false
 		}
-		snapshot, action := r.acquireSnapshot(pr, base, &noChecksAttempts)
+		snapshot, action := r.acquireSnapshot(pr, base, &retryAttempts)
 		switch action {
 		case snapshotFail:
 			return "", true, false
@@ -554,33 +555,65 @@ func (r *runner) readWatchBase(pr int) (string, bool) {
 	return base, true
 }
 
-func (r *runner) acquireSnapshot(pr int, base string, noChecksAttempts *int) (checks.Snapshot, snapshotAction) {
+func (r *runner) acquireSnapshot(pr int, base string, retryAttempts *int) (checks.Snapshot, snapshotAction) {
 	snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
 	if r.ctx.Err() != nil {
 		return checks.Snapshot{}, snapshotFail
 	}
 	if err == nil {
-		*noChecksAttempts = 0
+		*retryAttempts = 0
 		// gomutants:disable-next-line RETURN_ZERO reason="snapshotReady is the zero snapshotAction value, so *new(snapshotAction) equals snapshotReady"
 		return snapshot, snapshotReady
 	}
-	if strings.Contains(err.Error(), "no checks reported") {
-		if r.reportTerminalWaitState(pr) {
-			return checks.Snapshot{}, snapshotFail
-		}
-		*noChecksAttempts++
-		if *noChecksAttempts > waitForChecksAttempts {
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
-			return checks.Snapshot{}, snapshotFail
-		}
-		if !r.sleep(r.options.RetryDelay) {
-			return checks.Snapshot{}, snapshotFail
-		}
-		return checks.Snapshot{}, snapshotRetry
+	temporary := temporarySnapshotReadError(err)
+	if !strings.Contains(err.Error(), "no checks reported") && !temporary {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+		return checks.Snapshot{}, snapshotFail
 	}
-	writeCommandStderr(r.stderr, err)
-	fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
-	return checks.Snapshot{}, snapshotFail
+	if r.reportTerminalWaitState(pr) {
+		return checks.Snapshot{}, snapshotFail
+	}
+	*retryAttempts++
+	if *retryAttempts > waitForChecksAttempts {
+		if temporary {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+		return checks.Snapshot{}, snapshotFail
+	}
+	if !r.sleep(r.options.RetryDelay) {
+		return checks.Snapshot{}, snapshotFail
+	}
+	return checks.Snapshot{}, snapshotRetry
+}
+
+// temporarySnapshotReadError reports whether a failed checks read is worth
+// retrying: a gh command that exited with a transient HTTP status (a 5xx, 408,
+// or 429). Client errors, malformed output, and missing configuration are
+// permanent.
+func temporarySnapshotReadError(err error) bool {
+	procErr, ok := errors.AsType[*proc.Error](err)
+	if !ok {
+		return false
+	}
+	message := procErr.Stderr
+	for {
+		_, after, found := strings.Cut(message, "HTTP ")
+		if !found {
+			return false
+		}
+		message = after
+		code, digits := 0, 0
+		for digits < 3 && digits < len(message) &&
+			message[digits] >= '0' && message[digits] <= '9' {
+			code = code*10 + int(message[digits]-'0')
+			digits++
+		}
+		if digits == 3 {
+			return code == 408 || code == 429 || (code >= 500 && code <= 599)
+		}
+	}
 }
 
 func (r *runner) verifyWatchRefs(
