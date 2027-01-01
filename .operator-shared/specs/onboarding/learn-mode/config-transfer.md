@@ -786,7 +786,11 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   entry's `headersHelper`), `processWrapper` (which runs a program and has the `runs a program` effect with the same
   never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
-  setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
+  setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out.
+  The `mcpServers` table refuses too (`value-outside-domain`), with the meaning
+  `claude-code does not read servers from settings.json`: the import never offers the table's servers and lists them as
+  not imported, and no program check or node proposal reaches them. The write-back still leaves a session's table to the
+  user tier, so a session's own table never refuses a save. `hooks`, `statusLine` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,

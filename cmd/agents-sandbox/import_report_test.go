@@ -120,6 +120,26 @@ func TestImportSummaryAnswersWhyEachSettingIsLeftOut(t *testing.T) {
 	require.Contains(t, reasons["apiKeyHelper"], "cannot be taken over: it holds a credential")
 }
 
+// TestImportSummarySaysClaudeCodeDoesNotReadTheMCPServers pins #1800: the
+// summary lists every server of the mcpServers table of settings.json as one
+// setting each that cannot be taken over, with the reason the not-imported
+// report states.
+func TestImportSummarySaysClaudeCodeDoesNotReadTheMCPServers(t *testing.T) {
+	t.Parallel()
+	offer := claudeOffer(t, `{"mcpServers":{"jira":{"command":"npx"}}}`)
+
+	ui := scripted("a")
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, []int{0}, answer.LeftOut)
+	require.Equal(t, []string{"mcpServers.jira"}, namesOf(offer, answer.LeftOut))
+	require.Equal(t, "cannot be taken over: claude-code does not read servers from settings.json",
+		answer.Reasons[0])
+	require.Contains(t, ui.questions[0], "Leave out:")
+	require.Contains(t, ui.questions[0], "mcpServers.jira")
+	require.Contains(t, ui.questions[0], "claude-code does not read servers from settings.json")
+}
+
 func TestNotImportedReportBoundsLongListsAndLines(t *testing.T) {
 	t.Parallel()
 	parts := make([]firstrun.NotImported, 0, maxReportedPerFile+3)

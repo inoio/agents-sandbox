@@ -40,31 +40,21 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 		"verbose": true,
 		"permissions": {"deny": ["Read(./.env)", "Bash(rm -rf *)"], "allow": [`+long+`]},
 		"statusLine": {"type": "command", "command": "jq -r .model.display_name"},
-		"mcpServers": {
-			"local": {"command": "npx", "args": ["-y", "a b", ""]},
-			"hidden": {"command": "run\nrm"},
-			"unnamed": {"command": ["npx", "x"]},
-			"nested": {"command": "npx", "args": [{"a": 1}]}
-		},
 		"text": "value", "number": 3, "flag": false, "nothing": null, "list": [1], "table": {"a": 1, "b": 2}
 	}`))
 
 	for name, shown := range map[string]string{
-		"model":              "opus",
-		"verbose":            "true",
-		"permissions.deny":   "Read(./.env), Bash(rm -rf *)",
-		"permissions.allow":  "a list with 31 entries",
-		"statusLine":         "jq -r .model.display_name",
-		"mcpServers.local":   `npx -y "a b" ""`,
-		"mcpServers.hidden":  "a table with 1 entry",
-		"mcpServers.unnamed": "npx x",
-		"mcpServers.nested":  "a table with 2 entries",
-		"text":               "text",
-		"number":             "a number",
-		"flag":               "true or false",
-		"nothing":            "empty",
-		"list":               "a list with 1 entry",
-		"table":              "a table with 2 entries",
+		"model":             "opus",
+		"verbose":           "true",
+		"permissions.deny":  "Read(./.env), Bash(rm -rf *)",
+		"permissions.allow": "a list with 31 entries",
+		"statusLine":        "jq -r .model.display_name",
+		"text":              "text",
+		"number":            "a number",
+		"flag":              "true or false",
+		"nothing":           "empty",
+		"list":              "a list with 1 entry",
+		"table":             "a table with 2 entries",
 	} {
 		require.Equal(t, shown, namedSetting(t, result, name).Shown, name)
 	}
@@ -597,15 +587,17 @@ func TestReviewImportHidesSecretsInNamesAndNumbers(t *testing.T) {
 	require.Equal(t, hiddenValue, setting.Value)
 }
 
-func TestReviewImportAuthorizesWhatIsNeededBesideARefusedSetting(t *testing.T) {
+func TestReviewImportRefusesEveryServerWithTheTablesReason(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
 		`{"mcpServers": {"ok": {"command": "npx"}, "bad": {"apiKey": "sample-secret"}}}`))
 
-	require.NotNil(t, namedSetting(t, result, "mcpServers.bad").Refusal)
-	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers", "ok"}, Container: true}},
-		namedSetting(t, result, "mcpServers.ok").Consent)
-	require.Empty(t, namedSetting(t, result, "mcpServers.bad").Consent)
+	for _, name := range []string{"mcpServers.ok", "mcpServers.bad"} {
+		setting := namedSetting(t, result, name)
+		require.NotNil(t, setting.Refusal, name)
+		require.Equal(t, claudeMCPServersNotReadMeaning, setting.Refusal.Explanation(), name)
+		require.Empty(t, setting.Consent, name)
+	}
 }
 
 func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {

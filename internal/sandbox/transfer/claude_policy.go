@@ -56,6 +56,10 @@ const (
 	keyProcessWrapper       = "processWrapper"
 	claudeAPIKeyHeader      = "x-api-key"
 	claudeAuthTokenHeader   = "authorization"
+	// claudeMCPServersNotReadMeaning is the reason the import leaves the
+	// mcpServers table out: claude-code reads its MCP servers from its state
+	// file, not from settings.json.
+	claudeMCPServersNotReadMeaning = "claude-code does not read servers from settings.json"
 )
 
 var (
@@ -244,7 +248,7 @@ var claudeCodeRows = []policyRow{
 	unreviewedRowAndBelow(named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
 	unreviewedRowAndBelow(named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
 	unreviewedRowAndBelow(named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
-	unreviewedRow(named(claudeMCPServers)),
+	row(pathRow(claudeMCPServersNotRead), named(claudeMCPServers)).uncompared(),
 	unreviewedRow(named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
 	unreviewedRowAndBelow(named(claudeMCPServers), anyKey),
 }
@@ -406,6 +410,20 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
+// claudeMCPServersNotRead decides the mcpServers table itself. The seed
+// refuses it: claude-code does not read servers from settings.json, so the
+// import lists the table's servers as not imported instead of offering them.
+// The write-back leaves it to the user tier like any other unreviewed setting,
+// so a session's own table never refuses a save.
+func claudeMCPServersNotRead(_ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if ctx != nil && ctx.Direction == TransferWriteBack {
+		return unreviewed()
+	}
+	decision := refuse(ReasonValueOutsideDomain)
+	decision.Meaning = claudeMCPServersNotReadMeaning
+	return decision
+}
+
 // claudePermissionRuleDecision admits the rule lists and their printable rule
 // strings; a rule's content is shape-checked like any value.
 func claudePermissionRuleDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -549,9 +567,9 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 }
 
 // OmittableEntries names the entries a seed may leave out so the rest of the
-// file imports: the ones the policy refuses outright (credential helpers, custom
-// auth headers) and the ones it leaves to the user tier (hooks, the status
-// line, each MCP server).
+// file imports: the ones the policy refuses outright (credential helpers,
+// custom auth headers, each MCP server) and the ones it leaves to the user
+// tier (hooks, the status line).
 func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
 	var entries [][]string
 	for _, name := range slices.Concat(

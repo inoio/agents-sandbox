@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -248,10 +249,9 @@ func TestClaudeCodePolicyRefusesWhatRunsCommandsOrCarriesAuth(t *testing.T) {
 func TestClaudeCodePolicyLeavesCommandSettingsToTheUserTier(t *testing.T) {
 	t.Parallel()
 	for name, document := range map[string]string{
-		"hooks":      `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}`,
-		"status":     `{"statusLine":{"type":"command","command":"date"}}`,
-		"mcp server": `{"mcpServers":{"x":{"command":"npx","args":["x"]}}}`,
-		"unknown":    `{"somethingNew":true}`,
+		"hooks":   `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}`,
+		"status":  `{"statusLine":{"type":"command","command":"date"}}`,
+		"unknown": `{"somethingNew":true}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -260,6 +260,60 @@ func TestClaudeCodePolicyLeavesCommandSettingsToTheUserTier(t *testing.T) {
 			require.Equal(t, []TransferReason{ReasonUnsupportedPath}, claudeRefusalReasons(result))
 			require.NotEmpty(t, result.Declarable, "the user may authorize the path")
 		})
+	}
+}
+
+// TestClaudeCodePolicyRefusesTheMCPServersClaudeCodeDoesNotRead pins that the
+// seed never offers or takes over the mcpServers table: claude-code reads its
+// MCP servers from its state file, not from settings.json, so the table is
+// refused with its own meaning, whatever a saved pattern says.
+func TestClaudeCodePolicyRefusesTheMCPServersClaudeCodeDoesNotRead(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"a command server": `{"mcpServers":{"jira":{"command":"npx"}}}`,
+		"a remote server":  `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example"}}}`,
+		"an empty table":   `{"mcpServers":{}}`,
+		"a helper inside":  `{"mcpServers":{"jira":{"headersHelper":"/bin/h"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeSeed(t, document)
+
+			require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, claudeRefusalReasons(result))
+			require.Equal(t, claudeMCPServersNotReadMeaning, result.Refusals[0].Explanation())
+			require.Empty(t, result.Declarable, "the table is not offered to the user tier")
+		})
+	}
+	authorized := Transfer(TransferRequest{
+		Path: claudeSettingsPath, Content: []byte(`{"mcpServers":{"jira":{"command":"npx"}}}`),
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed,
+		UserPatterns: patterns(t, "mcpServers.**"), DeclaredEnvVars: map[string][]string{},
+	})
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, claudeRefusalReasons(authorized))
+	require.Empty(t, authorized.Content)
+}
+
+// TestClaudeImportRefusesTheMCPServersWithItsReason pins the import summary's
+// part: every server of the table is one refused setting, left out whatever
+// the user chooses and never offered, with the reason the report states.
+func TestClaudeImportRefusesTheMCPServersWithItsReason(t *testing.T) {
+	t.Parallel()
+
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"model":"sonnet","mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`))
+
+	require.Empty(t, result.Refusals)
+	for _, name := range []string{"docs", "jira"} {
+		setting := namedSetting(t, result, "mcpServers."+name)
+		require.NotNil(t, setting.Refusal, name)
+		require.Equal(t, claudeMCPServersNotReadMeaning, setting.Refusal.Explanation(), name)
+		require.Empty(t, setting.Consent, name)
+	}
+	if diff := cmp.Diff([][]string{{"mcpServers", "docs"}, {"mcpServers", "jira"}},
+		result.LeftOutPaths[claudeSettingsPath]); diff != "" {
+		t.Errorf("left-out paths (-want +got):\n%s", diff)
 	}
 }
 
@@ -557,7 +611,6 @@ func TestClaudeCodePolicyRefusesEveryCredentialHelperWhateverTheUserAuthorizes(t
 		"customHeadersHelper": `{"customHeadersHelper":"/bin/gateway-headers"}`,
 		"proxyAuthHelper":     `{"proxyAuthHelper":"/bin/proxy-auth"}`,
 		"processWrapper":      `{"processWrapper":"/opt/corp/launcher --profile claude"}`,
-		"mcpServers.**":       `{"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/h"}}}`,
 	} {
 		t.Run(pattern, func(t *testing.T) {
 			t.Parallel()
@@ -907,6 +960,11 @@ func savedEffect(t *testing.T, result WriteBackResult) string {
 func TestClaudeCodePolicyRefusesAMarketplaceHelperWhateverTheUserAuthorizes(t *testing.T) {
 	t.Parallel()
 	for name, helper := range claudeHelperSettings {
+		if name == "an MCP server" {
+			// The seed refuses the whole mcpServers table before a helper
+			// inside it is reached; the write-back still holds the helper.
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			document := `{` + helper.after + `}`

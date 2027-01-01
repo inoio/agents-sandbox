@@ -150,17 +150,32 @@ func TestSeedSaysWhyTheScriptOfAProgramIsNotCopied(t *testing.T) {
 	}
 }
 
-func TestSeedNamesTheProgramsAServerNeedsThatTheImageLacks(t *testing.T) {
+func TestSeedNamesTheProgramsAStatusLineNeedsThatTheImageLacks(t *testing.T) {
 	var offers []SummaryOffer
 
-	_, _, _ = claudeCodeStrictSeedWith(t,
-		`{"mcpServers":{"tool":{"command":"uvx","args":["x"]}}}`,
-		SeedOptions{ChooseSettings: takePrograms(&offers)})
+	_, _, _ = claudeCodeStrictSeedWith(t, statusLine("uvx x"),
+		SeedOptions{ChooseSettings: takePrograms(&offers, "statusLine")})
 
-	check := programCheck(t, offers, "mcpServers.tool")
+	check := programCheck(t, offers, "statusLine")
 	require.Equal(t, []string{"`uvx` is not in the sandbox image"}, check.Notes)
 	require.Empty(t, check.Scripts)
 	require.False(t, check.NeedsNode)
+}
+
+// TestSeedDoesNotAskAboutNodeForTheClaudeMCPServers pins #1800: the import
+// never offers node for an mcpServers entry of settings.json, because it never
+// takes the table over.
+func TestSeedDoesNotAskAboutNodeForTheClaudeMCPServers(t *testing.T) {
+	var asked [][]string
+
+	_, _, err := claudeCodeStrictSeedWith(t, `{"mcpServers":{"tool":{"command":"npx","args":["x"]}}}`,
+		SeedOptions{
+			ChooseSettings:     takeEverySetting,
+			ImportNodeSettings: func(settings []string) bool { asked = append(asked, settings); return true },
+		})
+
+	require.NoError(t, err)
+	require.Empty(t, asked)
 }
 
 func TestSeedLeavesOutAProgramThatNeedsNodeWhenNodeIsTurnedDown(t *testing.T) {

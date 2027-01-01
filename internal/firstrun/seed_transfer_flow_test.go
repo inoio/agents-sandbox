@@ -2087,15 +2087,14 @@ func TestStrictSeedLeavesOutASettingWhoseWordARuleHolds(t *testing.T) {
 	require.Equal(t, []string{"statusLine"}, result.LeftOutSettings)
 }
 
-// A rule keeps the name of a left-out server.
-func TestStrictSeedKeepsARuleNamingALeftOutClaudeCodeServer(t *testing.T) {
-	var offers []SummaryOffer
+// A rule keeps the name of a server the import does not read.
+func TestStrictSeedKeepsARuleNamingAClaudeCodeServer(t *testing.T) {
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
-		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
+		SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
-	require.Len(t, result.LeftOutSettings, 1)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), "mcp__jira__search")

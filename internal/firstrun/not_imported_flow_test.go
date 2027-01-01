@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -22,6 +23,38 @@ func TestStrictSeedListsASettingTheSummaryLeftOutWithItsReasonAndFile(t *testing
 		Item: "statusLine", Reason: "runs a program",
 		File: filepath.Join(slugDir, "claude", "settings.json"),
 	}}, result.NotImported)
+}
+
+// TestStrictSeedLeavesOutTheClaudeMCPServersItDoesNotRead pins #1800: the
+// claude-code import never offers or takes over the mcpServers table of
+// settings.json, lists its servers as not imported with the reason the summary
+// gives, and imports the rest of the file.
+func TestStrictSeedLeavesOutTheClaudeMCPServersItDoesNotRead(t *testing.T) {
+	const reason = "cannot be taken over: claude-code does not read servers from settings.json"
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","mcpServers":{"jira":{"command":"npx"}}}`,
+		SeedOptions{ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			answer := takeEverySetting(offer)
+			for index, setting := range offer.Review(answer.LeftOut, nil).Settings {
+				if setting.Name == "mcpServers.jira" {
+					answer.Reasons = map[int]string{index: reason}
+				}
+			}
+			return answer
+		}})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
+	require.Equal(t, []NotImported{{
+		Item:   "mcpServers.jira",
+		Reason: reason,
+		File:   filepath.Join(slugDir, "claude", "settings.json"),
+	}}, result.NotImported)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "mcpServers")
+	require.NotContains(t, string(managed), "npx")
 }
 
 func TestStrictSeedListsEveryHookTheUserDeclinedBesideTheBlockedOnes(t *testing.T) {

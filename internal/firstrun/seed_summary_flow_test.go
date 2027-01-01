@@ -187,24 +187,26 @@ func TestSeedDoesNotInstallBesideAManagedCopyThatAppearedAfterTheSummary(t *test
 	require.Len(t, offers, 1)
 }
 
-func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
+// TestSeedSavesNoConsentForTheMCPServersItDoesNotRead pins that the import
+// saves no pattern for the mcpServers table it never takes over.
+func TestSeedSavesNoConsentForTheMCPServersItDoesNotRead(t *testing.T) {
 	var offers []SummaryOffer
 
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`,
-		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
+	require.Equal(t, []string{"mcpServers.docs", "mcpServers.jira"}, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
-	require.Contains(t, string(managed), "docs")
+	require.NotContains(t, string(managed), "docs")
 	require.NotContains(t, string(managed), "jira")
 	var saved []string
 	for _, pattern := range learnpatterns.Load(configpaths.Get(), "widget-abc", "claude-code").Patterns {
 		saved = append(saved, pattern.String())
 	}
-	require.Equal(t, []string{"mcpServers.docs.**"}, saved)
+	require.Empty(t, saved)
 }
 
 // TestPiSeedSummaryAsksAboutTheSettingsNobodyReviewed lists the legacy keys of

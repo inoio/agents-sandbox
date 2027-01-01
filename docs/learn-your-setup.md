@@ -170,9 +170,11 @@ taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and a
 `modelSettings`, `preferredNotifChannel`, and the on/off preferences such as `fastMode`, `autoCompactEnabled`,
 `promptSuggestionEnabled`, `respectGitignore`, `awaySummaryEnabled`, `idleCompaction`, `precomputeCompactionEnabled` or
 `spinnerTipsEnabled`.
-`hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358 (the mutable
-settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358 schema snapshot is published).
+`hooks`, `statusLine` and any other entry are yours to decide in the
+[import summary](#choosing-what-to-import) — except the `mcpServers` table: Claude Code does not read servers from
+settings.json, so the import never offers it and lists it as not imported. The reviewed rows were checked against
+claude-code 2.1.358 (the mutable settings reference and SchemaStore schema checked 2026-12-30; no immutable 2.1.358
+schema snapshot is published).
 
 ### Choosing what to import
 
