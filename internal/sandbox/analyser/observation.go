@@ -257,7 +257,7 @@ func (l sessionLoginHosts) noticeFinding(proposesLock bool) (Finding, bool) {
 	}
 	if len(l.bypassBlocked) > 0 {
 		guidance = append(guidance, "These hosts the agent's login renews its token at are in tls-bypass, so the "+
-			"sandbox does not decrypt them; "+hostnameRuleNeedsDecryption+", so they stay blocked: "+
+			"sandbox does not decrypt them and their HTTPS connections stay blocked: "+
 			strings.Join(l.bypassBlocked, ", ")+".")
 	}
 	if proposesLock && len(l.unknownLogins) > 0 {
@@ -338,8 +338,7 @@ func interceptionWrite(agentName string) Write {
 func interceptionFinding(current network.Policy, used []string, agentName string) Finding {
 	write := interceptionWrite(agentName)
 	if bypassed := bypassedHosts(used, current.TLSBypass); len(bypassed) > 0 {
-		write.Text += " These hosts are in tls-bypass, so the sandbox does not decrypt them; " +
-			hostnameRuleNeedsDecryption + ", so they stay blocked: " + strings.Join(bypassed, ", ") + "."
+		write.Text += " " + bypassedHostsNotice(bypassed)
 	}
 	//exhaustruct:ignore // an interception finding carries no count, denials, or header names
 	evidence := Evidence{
@@ -415,11 +414,11 @@ func lockScopeText(agentName string) string {
 		"keep their own policy."
 }
 
-// hostnameRuleNeedsDecryption states in plain words what a hostname egress
-// entry needs for HTTPS: the sandbox decrypts and re-encrypts the connection to
-// verify the host name, while plain HTTP works without decryption.
-const hostnameRuleNeedsDecryption = "a hostname entry works on plain HTTP, and on HTTPS connections the " +
-	"sandbox decrypts and re-encrypts to verify the host name"
+// bypassedHostsNotice says which locked hosts stay unreachable over HTTPS.
+func bypassedHostsNotice(bypassed []string) string {
+	return "These hosts are in tls-bypass, so the sandbox does not decrypt them and their HTTPS connections " +
+		"stay blocked: " + strings.Join(bypassed, ", ") + "."
+}
 
 // egressAllowText states when the lock takes effect and names the used hosts it
 // cannot open: a host that is both allowlisted and in tls-bypass stays blocked,
@@ -433,8 +432,7 @@ func egressAllowText(current network.Policy, used []string) string {
 	if len(bypassed) == 0 {
 		return text
 	}
-	return text + " These hosts are in tls-bypass, so the sandbox does not decrypt them; " +
-		hostnameRuleNeedsDecryption + ", so they stay blocked: " + strings.Join(bypassed, ", ") + "."
+	return text + " " + bypassedHostsNotice(bypassed)
 }
 
 // bypassedHosts returns the hosts a tls-bypass entry covers, compared without

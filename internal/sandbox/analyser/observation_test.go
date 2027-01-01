@@ -1030,11 +1030,10 @@ func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
 		findings := ObservationFindings(loginSession(narrowed(intercept)))
 		require.Contains(t, loginNotice(t, findings).Text,
 			"tls-bypass, so the sandbox does not decrypt them", intercept)
-		require.Contains(t, loginNotice(t, findings).Text,
-			"decrypts and re-encrypts to verify the host name", intercept)
 		require.NotContains(t, loginNotice(t, findings).Text, "only works", intercept)
 		require.NotContains(t, loginNotice(t, findings).Text, "to insert secrets", intercept)
-		require.Contains(t, loginNotice(t, findings).Text, "stay blocked: platform.claude.com.", intercept)
+		require.Contains(t, loginNotice(t, findings).Text, "HTTPS connections stay blocked: platform.claude.com.",
+			intercept)
 		require.Equal(t, []string{"platform.claude.com"}, findings[len(findings)-1].Evidence.Destinations)
 	}
 
