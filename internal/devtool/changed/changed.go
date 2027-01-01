@@ -309,8 +309,15 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case path == "cmd/devtool/check_changelog.go",
 		path == "cmd/devtool/check_changelog_test.go":
 		return addAndReport(add, "changelog-check", "changelog-check-test")
-	case shellMatch("internal/devtool/changelog/*", path),
-		path == "cmd/devtool/new_changelog_fragment.go",
+	case shellMatch("internal/devtool/changelog/*", path):
+		return addAndReport(
+			add,
+			newChangelogFragmentTest,
+			"changelog-check",
+			"changelog-checker-test",
+			"changelog-check-test",
+		)
+	case path == "cmd/devtool/new_changelog_fragment.go",
 		path == "cmd/devtool/new_changelog_fragment_test.go":
 		return addAndReport(add, newChangelogFragmentTest)
 	case shellMatch("internal/devtool/ciguards/*", path),
@@ -320,7 +327,14 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/docscheck/*", path):
 		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
-		return addAndReport(add, "classify-changes-test", ciGuardsCheck)
+		return addAndReport(
+			add,
+			"classify-changes-test",
+			ciGuardsCheck,
+			"changelog-check",
+			"changelog-checker-test",
+			"changelog-check-test",
+		)
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")

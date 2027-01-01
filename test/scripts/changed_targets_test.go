@@ -708,6 +708,9 @@ func TestChangedTargets(t *testing.T) {
 			"internal/devtool/changelog/fragment.go",
 			"package changelog // x",
 			[]string{
+				"changelog-check",
+				"changelog-checker-test",
+				"changelog-check-test",
 				"compile-changed",
 				"docs-linkcheck",
 				"lint-changed",
@@ -884,6 +887,9 @@ func TestChangedTargets(t *testing.T) {
 			"internal/devtool/classify/rules.go",
 			"package classify // x",
 			[]string{
+				"changelog-check",
+				"changelog-checker-test",
+				"changelog-check-test",
 				"ci-guards-check",
 				"classify-changes-test",
 				"compile-changed",

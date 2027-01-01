@@ -87,9 +87,9 @@ jobs:
             # it lives in a tested Go package (`internal/devtool/classify`)
             # because a producer piped into `grep -q` fails open once the list
             # outgrows the pipe buffer. The exempt set is the complement of
-            # mutation.yml/codeql.yml's paths-ignore and check-changelog.sh's
-            # presence rule; keep the four copies in sync
-            # (devtool ci-guards).
+            # mutation.yml/codeql.yml's paths-ignore; the changelog presence
+            # rule shares it through `classify.IsInert` and adds `_test.go`.
+            # Keep the three sites in sync (devtool ci-guards).
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"

@@ -369,12 +369,15 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: changedStatusFile(t, "", "A\tdocs/index.md", "")})
 		assertCheckStatus(t, result, 0)
 	})
-	t.Run("unreadable changed file fails", func(t *testing.T) {
+	t.Run("unreadable changed file fails and prints shape violations", func(t *testing.T) {
 		t.Parallel()
-		dir := newCheckFixture(t)
+		dir := newCheckFixture(t, "432.feature.md")
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: filepath.Join(dir, "missing.txt")})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "cannot read changed-status file")
+		if !strings.Contains(result.stdout, "unknown type 'feature'") {
+			t.Fatalf("stdout = %q, want shape violation before the unreadable changed-list error", result.stdout)
+		}
 	})
 	t.Run("status form ignores a modified non-fragment file", func(t *testing.T) {
 		t.Parallel()

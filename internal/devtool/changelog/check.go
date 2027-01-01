@@ -66,6 +66,7 @@ func Check(options CheckOptions, stdout, stderr io.Writer) int {
 	if options.ChangedFile != "" {
 		content, err := os.ReadFile(options.ChangedFile)
 		if err != nil {
+			run.writeViolations(stdout)
 			fmt.Fprintf(stderr, "changelog: cannot read changed-status file: %v\n", err)
 			return 1
 		}
@@ -73,14 +74,18 @@ func Check(options CheckOptions, stdout, stderr io.Writer) int {
 		run.checkPresence(entries, options)
 		run.checkPullRequestSlug(entries, options)
 	}
-	for _, violation := range run.violations {
-		fmt.Fprintf(stdout, "changelog: %s\n", violation)
-	}
+	run.writeViolations(stdout)
 	if len(run.violations) > 0 {
 		fmt.Fprintf(stdout, "changelog: %d violation(s) found\n", len(run.violations))
 		return 1
 	}
 	return 0
+}
+
+func (run *checkRun) writeViolations(stdout io.Writer) {
+	for _, violation := range run.violations {
+		fmt.Fprintf(stdout, "changelog: %s\n", violation)
+	}
 }
 
 func (run *checkRun) report(message string) {
