@@ -139,11 +139,6 @@ release is the **tagged line's** `release.needs`, not a constant (`main`:
 `[lint, test, integration, integration-podman]`). So on an older line a red local envelope is expected, not a
 release blocker — that line's tag CI is the authority.
 
-Confirm the last `fuzz` workflow run on `main` is green (`gh run list --workflow=fuzz.yml --branch main --limit 1`), or
-dispatch one (`gh workflow run fuzz.yml -f fuzztime=15m`) and wait for it. It runs nightly and on merges that touch the
-fuzzed parsers, needs no VM or docker, and nothing is gated on it: a red run means a crasher to fix and commit as a
-corpus seed before tagging.
-
 `make test-integration` and `make test-msb` exercise real docker and VMs. The integration image builds adopt the same
 build CA as production and the Fedora project-body fixtures install it, so the suite runs inside an intercepted VM as
 well as on a plain host. A `docker build` you run yourself in the VM still needs `docs/recipes/docker-ca-trust.md`.
@@ -167,7 +162,7 @@ usage error). The nightly `reviewed-releases` job keeps the `[Tracker] Strict tr
 issue current from the same report.
 
 Completion: `make check` green, `make test-hermetic` green on `main` (noted as expected-red on an older
-line), the last `main` fuzz run green, the reviewed-releases table surfaced with any agent ahead noted
+line), the reviewed-releases table surfaced with any agent ahead noted
 for #1453, and the real-docker integration and harness-smoke steps run or noted
 for the maintainer. A local failure is not noted as expected until you have named the failing test, quoted
 its error, and shown a positive control that exercises the same mechanism and passes — one relevant to
@@ -249,12 +244,22 @@ work; a fix that affects the shipped line is authored on `main` and cherry-picke
 once the new line's tag is verified, the previous branch is offered for deletion in the step-5 gate.
 See [`specs/release/release-branching.md`](../../../.operator-shared/specs/release/release-branching.md).
 
+Before tagging, confirm the `fuzz` workflow has a green run whose head SHA matches the commit
+being tagged (`$sha`). Dispatch it on a branch whose tip is `$sha` — for a minor or major release
+the new `release/<major>.<minor>` branch, for a micro release the existing
+`release/<major>.<minor>` branch — wait for it to pass at that commit
+(`gh run list --workflow=fuzz.yml --commit "$sha" --limit 1` shows the run's head SHA), then tag
+that same `$sha`. It runs nightly and on manual dispatch only, needs no VM or docker, and nothing
+in CI gates on it: a red run means a crasher to fix and commit as a corpus seed before tagging.
+
 The maintainer may push from the host, or ask the agent to do it through `gh`:
 
 ```
 repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 sha=$(gh api "repos/$repo/commits/main" --jq .sha)
 gh api "repos/$repo/git/refs" -f ref="refs/heads/release/<major>.<minor>" -f sha="$sha"
+gh workflow run fuzz.yml --ref "release/<major>.<minor>" -f fuzztime=15m
+# Wait for a green run whose head SHA matches "$sha".
 gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
@@ -262,6 +267,8 @@ A micro release tags the tip of the current `release/<major>.<minor>` branch ins
 
 ```
 sha=$(gh api "repos/$repo/commits/release/<major>.<minor>" --jq .sha)
+gh workflow run fuzz.yml --ref "release/<major>.<minor>" -f fuzztime=15m
+# Wait for a green run whose head SHA matches "$sha".
 gh api "repos/$repo/git/refs" -f ref="refs/tags/vX.Y.Z" -f sha="$sha"
 ```
 
