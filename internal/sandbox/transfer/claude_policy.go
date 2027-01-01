@@ -465,7 +465,7 @@ func claudeEndpointHostOf(node *configdecode.TransferValue) (string, bool) {
 // claudeBaseURLScopeMeaning is the meaning of the refusal a base URL causes by
 // leaving no host to scope a key to: the transfer stores a key only where a
 // scope names the endpoint host, and this base URL names none.
-const claudeBaseURLScopeMeaning = "`ANTHROPIC_BASE_URL` names no endpoint host a key can be scoped to"
+const claudeBaseURLScopeMeaning = "`ANTHROPIC_BASE_URL` is not a plain https URL whose host a key can be scoped to"
 
 // claudeBaseURLScopeRefusal refuses a credential whose base URL names no host
 // a key can be scoped to.
