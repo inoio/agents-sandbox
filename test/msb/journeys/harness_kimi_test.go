@@ -11,6 +11,7 @@ import (
 )
 
 func TestKimiCoreSessionUsesTheStubAndResumesWithoutAskingForEdits(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["kimi-code"]
 	if !ok || !slices.Contains(coreSessionJourney.Harnesses, "kimi-code") {
 		t.Fatal("kimi-code has no adapter or core-session coverage")
@@ -51,6 +52,7 @@ func TestKimiCoreSessionUsesTheStubAndResumesWithoutAskingForEdits(t *testing.T)
 }
 
 func TestKimiWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["kimi-code"]
 	if !ok {
 		t.Fatal("kimi-code has no adapter")

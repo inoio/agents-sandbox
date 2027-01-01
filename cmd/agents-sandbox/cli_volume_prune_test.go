@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -72,6 +73,45 @@ func TestVolumePrune(t *testing.T) {
 			t.Errorf("expected invalid age error, got: %v", err)
 		}
 	})
+}
+
+// TestVolumePruneKeepsTheRetainedReplacement pins the ownership guarantee of a
+// failed edit's kept replacement (#1043): the same age that reclaims an
+// unreferenced home volume must never reclaim a volume a project state retains,
+// and the keep warning names the retained record as its owner.
+func TestVolumePruneKeepsTheRetainedReplacement(t *testing.T) {
+	const retainedVolume = "agents-sandbox-home-proj-aBc1234D-opencode-20260806T143022"
+	m := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{
+			Name_:      retainedVolume,
+			CreatedAt_: time.Now().Add(-30 * 24 * time.Hour),
+		}},
+	}
+	cmd, ui := setupCommandFixtures(t, "volume", "prune", "--yes")
+	msbtest.WithMsbMock(t, m)
+	dockertest.WithNoopDockerMock(t)
+	if err := seedHomeState(
+		state.Key{Slug: "proj-aBc1234D", Agent: "opencode"},
+		state.HomeState{RetainedHomeVolumes: []string{retainedVolume}},
+	); err != nil {
+		t.Fatalf("seed home state: %v", err)
+	}
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(m.RemovedVolumes) != 0 {
+		t.Errorf("RemovedVolumes = %v, want the retained replacement kept", m.RemovedVolumes)
+	}
+	if want := "keeping home volume " + retainedVolume + ": still owned by proj-aBc1234D/opencode (retained replacement)"; !slices.Contains(
+		ui.WarnCalls,
+		want,
+	) {
+		t.Errorf("warnings = %v, want %q", ui.WarnCalls, want)
+	}
+	if !slices.Contains(ui.OutCalls, "Pruned 0 home volume(s)") {
+		t.Errorf("expected the prune summary, got: %v", ui.OutCalls)
+	}
 }
 
 func TestVolumePruneFormatJSON(t *testing.T) {

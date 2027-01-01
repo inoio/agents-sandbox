@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -436,6 +437,12 @@ func TestCmdEditRemovesTheReplacementWhenTheProbeErrors(t *testing.T) {
 			if st.HomeVolume != "old-vol" {
 				t.Errorf("HomeVolume = %q, want the previously recorded old-vol", st.HomeVolume)
 			}
+			if len(st.RetainedHomeVolumes) != 0 {
+				t.Errorf(
+					"RetainedHomeVolumes = %v, want none (a pre-start failure removed the replacement)",
+					st.RetainedHomeVolumes,
+				)
+			}
 		})
 	}
 }
@@ -493,6 +500,9 @@ func runDroppedEdit(t *testing.T, rmOld bool) {
 	}
 	if st.HomeVolume != "recorded-vol" {
 		t.Fatalf("HomeVolume = %q, want the previously recorded recorded-vol still recorded", st.HomeVolume)
+	}
+	if diff := cmp.Diff([]string{replacement}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
 	for _, volume := range []string{"selected-vol", "recorded-vol"} {
 		if slices.Contains(removed, volume) {
@@ -590,6 +600,499 @@ func TestCmdEditPreservesTheReplacementWhenTheCommitFails(t *testing.T) {
 	}
 	if st.HomeVolume != "concurrent-vol" {
 		t.Errorf("HomeVolume = %q, want the concurrent writer's concurrent-vol preserved", st.HomeVolume)
+	}
+	if diff := cmp.Diff([]string{replacement}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
+// TestCmdEditReusesTheRetainedReplacement pins the retry path of a retained
+// replacement (#1043): a retried edit targets the retained volume as the
+// session's target instead of minting another deterministic-name replacement,
+// its successful commit records it as the project's home ("recovering"), and
+// the spent keep record is cleared. The selected source and the recorded
+// volume survive until the operator confirms removal.
+func TestCmdEditReusesTheRetainedReplacement(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editReuse", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editReuse-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	var mountedTargets []string
+	mock.CreateSandboxFn = func(_ context.Context, _ string, spec msb.SandboxSpec) (msb.Sandbox, error) {
+		for target := range spec.Mounts {
+			mountedTargets = append(mountedTargets, target)
+		}
+		return &msbtest.MockSandbox{}, nil
+	}
+	createVolumeCalls := 0
+	mock.CreateVolumeFn = func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createVolumeCalls++
+		return nil, errors.New("CreateVolume must not run when the retained replacement is reused")
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit reusing the retained replacement: %v", err)
+	}
+	if createVolumeCalls != 0 {
+		t.Errorf("CreateVolume calls = %d, want 0 (the retained replacement is reused)", createVolumeCalls)
+	}
+	if slices.Contains(mountedTargets, homeMount) {
+		t.Errorf(
+			"mounted targets = %v, want the reused retained volume never prefilled or chowned",
+			mountedTargets,
+		)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "reusing the retained replacement volume") ||
+		!strings.Contains(strings.Join(ui.InfoCalls, "\n"), "unchanged") {
+		t.Errorf("info calls = %v, want the reuse reported and its files left unchanged", ui.InfoCalls)
+	}
+	for _, volume := range []string{retained, "recorded-vol", "selected-vol"} {
+		if slices.Contains(removed, volume) {
+			t.Errorf("removed volumes = %v, want %q kept", removed, volume)
+		}
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != retained {
+		t.Errorf("HomeVolume = %q, want the reused replacement %q recorded", st.HomeVolume, retained)
+	}
+	if len(st.RetainedHomeVolumes) != 0 {
+		t.Errorf(
+			"RetainedHomeVolumes = %v, want the keep record spent once the volume is the recorded home",
+			st.RetainedHomeVolumes,
+		)
+	}
+}
+
+// TestCmdMigrateAndResetDoNotReuseRetainedReplacement pins that only
+// `volume edit` reuses a failed edit's retained replacement: migrate and reset
+// create a fresh replacement and leave the retained record protecting the old
+// volume.
+func TestCmdMigrateAndResetDoNotReuseRetainedReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(ctx context.Context, k state.Key, info image.ImageInfo, ui EditUI) error
+	}{
+		{
+			"migrate",
+			func(ctx context.Context, k state.Key, info image.ImageInfo, ui EditUI) error {
+				return CmdMigrate(ctx, docker.Get(), k, "", info, false, false, ui)
+			},
+		},
+		{
+			"reset",
+			func(ctx context.Context, k state.Key, info image.ImageInfo, ui EditUI) error {
+				return CmdReset(ctx, docker.Get(), k, "", info, false, false, ui)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, ui := setupVolumeOpsFixtures(t)
+			slug := "testproj-noReuse-" + tc.name
+			k := state.Key{Slug: slug, Agent: "opencode"}
+			retained := "agents-sandbox-home-" + slug + "-opencode-20260814T132349"
+			seedHomeState(k, state.HomeState{
+				HomeVolume:          "recorded-vol",
+				ImageDigest:         "sha256:abc",
+				RetainedHomeVolumes: []string{retained},
+			})
+			mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+			var created string
+			mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+				created = name
+				return &msbtest.MockVolumeHandle{Name_: name}, nil
+			}
+			mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+				return msbtest.NewMockSandbox(msbtest.SandboxOpts{
+					ExecOut: map[string]msb.ShellResult{
+						"sh -c " + prefillScript():  msbtest.NewTestResult(true, 0, "", "", nil),
+						"sh -c " + copyVolumeScript: msbtest.NewTestResult(true, 0, "", "", nil),
+					},
+				}), nil
+			}
+
+			err := tc.run(context.Background(), k,
+				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"}, ui)
+			if err != nil {
+				t.Fatalf("Cmd %s: %v", tc.name, err)
+			}
+			if created == "" || created == retained {
+				t.Fatalf("created = %q, want a fresh replacement, not the retained %q", created, retained)
+			}
+			st, readErr := state.ReadState(k)
+			if readErr != nil {
+				t.Fatalf("ReadState: %v", readErr)
+			}
+			if st.HomeVolume != created {
+				t.Errorf("HomeVolume = %q, want the fresh replacement %q", st.HomeVolume, created)
+			}
+			if diff := cmp.Diff([]string{retained}, st.RetainedHomeVolumes); diff != "" {
+				t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestCmdEditKeepsAReusedReplacementOnAnEarlyFailure pins that any failure
+// after reuse (a prefill failure here) never removes the retained replacement:
+// it may already hold the only copy of files a previous failed edit moved into
+// it, and its retention record stays set.
+func TestCmdEditKeepsAReusedReplacementOnAnEarlyFailure(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editReuseFail", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editReuseFail-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	sandboxCount := 0
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		sandboxCount++
+		if sandboxCount == 1 {
+			return nil, errors.New("create prefill sandbox failed")
+		}
+		return &msbtest.MockSandbox{}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if err == nil {
+		t.Fatalf("CmdEdit error = nil, want the early failure after reuse")
+	}
+	if slices.Contains(mock.RemovedVolumes, retained) {
+		t.Errorf("removed volumes = %v, want the retained replacement %q kept", mock.RemovedVolumes, retained)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{retained}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if st.HomeVolume != "recorded-vol" {
+		t.Errorf("HomeVolume = %q, want the recorded volume unchanged", st.HomeVolume)
+	}
+}
+
+// TestCmdEditDryRunPreviewsAReusedRetainedReplacement pins the dry-run
+// preview's reuse wording: when a retained replacement would be reused, the
+// preview names the reuse instead of a fresh create, and it creates nothing.
+func TestCmdEditDryRunPreviewsAReusedRetainedReplacement(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editDryRunReuse", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editDryRunReuse-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "old-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, true, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit dry run reusing the retained replacement: %v", err)
+	}
+	if created := mock.CreatedSandboxes; len(created) != 0 {
+		t.Errorf("created sandboxes = %v, want none", created)
+	}
+	want := fmt.Sprintf(
+		"dry-run: Would reuse the retained replacement volume %q (of a failed edit) alongside %q for manual transfer",
+		retained,
+		"old-vol",
+	)
+	if !slices.Contains(ui.InfoCalls, want) {
+		t.Errorf("info calls = %v, want %q", ui.InfoCalls, want)
+	}
+}
+
+// TestCmdEditFailsClosedWhenTheRetainedLookupFails pins the fail-closed
+// contract of the retained lookup: a transient GetVolume error stops the
+// retried edit before anything is created, with the retention record intact
+// and nothing removed.
+func TestCmdEditFailsClosedWhenTheRetainedLookupFails(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRetainedLookup", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editRetainedLookup-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.GetVolumeFn = lookupMock(nil, true).GetVolumeFn
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "selected-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "checking the retained replacement volume") {
+		t.Fatalf("CmdEdit error = %v, want the fail-closed retained lookup error", err)
+	}
+	if len(mock.CreatedSandboxes) != 0 || len(mock.RemovedVolumes) != 0 {
+		t.Errorf(
+			"created = %v, removed = %v, want nothing created or removed",
+			mock.CreatedSandboxes, mock.RemovedVolumes,
+		)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{retained}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+}
+
+// TestCmdEditDiscardsAStaleRetainedRecordAndCreates runs the stale-record path
+// through the whole operation: a retention whose volume no longer resolves is
+// discarded with a warning and the retried edit creates a fresh replacement
+// whose commit clears the record.
+func TestCmdEditDiscardsAStaleRetainedRecordAndCreates(t *testing.T) {
+	// The expected name is derived after the run, so the clock must not move.
+	withFakeHomeVolumeClock(t)
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editStaleRetained", Agent: "opencode"}
+	stale := "agents-sandbox-home-testproj-editStaleRetained-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{stale},
+	})
+	var created string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{}, nil
+	}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit over a stale retained record: %v", err)
+	}
+	if created != HomeVolumeName(k) || containsSubstring(ui.WarnCalls, "CreateVolume must not run") {
+		t.Fatalf("created = %q, want the fresh deterministic name", created)
+	}
+	if !containsSubstring(ui.WarnCalls, fmt.Sprintf("the retained replacement volume %q no longer exists", stale)) {
+		t.Errorf("warnings = %v, want the stale-record warning", ui.WarnCalls)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if len(st.RetainedHomeVolumes) != 0 || st.HomeVolume != created {
+		t.Errorf(
+			"state = (retained %v, home %q), want ([], %q)",
+			st.RetainedHomeVolumes, st.HomeVolume, created,
+		)
+	}
+}
+
+// TestCmdEditNeverReusesTheRetainedSourceAsReplacement pins the P1 trace: a
+// retained replacement named as the edit's explicit source must not be reused
+// as the replacement mounted at /dst. The edit creates a fresh replacement,
+// commits it as home, and --rm removes only the source, releasing its record.
+func TestCmdEditNeverReusesTheRetainedSourceAsReplacement(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRetainedSource", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editRetainedSource-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	var created string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	sb := &msbtest.MockSandbox{
+		FSValue_: msbtest.NewTestFS(map[string][]byte{"/etc/passwd": []byte(
+			"dev:x:1000:1000::/home/dev:/bin/sh\n",
+		)}),
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return sb, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, retained,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	)
+	if err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if created == "" {
+		t.Fatal("no fresh replacement was created; the retained source must not be reused")
+	}
+	if created == retained {
+		t.Fatalf("created replacement = %q, want a fresh volume instead of the retained source", created)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != created {
+		t.Errorf("HomeVolume = %q, want the committed fresh replacement %q", st.HomeVolume, created)
+	}
+	if diff := cmp.Diff([]string(nil), st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if !slices.Contains(removed, retained) {
+		t.Errorf("removed volumes = %v, want the retained source %q removed by --rm", removed, retained)
+	}
+	if slices.Contains(removed, created) {
+		t.Errorf("removed volumes = %v, want the just-committed replacement %q kept", removed, created)
+	}
+}
+
+// TestCmdEditNeverReusesTheRetainedRecordedHomeAsReplacement pins that a
+// retained record naming the recorded home is never reused as the replacement
+// either: the edit creates and commits a fresh volume.
+func TestCmdEditNeverReusesTheRetainedRecordedHomeAsReplacement(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editRetainedHome", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-editRetainedHome-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          retained,
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+	var created string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return &msbtest.MockSandbox{}, nil
+	}
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit: %v", err)
+	}
+	if created == "" || created == retained {
+		t.Fatalf(
+			"created replacement = %q, want a fresh volume instead of the retained recorded home %q",
+			created,
+			retained,
+		)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != created {
+		t.Errorf("HomeVolume = %q, want the committed fresh replacement %q", st.HomeVolume, created)
+	}
+}
+
+// TestCmdEditDryRunDoesNotClearAStaleRetainedRecord pins that a dry run writes
+// no state: the stale-record self-heal is deferred to the real path.
+func TestCmdEditDryRunDoesNotClearAStaleRetainedRecord(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editDryRunStale", Agent: "opencode"}
+	stale := "agents-sandbox-home-testproj-editDryRunStale-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{stale},
+	})
+	mock.Volumes = nil
+
+	if err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, true, ui,
+	); err != nil {
+		t.Fatalf("CmdEdit dry run: %v", err)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{stale}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs after a dry run (-want +got):\n%s", diff)
+	}
+}
+
+// TestCmdMigrateRmReleasesTheRemovedVolumesRetainedRecord pins that the --rm
+// removal releases the retention record of the volume it removes.
+func TestCmdMigrateRmReleasesTheRemovedVolumesRetainedRecord(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-migrateRetained", Agent: "opencode"}
+	retained := "agents-sandbox-home-testproj-migrateRetained-opencode-20260814T132349"
+	seedHomeState(k, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		ImageDigest:         "sha256:abc",
+		RetainedHomeVolumes: []string{retained},
+	})
+	var created string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		created = name
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	if err := CmdMigrate(context.Background(), docker.Get(), k, retained,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	); err != nil {
+		t.Fatalf("CmdMigrate: %v", err)
+	}
+	if created == "" {
+		t.Fatal("no replacement volume was created")
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != created {
+		t.Errorf("HomeVolume = %q, want the migrated replacement %q", st.HomeVolume, created)
+	}
+	if diff := cmp.Diff([]string(nil), st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
+	}
+	if !slices.Contains(removed, retained) {
+		t.Errorf("removed volumes = %v, want the source %q removed by --rm", removed, retained)
+	}
+	if slices.Contains(removed, created) {
+		t.Errorf("removed volumes = %v, want the replacement %q kept", removed, created)
 	}
 }
 
@@ -1078,6 +1581,13 @@ func TestCmdEditPreservesTheReplacementWhenTheConfirmationFails(t *testing.T) {
 	}
 	if slices.Contains(removed, "selected-vol") {
 		t.Errorf("removed volumes = %v, want the selected source kept", removed)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if diff := cmp.Diff([]string{replacement}, st.RetainedHomeVolumes); diff != "" {
+		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
 }
 

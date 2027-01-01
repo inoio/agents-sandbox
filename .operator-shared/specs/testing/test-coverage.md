@@ -108,9 +108,12 @@ too; a full commit SHA, another remote's ref, or a `refs/...` ref is used as giv
 remote first, and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
 the default `make coverage`
 profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
-computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. Before fetching an `origin/`
-base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully qualified
-tracking ref printed by `fetch-base.sh` is used for the merge-base and diff so a tag or local branch named like
+computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds.
+`COVERAGE_PATCH_HELPER` names a prebuilt `coveragepatch` helper to run instead of building one with `go` (a value
+without a slash is resolved relative to the working directory rather than `PATH`; a path that is not an executable
+file exits 2); the test suite builds the helper once and passes it through this override for every case. Before fetching
+an `origin/` base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully
+qualified tracking ref printed by `fetch-base.sh` is used for the merge-base and diff so a tag or local branch named like
 `origin/<base>` cannot shadow it. The script also runs directly
 against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
 origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`

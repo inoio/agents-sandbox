@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 const (
@@ -517,7 +518,7 @@ func (r *gateRun) permissionOf(login string) (string, error) {
 	}
 	permission, err := gh.CollaboratorPermission(r.ctx, r.deps.GH, login)
 	if err != nil {
-		if !strings.Contains(gh.Stderr(err), "HTTP 404") {
+		if !strings.Contains(proc.Stderr(err), "HTTP 404") {
 			return "", err
 		}
 	}
@@ -764,7 +765,7 @@ func requiresHostedReview(paths []string) bool {
 }
 
 func firstLineGitError(err error) string {
-	text := git.Stderr(err)
+	text := proc.Stderr(err)
 	if strings.TrimSpace(text) == "" {
 		text = err.Error()
 	}

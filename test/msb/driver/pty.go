@@ -84,6 +84,16 @@ type Session struct {
 // environment. The caller owns the returned session's cleanup; a suite wraps
 // this in MustStartUnderPTY, which fails the test on error.
 func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
+	var ses *Session
+	err := retryTextFileBusy(func() error {
+		var err error
+		ses, err = startUnderPTY(dir, env, argv)
+		return err
+	})
+	return ses, err
+}
+
+func startUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if dir != "" {

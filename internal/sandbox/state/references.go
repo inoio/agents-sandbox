@@ -11,25 +11,18 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 )
 
-// projectStateReferences walks every project state file under the state root and
-// maps an object name to the project keys that reference it. extract returns the
-// object names a state references (empty when it references none). Both the
-// per-agent layout <root>/<slug>/<agent>/state.yaml and the legacy agent-less
-// <root>/<slug>/state.yaml are scanned; the launcher-global root state file is
-// skipped.
-//
-// A state file that cannot be read or parsed is an error: the caller cannot
-// prove the object is unreferenced, so a destructive removal must fail closed
-// (with an explicit override) rather than risk orphaning a project.
-func projectStateReferences(extract func(Key, *HomeState) []string) (map[string][]Key, error) {
+// walkProjectStates visits every project state file under the state root,
+// skipping the launcher-global root document and state files deeper than the
+// two known layouts. A state file that cannot be read or parsed is an error:
+// the caller cannot prove the objects it references are unreferenced, so a
+// destructive removal must fail closed (with an explicit override) rather
+// than risk orphaning a project. A missing state root is a no-op: deleting
+// the launcher state must not force --force on otherwise unreferenced
+// objects, while an unreadable directory or file still fails closed.
+func walkProjectStates(visit func(Key, *HomeState) error) error {
 	root := stateRoot()
-	references := map[string][]Key{}
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			// A missing state root means there are no project references to
-			// protect, so a deletion of the launcher state must not force
-			// --force on an otherwise unreferenced object. An unreadable
-			// directory or file still fails closed.
 			if path == root && errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
@@ -46,33 +39,55 @@ func projectStateReferences(extract func(Key, *HomeState) []string) (map[string]
 		if readErr != nil {
 			return readErr
 		}
+		return visit(key, st)
+	})
+	if walkErr != nil {
+		return fmt.Errorf("scan project state references: %w", walkErr)
+	}
+	return nil
+}
+
+// projectStateReferences walks every project state file once and maps an object
+// name to the project keys that reference it; extract returns the object names
+// a state references (none when it references none). Image references use it;
+// volume references use the role-split volumeReferences.
+func projectStateReferences(extract func(Key, *HomeState) []string) (map[string][]Key, error) {
+	references := map[string][]Key{}
+	err := walkProjectStates(func(key Key, st *HomeState) error {
 		for _, name := range extract(key, st) {
 			references[name] = append(references[name], key)
 		}
 		return nil
 	})
-	if walkErr != nil {
-		return nil, fmt.Errorf("scan project state references: %w", walkErr)
-	}
-	return references, nil
+	return references, err
 }
 
-// HomeVolumeReferences maps each home volume name recorded in a project state
-// file to the project keys that reference it, so a destructive removal can fail
-// closed on an unreadable or corrupt state (see projectStateReferences). A
-// pending RecoveredHomeVolume (from a 0.6–0.8 VM-only identity adoption)
-// counts: the volume is still the project's saved home until home resolution
-// recovers it.
-func HomeVolumeReferences() (map[string][]Key, error) {
-	return projectStateReferences(func(_ Key, st *HomeState) []string {
-		if st.HomeVolume != "" {
-			return []string{st.HomeVolume}
+// VolumeReferenceScans walks every project state file once and splits each
+// recorded volume reference by its role: `home` (the settled or pending
+// recovered volume, so a destructive removal can fail closed on an unreadable
+// or corrupt state) and `retained` (a failed edit's kept replacements, whose
+// owner kind volume ownership reports separately). A corrupted or unreadable
+// project state fails both scans closed; a pending RecoveredHomeVolume counts
+// as a home reference until home resolution recovers it.
+func VolumeReferenceScans() (map[string][]Key, map[string][]Key, error) {
+	homeReferences := map[string][]Key{}
+	retainedReferences := map[string][]Key{}
+	err := walkProjectStates(func(key Key, st *HomeState) error {
+		home := st.HomeVolume
+		if home == "" {
+			home = st.RecoveredHomeVolume
 		}
-		if st.RecoveredHomeVolume != "" {
-			return []string{st.RecoveredHomeVolume}
+		if home != "" {
+			homeReferences[home] = append(homeReferences[home], key)
+		}
+		for _, retained := range st.RetainedHomeVolumes {
+			if retained != "" {
+				retainedReferences[retained] = append(retainedReferences[retained], key)
+			}
 		}
 		return nil
 	})
+	return homeReferences, retainedReferences, err
 }
 
 // ImageReferences maps each per-agent runner image reference to the project keys
@@ -83,7 +98,7 @@ func HomeVolumeReferences() (map[string][]Key, error) {
 // digest content. A legacy agent-less key owns none, because runner images are
 // per-agent; a legacy VM pinned to a non-"-latest" ref is caught by the
 // kept-sandbox scan in image.InUseImageReferences instead. Removal of an image a
-// project state still owns must fail closed (see projectStateReferences).
+// project state still owns must fail closed (see walkProjectStates).
 func ImageReferences() (map[string][]Key, error) {
 	return projectStateReferences(func(k Key, _ *HomeState) []string {
 		if k.Agent == "" {

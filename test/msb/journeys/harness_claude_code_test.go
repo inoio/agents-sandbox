@@ -14,12 +14,14 @@ import (
 )
 
 func TestClaudeCodeProviderCallbackExpectsTheFailedExchangePage(t *testing.T) {
+	t.Parallel()
 	if got := claudeCodeHarness.Login.CallbackMarker; got != "Sign-in was canceled or failed." {
 		t.Fatalf("callback marker = %q, want the provider's page after the deliberately failed token exchange", got)
 	}
 }
 
 func TestClaudeCodeStubEnvPointsTheMessagesEndpointAtTheStub(t *testing.T) {
+	t.Parallel()
 	const addr = "http://stub.test:1234"
 	env := claudeCodeHarness.Stub.Env(addr)
 	if env["ANTHROPIC_BASE_URL"] != addr || env["ANTHROPIC_MODEL"] != stubProviderModel ||
@@ -34,6 +36,7 @@ func TestClaudeCodeStubEnvPointsTheMessagesEndpointAtTheStub(t *testing.T) {
 
 // claude-code's Write tool takes file_path and content.
 func TestClaudeCodeWriteFileCallUsesTheWriteTool(t *testing.T) {
+	t.Parallel()
 	call := claudeCodeHarness.Drive.WriteFileCall("/workspace/a.txt", "hi")
 	var arguments map[string]string
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
@@ -46,6 +49,7 @@ func TestClaudeCodeWriteFileCallUsesTheWriteTool(t *testing.T) {
 }
 
 func TestClaudeCodeStubEndpointCarriesNoCredential(t *testing.T) {
+	t.Parallel()
 	endpoint := claudeCodeStubEndpoint("http://stub.example:1234")
 	if endpoint["ANTHROPIC_BASE_URL"] != "http://stub.example:1234" {
 		t.Errorf("ANTHROPIC_BASE_URL = %q, want the stub", endpoint["ANTHROPIC_BASE_URL"])
@@ -65,6 +69,7 @@ func TestClaudeCodeStubEndpointCarriesNoCredential(t *testing.T) {
 // workspace-trust state the start screen needs, so a lost login shows as
 // "Not logged in" rather than as onboarding.
 func TestClaudeCodeStoreLoginWritesTheOAuthProfile(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	session := driver.MustStartUnderPTY(t, t.TempDir(), []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
 		"sh", "-c", claudeCodeHarness.Login.StoreLogin(claudeCodeAwkwardSecret))

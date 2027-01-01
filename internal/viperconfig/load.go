@@ -152,20 +152,9 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 		return nil, err
 	}
 
-	var cfg Config
-	if err := v.Unmarshal(&cfg, viper.DecodeHook(
-		mapstructure.ComposeDecodeHookFunc(
-			durationDecodeHook(),
-			mapstructure.StringToTimeDurationHookFunc(),
-			// Split comma-separated strings (env vars, CLI StringSlice flags)
-			// into []string fields such as network.egress-allow and
-			// network.dns-servers, and into []Profile for network.profile. It
-			// also leniently accepts a scalar string for those list fields in
-			// config files.
-			stringToSliceDecodeHook(),
-		),
-	)); err != nil {
-		return nil, fmt.Errorf("decode launcher config: %w", err)
+	cfg, err := decodeConfig(v)
+	if err != nil {
+		return nil, err
 	}
 	decodedMounts, err := mounts.DecodeMounts(v.Get("mounts"))
 	if err != nil {
@@ -194,6 +183,27 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	cfg.dockerSources = resolveDockerSources(cmd, fileValues)
 	cfg.composeSources = resolveComposeSources(cmd, fileValues)
 	return &Resolver{cfg: cfg, slug: slug}, nil
+}
+
+// decodeConfig decodes validated launcher config values into Config using the
+// launcher's decode hooks.
+func decodeConfig(v *viper.Viper) (Config, error) {
+	var cfg Config
+	if err := v.Unmarshal(&cfg, viper.DecodeHook(
+		mapstructure.ComposeDecodeHookFunc(
+			durationDecodeHook(),
+			mapstructure.StringToTimeDurationHookFunc(),
+			// Split comma-separated strings (env vars, CLI StringSlice flags)
+			// into []string fields such as network.egress-allow and
+			// network.dns-servers, and into []Profile for network.profile. It
+			// also leniently accepts a scalar string for those list fields in
+			// config files.
+			stringToSliceDecodeHook(),
+		),
+	)); err != nil {
+		return Config{}, fmt.Errorf("decode launcher config: %w", err)
+	}
+	return cfg, nil
 }
 
 // resolveDockerSources snapshots every explicit docker source layer present:

@@ -184,7 +184,7 @@ func TestNewVolumeOwnershipSortsAndCompactsOwners(t *testing.T) {
 		},
 		"": {{Slug: "ignored", Agent: "opencode"}},
 	}
-	ownership := NewVolumeOwnership(references, nil)
+	ownership := NewVolumeOwnership(references, nil, nil)
 
 	if owners := ownership.OwnersOf(""); len(owners) != 0 {
 		t.Errorf("empty-volume references own %+v, want nothing", owners)
@@ -223,7 +223,7 @@ func TestVolumeOwnershipClassifiesOwners(t *testing.T) {
 		"vol-shared":    {stateKey},
 		"vol-stateonly": {stateKey},
 	}
-	ownership := NewVolumeOwnership(references, &root)
+	ownership := NewVolumeOwnership(references, nil, &root)
 
 	t.Run("state reference", func(t *testing.T) {
 		owners := ownership.OwnersOf("vol-stateonly")
@@ -309,7 +309,7 @@ func TestVolumeOwnershipAttributionKeysDeduplicateSharedKey(t *testing.T) {
 	}
 	ownership := NewVolumeOwnership(map[string][]state.Key{
 		"vol-samekey": {sharedKey},
-	}, root)
+	}, nil, root)
 
 	owners := ownership.OwnersOf("vol-samekey")
 	if len(owners) != 2 || owners[0].Kind != OwnerState || owners[1].Kind != OwnerAdoptionClaim {
@@ -334,7 +334,7 @@ func TestSplitByScopeOutOfScopeStateAndOwnedClaim(t *testing.T) {
 	ownership := NewVolumeOwnership(map[string][]state.Key{
 		"vol-state":  {stateKey},
 		"vol-shared": {stateKey},
-	}, root)
+	}, nil, root)
 
 	owned, elsewhere := ownership.SplitByScope("vol-state", Scope{
 		Slugs: map[string]struct{}{"other": {}},
@@ -390,6 +390,96 @@ func TestLoadVolumeOwnershipReadsPendingRecoveryAndClaims(t *testing.T) {
 	}
 	if owners[0].Key != key {
 		t.Errorf("state owner = %v, want %v", owners[0].Key, key)
+	}
+}
+
+// TestVolumeOwnershipClassifiesARetainedReplacement pins the retained-keep
+// kind: the state record is its own owner (a distinct label, attributed to its
+// key, scoped like a state reference), and it does not merge with a state
+// reference of the same name.
+func TestVolumeOwnershipClassifiesARetainedReplacement(t *testing.T) {
+	retainedKey := state.Key{Slug: "proj", Agent: "opencode"}
+	ownership := NewVolumeOwnership(nil, map[string][]state.Key{
+		"vol-retained": {retainedKey},
+	}, nil)
+
+	owners := ownership.OwnersOf("vol-retained")
+	if len(owners) != 1 || owners[0].Kind != OwnerRetainedReplacement || owners[0].Key != retainedKey {
+		t.Fatalf("OwnersOf = %+v, want one retained-replacement owner", owners)
+	}
+	if got := ownership.AttributionKeys("vol-retained"); len(got) != 1 || got[0] != retainedKey {
+		t.Fatalf("AttributionKeys = %v, want [%v]", got, retainedKey)
+	}
+	if want := "proj/opencode (retained replacement)"; owners[0].Label() != want {
+		t.Errorf("Label() = %q, want %q", owners[0].Label(), want)
+	}
+	inScope, elsewhere := ownership.SplitByScope("vol-retained", Scope{
+		Slugs: map[string]struct{}{"proj": {}},
+		Agent: "opencode",
+	})
+	if len(inScope) != 1 || len(elsewhere) != 0 {
+		t.Fatalf("SplitByScope = (%+v, %+v), want only in-scope", inScope, elsewhere)
+	}
+	inScope, elsewhere = ownership.SplitByScope("vol-retained", Scope{
+		Slugs: map[string]struct{}{"other": {}},
+	})
+	if len(inScope) != 0 || len(elsewhere) != 1 {
+		t.Fatalf("SplitByScope = (%+v, %+v), want only elsewhere for another slug", inScope, elsewhere)
+	}
+}
+
+// TestVolumeOwnershipKeepsAStateReferenceAndARetainedRecordApart pins the
+// corrupt-state shape the guards must survive: a document that names the same
+// volume as its home and its retained replacement lists both owners, so a
+// removal guard still refuses it while prune keeps it.
+func TestVolumeOwnershipKeepsAStateReferenceAndARetainedRecordApart(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	ownership := NewVolumeOwnership(
+		map[string][]state.Key{"vol-doubled": {key}},
+		map[string][]state.Key{"vol-doubled": {key}},
+		nil,
+	)
+	owners := ownership.OwnersOf("vol-doubled")
+	if len(owners) != 2 || owners[0].Kind != OwnerState || owners[1].Kind != OwnerRetainedReplacement {
+		t.Fatalf("OwnersOf = %+v, want the state owner then the retained owner", owners)
+	}
+}
+
+// TestLoadVolumeOwnershipReadsRetainedReplacements pins that the loaded
+// snapshot surfaces a written retention record and nothing for a state without
+// one.
+func TestLoadVolumeOwnershipReadsRetainedReplacements(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "retained", Agent: "opencode"}
+	if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+		cur.HomeVolume = "recorded-vol"
+		cur.RetainedHomeVolumes = []string{"vol-retained"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	ownership, err := LoadVolumeOwnership()
+	if err != nil {
+		t.Fatalf("LoadVolumeOwnership: %v", err)
+	}
+	retainedOwners := ownership.OwnersOf("vol-retained")
+	if len(retainedOwners) != 1 || retainedOwners[0].Kind != OwnerRetainedReplacement {
+		t.Fatalf("OwnersOf(vol-retained) = %+v, want one retained owner", retainedOwners)
+	}
+	if owners := ownership.OwnersOf("recorded-vol"); len(owners) != 1 || owners[0].Kind != OwnerState {
+		t.Fatalf("OwnersOf(recorded-vol) = %+v, want exactly the state owner", owners)
+	}
+}
+
+// TestOwnerLabelReportsAnUnknownKind pins the fail-closed label of an owner
+// kind the current snapshot does not know (exhaustive over the four kinds
+// keeps the switch complete at lint time; the default is the net for a kind a
+// newer binary introduced), instead of panicking or mis-attributing it.
+func TestOwnerLabelReportsAnUnknownKind(t *testing.T) {
+	unknown := Owner{Kind: OwnerKind(99), Key: state.Key{Slug: "proj", Agent: "opencode"}}
+	if got := unknown.Label(); got != "unknown owner kind" {
+		t.Errorf("Label() = %q, want the unknown-owner marker", got)
 	}
 }
 

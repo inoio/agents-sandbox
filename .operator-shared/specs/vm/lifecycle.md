@@ -34,8 +34,8 @@ reverse.
 | 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PlanHomeVolume` / `volume.Manager.CommitHomeVolumePlan` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version; provisional fresh-home state deferred to `ensure-image` |
 | 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, stale reasons + upgrade cause, policy/flags → one `imageDisposition`, target plan, explicit don't-offer mark; background task registered |
 | 9 | `ensure-image`     | `prepare.materializeImageDecision`/`image.BuildImage` and `prepare.commitPendingFreshHome`/`volume.Manager.CommitHomeVolumePlan` | disposition, plan, provisional fresh-home state → materialized target when `now`, final image info, deferred fresh home volume/`HomeState`, agent version, explicit don't-offer mark |
-| 10 | `plan-reconfig`   | `prepare.planReconfigFromAssessment`                   | assessed fingerprints, live VM config → recreate/restart, home action |
-| 11 | `ensure-vm`       | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → image loaded in msb, VM up |
+| 10 | `plan-reconfig`   | `prepare.planReconfigFromAssessment`                   | assessed fingerprints, live VM config → recreate/restart, planned home action |
+| 11 | `ensure-vm`       | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → client-checked recreate, applied home action, image loaded in msb, VM up |
 | 12 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
 | 13 | `attach`          | `session.runAttach` / `session.runServeOnlySession`    | VM, target → interactive session or serve-only keeper that holds the VM with `Touch` |
 
@@ -242,21 +242,24 @@ whose content every later stage refers to by the same ref. See `specs/runner-ima
 **`plan-reconfig`.** Uses the assessment's already-read live VM (`liveProjectVM`), config files, and effective options
 to decide recreate vs daemon restart vs live modify vs nothing against the final run image (`resolveReconfigDecision`),
 including a durable `HomeState.PendingLiveModify` record whose kind plans as changed independently of fingerprint
-equality, then applies the resulting home-volume action (keep/migrate/reset) separately (`applyReconfigHomeAction`). A
-background choice never changes the recreate/restart decision: `plan-reconfig`/`ensure-vm` apply the same
+equality. For a real run it resolves the home-volume action (keep/migrate/reset) without applying it; `ensure-vm`
+applies it under the exclusive project lock only after the recreate's attached-client check confirms the recreate
+proceeds. A background choice never changes the recreate/restart decision: `plan-reconfig`/`ensure-vm` apply the same
 recreate/restart and home action on the current image this run (including a stopped or absent VM started/recreated on
 the current image with this run's desired configuration), while only the image build/adoption is deferred; a `now`
-switch to a changed image follows the existing recreate and home-volume policy. Guarantees `ensure-vm` a decision
-whose home volume is final, and the VM handle the decision was read from (`reconfigPlan.existingVM`). Under
-`--dry-run-vm` a migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
+switch to a changed image follows the existing recreate and home-volume policy. Guarantees `ensure-vm` a decision, the
+VM handle the decision was read from (`reconfigPlan.existingVM`), and a deferred recreate that leaves the persisted home
+state untouched for the next launch. Under `--dry-run-vm` a migrate or reset action is left uncommitted. See
+`specs/vm/reconfig-decision.md`.
 
 **`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, starting from the handle `plan-reconfig` read
 instead of looking the VM up again on the ordinary path. A live env/mount apply runs first under the exclusive
 per-project `ensure-vm.lock`; it re-resolves the named VM and verifies the same identity (ID when available, else name)
 before `Modify`, and a fallback releases that lock before the exclusive recreate reacquires it. Creation and recreation
-take the same lock exclusively; starting or reconnecting to an existing VM without a live modify takes it shared for
-the connect-or-start (`resolveExistingVMUnderStartLock`), so concurrent starters never wait on each other but a prune
-cannot destroy a VM mid-start. The post-lock re-check already
+take the same lock exclusively; a recreate counts active clients under that lock, applies its home action only when the
+count confirms no client attached, and defers otherwise without mutating state. Starting or reconnecting to an existing
+VM without a live modify takes the lock shared for the connect-or-start (`resolveExistingVMUnderStartLock`), so
+concurrent starters never wait on each other but a prune cannot destroy a VM mid-start. The post-lock re-check already
 holds the lock exclusively and must not take it shared again: a second flock on another file description would wait on
 itself. The shared acquire waits, without honoring cancellation, while another process creates or recreates the same
 key's VM, including that creation's image load; this is the accepted cost of excluding a prune. A VM gone or replaced by the time
@@ -281,57 +284,85 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files and records boot provenance on a fresh boot
 (`recordImageProvenance`). Every run provisions the agent config (the main config's launcher keys, drop-in copy, mirror,
-state defaults); `home:` files are written only once per VM start. `reprovision.Provision` records their digests in
+state defaults); `home:` files are written once per VM start and again when a later run retries an unfinished boot
+setup (a boot-scoped run forgets the record first, so the hook scripts are written again). `reprovision.Provision`
+records their digests in
 `/tmp/agents-sandbox-home-files.json` after a provisioning that succeeded, and `/tmp` is emptied by every start, a mount
 restart included. While the record exists, a run writes no home file, names those whose host content, mode or `keep-login` flag differs
 from it or that the host removed and this run's provisioning did not already remove or replace in the VM, and leaves them out of
 the provisioning outcome's `LauncherHomeFiles`. The record, rather than the boot kind, decides so that
-a failed or interrupted first provisioning is retried by the next run. A run that executes the boot hooks (a booted VM
-or a pending mount record it still owns) removes the record before provisioning, and fails when it cannot, so every
-home file is written: the hook scripts are among them and `/tmp` is writable by the agent. The record's handover —
-the boot's removal, the provisioning's read that decides the home files, and the provisioning's record write — runs
-under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWrittenHomeFiles`), which releases before
-provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM cannot write the
-record in between the removal and the read and make the boot skip its home files and run its hooks against the
-attaching client's host snapshot (#1500). The boot-scoped run also takes the per-key `boot-setup.lock`
-(`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that handover and holds it through its ready hooks:
-a second run that owes the boot setup waits interruptibly on it, printing one note, then rewrites the home
-files and runs its own boot setup (detached hooks may run twice; accepted), while an ordinary connect takes
-no boot-setup lock. A further mount update that replaced a started mount waiter's pending token while it
-waited makes its post-provisioning ownership check (`dropSupersededPending`) drop the stale record: the run
-still rewrites the home files but then runs connected-only setup, skipping the boot pipeline's hooks. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
-`ensure-vm.lock` (creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock.
-Every return from `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a
-hard process exit drops the flock. No home target is in `ConfigFiles.Remove`, since
-nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
-pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
-hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
-`--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on an ordinary connect or the
-config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from
-the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve
-gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
-daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
-`docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
-(`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
-setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
-a pending mount record takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early
-return; when `restart` is also requested on that connected VM the daemon start is forced only when provisioning
-succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
-running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
-pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
-uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. It checks the
-persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
-Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check error, or a
-missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced restart,
-and completion. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker, and ready
-phases) when a replacement launch takes over its env record, because an env record's replacement only restarts the
-daemon; a started mount launch yields those phases because a replacing mount record reruns boot-scoped setup, while a
-created mount launch is not downgraded and keeps its boot phases. Startup-phase hooks run
+a failed or interrupted first provisioning is retried by the next run. Next to it on the same `/tmp` tmpfs,
+`reprovision.MarkBootSetupDone` writes the boot-setup marker `/tmp/agents-sandbox-boot-setup-done` after the ready
+hooks of a boot-scoped run that provisioned and still owns its pending record at the write — the ready phase
+rechecks ownership immediately before the marker write, so a run that lost its record there (replaced while the
+hooks ran, or its own record dropped at entry or after provisioning) completes nothing and leaves the marker
+missing for the launch that replaced the record; every VM start empties `/tmp`, so a missing marker means the boot
+setup is owed. A marker read error (`reprovision.BootSetupDone`) fails setup closed and never counts as missing. A
+marker-present connect with no other boot-scoped obligation takes the ordinary path and no boot-setup lock.
+
+A run that executes the boot hooks is boot-scoped: the marker is missing, or it carries a pending mount record it
+still owns (kept even with the marker present, because a completion failure leaves the record set and the next run must
+discharge it). A boot-scoped run removes the written-home-files record before provisioning and fails when it cannot, so
+every home file is written: the hook scripts are among them and `/tmp` is writable by the agent. The record's
+handover — the boot's removal, the provisioning's read that decides the home files, and the provisioning's record
+write — runs under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWrittenHomeFiles`), which
+releases before provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM
+cannot write the record in between the removal and the read and make the boot skip its home files and run its hooks
+against the attaching client's host snapshot (#1500). A run that did not boot the VM re-checks its pending record's
+ownership under that lock before the removal and the write: a superseded run writes nothing and writes no marker, so
+its older home files cannot overwrite a replacing run's setup and the marker stays missing for the next run. A
+connected run that lost its pending record at the entry check carries that loss into the locked check and likewise
+writes no home file, runs no hook, and writes no marker. The
+boot-scoped run takes the per-key `boot-setup.lock` (`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that
+handover and holds it through its ready hooks. After acquiring it, a run that read a missing marker re-checks the
+marker: when another run finished the boot setup while it waited (marker present and no pending mount record), it
+releases the lock and runs the ordinary connect path without provisioning boot-scoped, running hooks, or writing the
+marker. A second run that still owes waits interruptibly on the lock, printing one note; two runs that both read the
+missing marker run the boot setup once. A run that booted the VM (created or started) keeps its boot pipeline when a
+replacement launch takes over its pending record. A connected launch whose provisioning was skipped because it was
+superseded runs connected-only setup, skips the hook phases, and writes no marker, so a missing marker stays missing
+and the next run reruns the boot setup. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of `ensure-vm.lock`
+(creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock. Every return from
+`SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a hard process exit drops the
+flock. No home target is in `ConfigFiles.Remove`, since nothing would write a removed one again.
+
+A boot-scoped provisioning failure still records boot provenance on a booted VM, then aborts setup before hooks,
+dockerd, and the daemon, naming the failed provisioning and that the boot hooks did not run; a missing guest helper
+stays fatal with recreation guidance. The failure leaves the VM running, preserves the pending obligation, and writes no new marker; the marker
+stays missing if it was already missing, while a non-boot-scoped run keeps the non-disruptive warning. On a boot-scoped
+VM it runs the boot pipeline: startup hooks,
+starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker
+is off), the agent daemon, and ready hooks, then writes the marker and resolves the attach target, including
+`--worktree` (`ResolveTarget`). Only a run that provisioned and still owns its pending record at the ready-phase
+recheck writes the marker; a marker write failure warns and
+continues, leaving the marker missing if it was already missing and otherwise keeping the existing marker. Hooks run only on a boot-scoped VM, never on an ordinary
+connect or the config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt
+sandbox gets guest `/dev/kvm` permissions from the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has
+no guest KVM device step. A worktree resolve gives a transient daemon answer up to 15 s of its own before reporting
+it. The dockerd and agent daemon readiness waits (`resolvedReadyTimeout`) take
+`RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the `docker-ready-timeout`/`daemon-ready-timeout` config keys)
+when positive, else the package default (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds
+the VM through setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying a
+pending mount record or a missing boot-setup marker takes the boot-scoped path (hooks, dockerd, fresh daemon setup)
+instead of the restart early return; when `restart` is also requested on that connected VM the daemon start is forced
+(`forceRestart := restart && !boot.Booted()`), while a failed boot-scoped provisioning aborts setup before the pipeline
+so the running daemon is never discarded for config that was never written and the pending record and marker stay
+set. `vm.SetUpSandbox` takes the launch's owned pending live-modify record (kind + token + ownership check + completion
+callback): an env record with a daemon restart uses the in-place restart path; a mount record, or a booted/restarted
+VM, uses the boot pipeline. It checks the persisted record still matches this launch's kind and token through
+`StillOwner` at setup entry, under the project lock before provisioning for a run that did not boot the VM, and again
+before the Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check
+error, or a missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced
+restart, and completion; the ready phase repeats the check immediately before its marker write, so a record lost
+after it (or dropped earlier) also leaves the marker missing. A connected launch whose provisioning was skipped — because it was superseded at entry or
+under the project lock, or its locked ownership check failed — yields those boot phases and never discharges the marker
+or the pending record. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker,
+and ready phases) when a replacement launch takes over its pending record. Startup-phase hooks run
 after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
 retroactively stop the hook already running. While ownership holds, the completion
 callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
-transaction only after the follow-up succeeds, provisioning succeeded, and the parent context remained active (a
-canceled ready hook returns `ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
+transaction only after the follow-up succeeds and the parent context remained active (a canceled ready hook returns
+`ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
 for the next launch, and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
 `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
@@ -378,7 +409,7 @@ Each value has one writer of record. A reader never re-derives it from a second 
   (`specs/runner-image/image-build.md`)
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
   `ensure-home` for an existing or recovered home and `ensure-image`'s `commitPendingFreshHome` for a deferred fresh
-  home, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
+  home, changed later only by the home action `ensure-vm` applies under its recreate lock. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
 - **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
   through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`

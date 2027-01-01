@@ -100,15 +100,21 @@ func (cf *ConfigFiles) filesBesideMainConfig(files map[string][]byte) map[string
 // launcher's content becomes the new base. A launcher document with no keys owns
 // nothing, so it is neither merged nor recorded as a base, and the outcome stays
 // the same on every run. A file that cannot be read is left alone with its base,
-// and the bool reports false. If the main config or its base is under a
-// configured bind mount, both are left untouched. A file that does not decode
+// and the bool reports false. If the main config or its base is at or beneath
+// a configured bind mount — lexically, through a symlink, or as a directory
+// entry of a mounted directory (resolvedUnderMounts) — both are left untouched.
+// A file that does not decode
 // is replaced by the launcher's content.
-func reconcileMainConfig(store mainConfigStore, cf *ConfigFiles) (bool, error) {
+func reconcileMainConfig(
+	store mainConfigStore, cf *ConfigFiles, resolved map[string]pathResolution,
+) (bool, error) {
 	// gomutants:disable-next-line BRANCH_IF reason="without a merger there is no launcher content and no base path, so the reconciliation would keep and record nothing; the guard only spares the store a read of an empty path"
 	if cf.MergedPath == "" {
 		return true, nil
 	}
-	if isMountedPath(cf.MergedPath, cf.BindMountTargets) || isMountedPath(cf.MergedBasePath, cf.BindMountTargets) {
+	mountTargets := provisionedMountTargets(cf.BindMounts)
+	if resolvedUnderMounts(resolved, mountTargets, cf.MergedPath) ||
+		resolvedUnderMounts(resolved, mountTargets, cf.MergedBasePath) {
 		return false, nil
 	}
 	live, readable := store.read(cf.MergedPath)

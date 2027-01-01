@@ -123,7 +123,10 @@ func TestSeedShowsTheSummaryBeforeItTakesTheLock(t *testing.T) {
 
 func TestSeedSavesSiblingsSharingAPrefixSeparately(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
+		{
+			"opencode.json",
+			`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"},"srv-other":{"type":"local","command":["x"],"pool":"x"}}}`,
+		},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -251,12 +254,151 @@ func managedOpencode2(slugDir, name string) (string, bool) {
 	return string(data), err == nil
 }
 
+// piSeedFiles writes the named host files under .pi/agent and seeds them for
+// pi.
+func piSeedFiles(t *testing.T, files map[string]string, opts SeedOptions) (string, SeedResult, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	dir := filepath.Join(hostHome, ".pi", "agent")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	facts := Facts{Agent: "pi", Slug: "widget-abc", StrictTransfer: true}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		facts.HostFiles = append(facts.HostFiles, path)
+	}
+	result, err := SeedFromHost(facts, paths, hostHome, opts)
+	return paths.UserSlugConfigDir("widget-abc"), result, err
+}
+
+func managedPi(slugDir, name string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(slugDir, "pi", name))
+	return string(data), err == nil
+}
+
+// TestSeedImportsThePiSettingsUnit pins the settings-only step: the reviewed
+// settings install into the per-slug scope, pi's own state does not, and what
+// pi may run on the host is named and left out without a question.
+func TestSeedImportsThePiSettingsUnit(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{"settings.json": `{
+		"theme": "dark",
+		"quietStartup": true,
+		"images": {"blockImages": true},
+		"defaultTools": ["read", "bash", "-powershell"],
+		"lastChangelogVersion": "1.12.0",
+		"radiusIntroShown": true,
+		"packages": ["npm:@example/pi-tools@1.0.0"],
+		"httpProxy": "http://proxy.example:8080"
+	}`}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets)
+	require.Equal(t, []string{"lastChangelogVersion", "radiusIntroShown"}, result.DroppedState)
+	require.Zero(t, result.ImportDeclined)
+	require.Equal(t, []string{"packages", "httpProxy"}, result.LeftOutSettings)
+	managed, ok := managedPi(slugDir, "settings.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"theme": "dark"`)
+	require.Contains(t, managed, `"blockImages": true`)
+	require.Contains(t, managed, `"-powershell"`)
+	for _, absent := range []string{"packages", "httpProxy", "lastChangelogVersion", "radiusIntroShown"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+}
+
+// TestSeedKeepsTheExistingPiManagedCopy pins that the seed refuses beside any
+// pi managed copy, whatever the host files hold.
+func TestSeedKeepsTheExistingPiManagedCopy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	existingDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "pi")
+	require.NoError(t, os.MkdirAll(existingDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(existingDir, "settings.json"), []byte(`{"kept":true}`), 0o600))
+	hostHome := t.TempDir()
+	hostFile := filepath.Join(hostHome, ".pi", "agent", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
+	require.NoError(t, os.WriteFile(hostFile, []byte(`{"theme":"host"}`), 0o600))
+
+	_, err := SeedFromHost(
+		Facts{Agent: "pi", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
+		paths, hostHome, SeedOptions{},
+	)
+
+	require.ErrorContains(t, err, "already exists")
+	kept, readErr := os.ReadFile(filepath.Join(existingDir, "settings.json"))
+	require.NoError(t, readErr)
+	require.JSONEq(t, `{"kept":true}`, string(kept))
+}
+
+// TestSeedRefusesAPiModelHostWithoutSettings pins that a host holding only
+// models.json offers no seed until the provider file's rows land: the unit
+// names settings.json alone.
+func TestSeedRefusesAPiModelHostWithoutSettings(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	facts, err := BuildFacts("pi", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	require.Empty(t, facts.HostFiles, "models.json is not a unit member until its rows land")
+}
+
 const opencode2ProviderConfig = `{
   // a provider and a rule
   "provider": {"xai": {"options": {"baseURL": "https://api.x.ai/v1", "apiKey": "sk-x-literal"}}},
   "permissions": [{"action": "read", "resource": "*.env", "effect": "deny"},
                   {"action": "*", "resource": "*", "effect": "allow"}]
 }`
+
+// A provider key equal to the provider name imports, with the key's location
+// replaced and the name left in clear text wherever else it occurs.
+func TestSeedImportsALmStudioProviderNameKey(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"provider":{"lm-studio":` +
+		`{"name":"lm-studio","options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`},
+		SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, []string{"lm-studio"}, result.PlainTextProviders)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"apiKey": "${LM_STUDIO_API_KEY}"`)
+	require.Contains(t, managed, `"name": "lm-studio"`)
+	require.Contains(t, managed, `"lm-studio": {`)
+}
+
+// A provider key equal to the provider name needs no question and imports
+// without a terminal when the rest of the unit needs no decision.
+func TestSeedImportsAProviderNameKeyWithoutATerminal(t *testing.T) {
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"provider":{"openrouter":` +
+		`{"name":"openrouter","options":{"baseURL":"https://openrouter.ai/api/v1","apiKey":"openrouter"}}}}`},
+		SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, []string{"openrouter"}, result.PlainTextProviders)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"apiKey": "${OPENROUTER_API_KEY}"`)
+	require.Contains(t, managed, `"name": "openrouter"`)
+	require.Contains(t, managed, `"openrouter": {`)
+}
+
+func TestSeedImportsACodexProviderTokenEqualToItsName(t *testing.T) {
+	host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.openrouter]\n" +
+		"name = \"openrouter\"\nbase_url = \"https://openrouter.ai/api/v1\"\n" +
+		"experimental_bearer_token = \"openrouter\"\n"})
+
+	result, err := host.seed(t, true, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"openrouter"}, result.PlainTextProviders)
+	managed := host.read(t, "config.toml")
+	require.Contains(t, managed, `env_key = 'OPENROUTER_API_KEY'`)
+	require.Contains(t, managed, `name = 'openrouter'`)
+	require.Contains(t, managed, `[model_providers.openrouter]`)
+}
 
 func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
 	slugDir, result, err := opencode2Seed(
@@ -451,7 +593,7 @@ func TestSeedLeavesOutAKeyNoPatternCanSpell(t *testing.T) {
 
 func TestSeedSavesThePatternOfATakenOverUnreviewedSetting(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`,
+		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"],"pool":"x"}}}`,
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -468,7 +610,7 @@ func TestSeedAppliesTheLoadedPatterns(t *testing.T) {
 	require.NoError(t, err)
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"mcp":{"srv":{"type":"local"}}}`,
+		"opencode.jsonc": `{"mcp":{"srv":{"type":"remote"}}}`,
 	}, SeedOptions{Patterns: []keypattern.Pattern{pattern}})
 
 	require.NoError(t, err)
@@ -546,7 +688,10 @@ func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
 	hostHome := t.TempDir()
 	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
-	require.NoError(t, os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local"}}}`), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`), 0o600),
+	)
 
 	_, err := SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
@@ -795,7 +940,7 @@ func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 
 func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`},
+		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}},"theme":"x"}`},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -812,6 +957,42 @@ func TestSeedFindsASplitProviderBesideOtherKeys(t *testing.T) {
 	}, SeedOptions{})
 
 	require.ErrorContains(t, err, "opencode.jsonc`")
+}
+
+func TestSeedLeavesTheSecretFileEditInPlaceWhenASecretWriteConflicts(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	const competing = "OPERATOR:\n  value: user-secret-value\n  hosts: [mine.example]\n"
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		secretFile := filepath.Join(dir, "env.secret.yaml")
+		require.NoError(t, os.WriteFile(secretFile, []byte(competing), 0o600))
+		return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, secretFile, envsecret.ErrSecretFileChanged)
+	}
+
+	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{
+		{
+			"opencode.json",
+			`{"mcp":{"srv":{"type":"local"}},"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1",` +
+				`"apiKey":"sk-x-AAAAAAAA"}}}}`,
+		},
+	}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.Error(t, err)
+	require.Zero(t, result.Secrets)
+	secretFile := filepath.Join(slugDir, "env.secret.yaml")
+	content, readErr := os.ReadFile(secretFile)
+	require.NoError(t, readErr)
+	require.Equal(t, competing, string(content), "the competing edit must survive")
+	_, ok := managedOpencode2(slugDir, "opencode.json")
+	require.False(t, ok, "no managed copy is installed")
+	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns,
+		"no accepted pattern is installed")
+	require.ErrorContains(t, err, secretFile)
+	require.ErrorContains(t, err, "conflict")
+	require.NotContains(t, err.Error(), "the install wrote")
+	require.NotContains(t, err.Error(), "sk-x-AAAAAAAA")
+	require.NotContains(t, err.Error(), "user-secret-value")
 }
 
 func TestSeedInstallsNoCopyWhenAnAdmittedSecretCannotBeWritten(t *testing.T) {
@@ -1331,7 +1512,8 @@ func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingD
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"mcp":{"srv":{"type":"local"}}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`)
 	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
 	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 	if existingDir {
@@ -1498,7 +1680,7 @@ func TestSeedKeepsAnEmptyDirectoryItDidNotCreate(t *testing.T) {
 func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 	var offered []transfer.HeaderSecret
 	choose := func(offer SummaryOffer) SummaryAnswer {
-		for _, setting := range offer.Review(nil).Settings {
+		for _, setting := range offer.Review(nil, nil).Settings {
 			offered = append(offered, setting.Secrets...)
 		}
 		return takeEverySetting(offer)
@@ -1944,6 +2126,80 @@ func TestStrictSeedCopiesNoCommentedOutCredential(t *testing.T) {
 			managed, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir("widget-abc"), testCase.managedPath))
 			require.NoError(t, err)
 			require.JSONEq(t, testCase.content, string(managed))
+		})
+	}
+}
+
+// A recurring credential value refuses the unit and names the colliding
+// setting and the secret's source, without printing the value; asking does not
+// change that refusal.
+func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *testing.T) {
+	for name, test := range map[string]struct {
+		seed       func(t *testing.T, opts SeedOptions) error
+		kind       string
+		targetPath string
+		sourcePath string
+		value      string
+	}{
+		"opencode2 provider key equals another setting": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				_, _, err := opencode2SeedInOrder(t, [][2]string{{
+					"opencode.jsonc",
+					`{"provider":{"lm-studio":{"name":"plainvalue42",` +
+						`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`,
+				}}, opts)
+				return err
+			},
+			kind: "value", targetPath: "provider.lm-studio.name",
+			sourcePath: "provider.lm-studio.options.apiKey", value: "plainvalue42",
+		},
+		"claude-code second env entry equals its key": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				pattern, err := keypattern.Compile("env.OTHER")
+				require.NoError(t, err)
+				opts.Patterns = append(opts.Patterns, pattern)
+				_, _, err = claudeCodeStrictSeedWith(t,
+					`{"env":{"ANTHROPIC_API_KEY":"plainvalue42","OTHER":"plainvalue42"}}`, opts)
+				return err
+			},
+			kind: "value", targetPath: "env.OTHER", sourcePath: "env.ANTHROPIC_API_KEY", value: "plainvalue42",
+		},
+		"codex provider token equals another setting": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				host := newCodexHost(t, map[string]string{".codex/config.toml": "[model_providers.corp]\n" +
+					"name = \"plainvalue42\"\nbase_url = \"https://llm.corp.example/v1\"\n" +
+					"experimental_bearer_token = \"plainvalue42\"\n"})
+				_, err := host.seed(t, true, opts)
+				return err
+			},
+			kind: "value", targetPath: "model_providers.corp.name",
+			sourcePath: "model_providers.corp.experimental_bearer_token", value: "plainvalue42",
+		},
+		"opencode2 value recurs in another member": {
+			seed: func(t *testing.T, opts SeedOptions) error {
+				_, _, err := opencode2SeedInOrder(t, [][2]string{
+					{"opencode.json", `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"plainkey99"}}}}`},
+					{"opencode.jsonc", `{"provider":{"y":{"name":"plainkey99"}}}`},
+				}, opts)
+				return err
+			},
+			kind: "value", targetPath: "provider.y.name", sourcePath: "provider.xai.options.apiKey", value: "plainkey99",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for optName, opts := range map[string]SeedOptions{
+				"without a terminal": {},
+				"with the summary":   {ChooseSettings: takeEverySetting},
+			} {
+				t.Run(optName, func(t *testing.T) {
+					err := test.seed(t, opts)
+
+					require.Error(t, err)
+					require.ErrorContains(t, err, "the "+test.kind+" at `"+test.targetPath+"`")
+					require.ErrorContains(t, err, "the credential at `"+test.sourcePath+"` in `")
+					require.NotContains(t, err.Error(), test.value)
+				})
+			}
 		})
 	}
 }

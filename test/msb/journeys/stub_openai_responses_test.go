@@ -41,6 +41,7 @@ func responsesStream(t *testing.T, provider StubProvider) (events []string, text
 }
 
 func TestStubStreamsAResponsesTextReply(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	events, text, items := responsesStream(t, provider)
@@ -69,6 +70,7 @@ func TestStubStreamsAResponsesTextReply(t *testing.T) {
 }
 
 func TestStubStreamsTheScriptedFunctionCall(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "shell", Arguments: `{"command":["true"]}`})
 
@@ -94,6 +96,7 @@ func TestStubStreamsTheScriptedFunctionCall(t *testing.T) {
 
 // codex's tool-less title request is a side request on the Responses path too.
 func TestStubAnswersAToolLessResponsesRequestAsASideRequest(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(ToolCall{Name: "exec_command", Arguments: `{"cmd":"true"}`})
 

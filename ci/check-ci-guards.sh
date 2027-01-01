@@ -118,10 +118,8 @@ lines_containing() {
 # `# pipe-guard: ok: <reason>` are skipped, and quoting is not modelled: a
 # segment assembled from a variable, or one whose reader name never appears in
 # the text, can slip past.
-early_exit_reader_pipe='(^|[^|])\|[^|]*(\bhead\b|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])'
-
 refuse_early_exit_reader_pipes() {
-  local root list file text line
+  local root list file hits line
   if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
     report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
     return
@@ -140,14 +138,20 @@ refuse_early_exit_reader_pipes() {
       report "cannot read $file: unreadable"
       continue
     fi
-    line=0
-    while IFS= read -r text || [[ -n "$text" ]]; do
-      line=$((line + 1))
-      [[ "$text" =~ ^[[:space:]]*# ]] && continue
-      [[ "$text" == *"pipe-guard: ok"* ]] && continue
-      [[ "$text" =~ $early_exit_reader_pipe ]] || continue
+    # Scan in awk: a per-line bash regex over every tracked script is ~50x
+    # slower, and this check runs on every fixture and every CI guard run.
+    hits="$(awk '
+      /^[[:space:]]*#/ { next }
+      /pipe-guard: ok/ { next }
+      /(^|[^|])\|(([^|]*[^A-Za-z0-9_])?head([^A-Za-z0-9_]|$)|[^|]*grep[^|]*[[:space:]]-[[:alpha:]]*[qm])/ { print NR } # pipe-guard: ok: matches the pattern it forbids
+    ' "$root/$file")" || {
+      report "cannot read $file: unreadable"
+      continue
+    }
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
       report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
-    done <"$root/$file"
+    done <<<"$hits"
   done <"$list"
 }
 
@@ -417,12 +421,22 @@ declared_events="$(
 )"
 
 used_events="$(
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    while [[ "$line" =~ github\.event_name[[:space:]]*[!=]=[[:space:]]*\'([a-z_]+)\' ]]; do
-      printf '%s\n' "${BASH_REMATCH[1]}"
-      line="${line#*"${BASH_REMATCH[0]}"}"
-    done
-  done <"$CI_YML" | LC_ALL=C sort -u
+  awk '
+    {
+      line = $0
+      quote = sprintf("%c", 39)
+      pattern = "github\\.event_name[[:space:]]*[!=]=[[:space:]]*" quote "[a-z_]+" quote
+      while (match(line, pattern)) {
+        offset = RSTART
+        span = RLENGTH
+        token = substr(line, offset, span)
+        if (match(token, quote "[a-z_]+" quote)) {
+          print substr(token, RSTART + 1, RLENGTH - 2)
+        }
+        line = substr(line, offset + span)
+      }
+    }
+  ' "$CI_YML" | LC_ALL=C sort -u
 )"
 
 while IFS= read -r event; do
@@ -499,31 +513,30 @@ non_space_pattern='^[^[:space:]#]'
 # job_block calls below read a file instead of spawning an awk per lookup.
 cache_ci_jobs() {
   [[ -f "$work_dir/jobs.ready" ]] && return 0
-  local line job="" content="" in_jobs=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      if [[ -n "$job" ]]; then
-        printf '%s' "$content" >"$work_dir/job_$job"
-      fi
-      job="${line#  }"
-      job="${job%%:*}"
-      content=""
-      continue
-    fi
-    if (( in_jobs )) && [[ -n "$job" ]]; then
-      content+="$line"$'\n'
-    fi
-  done <"$CI_YML"
-  if [[ -n "$job" ]]; then
-    printf '%s' "$content" >"$work_dir/job_$job"
-  fi
+  awk -v dir="$work_dir" '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      if (job != "") {
+        path = dir "/job_" job
+        printf "%s", content > path
+        close(path)
+      }
+      job = $0
+      sub(/^  /, "", job)
+      sub(/:.*/, "", job)
+      content = ""
+      next
+    }
+    in_jobs && job != "" { content = content $0 "\n" }
+    END {
+      if (job != "") {
+        path = dir "/job_" job
+        printf "%s", content > path
+        close(path)
+      }
+    }
+  ' "$CI_YML"
   : >"$work_dir/jobs.ready"
 }
 
@@ -568,20 +581,16 @@ job_block() {
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
 job_names() {
-  local line in_jobs=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      line="${line#  }"
-      printf '%s\n' "${line%%:*}"
-    fi
-  done <"$CI_YML"
+  awk '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      line = $0
+      sub(/^  /, "", line)
+      sub(/:.*/, "", line)
+      print line
+    }
+  ' "$CI_YML"
 }
 
 changes_block="$(job_block changes)"
@@ -785,39 +794,29 @@ done
 # A job that calls a reusable workflow is exempt: GitHub does not support
 # `timeout-minutes` on it, and the called workflow's own jobs carry theirs.
 assert_workflow_job_timeouts() {
-  local file="$1" line job="" in_jobs=0 has_uses=0 has_timeout=0
-  local uses_pattern='^    uses:'
-  local timeout_pattern='^    timeout-minutes:[[:space:]]*[0-9]+'
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $workflow_section_pattern ]]; then
-      in_jobs=1
-      continue
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
-      in_jobs=0
-    fi
-    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
-      if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
-        report "${file##*/}: '$job' is missing a job-level timeout-minutes"
-      fi
-      job="${line#  }"
-      job="${job%%:*}"
-      has_uses=0
-      has_timeout=0
-      continue
-    fi
-    if (( in_jobs )) && [[ -n "$job" ]]; then
-      if [[ "$line" =~ $uses_pattern ]]; then
-        has_uses=1
-      fi
-      if [[ "$line" =~ $timeout_pattern ]]; then
-        has_timeout=1
-      fi
-    fi
-  done <"$file"
-  if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
+  local file="$1" missing job
+  missing="$(awk '
+    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
+    in_jobs && /^[^[:space:]#]/ { in_jobs = 0 }
+    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+      if (job != "" && !has_uses && !has_timeout) print job
+      job = $0
+      sub(/^  /, "", job)
+      sub(/:.*/, "", job)
+      has_uses = 0
+      has_timeout = 0
+      next
+    }
+    in_jobs && job != "" {
+      if ($0 ~ /^    uses:/) has_uses = 1
+      if ($0 ~ /^    timeout-minutes:[[:space:]]*[0-9]+/) has_timeout = 1
+    }
+    END { if (job != "" && !has_uses && !has_timeout) print job }
+  ' "$file")"
+  while IFS= read -r job; do
+    [[ -n "$job" ]] || continue
     report "${file##*/}: '$job' is missing a job-level timeout-minutes"
-  fi
+  done <<<"$missing"
 }
 
 for file in "$ROOT"/.github/workflows/*.yml; do
@@ -937,13 +936,18 @@ top_level_on_block() {
 # only writer of the suite's BuildKit cache ref (`:msb-buildcache`), so it raises
 # `packages: write` and must stay off the pull_request event, or a PR would run
 # behind the write token; it must also keep a schedule or a manual trigger.
-# `msb-pr.yml` is the path-scoped PR signal: it must keep its pull_request
-# trigger, gate the suite on the classifier's `harness` output, and skip the
-# suite on a merge_group while still declaring the trigger so the required check
-# reports. It must hold no write scope — it calls the suite with
-# `cache-write: false`. `msb-suite.yml` must declare no permissions
-# block, because a called workflow can only reduce the caller's grants, so one
-# there would either strip the nightly's export or grant it to the PR caller.
+# Both callers fan the two suites out as a pinned `smoke`/`journeys` matrix with
+# `fail-fast: false`, so one suite's failure does not cancel the other, and
+# forward the selected cell through `suite: ${{ matrix.suite }}`. Only the
+# nightly's smoke entry writes the cache (`matrix.suite == 'smoke'`), keeping
+# exactly one writer. `msb-pr.yml` is the path-scoped PR signal: it must keep
+# its pull_request trigger, gate the suite on the classifier's `harness` output,
+# and skip the suite on a merge_group while still declaring the trigger so the
+# required check reports. It must hold no write scope — it calls the suite with
+# `cache-write: false`. `msb-suite.yml` must declare no permissions block,
+# because a called workflow can only reduce the caller's grants, so one there
+# would either strip the nightly's export or grant it to the PR caller; its
+# logs artifact name includes the suite so parallel jobs do not collide.
 # Checkouts without a file are not checked.
 MSB_YML="$ROOT/.github/workflows/msb.yml"
 MSB_PR_YML="$ROOT/.github/workflows/msb-pr.yml"
@@ -962,8 +966,14 @@ if [[ -f "$MSB_YML" ]]; then
     || report "msb.yml: does not call the shared msb-suite.yml (the nightly and PR tiers must run identical steps)"
   block_matches "$msb_yml" '^[[:space:]]*packages:[[:space:]]*write[[:space:]]*$' \
     || report "msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)"
-  block_matches "$msb_yml" '^[[:space:]]*cache-write:[[:space:]]*true[[:space:]]*$' \
-    || report "msb.yml: no longer exports the msb build cache (cache-write: true is missing)"
+  contains_trimmed_line "$MSB_YML" 'fail-fast: false' \
+    || report "msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
+  contains_trimmed_line "$MSB_YML" "suite: \${{ fromJSON(inputs.suite == 'smoke' && '[\"smoke\"]' || inputs.suite == 'journeys' && '[\"journeys\"]' || '[\"smoke\",\"journeys\"]') }}" \
+    || report "msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)"
+  contains_trimmed_line "$MSB_YML" "suite: \${{ matrix.suite }}" \
+    || report "msb.yml: does not forward the matrix suite (suite: \${{ matrix.suite }} is missing)"
+  contains_trimmed_line "$MSB_YML" "cache-write: \${{ matrix.suite == 'smoke' }}" \
+    || report "msb.yml: does not export the msb build cache from exactly one suite (cache-write: \${{ matrix.suite == 'smoke' }} is missing)"
 fi
 if [[ -f "$MSB_PR_YML" ]]; then
   msb_pr_on="$(top_level_on_block "$MSB_PR_YML")"
@@ -991,6 +1001,12 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if [[ "$msb_pr_job_if" != *"github.event_name != 'merge_group'"* ]]; then
     report "msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)"
   fi
+  contains_trimmed_line "$MSB_PR_YML" 'fail-fast: false' \
+    || report "msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
+  contains_trimmed_line "$MSB_PR_YML" 'suite: [smoke, journeys]' \
+    || report "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)"
+  contains_trimmed_line "$MSB_PR_YML" "suite: \${{ matrix.suite }}" \
+    || report "msb-pr.yml: does not forward the matrix suite (suite: \${{ matrix.suite }} is missing)"
   if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
     || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then
     report "msb-pr.yml: grants a write scope (the write token must not reach PR code)"
@@ -1006,6 +1022,9 @@ if [[ -f "$MSB_SUITE_YML" ]]; then
   fi
   if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then
     report "msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)"
+  fi
+  if ! block_matches_fixed "$(<"$MSB_SUITE_YML")" "name: msb-logs-\${{ inputs.suite }}"; then
+    report "msb-suite.yml: the suite logs artifact name does not include the suite (parallel jobs would collide)"
   fi
 fi
 

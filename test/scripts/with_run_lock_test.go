@@ -418,10 +418,9 @@ func TestRunLockHostileFiles(t *testing.T) {
 	}
 }
 
-// TestRunLockResolution pins the lock path across the layouts the launcher
-// binds: a checkout (the checkout root is mounted), an outside worktree (its
-// shared git dir is mounted at its host path), and a bare layout (the common dir
-// itself is mounted).
+// TestRunLockResolution pins the lock path across layouts: a checkout, an
+// outside worktree (its common dir sits outside the worktree), and a bare
+// layout (the common dir is the bare root or its .git).
 func TestRunLockResolution(t *testing.T) {
 	t.Parallel()
 	t.Run("print-lock resolves the shared git dir from a checkout and an outside worktree", func(t *testing.T) {
@@ -435,8 +434,7 @@ func TestRunLockResolution(t *testing.T) {
 		}
 		gitWriteAndCommit(t, repo, "initial")
 
-		// The worktree is outside the checkout, so the launcher binds it as its own
-		// checkout and mounts the shared git dir at its host path.
+		// A worktree outside the checkout resolves the same shared common dir.
 		worktree := filepath.Join(t.TempDir(), "wt")
 		gitRun(t, repo, "worktree", "add", worktree)
 
@@ -857,9 +855,11 @@ func runLockOwnerLine(t *testing.T, dir string) string {
 // TestRunLockOwnership pins what happens when a run's lock is replaced
 // (for example by the manual recovery of a lock it still holds).
 func TestRunLockOwnership(t *testing.T) {
+	t.Parallel()
 	lockPath := runLockPath
 	ownerLine := runLockOwnerLine
 	t.Run("a run whose lock is replaced stops its own tree and leaves the replacement alone", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "first.pid")
 		// The first owner beats every second, so it notices a stolen lock within
@@ -923,6 +923,7 @@ func TestRunLockOwnership(t *testing.T) {
 // events a unit run cannot reproduce: a SIGKILLed owner and concurrent
 // contenders, both of which meet a refused lock rather than a takeover.
 func TestRunLockProcess(t *testing.T) {
+	t.Parallel()
 	lockPath := func(dir string) string { return filepath.Join(dir, ".run.lock") }
 
 	ownerLine := func(t *testing.T, dir string) string {
@@ -931,6 +932,7 @@ func TestRunLockProcess(t *testing.T) {
 	}
 
 	t.Run("a killed run's lock is refused for manual recovery", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		cmd := startUnderLock(t, dir, map[string]string{"RUN_LOCK_HEARTBEAT_SECONDS": "1"}, "sleep", "8")
 		waitFor(t, "the lock", func() bool {
@@ -963,6 +965,7 @@ func TestRunLockProcess(t *testing.T) {
 	})
 
 	t.Run("every contender is refused a stale lock", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		writeRunLock(t, dir, "host=dead pid=9", "dead", time.Now().Add(-time.Hour))
 
@@ -993,7 +996,9 @@ func TestRunLockProcess(t *testing.T) {
 // terminated: the whole command tree stops, and the lock is released only after
 // it is gone.
 func TestRunLockTermination(t *testing.T) {
+	t.Parallel()
 	t.Run("a terminated run forwards the signal and releases the lock", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		started := filepath.Join(dir, "started")
 		cmd := startUnderLock(t, dir, nil,
@@ -1021,6 +1026,7 @@ func TestRunLockTermination(t *testing.T) {
 	})
 
 	t.Run("a normal exit waits for a leftover process group", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "grandchild.pid")
 		result := runUnderLock(t, dir, map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "1"},
@@ -1041,6 +1047,7 @@ func TestRunLockTermination(t *testing.T) {
 	})
 
 	t.Run("a termination reaches the whole command tree", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		pidFile := filepath.Join(dir, "grandchild.pid")
 		// Both the leader and the grandchild ignore TERM, so only the KILL
@@ -1085,19 +1092,22 @@ func TestRunLockTermination(t *testing.T) {
 	})
 
 	t.Run("the lock is held until a TERM-ignoring tree is killed", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		started := filepath.Join(dir, "started")
 		pidFile := filepath.Join(dir, "grandchild.pid")
+		termSeen := filepath.Join(dir, "term-seen")
 		cmd, eof := startUnderLockAndProbe(
 			t,
 			dir,
-			map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "2"},
+			map[string]string{"RUN_LOCK_TERM_GRACE_SECONDS": "5"},
 			"sh",
 			"-c",
-			`trap '' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; echo started > "$2"; while :; do sleep 0.2; done`,
+			`trap 'echo term > "$3"; trap "" TERM' TERM; ( trap '' TERM; exec sleep 30 ) & echo $! > "$1"; echo started > "$2"; while :; do sleep 0.2; done`,
 			"sh",
 			pidFile,
 			started,
+			termSeen,
 		)
 		waitFor(t, "the command to start", func() bool {
 			return readText(t, started) != ""
@@ -1105,10 +1115,12 @@ func TestRunLockTermination(t *testing.T) {
 		if err := cmd.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal the lock owner: %v", err)
 		}
+		waitFor(t, "the TERM to reach the command tree", func() bool {
+			return readText(t, termSeen) != ""
+		})
 
 		// Within the grace period the command tree is still alive, so the lock
 		// and its heartbeat must still be there.
-		time.Sleep(500 * time.Millisecond) //testenv:allow the grace period is measured in real seconds
 		if _, err := os.Stat(runLockPath(dir)); err != nil {
 			t.Errorf("lock disappeared before the command tree was gone (stat err: %v)", err)
 		}
@@ -1117,8 +1129,8 @@ func TestRunLockTermination(t *testing.T) {
 		go func() { done <- cmd.reap() }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the lock script did not escalate within 10s")
+		case <-time.After(20 * time.Second):
+			t.Fatal("the lock script did not escalate within 20s")
 		}
 		waitForEOF(t, eof, 5*time.Second)
 		grandchild, err := strconv.Atoi(strings.TrimSpace(readText(t, pidFile)))

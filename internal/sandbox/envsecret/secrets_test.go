@@ -862,3 +862,25 @@ func TestSafeYAMLDiagnosticFallsBackWithoutContent(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSecretSpecYAMLDataAcceptsHostlessEntry(t *testing.T) {
+	if err := ValidateSecretSpecYAMLData([]byte("DROPPED_KEY:\n  value: secret-value\n")); err != nil {
+		t.Fatalf("ValidateSecretSpecYAMLData: %v", err)
+	}
+}
+
+func TestValidateSecretSpecYAMLDataRejectsMalformedYAMLWithoutEchoingValues(t *testing.T) {
+	err := ValidateSecretSpecYAMLData([]byte("KEY:\n  value: super-secret-value\n  hosts: [unterminated\n"))
+	if err == nil {
+		t.Fatal("expected malformed secret YAML to fail")
+	}
+	if strings.Contains(err.Error(), "super-secret-value") {
+		t.Fatalf("error echoed secret value: %v", err)
+	}
+}
+
+func TestValidateSecretSpecYAMLDataRejectsWrongType(t *testing.T) {
+	if err := ValidateSecretSpecYAMLData([]byte("- not-a-map\n")); err == nil {
+		t.Fatal("expected non-mapping secret document to fail")
+	}
+}

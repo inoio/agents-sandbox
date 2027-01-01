@@ -24,6 +24,7 @@ var documentedHostFiles = map[string]string{
 	"claude-code": ".claude/settings.json",
 	"codex":       ".codex/config.toml",
 	"opencode2":   ".config/opencode/opencode.jsonc",
+	"pi":          ".pi/agent/settings.json",
 }
 
 // documentedOutcome is what a user gets who accepts every question of the seed.
@@ -274,7 +275,6 @@ var documentedConfigs = []documentedConfig{
 		refused: []string{
 			"model_providers.azure.base_url: value-outside-domain",
 			"model_providers.azure.env_key: credential-unclassified",
-			"model_providers.azure.query_params: value-outside-domain",
 		},
 		asked: []string{
 			"leave out model_providers.azure",
@@ -505,14 +505,16 @@ var documentedConfigs = []documentedConfig{
 		fixture: "opencode2/mcp-local.jsonc",
 		source:  "https://opencode.ai/docs/mcp-servers",
 		outcome: documentedAsked,
-		refused: []string{
-			"mcp.servers.everything.environment: value-outside-domain",
-		},
 		asked: []string{
-			"leave out mcp.servers.everything",
+			"import command mcp.servers.everything",
 		},
 		takes: []string{
 			"$schema",
+			"mcp.servers.everything.command",
+			"mcp.servers.everything.cwd",
+			"mcp.servers.everything.environment.LOG_LEVEL",
+			"mcp.servers.everything.environment.MCP_API_KEY",
+			"mcp.servers.everything.type",
 		},
 	},
 	{
@@ -581,6 +583,46 @@ var documentedConfigs = []documentedConfig{
 		takes: []string{
 			"$schema",
 			"providers.anthropic.settings.baseURL",
+		},
+	},
+	{
+		fixture: "pi/settings.json",
+		source:  "https://pi.dev/docs/latest/settings",
+		outcome: documentedAsked,
+		refused: []string{
+			"queueMode: unsupported-path",
+			"showCacheMissNotices: unsupported-path",
+			"sessionShareDestination: excluded-path",
+			"packages: value-outside-domain",
+			"httpProxy: value-outside-domain",
+		},
+		asked: []string{
+			"decide queueMode",
+			"decide showCacheMissNotices",
+			"leave out sessionShareDestination",
+			"leave out packages",
+			"leave out httpProxy",
+		},
+		takes: []string{
+			"cacheWarming",
+			"codemode.inlineBudget",
+			"codemode.mode",
+			"compaction.enabled",
+			"compaction.reserveTokens",
+			"defaultModel",
+			"defaultProjectTrust",
+			"defaultThinkingLevel",
+			"defaultTools",
+			"images.autoResize",
+			"images.blockImages",
+			"notices.cacheMisses",
+			"queueMode",
+			"quietStartup",
+			"showCacheMissNotices",
+			"theme",
+			"thinkingBudgets.low",
+			"transport",
+			"warnings.anthropicExtraUsage",
 		},
 	},
 }
@@ -756,7 +798,7 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 		},
 		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
 			answer := takeEverySetting(offer)
-			review := offer.Review(answer.LeftOut)
+			review := offer.Review(answer.LeftOut, answer.PlainTextApprovals)
 			for index, setting := range review.Settings {
 				switch {
 				case offer.Hidden[index]:
@@ -767,6 +809,15 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 				}
 			}
 			return answer
+		},
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			for _, command := range offer.Runnable {
+				record("import command", command.Slot)
+			}
+			for _, command := range offer.Blocked {
+				record("leave out blocked command", command.Slot)
+			}
+			return offer.Runnable, true
 		},
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
 			for _, hook := range offer.Runnable {

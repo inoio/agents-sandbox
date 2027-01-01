@@ -307,15 +307,16 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, host-opener callback
   replay, and the Docker API queries for dockerd readiness and running containers), the post-session disk probe
-  (`disk`, using `statfs`), the in-VM link opener (`open`), and its direct-argv filesystem operations (mode and ownership
-  changes, directory creation, and symlink replacement for home provisioning, rootless Docker preparation, and
+  (`disk`, using `statfs`), the in-VM link opener (`open`), provisioning path resolution (`resolve`, reading paths
+  NUL-delimited on stdin), and its direct-argv filesystem operations (mode and ownership changes, directory
+  creation, and symlink replacement for home provisioning, rootless Docker preparation, and
   home-volume copies). The runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links
   `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to it, and enforces a root-owned, dev-unwritable,
   dev-traversable ancestor chain after your Dockerfile body runs. The launcher probes the Docker engine over its Unix
   socket through the helper's `http` verb, so it does not run the guest `docker` CLI on its own path. The launcher
   invokes the binary by absolute path, and the shim names dispatch to the `open` verb without a shell or guest
-  coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`, `mv`, `rm`, `od`, `tr`, `wc`, or
-  `sleep` for these features. A VM retained from a released pre-helper image falls back to its legacy `curl` path for
+  coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`, `mv`, `rm`, `od`, `tr`, `wc`,
+  `readlink`, or `sleep` for these features. A VM retained from a released pre-helper image falls back to its legacy `curl` path for
   HTTP and SSE calls (with `--unix-socket` for the Docker probes); its filesystem setup requires a rebuilt image, and
   its disk probe is absent, so disk-pressure detection degrades until the image is rebuilt. Only released images are
   supported
@@ -426,10 +427,11 @@ base stage. The custom base must meet these requirements:
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
   build naming the tool.
-- **No `chmod`, `chown`, `mkdir`, or `ln` requirement, except `mkdir` for Chrome NSS initialization**: the runner and
-  the launcher use the bundled `agents-sandbox-guest` helper for file modes, ownership, directory creation, and symlink
-  replacement in home provisioning, rootless Docker preparation, home-volume copies, runner-image setup, and link
-  opening. `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store, so install `mkdir` if you use that
+- **No `chmod`, `chown`, `mkdir`, `ln`, or `readlink` requirement, except `mkdir` for Chrome NSS initialization**: the
+  runner and the launcher use the bundled `agents-sandbox-guest` helper for file modes, ownership, directory creation,
+  symlink replacement in home provisioning, rootless Docker preparation, home-volume copies, runner-image setup, link
+  opening, and provisioning path resolution; the resolution reads paths over stdin, so it needs no coreutils from the
+  base. `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store, so install `mkdir` if you use that
   CA-trust command.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on

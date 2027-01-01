@@ -122,7 +122,7 @@ func enumerateCandidatesWithSources(
 	if err := enumerateStateCandidates(builderFor); err != nil {
 		return nil, err
 	}
-	references, err := state.HomeVolumeReferences()
+	references, retained, err := state.VolumeReferenceScans()
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func enumerateCandidatesWithSources(
 	if err != nil {
 		return nil, err
 	}
-	ownership := volume.NewVolumeOwnership(references, root)
+	ownership := volume.NewVolumeOwnership(references, retained, root)
 	claims := volume.AdoptionClaims(root)
 	if err := enumerateVolumes(ctx, ownership, builderFor); err != nil {
 		return nil, err

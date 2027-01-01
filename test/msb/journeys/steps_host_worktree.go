@@ -281,7 +281,7 @@ func stepAssertHostWorktreeSessionWithRunner(runShell worktreeShellRunner) Step 
 				return err
 			}
 			output := strings.ReplaceAll(
-				driver.StripANSI(drainAndReadOutput(ses, scaled(worktreeLineTimeout))),
+				driver.StripANSI(drainAndReadOutput(ses, c.scaled(worktreeLineTimeout))),
 				"\r",
 				"",
 			)

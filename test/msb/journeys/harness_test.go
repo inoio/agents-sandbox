@@ -12,6 +12,7 @@ import (
 // TestEveryDrivenHarnessHasAnAdapter pins that a journey can only list a
 // harness whose adapter tells its steps how to point it at the stub.
 func TestEveryDrivenHarnessHasAnAdapter(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		for _, name := range journey.Harnesses {
 			adapter, ok := Harnesses[name]
@@ -32,6 +33,7 @@ func TestEveryDrivenHarnessHasAnAdapter(t *testing.T) {
 // Each MCP adapter declares the server where its harness reads it: a home file,
 // a snippet the launcher merges, or a project file.
 func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
+	t.Parallel()
 	const url = "https://host.microsandbox.internal:1/mcp"
 	for name, adapter := range Harnesses {
 		if adapter.MCP == nil {
@@ -73,6 +75,7 @@ func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
 }
 
 func TestBrowserLoginAdaptersDeclareLoopbackFlows(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		codexAgentName,
 		claudeCodeAgentName,
@@ -111,6 +114,7 @@ func TestBrowserLoginAdaptersDeclareLoopbackFlows(t *testing.T) {
 }
 
 func TestMCPJourneyAdaptersDeclareRemoteOAuth(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		codexAgentName,
 		claudeCodeAgentName,

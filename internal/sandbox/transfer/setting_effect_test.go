@@ -16,6 +16,7 @@ func policyTables() map[string]rowTable {
 		claudeCodePolicyName: claudeCodeTable,
 		codexPolicyName:      codexTable,
 		opencode2PolicyName:  opencode2TransferPolicy().(opencode2Policy).table(),
+		piPolicyName:         piTable,
 	}
 }
 
@@ -50,12 +51,21 @@ var refusingRows = map[string][]string{
 		"permission",
 		"providers.*.settings.*",
 		"providers.*.models.*.settings.*",
-		"mcp.context7.environment",
-		"mcp.servers.context7.environment",
-		"mcp.github.environment",
-		"mcp.servers.github.environment",
-		"mcp.servers.*.environment",
-		"mcp.*.environment",
+		"providers.*.identity",
+		"mcp.servers.*.identity",
+		"mcp.*.identity",
+	},
+	piPolicyName: {
+		"packages",
+		"httpProxy",
+		"apiKeys",
+		"sessionDir",
+		"externalEditor",
+		"shellPath",
+		"shellCommandPrefix",
+		"npmCommand|selfUpdateCommand",
+		"prompts",
+		"themes",
 	},
 }
 
@@ -213,6 +223,16 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"codex unknown sandbox mode": {
 			codexPolicyName, `{"sandbox_mode":"someday"}`, []string{"sandbox_mode"}, EffectUndecided, AdviseNothing,
 		},
+		"codex built-in model provider": {
+			codexPolicyName, `{"model_provider":"openai"}`,
+			[]string{"model_provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"codex configured model provider": {
+			codexPolicyName, `{"model_provider":"corp","model_providers":{"corp":{}}}`,
+			[]string{"model_provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
 		"codex without its shell tool": {
 			codexPolicyName, `{"features":{"shell_tool":false}}`,
 			[]string{"features", "shell_tool"},
@@ -271,6 +291,31 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 			[]string{"websearch", "provider"},
 			EffectHarmless, AdviseTakeOver,
 		},
+		"opencode2 web search on boolean": {
+			opencode2PolicyName, `{"websearch":{"provider":true}}`,
+			[]string{"websearch", "provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 web search provider named false": {
+			opencode2PolicyName, `{"provider":{"false":{}},"websearch":{"provider":"false"}}`,
+			[]string{"websearch", "provider"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 known model family": {
+			opencode2PolicyName, `{"provider":{"p":{"models":{"m":{"family":"gpt"}}}}}`,
+			[]string{"provider", "p", "models", "m", "family"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 native known model family": {
+			opencode2PolicyName, `{"providers":{"p":{"models":{"m":{"family":"gpt"}}}}}`,
+			[]string{"providers", "p", "models", "m", "family"},
+			EffectHarmless, AdviseTakeOver,
+		},
+		"opencode2 provider list invalid declared id": {
+			opencode2PolicyName, `{"provider":{"Bad_ID":{}},"enabled_providers":["Bad_ID"]}`,
+			[]string{"enabled_providers"},
+			EffectUndecided, AdviseNothing,
+		},
 		"opencode2 command identity": {
 			opencode2PolicyName,
 			`{"identities":{"acme":{"type":"command","name":"Acme","command":["print-token"]}}}`,
@@ -317,7 +362,7 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 
 			require.Equal(t, test.effect, got.kind)
 			require.Equal(t, test.recommend, got.recommendation())
-			explained := test.effect != EffectHarmless && test.effect != EffectUndecided
+			explained := test.effect != EffectHarmless && (test.effect != EffectUndecided || got.askAlways)
 			require.Equal(t, explained, got.reason != "", "reason %q", got.reason)
 		})
 	}
@@ -348,7 +393,7 @@ func TestClaudeCodePermissionModesStateTheirEffect(t *testing.T) {
 
 		require.Equal(t, want.effect, got.kind, mode)
 		require.Equal(t, want.recommend, got.recommendation(), mode)
-		require.Equal(t, want.effect != EffectUndecided, got.reason != "", mode)
+		require.Equal(t, want.effect != EffectUndecided || got.askAlways, got.reason != "", mode)
 	}
 	for _, mode := range claudeDefaultModes {
 		require.Contains(t, expected, mode, "an admitted mode states its effect")
@@ -478,4 +523,77 @@ func TestEffectOfTakesTheFirstRowThatMatches(t *testing.T) {
 	require.Equal(t, undecided, table.effectOf([]string{"a"}, node, nil), "the row nobody classified decides")
 	require.Equal(t, harmless, table.effectOf([]string{"a", "b"}, node, nil))
 	require.Equal(t, undecided, table.effectOf([]string{"c"}, node, nil))
+}
+
+func TestAnUnknownWordIsAskedEveryTimeAndWithholdsItsValue(t *testing.T) {
+	t.Parallel()
+	effect := unknownWordEffect()
+
+	require.Equal(t, EffectUndecided, effect.kind)
+	require.True(t, effect.askAlways)
+	require.True(t, effect.withholdsValue)
+	require.NotEmpty(t, effect.reason)
+	require.Equal(t, AdviseNothing, effect.recommendation())
+}
+
+func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{
+		row(wordRow("allow", "deny"), named("effect")).
+			havingWordValues(map[string]settingEffect{
+				"allow": loosens("allows"),
+				"deny":  restricts("denies"),
+			}, undecided),
+		row(wordRow("text", "image"), named("modalities")).
+			havingWordList([]string{"text", "image"}, harmless),
+	}}
+	document := &configdecode.TransferDocument{Root: &configdecode.TransferValue{Kind: configdecode.TransferObject}}
+	for name, test := range map[string]struct {
+		path  []string
+		node  *configdecode.TransferValue
+		kind  EffectKind
+		ask   bool
+		value bool
+	}{
+		"known harmless word": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "text"},
+			EffectHarmless, false, false,
+		},
+		"known word in a list": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{
+				Kind:     configdecode.TransferArray,
+				Elements: []*configdecode.TransferValue{{Kind: configdecode.TransferString, Scalar: "text"}},
+			},
+			EffectHarmless, false, false,
+		},
+		"off-list word": {
+			[]string{"effect"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"},
+			EffectUndecided, true, true,
+		},
+		"off-list word in a list": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{
+				Kind:     configdecode.TransferArray,
+				Elements: []*configdecode.TransferValue{{Kind: configdecode.TransferString, Scalar: "smell"}},
+			},
+			EffectUndecided, true, true,
+		},
+		"reference is no unknown word": {
+			[]string{"modalities"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${X}"},
+			EffectHarmless, false, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := table.effectOf(test.path, test.node, document)
+
+			require.Equal(t, test.kind, effect.kind)
+			require.Equal(t, test.ask, effect.askAlways)
+			require.Equal(t, test.value, effect.withholdsValue)
+		})
+	}
 }

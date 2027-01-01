@@ -10,6 +10,7 @@ import (
 )
 
 func TestHermesStubConfigSelectsACustomProviderAtTheStub(t *testing.T) {
+	t.Parallel()
 	profile, _ := agent.Lookup(hermesAgentName)
 	merger, ok := profile.(agent.ConfigMerger)
 	if !ok {

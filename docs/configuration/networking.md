@@ -52,6 +52,7 @@ deny-by-default, allowlist-only policy.
 
 For example, to allow only a single API host:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   profile: none
@@ -70,6 +71,7 @@ Profile and lists can be combined, e.g. a `private` profile with an `egress-allo
 To reach a service on the host — for example a stdio MCP bridge the host exposes at
 `http://host.microsandbox.internal:<port>/mcp` — combine `host` with `public`:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   profile: [public, host]
@@ -94,6 +96,7 @@ Leaving `dns-servers` empty lets the runtime follow the host's resolvers: since 
 re-reads them when the host's network or VPN changes. A configured list is pinned for the VM's lifetime and does not
 follow the host; to follow the host, remove the override (or update the effective list) and restart the VM.
 
+<!-- doc-example: config -->
 ```yaml
 network:
   profile: none
@@ -115,6 +118,7 @@ network policy of that agent's sandbox only. It takes `profile`, `egress-allow`,
 values as the shared `network` keys. The agent's `profile` and `intercept-tls` replace the shared ones, and its
 `egress-allow` entries are added to the shared list:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   egress-allow: [github.com]       # every agent
@@ -198,6 +202,7 @@ payloads on intercepted TLS or plain TCP connections admitted by such a rule; We
 confirms the upgrade. To reach a non-HTTP service, allow it with an IP or CIDR entry instead of a hostname, or set
 `disable-strict: true`.
 
+<!-- doc-example: config -->
 ```yaml
 network:
   egress-allow:
@@ -226,6 +231,7 @@ makes the outbound connection.
 
 Configure the proxy with a `proxy:` block under `network:`:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   proxy:
@@ -277,6 +283,7 @@ dialled directly. Raw non-HTTP CONNECT tunnels are refused rather than dialled d
 
 The `observe:` block tunes that proxy:
 
+<!-- doc-example: config -->
 ```yaml
 network:
   observe:
@@ -306,6 +313,7 @@ reachable from the host machine. It is opt-in: nothing is published unless you c
 | `3000`           | Publish guest port 3000 as host port 3000                     |
 | `8080:3000`      | Publish guest port 3000 as host port 8080                      |
 
+<!-- doc-example: config -->
 ```yaml
 ports:
   - "3000"        # guest 3000 -> host 3000

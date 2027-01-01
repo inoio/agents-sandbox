@@ -26,6 +26,7 @@ func upgradeContext(t *testing.T, agentName string, harness Harness) *Context {
 }
 
 func TestUpgradeHostConfigAddsCompactionBesideTheProvider(t *testing.T) {
+	t.Parallel()
 	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 	files, err := upgradeHostConfig(c)
 	if err != nil {
@@ -44,6 +45,7 @@ func TestUpgradeHostConfigAddsCompactionBesideTheProvider(t *testing.T) {
 }
 
 func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		learn *LearnFacts
 		want  string
@@ -58,6 +60,7 @@ func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, Harness{Learn: tc.learn})
 			_, err := upgradeHostConfig(c)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -72,6 +75,7 @@ func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
 }
 
 func TestStepProvideNoProviderFileDropsTheHomeSeeds(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	seeds := driver.Seeds{HomeManifest: map[string]string{opencodeStubConfigTarget: "{}"}}
 	if err := seeds.Apply(home, ""); err != nil {
@@ -90,6 +94,7 @@ func TestStepProvideNoProviderFileDropsTheHomeSeeds(t *testing.T) {
 }
 
 func TestStepAssertCompactionSavedOff(t *testing.T) {
+	t.Parallel()
 	var syntax *json.SyntaxError
 	cases := map[string]struct {
 		content string
@@ -107,6 +112,7 @@ func TestStepAssertCompactionSavedOff(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 			dir, err := journeyScopeDir(c)
 			if err != nil {
@@ -130,6 +136,7 @@ func TestStepAssertCompactionSavedOff(t *testing.T) {
 }
 
 func TestStepAssertCompactionSavedOffNeedsAProject(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Home: t.TempDir()}
 	_, cause := journeyScopeDir(c)
 	if err := StepAssertCompactionSavedOff().Run(c); cause == nil || err == nil || err.Error() != cause.Error() {
@@ -138,6 +145,7 @@ func TestStepAssertCompactionSavedOffNeedsAProject(t *testing.T) {
 }
 
 func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct{ content, want string }{
 		"left out":  {content: `{"compaction":{"auto":false}}`, want: ""},
 		"saved":     {content: `{"username":"journeys"}`, want: "opencode.jsonc holds the unreviewed username"},
@@ -145,6 +153,7 @@ func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := upgradeContext(t, opencode2AgentName, opencode2Harness)
 			dir, err := journeyScopeDir(c)
 			if err != nil {
@@ -167,6 +176,7 @@ func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
 // The command runs against a local copy of the guest config, so the sed that
 // runs in the VM is what is asserted.
 func TestStepChangeReviewedAndUnreviewedSettings(t *testing.T) {
+	t.Parallel()
 	config := filepath.Join(t.TempDir(), "opencode.jsonc")
 	writeTestFile(t, config, "{\n  \"compaction\": {\"auto\": true}\n}\n")
 	step := stepChangeReviewedAndUnreviewedWithRunner(func(_ *Context, command string) (int, *driver.Session, error) {
@@ -196,6 +206,7 @@ func TestStepChangeReviewedAndUnreviewedSettings(t *testing.T) {
 }
 
 func TestStepChangeReviewedAndUnreviewedSettingsReportsTheShellFailure(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("no shell")
 	step := stepChangeReviewedAndUnreviewedWithRunner(func(*Context, string) (int, *driver.Session, error) {
 		return 0, nil, failure

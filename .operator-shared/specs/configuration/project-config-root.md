@@ -21,7 +21,9 @@ Split on the repository's `core.bare`:
 - **non-bare checkout, and subdirectories of it** → unchanged, `$PWD/.agents-sandbox`;
 - **not in a repository** → unchanged, `$PWD/.agents-sandbox`;
 - **outside worktree** (bare or not; discouraged, and not possible in the documented bare layout) → unchanged,
-  the worktree's own `$PWD/.agents-sandbox`. Do not reach across the tree.
+  the worktree's own `$PWD/.agents-sandbox`. Do not reach across the tree. Launching from one is refused
+  ([worktree-layout.md](../worktrees/worktree-layout.md)); non-launch config commands keep reading this root as a
+  deprecated compatibility path (eligible removal in 0.10.0).
 
 No ancestor walk and no multi-directory layering in this change. A `.agents-sandbox` inside the launched worktree
 of a bare checkout is **ignored** — the one intended behavior change. Because it is silent otherwise, warn when
@@ -118,7 +120,9 @@ their own fixture after opting in.
 - No layering/overlay of multiple `.agents-sandbox` directories, and no ancestor walk.
 - No change to non-bare checkouts, including the existing subdirectory behavior.
 - No new slugs, state, or migration; no change to `--worktree`.
-- No bare-layout support for outside worktrees; such a worktree keeps today's behavior.
+- No bare-layout support for outside worktrees; such a worktree keeps its configuration behavior for non-launch
+  commands as a deprecated compatibility path (eligible removal in 0.10.0) and is refused at launch
+  ([worktree-layout.md](../worktrees/worktree-layout.md)).
 
 ## Anti-goals
 

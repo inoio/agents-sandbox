@@ -377,14 +377,12 @@ func TestApproveTestProjectRecordsTheIsolatedApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := configpaths.Get
-	configpaths.Get = func() configpaths.ConfigPaths {
+	t.Cleanup(UseConfigPaths(func(previous func() configpaths.ConfigPaths) configpaths.ConfigPaths {
 		return suiteProjectTrustPaths{
 			ConfigPaths: previous(),
 			stateDir:    filepath.Join(root, stateDirName, launcherStateDirName),
 		}
-	}
-	t.Cleanup(func() { configpaths.Get = previous })
+	}))
 
 	approval, found, err := projecttrust.LoadApproval(identity.CheckoutSlug)
 	if err != nil {

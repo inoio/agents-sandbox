@@ -13,6 +13,7 @@ import (
 )
 
 func TestProjectFileProblem(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	dir := filepath.Join(suiteRoot, "project")
 	if err := os.Mkdir(dir, 0o750); err != nil {
@@ -40,6 +41,7 @@ func TestProjectFileProblem(t *testing.T) {
 }
 
 func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	project := filepath.Join(suiteRoot, "project")
 	if err := os.Mkdir(project, 0o750); err != nil {
@@ -60,6 +62,7 @@ func TestStepAssertProjectFileReadsTheJourneysProject(t *testing.T) {
 }
 
 func TestExperimentalNoticeProblem(t *testing.T) {
+	t.Parallel()
 	const notice = "hermes is experimental — not well tested with agents-sandbox"
 	cases := []struct {
 		name    string
@@ -75,6 +78,7 @@ func TestExperimentalNoticeProblem(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := experimentalNoticeProblem(tc.agent, tc.output); (got != nil) != tc.problem {
 				t.Errorf("problem = %v, want problem %v", got, tc.problem)
 			}
@@ -83,6 +87,7 @@ func TestExperimentalNoticeProblem(t *testing.T) {
 }
 
 func TestReconfigPromptProblem(t *testing.T) {
+	t.Parallel()
 	if reconfigPromptProblem("ready") != nil {
 		t.Error("no prompt: got a problem")
 	}
@@ -93,6 +98,7 @@ func TestReconfigPromptProblem(t *testing.T) {
 }
 
 func TestStepUseClientSwitchesTheActiveClient(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{TB: t}
 	if err := StepUseClient(1).Run(ctx); err == nil {
 		t.Fatal("no clients: got nil error")
@@ -100,6 +106,7 @@ func TestStepUseClientSwitchesTheActiveClient(t *testing.T) {
 }
 
 func TestStepScriptWriteFileArmsTheAdaptersCall(t *testing.T) {
+	t.Parallel()
 	stub := &armingStub{}
 	project := t.TempDir()
 	ctx := &Context{TB: t, Root: project, Stub: stub, Harness: opencode2Harness, Project: project}
@@ -116,6 +123,7 @@ func TestStepScriptWriteFileArmsTheAdaptersCall(t *testing.T) {
 }
 
 func TestStepScriptWriteFileCannotPassOnAStaleFixture(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	path := filepath.Join(project, "journey.txt")
 	if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
@@ -131,6 +139,7 @@ func TestStepScriptWriteFileCannotPassOnAStaleFixture(t *testing.T) {
 }
 
 func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
+	t.Parallel()
 	outer := t.TempDir()
 	project := filepath.Join(outer, "project")
 	if err := os.Mkdir(project, 0o750); err != nil {
@@ -162,6 +171,7 @@ func TestStepScriptWriteFileKeepsFixtureCleanupInsideTheProject(t *testing.T) {
 }
 
 func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	missingProject := filepath.Join(suiteRoot, "absent")
 	if err := clearProjectFixture(suiteRoot, missingProject, "a.txt"); !errors.Is(err, fs.ErrNotExist) {
@@ -184,6 +194,7 @@ func TestClearProjectFixtureReportsAMissingProjectAndAnUnremovableEntry(t *testi
 }
 
 func TestWriteProjectFixtureCreatesAPrivateFile(t *testing.T) {
+	// Not parallel: syscall.Umask changes the process-wide umask until cleanup.
 	project := t.TempDir()
 	previousUmask := syscall.Umask(0)
 	t.Cleanup(func() { syscall.Umask(previousUmask) })
@@ -210,6 +221,7 @@ func TestWriteProjectFixtureCreatesAPrivateFile(t *testing.T) {
 }
 
 func TestWriteProjectFixtureReportsOpenAndCreateFailures(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	missingProject := filepath.Join(suiteRoot, "missing")
 	if err := writeProjectFixture(
@@ -240,6 +252,7 @@ type armingStub struct {
 func (a *armingStub) ScriptToolCall(call ToolCall) { a.call = call }
 
 func TestVMRestartProblem(t *testing.T) {
+	t.Parallel()
 	if vmRestartProblem("Starting project VM ✓\nstarted existing project VM: x") != nil {
 		t.Error("a restarted VM: got a problem")
 	}
@@ -249,6 +262,7 @@ func TestVMRestartProblem(t *testing.T) {
 }
 
 func TestStepConfigureLauncherEnvWritesTheMarkerAndTheAdaptersEnv(t *testing.T) {
+	t.Parallel()
 	ctx := &Context{
 		TB:   t,
 		Home: t.TempDir(),
@@ -276,6 +290,7 @@ func TestStepConfigureLauncherEnvWritesTheMarkerAndTheAdaptersEnv(t *testing.T) 
 }
 
 func TestProjectFileProblemReadsUpToTheFixtureLimit(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	const fixtureLimit = 1 << 20
 	content := strings.Repeat("x", fixtureLimit)
@@ -295,6 +310,7 @@ func TestProjectFileProblemReadsUpToTheFixtureLimit(t *testing.T) {
 }
 
 func TestReadProjectFixtureRejectsSymlinksAndOversizedFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	if err := os.Mkdir(project, 0o750); err != nil {
@@ -343,6 +359,7 @@ func TestReadProjectFixtureRejectsSymlinksAndOversizedFiles(t *testing.T) {
 }
 
 func TestReadProjectFixtureRefusesNonLocalAndUnopenableFixtures(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if _, _, err := readProjectFixture(project, project, "../outside", 1); err == nil ||
 		!strings.Contains(err.Error(), "is not local") {
@@ -362,6 +379,7 @@ func TestReadProjectFixtureRefusesNonLocalAndUnopenableFixtures(t *testing.T) {
 }
 
 func TestReadProjectFixtureReturnsAFixtureAtItsLimit(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.WriteFile(filepath.Join(project, "fixture"), []byte("12345"), 0o600); err != nil {
 		t.Fatal(err)
@@ -377,6 +395,7 @@ func TestReadProjectFixtureReturnsAFixtureAtItsLimit(t *testing.T) {
 }
 
 func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
+	t.Parallel()
 	suiteRoot := t.TempDir()
 	realProject := filepath.Join(suiteRoot, "real", "project")
 	if err := os.MkdirAll(realProject, 0o750); err != nil {
@@ -415,6 +434,7 @@ func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			root, err := openJourneyProjectRoot(test.suiteRoot, test.project)
 			if err == nil {
 				_ = root.Close()
@@ -430,6 +450,7 @@ func TestOpenJourneyProjectRootRefusesProjectsItCannotConfine(t *testing.T) {
 }
 
 func TestOpenJourneyProjectRootReportsAnUnopenableProject(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: directory modes do not restrict access")
 	}
@@ -450,6 +471,7 @@ func TestOpenJourneyProjectRootReportsAnUnopenableProject(t *testing.T) {
 }
 
 func TestWriteProjectFixtureWrapsAnUnremovablePreviousEntry(t *testing.T) {
+	t.Parallel()
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, "fixture", "child"), 0o750); err != nil {
 		t.Fatal(err)
@@ -470,6 +492,7 @@ type sentStub struct {
 func (s sentStub) SentToModel(text string) bool { return text == s.sent }
 
 func TestStepScriptShellCommandArmsTheHarnesssShellCall(t *testing.T) {
+	t.Parallel()
 	for agentName, want := range map[string]ToolCall{
 		claudeCodeAgentName: {Name: "Bash", Arguments: `{"command":"touch x"}`},
 		codexAgentName:      {Name: "exec_command", Arguments: `{"cmd":"touch x"}`},
@@ -494,6 +517,7 @@ func TestStepScriptShellCommandArmsTheHarnesssShellCall(t *testing.T) {
 }
 
 func TestStepAssertSentToModel(t *testing.T) {
+	t.Parallel()
 	c := &Context{TB: t, Stub: sentStub{sent: "seen"}}
 	if err := stepAssertSentToModel("it", "seen", time.Millisecond).Run(c); err != nil {
 		t.Errorf("sent text: %v", err)

@@ -177,13 +177,14 @@ func answerScriptedSkills(c *Context, choices []scriptedSkillChoice) error {
 	if err != nil {
 		return err
 	}
-	return answerScriptedSkillOffers(ses, choices, ses)
+	return answerScriptedSkillOffers(ses, choices, ses, c.scaled(secretOfferTimeout))
 }
 
 func answerScriptedSkillOffers(
 	ses scriptedSkillTerminal,
 	choices []scriptedSkillChoice,
 	writer interface{ Write([]byte) error },
+	budget time.Duration,
 ) error {
 	pending := make(map[string]scriptedSkillChoice)
 	outputOffset := 0
@@ -191,7 +192,7 @@ func answerScriptedSkillOffers(
 		pending[choice.offer.name] = choice
 	}
 	for len(pending) > 0 {
-		choice, output, err := waitForScriptedSkillOffer(ses, pending, outputOffset, scaled(secretOfferTimeout))
+		choice, output, err := waitForScriptedSkillOffer(ses, pending, outputOffset, budget)
 		if err != nil {
 			return err
 		}

@@ -70,6 +70,17 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 	}
 }
 
+func TestReviewImportShowsALocalMCPCommandArgvWithQuotedWords(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local",` +
+			`"command":["npx","-y","@modelcontextprotocol/server-everything","a b"]}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.Equal(t, `npx -y @modelcontextprotocol/server-everything "a b"`, setting.Shown)
+	require.Equal(t, []string{`npx -y @modelcontextprotocol/server-everything "a b"`}, setting.Commands)
+}
+
 func TestReviewImportShowsAProgramGivenAsAList(t *testing.T) {
 	t.Parallel()
 	result := review(t, codexTransferPolicy(), codexConfigFile("notify = [\"terminal-notifier\", \"-x\"]\n"))
@@ -98,8 +109,8 @@ func TestReviewImportHidesRecognisedSecrets(t *testing.T) {
 		"apiKeyHelper": "print-the-key"
 	}`))
 
-	// The copy of the credential refuses the unit, and its line still hides it.
-	require.NotEmpty(t, result.Refusals)
+	// The copy of the credential asks as a collision, and its line still hides it.
+	require.NotEmpty(t, result.PlainTextCollisions)
 	apiKey := namedSetting(t, result, "env.ANTHROPIC_API_KEY+env.ANTHROPIC_AUTH_TOKEN")
 	require.Equal(t, "env.ANTHROPIC_API_KEY = (hidden)\nenv.ANTHROPIC_AUTH_TOKEN = (hidden)", apiKey.Value)
 	require.NotContains(t, apiKey.Shown, "short")
@@ -648,6 +659,30 @@ func TestLineTextsHideNothingForAnEmptyStoredValue(t *testing.T) {
 	require.True(t, texts.hides("tiny"))
 }
 
+func TestLineTextsHideARemovedMembersCredential(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only the removed credential matters
+	member := WalkedMember{
+		Copied: true, Result: TransferResult{removedCredentials: []locatedCredential{{value: "plainvalue42"}}},
+	}
+	texts := newLineTexts(nil, nil, UnitWalk{Members: []WalkedMember{member}})
+
+	require.True(t, texts.hides("see plainvalue42"))
+}
+
+func TestLineTextsKeepEveryLocatedCredentialPastAShortOne(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	texts.addLocated([]locatedCredential{
+		{value: "zq7", short: true},
+		{value: "plainvalue42", short: false},
+	})
+
+	require.True(t, texts.hides("zq7"))
+	require.True(t, texts.hides("plainvalue42"))
+}
+
 func TestReviewImportNumbersANameWithATokenRun(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(`{"q7rk2mzp9xlt4vbn8yhd": true}`))
@@ -912,4 +947,53 @@ func TestWriteBackSettingIsUnselectableWhenItsValueIsNotShowable(t *testing.T) {
 
 	require.NotEqual(t, valueTooLong, line.Value)
 	require.False(t, line.Selectable)
+}
+
+func TestWriteBackSettingMarksAnUnreviewedLineAskedWithItsReason(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"fooPolicy":{"a":1}}`)
+	setting := settingByPath(result.Settings, "fooPolicy")
+	require.NotNil(t, setting)
+
+	require.True(t, setting.Unreviewed)
+	require.True(t, setting.Asked)
+	require.Equal(t, "the agent wrote it; agents-sandbox has not reviewed it", setting.ConsentDescription)
+	require.Equal(t, "a table with 1 entry", setting.Shown)
+}
+
+func TestReviewImportShowsALocalMCPCwdAndEnvironmentOnItsLine(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local",` +
+			`"command":["npx","-y","@modelcontextprotocol/server-everything"],` +
+			`"cwd":".","environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.Equal(t,
+		`npx -y @modelcontextprotocol/server-everything `+
+			`(cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})`,
+		setting.Shown)
+	require.Equal(t, []string{"npx -y @modelcontextprotocol/server-everything"}, setting.Commands)
+}
+
+func TestReviewImportHidesALocalMCPEnvironmentDetailItCannotShow(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local","command":["echo"],` +
+			`"environment":{"SERVICE_URL":"https://example.com/` + strings.Repeat("x", 201) + `"}}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.NotContains(t, setting.Shown, "SERVICE_URL")
+	require.NotContains(t, setting.Shown, "example.com")
+}
+
+func TestReviewImportShowsNoLocalMCPDetailWhenTheCommandIsNotShowable(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"everything":{"type":"local","command":["echo","run\nrm"],` +
+			`"cwd":"."}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.everything")
+	require.Equal(t, "a table with 3 entries", setting.Shown)
+	require.NotContains(t, setting.Shown, "cwd")
 }

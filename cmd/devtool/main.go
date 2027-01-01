@@ -13,26 +13,27 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
+	"github.com/inoio/agents-sandbox/internal/devtool/reviewed"
 )
 
 var (
-	gitIsRepository = git.IsRepository
-	gitHeadExists   = git.HeadExists
-	gitStderr       = git.Stderr
-	gitExitStatus   = git.ExitStatus
+	gitIsRepository = git.IsRepositoryContext
+	gitHeadExists   = git.HeadExistsContext
+	gitStderr       = proc.Stderr
+	gitExitStatus   = proc.ExitStatus
 
 	changedFiles       = changed.Files
 	changedPackages    = changed.Packages
@@ -63,9 +64,22 @@ var (
 
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run
+	reviewedReleases     = reviewed.Run
 	runChangelogFragment = changelog.Run
 
+	cleanupBuildPlan        = cleanup.BuildPlan
+	cleanupExecute          = cleanup.Execute
+	cleanupDefaultDeps      = cleanup.DefaultDeps
+	cleanupStdoutIsTerminal = defaultCleanupStdoutIsTerminal
+
 	workingDirectory = os.Getwd
+)
+
+const (
+	changedFilesCommand    = "changed-files"
+	changedPackagesCommand = "changed-packages"
+	changedTargetsCommand  = "changed-targets"
+	releaseBranchCommand   = "release-branch"
 )
 
 const changedFilesHelp = `devtool changed-files - print the paths a diff touched, one per line.
@@ -185,42 +199,6 @@ const (
 	repoFlag  = "--repo"
 )
 
-const rootHelp = `devtool - repository maintenance helpers.
-
-Usage:
-  devtool <subcommand> [options]
-
-Subcommands:
-  changed-files       Print the paths a diff touched, one per line.
-  changed-packages    Print the Go package directories a diff touched.
-  changed-targets     Map the changed files to the make check targets to run.
-  release-branch      Print the highest release branch as "major minor ref name".
-  backport-audit      Report merged needs-backport PRs missing from the newest release line.
-  open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
-  pr-review-state     Snapshot a pull request's review state to a table and JSON file.
-  pr-review-record    Post a review record marker at the current head.
-  pr-review-resolve   Reply to and resolve a pull request review thread.
-  pr-review-gate      Decide whether a pull request may enter the merge queue.
-  coderabbit-allowance  Report whether a pull request author's hourly CodeRabbit allowance is free or spent
-                        (with no PR: the gh account's own pool).
-  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
-  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
-  wait-for-checks           Wait for a pull request's checks to settle at one head.
-  wait-for-review           Wait, bounded, for a review at one head.
-  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
-  enqueue-pr                Enqueue a pull request or stack into the merge queue.
-  journeys-summary          Render the harness-journey test2json stream as a report.
-  brain-check               Check the Operator brain's structural rules.
-  rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
-  upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
-  new-changelog-fragment    Create a changelog fragment under changelog.d/.
-  classify-changes          Classify a changed-file list into code, exec, and harness flags.
-
-Exit status: 0 on success (each command documents its other clean or domain
-exit codes); 2 on a usage error; git and gh failures propagate their stderr and
-non-zero exit status.
-`
-
 const backportAuditHelp = `devtool backport-audit - report fixes merged to the default branch but not ported to the latest release line.
 
 Usage:
@@ -259,28 +237,19 @@ could not be renamed and pushed, or another gh/git failure propagates its stderr
 and exit status.
 `
 
-var cancellationAwareCommands = map[string]struct{}{
-	"backport-audit":            {},
-	"open-backport-pr":          {},
-	"pr-review-state":           {},
-	"pr-review-record":          {},
-	"pr-review-resolve":         {},
-	"pr-review-gate":            {},
-	"coderabbit-allowance":      {},
-	"request-coderabbit":        {},
-	"request-coderabbit-review": {},
-	"wait-for-checks":           {},
-	"wait-for-review":           {},
-	"wait-for-greptile":         {},
-	"enqueue-pr":                {},
-}
-
-func commandHonorsCancellation(args []string) bool {
+// commandCancelsChildrenOnSignal reports whether a foreground command runs
+// process-group-isolated children that must be torn down when the foreground
+// process group receives a signal.
+func commandCancelsChildrenOnSignal(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	_, known := cancellationAwareCommands[args[0]]
-	return known
+	for _, entry := range commands {
+		if entry.name == args[0] {
+			return entry.cancelsChildrenOnSignal
+		}
+	}
+	return false
 }
 
 func main() {
@@ -297,7 +266,7 @@ func runEntry(
 	notify func(chan<- os.Signal, ...os.Signal),
 	stop func(chan<- os.Signal),
 ) int {
-	if !commandHonorsCancellation(args) {
+	if !commandHonorsCancellation(args) && !commandCancelsChildrenOnSignal(args) {
 		return run(args, stdout, stderr, getenv)
 	}
 	return runCancellationAware(args, stdout, stderr, getenv, notify, stop)
@@ -361,89 +330,27 @@ func runContext(
 
 func dispatchSubcommand(
 	ctx context.Context,
-	command string,
+	name string,
 	args []string,
 	stdout, stderr io.Writer,
 	getenv func(string) string,
 ) int {
-	if status, handled := dispatchStandaloneSubcommand(ctx, command, args, stdout, stderr, getenv); handled {
-		return status
-	}
-	switch command {
-	case helpShort, helpLong:
-		fmt.Fprint(stdout, rootHelp)
+	if name == helpShort || name == helpLong {
+		fmt.Fprint(stdout, rootHelp())
 		return 0
-	case "pr-review-state":
-		return runPrReviewState(ctx, args, stdout, stderr)
-	case "pr-review-record":
-		return runPrReviewRecord(ctx, args, stdout, stderr)
-	case "pr-review-resolve":
-		return runPrReviewResolve(ctx, args, stdout, stderr)
-	case "pr-review-gate":
-		return runPrReviewGate(ctx, args, stdout, stderr)
-	case "coderabbit-allowance":
-		return runCoderabbitAllowance(ctx, args, stdout, stderr)
-	case "request-coderabbit":
-		return runRequestCoderabbit(ctx, args, stdout, stderr)
-	case "request-coderabbit-review":
-		return runRequestCoderabbitReview(ctx, args, stdout, stderr, getenv)
-	case "wait-for-checks":
-		return runWaitForChecks(ctx, args, stdout, stderr, getenv)
-	case "wait-for-review":
-		return runWaitForReview(ctx, args, stdout, stderr, getenv)
-	case "wait-for-greptile":
-		return runWaitForGreptile(ctx, args, stdout, stderr, getenv)
-	case "enqueue-pr":
-		return runEnqueuePr(ctx, args, stdout, stderr, getenv)
-	case "journeys-summary":
-		return runJourneysSummary(args, os.Stdin, stdout, stderr, term.IsTerminal(int(os.Stdout.Fd())))
-	case "brain-check":
-		return runBrainCheck(args, stdout, stderr, getenv, workingDirectory)
-	case "rebase-status":
-		return runRebaseStatus(args, stdout, stderr)
-	case "upstream-drift":
-		return runUpstreamDrift(args, stdout, stderr)
-	case "new-changelog-fragment":
-		return runNewChangelogFragment(args, stdout, stderr)
-	case "classify-changes":
-		return runClassifyChanges(args, stdout, stderr)
-	default:
-		return writeUnknownSubcommand(stderr, command)
 	}
-}
-
-func dispatchStandaloneSubcommand(
-	ctx context.Context,
-	command string,
-	args []string,
-	stdout, stderr io.Writer,
-	getenv func(string) string,
-) (int, bool) {
-	switch command {
-	case "changed-files":
-		return runChangedFiles(args, stdout, stderr), true
-	case "changed-packages":
-		return runChangedPackages(args, stdout, stderr), true
-	case "changed-targets":
-		return runChangedTargets(args, stdout, stderr, getenv), true
-	case "release-branch":
-		return runReleaseBranch(args, stdout, stderr), true
-	case "backport-audit":
-		return runBackportAudit(ctx, args, stdout, stderr, getenv), true
-	case "open-backport-pr":
-		return runOpenBackportPR(ctx, args, stdout, stderr, getenv), true
-	default:
-		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the caller ignores the status when handled is false"
-		return 0, false
+	for _, entry := range commands {
+		if entry.name == name {
+			return entry.run(commandContext{
+				ctx:    ctx,
+				args:   args,
+				stdout: stdout,
+				stderr: stderr,
+				getenv: getenv,
+			})
+		}
 	}
-}
-
-func writeMissingSubcommand(stderr io.Writer) int {
-	fmt.Fprintln(
-		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
-	)
-	return 2
+	return writeUnknownSubcommand(stderr, name)
 }
 
 func writeUnknownSubcommand(stderr io.Writer, name string) int {
@@ -570,24 +477,35 @@ func parsePullRequestNumber(value string) (int, bool) {
 	return number, true
 }
 
-func runChangedFiles(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-files", args, stdout, stderr, true, false, false)
+func runChangedFiles(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
+	options := parseChangedOptions(changedFilesCommand, args, stdout, stderr, true, false, false)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
+	gitRunner := git.DefaultRunner()
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
 		fmt.Fprintf(stderr, "changed-files: not a git repository: %s\n", options.repo)
 		return 2
 	}
-	files, err := changedFiles(changed.Options{
+	files, err := changedFiles(ctx, gitRunner, changed.Options{
 		Repo:       options.repo,
 		Base:       options.base,
 		Mode:       changed.Mode(options.mode),
 		WithStatus: options.withStatus,
 	})
+	if ctx.Err() != nil {
+		return 1
+	}
 	if errors.Is(err, changed.ErrUnresolvableBase) {
 		fmt.Fprintf(stderr, "changed-files: cannot resolve base ref: %s\n", options.base)
 		return 3
@@ -596,38 +514,64 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	return emitLines("changed-files", stdout, stderr, files)
+	return emitLines(changedFilesCommand, stdout, stderr, files)
 }
 
-func runChangedPackages(args []string, stdout, stderr io.Writer) int {
-	options := parseChangedOptions("changed-packages", args, stdout, stderr, false, false, true)
+func runChangedPackages(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
+	options := parseChangedOptions(changedPackagesCommand, args, stdout, stderr, false, false, true)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
+	gitRunner := git.DefaultRunner()
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
 		fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
 		return 2
 	}
-	packages, err := changedPackages(options.repo, options.base, changed.Mode(options.mode), options.tags...)
+	packages, err := changedPackages(
+		ctx,
+		gitRunner,
+		options.repo,
+		options.base,
+		changed.Mode(options.mode),
+		options.tags...,
+	)
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	return emitLines("changed-packages", stdout, stderr, packages)
+	return emitLines(changedPackagesCommand, stdout, stderr, packages)
 }
 
-func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	options := parseChangedOptions("changed-targets", args, stdout, stderr, false, true, false)
+func runChangedTargets(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if ctx.Err() != nil {
+		return 1
+	}
+	options := parseChangedOptions(changedTargetsCommand, args, stdout, stderr, false, true, false)
 	if options.status != 0 {
 		return options.status
 	}
 	if options.mode == "" {
 		return 0
 	}
-	if !gitIsRepository(options.repo) {
+	gitRunner := git.DefaultRunner()
+	repositoryExists := gitIsRepository(ctx, gitRunner, options.repo)
+	if ctx.Err() != nil {
+		return 1
+	}
+	if !repositoryExists {
 		fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
 		return 2
 	}
@@ -636,23 +580,39 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		fmt.Fprintf(stderr, "changed-targets: %v; pass --make-root DIR or set DEVTOOL_REPO_ROOT\n", err)
 		return 2
 	}
-	allTargets, err := changedFullTargets(repoRoot, getenv("MAKE"))
+	allTargets, err := changedFullTargets(ctx, proc.Default(), repoRoot, getenv("MAKE"))
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
-		fmt.Fprintf(stderr, "changed-targets: cannot read CHECK_TARGETS from %s\n", filepath.Join(repoRoot, "Makefile"))
+		fmt.Fprintf(
+			stderr,
+			"changed-targets: cannot read CHECK_TARGETS from %s\n",
+			filepath.Join(repoRoot, "Makefile"),
+		)
 		return 2
 	}
 
 	var targets []string
-	if changed.Mode(options.mode) == changed.Local && !gitHeadExists(options.repo) {
-		targets = changedSelectAll(allTargets)
+	if changed.Mode(options.mode) == changed.Local {
+		headExists := gitHeadExists(ctx, gitRunner, options.repo)
+		if ctx.Err() != nil {
+			return 1
+		}
+		if !headExists {
+			targets = changedSelectAll(allTargets)
+		}
 	}
 	if len(targets) == 0 {
-		files, filesErr := changedFiles(changed.Options{
+		files, filesErr := changedFiles(ctx, gitRunner, changed.Options{
 			Repo:       options.repo,
 			Base:       options.base,
 			Mode:       changed.Mode(options.mode),
 			WithStatus: false,
 		})
+		if ctx.Err() != nil {
+			return 1
+		}
 		switch {
 		case changed.Mode(options.mode) == changed.Branch && errors.Is(filesErr, changed.ErrUnresolvableBase):
 			fmt.Fprintf(stderr, "changed-files: cannot resolve base ref: %s\n", options.base)
@@ -664,7 +624,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 			targets = changedMapTargets(files, allTargets)
 		}
 	}
-	return emitLines("changed-targets", stdout, stderr, targets)
+	return emitLines(changedTargetsCommand, stdout, stderr, targets)
 }
 
 // resolveTargetsRoot finds the trusted checkout holding the Makefile: an
@@ -696,7 +656,10 @@ func writeGitStderr(stderr io.Writer, err error) {
 	}
 }
 
-func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
+func runReleaseBranch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		return 1
+	}
 	repo := ""
 	for remaining := args; len(remaining) > 0; {
 		argument := remaining[0]
@@ -725,7 +688,10 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 		}
 		repo = workdir
 	}
-	branch, found, err := releaseLatestBranch(repo)
+	branch, found, err := releaseLatestBranch(ctx, git.DefaultRunner(), repo)
+	if ctx.Err() != nil {
+		return 1
+	}
 	if err != nil {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
@@ -733,7 +699,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 	if !found {
 		return 1
 	}
-	return emitLines("release-branch", stdout, stderr, []string{branch.Line()})
+	return emitLines(releaseBranchCommand, stdout, stderr, []string{branch.Line()})
 }
 
 type changedOptions struct {
@@ -853,9 +819,9 @@ func parseChangedOption(
 
 func writeChangedHelp(program string, stdout io.Writer) {
 	switch program {
-	case "changed-files":
+	case changedFilesCommand:
 		fmt.Fprint(stdout, changedFilesHelp)
-	case "changed-packages":
+	case changedPackagesCommand:
 		fmt.Fprint(stdout, changedPackagesHelp)
 	default:
 		fmt.Fprint(stdout, changedTargetsHelp)

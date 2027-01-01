@@ -504,6 +504,38 @@ func TestHostFilesKeepsOnlyTheUnitBesideTheSeedableFiles(t *testing.T) {
 	require.NotEqual(t, emptyDigest, overCapDigest, "an over-cap member does not hash like an empty one")
 }
 
+// TestHostFilesFindsPiSettingsAlone pins that pi's settings file is the one
+// host file the strict seed reads: the login store is excluded as a value
+// store, and models.json is not a unit member until its rows land.
+func TestHostFilesFindsPiSettingsAlone(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".pi/agent/settings.json", `{"theme":"dark"}`)
+	writeHostFile(t, hostHome, ".pi/agent/auth.json", `{"openai":{"type":"api_key"}}`)
+	writeHostFile(t, hostHome, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-kept"}}}`)
+	writeHostFile(t, hostHome, ".pi/agent/keybindings.json", `{"bind":1}`)
+	a, ok := agent.Lookup("pi")
+	require.True(t, ok)
+
+	files, _ := HostFiles(a, hostHome, true)
+
+	require.Equal(t, []string{filepath.Join(hostHome, ".pi/agent/settings.json")}, files)
+}
+
+// TestHostFilesOffersNoPiSeedForAModelsOnlyHost pins the plan's first cut: a
+// host that holds only pi's models file gets no host-seed offer, because the
+// unit names settings.json only until models.json's rows land.
+func TestHostFilesOffersNoPiSeedForAModelsOnlyHost(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-kept"}}}`)
+	a, ok := agent.Lookup("pi")
+	require.True(t, ok)
+
+	files, digest := HostFiles(a, hostHome, true)
+
+	require.Nil(t, files)
+	require.Empty(t, digest)
+}
+
 func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)

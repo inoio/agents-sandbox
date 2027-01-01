@@ -3,6 +3,7 @@ package journeys
 import "testing"
 
 func TestImportSummaryProblemNamesWhatIsMissingOrShown(t *testing.T) {
+	t.Parallel()
 	if err := importSummaryProblem("Leave out: formatter", []string{"formatter"}); err != nil {
 		t.Errorf("a complete summary: %v", err)
 	}

@@ -184,6 +184,7 @@ func TestConfigBindKeysGoldenSet(t *testing.T) {
 		keyExperimentalLearnMode, keyExperimentalStrictConfigTransfer,
 		KeyHomeVolumeOnImageChange,
 		KeyImageRebuild,
+		KeyWorkspaceOnSensitiveBind,
 		"memory-autogrow.enabled", "memory-autogrow.max",
 		"image-cache-from", "image-cache-to",
 		"build-ca-certificates",

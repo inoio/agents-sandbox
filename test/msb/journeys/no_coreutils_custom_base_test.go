@@ -13,12 +13,14 @@ import (
 )
 
 func TestNoCoreutilsCustomBaseJourneyPinsTheMigrateBindTimeout(t *testing.T) {
+	t.Parallel()
 	if noCoreutilsMigrateBindTimeout != 5*time.Minute {
 		t.Errorf("noCoreutilsMigrateBindTimeout = %s, want 5m", noCoreutilsMigrateBindTimeout)
 	}
 }
 
 func TestNoCoreutilsCustomBaseJourneyUsesTheNoCoreutilsFixture(t *testing.T) {
+	t.Parallel()
 	if noCoreutilsJourney.Name != noCoreutilsJourneyName {
 		t.Errorf("journey name = %q, want %q", noCoreutilsJourney.Name, noCoreutilsJourneyName)
 	}
@@ -45,6 +47,7 @@ func TestNoCoreutilsCustomBaseJourneyUsesTheNoCoreutilsFixture(t *testing.T) {
 }
 
 func TestNoCoreutilsCustomBaseJourneyIsInTheTable(t *testing.T) {
+	t.Parallel()
 	if !slices.ContainsFunc(Journeys, func(journey Journey) bool {
 		return journey.Name == noCoreutilsJourneyName
 	}) {

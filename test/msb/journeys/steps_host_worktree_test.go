@@ -32,6 +32,7 @@ func hostWorktreeContext(t *testing.T) *Context {
 }
 
 func TestStepLaunchFromHostWorktreeRunsInItsSubdirectory(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	if err := StepLaunchFromHostWorktree().Run(c); err == nil {
 		t.Error("no host worktree: got no error")
@@ -66,6 +67,7 @@ func TestStepLaunchFromHostWorktreeRunsInItsSubdirectory(t *testing.T) {
 }
 
 func TestStepAssertHostWorktreeFileReadsTheLaunchSubdirectory(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	step := StepAssertHostWorktreeFile(hostWorktreeFile, hostWorktreeFileContent)
 	if step.Kind != Check {
@@ -153,6 +155,7 @@ func hostWorktreeShellContext(t *testing.T, output string) *Context {
 }
 
 func TestStepAssertHostWorktreeSessionChecksTheGuestView(t *testing.T) {
+	t.Parallel()
 	guestWorktree := "/workspace/" + hostWorktreesDir + "/wt"
 	view := func(cwd, top string) string { return "cwd=" + cwd + "\ntop=" + top }
 	step := StepAssertHostWorktreeSession()
@@ -194,6 +197,7 @@ func TestStepAssertHostWorktreeSessionChecksTheGuestView(t *testing.T) {
 }
 
 func TestStepLaunchFromHostWorktreeReportsAnUnusableWorktree(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	c.HostWorktree = filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(c.HostWorktree, nil, 0o600); err != nil {
@@ -209,6 +213,7 @@ func TestStepLaunchFromHostWorktreeReportsAnUnusableWorktree(t *testing.T) {
 }
 
 func TestStepAssertHostWorktreeChecksReportTheirPreconditions(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	c.LaunchDir = "relative/launch"
 	err := StepAssertHostWorktreeFile(hostWorktreeFile, hostWorktreeFileContent).Run(c)
@@ -223,6 +228,7 @@ func TestStepAssertHostWorktreeChecksReportTheirPreconditions(t *testing.T) {
 }
 
 func TestStepAssertHostWorktreeSessionPropagatesARunnerError(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell runner failed")
 	c := hostWorktreeContext(t)
 	c.HostWorktree = filepath.Join(c.ProjectDir(), hostWorktreesDir, "wt")
@@ -233,6 +239,7 @@ func TestStepAssertHostWorktreeSessionPropagatesARunnerError(t *testing.T) {
 }
 
 func TestRemoveHostWorktreeWrapsAMissingProject(t *testing.T) {
+	t.Parallel()
 	err := removeHostWorktree(filepath.Join(t.TempDir(), "missing"), "wt")
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "open the project") {
 		t.Errorf("a missing project: error = %v, want its opening named, wrapping the cause", err)
@@ -257,6 +264,7 @@ func readCheckoutConfig(t *testing.T, project string) string {
 }
 
 func TestDropRelativeWorktreesExtensionKeepsTheRestOfTheConfig(t *testing.T) {
+	t.Parallel()
 	project := hostWorktreeContext(t).ProjectDir()
 	root, err := os.OpenRoot(project)
 	if err != nil {
@@ -301,6 +309,7 @@ func TestDropRelativeWorktreesExtensionKeepsTheRestOfTheConfig(t *testing.T) {
 }
 
 func TestDropRelativeWorktreesExtensionRefusesAConfigLinkedOutOfTheProject(t *testing.T) {
+	t.Parallel()
 	project := hostWorktreeContext(t).ProjectDir()
 	outside := filepath.Join(t.TempDir(), "config")
 	external := "[extensions]\n\trelativeWorktrees = true\n"
@@ -328,6 +337,7 @@ func TestDropRelativeWorktreesExtensionRefusesAConfigLinkedOutOfTheProject(t *te
 }
 
 func TestDropRelativeWorktreesExtensionWrapsAFailedWrite(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: file modes do not restrict access")
 	}
@@ -364,6 +374,7 @@ func readProjectText(t *testing.T, project, name string) string {
 }
 
 func TestStepAddHostWorktreeWritesGitsRelativeLayout(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	head := readCheckoutHead(t, c.ProjectDir())
 	if err := StepAddHostWorktree().Run(c); err != nil {
@@ -400,6 +411,7 @@ func TestStepAddHostWorktreeWritesGitsRelativeLayout(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeIsRemovedOnCleanup(t *testing.T) {
+	t.Parallel()
 	project := hostWorktreeContext(t).ProjectDir()
 	journey := &recordingTB{}
 	c := &Context{TB: journey, Project: project, LaunchDir: "set by an earlier step"}
@@ -428,6 +440,7 @@ func TestStepAddHostWorktreeIsRemovedOnCleanup(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeRefusesALinkedWorktreesDirectory(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	c.TB = &recordingTB{}
 	outside := t.TempDir()
@@ -447,6 +460,7 @@ func TestStepAddHostWorktreeRefusesALinkedWorktreesDirectory(t *testing.T) {
 }
 
 func TestCreateProjectFileNeverWritesThroughAPlantedLink(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "target")
 	if err := os.Symlink(outside, filepath.Join(directory, "link")); err != nil {
@@ -472,6 +486,7 @@ func mustOpenRoot(t *testing.T, directory string) *os.Root {
 }
 
 func TestStepAddHostWorktreeCleanupStaysInTheProject(t *testing.T) {
+	t.Parallel()
 	project := hostWorktreeContext(t).ProjectDir()
 	outside := t.TempDir()
 	journey := &recordingTB{}
@@ -500,6 +515,7 @@ func TestStepAddHostWorktreeCleanupStaysInTheProject(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeReportsAnUnusableCheckout(t *testing.T) {
+	t.Parallel()
 	for name, unusable := range map[string]struct {
 		prepare func(t *testing.T, project string)
 		cause   error
@@ -531,6 +547,7 @@ func TestStepAddHostWorktreeReportsAnUnusableCheckout(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			project := filepath.Join(t.TempDir(), "project")
 			if err := os.Mkdir(project, 0o750); err != nil {
 				t.Fatal(err)
@@ -551,6 +568,7 @@ func TestStepAddHostWorktreeReportsAnUnusableCheckout(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeRemovesAPartialAdd(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: file modes do not restrict access")
 	}
@@ -575,6 +593,7 @@ func TestStepAddHostWorktreeRemovesAPartialAdd(t *testing.T) {
 }
 
 func TestStepAddHostWorktreeCleanupFailsTheJourneyOnAMissingProject(t *testing.T) {
+	t.Parallel()
 	project := hostWorktreeContext(t).ProjectDir()
 	journey := &recordingTB{}
 	if err := StepAddHostWorktree().Run(&Context{TB: journey, Project: project}); err != nil {
@@ -610,6 +629,7 @@ func readCheckoutHead(t *testing.T, project string) string {
 }
 
 func TestAddHostWorktreeRefusesAnExistingRegistration(t *testing.T) {
+	t.Parallel()
 	c := hostWorktreeContext(t)
 	c.TB = &recordingTB{}
 	registration := filepath.Join(".git", "worktrees", "wt")

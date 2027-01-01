@@ -14,6 +14,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
@@ -820,7 +821,7 @@ func firstLine(text string) string {
 }
 
 func commandErrorText(err error) string {
-	if detail := gh.Stderr(err); detail != "" {
+	if detail := proc.Stderr(err); detail != "" {
 		return detail
 	}
 	return err.Error()

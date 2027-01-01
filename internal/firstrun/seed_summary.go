@@ -16,13 +16,23 @@ type SummaryOffer struct {
 	Agent string
 	// HostPaths are the unit's files.
 	HostPaths []string
-	// Review lists the settings for the choice to leave out those at leftOut.
-	Review func(leftOut []int) transfer.ImportReview
+	// Review lists the settings for the choice to leave out those at leftOut,
+	// with the occurrences approved to copy as plain text.
+	Review func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview
 	// Hidden marks the settings the hook or plugin questions decided, which the
 	// summary does not list.
 	Hidden map[int]bool
 	// Programs says, per setting that runs a program, what it needs.
 	Programs map[int]ProgramCheck
+	// ConfigDir is the per-slug agent config directory named in the hint for
+	// settings left out because their value collides with a secret.
+	//exhaustruct:optional
+	ConfigDir string
+	// NodeAddState reports whether the launcher can add node to the project
+	// Dockerfile and where its question stands, which the summary's node need
+	// note names.
+	//exhaustruct:optional
+	NodeAddState NodeAddState
 }
 
 // SummaryAnswer is the user's answer to a SummaryOffer.
@@ -33,20 +43,30 @@ type SummaryAnswer struct {
 	ImportNothing bool
 	// Refusal is why the summary could not be shown; the unit is not imported.
 	Refusal string
+	// PlainTextApprovals approve the exact occurrences to copy as plain text.
+	//exhaustruct:optional
+	PlainTextApprovals []transfer.PlainTextOccurrence
+	// DeclinedPlainText is true when the user left out a setting whose value
+	// collides with a credential.
+	//exhaustruct:optional
+	DeclinedPlainText bool
 }
 
 // takeEverySetting answers a SummaryOffer with the largest choice that can
 // import: it leaves out only what cannot be taken over and what depends on it.
 func takeEverySetting(offer SummaryOffer) SummaryAnswer {
-	return SummaryAnswer{LeftOut: leavingOut(offer, nil), ImportNothing: false, Refusal: ""}
+	return SummaryAnswer{
+		LeftOut: leavingOut(offer, nil, nil), ImportNothing: false, Refusal: "",
+		PlainTextApprovals: nil, DeclinedPlainText: false,
+	}
 }
 
 // leavingOut is leftOut together with what cannot be taken over and what
 // cannot stay without what is left out.
-func leavingOut(offer SummaryOffer, leftOut []int) []int {
+func leavingOut(offer SummaryOffer, leftOut []int, approvals []transfer.PlainTextOccurrence) []int {
 	for grown := true; grown; {
 		grown = false
-		for index, setting := range offer.Review(leftOut).Settings {
+		for index, setting := range offer.Review(leftOut, approvals).Settings {
 			if (len(setting.Missing) > 0 || setting.Invalid != nil) && !slices.Contains(leftOut, index) {
 				leftOut = append(leftOut, index)
 				grown = true
@@ -70,7 +90,7 @@ func (run seedRun) offerSettings(
 		return
 	}
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
-	request, results, readable := run.unitRequest(policy, members, patterns, declared)
+	request, results, readable := run.unitRequest(policy, members, patterns, declared, nil)
 	// Recorded also when nothing is asked: the lock must see the same files.
 	collected.seen = unitFingerprints(results)
 	if len(readable) != len(members) {
@@ -79,16 +99,19 @@ func (run seedRun) offerSettings(
 	offer := SummaryOffer{
 		Agent:     run.agentName,
 		HostPaths: nil,
-		Review: func(leftOut []int) transfer.ImportReview {
-			return transfer.ReviewImport(request, leftOut)
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
 		},
-		Hidden:   nil,
-		Programs: nil,
+		Hidden:    nil,
+		Programs:  nil,
+		ConfigDir: run.targetDir,
 	}
 	for _, file := range request.Files {
 		offer.HostPaths = append(offer.HostPaths, file.Path)
 	}
-	review := offer.Review(nil)
+	review := offer.Review(nil, nil)
 	// A refused unit is the walk's to report, and there is nothing to ask about
 	// without a setting.
 	if len(review.Refusals) > 0 {
@@ -101,6 +124,14 @@ func (run seedRun) offerSettings(
 	}
 	offer.Programs = run.checkPrograms(review, offer.Hidden)
 	if opts.ChooseSettings == nil {
+		if len(review.PlainTextCollisions) > 0 {
+			collected.refusal = plainTextCollisionRefusal(run.agentName, review.PlainTextCollisions[0])
+			return
+		}
+		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
+		return
+	}
+	if collected.unconsentedCommands {
 		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
 		return
 	}
@@ -112,19 +143,25 @@ func (run seedRun) offerSettings(
 		collected.importNothing = true
 		collected.scripts = nil
 	default:
-		collected.record(offer, withNodeAccepted(offer, answer.LeftOut, opts))
+		collected.record(
+			offer, withNodeAccepted(offer, answer.LeftOut, answer.PlainTextApprovals, opts),
+		)
+		collected.plainTextApprovals = answer.PlainTextApprovals
+		collected.plainTextDeclined = answer.DeclinedPlainText
 	}
 }
 
 // withNodeAccepted is the choice that leaves out leftOut. Settings that need
 // node are asked about, and left out too when node is turned down.
-func withNodeAccepted(offer SummaryOffer, leftOut []int, opts SeedOptions) transfer.ImportReview {
-	review := offer.Review(leftOut)
+func withNodeAccepted(
+	offer SummaryOffer, leftOut []int, approvals []transfer.PlainTextOccurrence, opts SeedOptions,
+) transfer.ImportReview {
+	review := offer.Review(leftOut, approvals)
 	needing, named := nodeSettings(offer, review)
 	if len(needing) == 0 || opts.ImportNodeSettings == nil || opts.ImportNodeSettings(named) {
 		return review
 	}
-	return offer.Review(leavingOut(offer, slices.Concat(leftOut, needing)))
+	return offer.Review(leavingOut(offer, slices.Concat(leftOut, needing), approvals), approvals)
 }
 
 // coveredSettings marks the settings the hook and plugin questions decided: the
@@ -136,8 +173,11 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 		key := setting.Paths[0][0]
 		admittedPlugins := (key == keyPlugin || key == keyPlugins) && len(setting.Consent) == 0 &&
 			setting.Refusal == nil
+		askedCommand := slices.ContainsFunc(collected.askedCommands[setting.File], func(path []string) bool {
+			return slices.Equal(path, setting.Paths[0])
+		})
 		if key == keyHooks && collected.hooks[setting.File].fingerprint != "" ||
-			slices.Contains(collected.askedPlugins[setting.File], key) || admittedPlugins {
+			slices.Contains(collected.askedPlugins[setting.File], key) || admittedPlugins || askedCommand {
 			covered[index] = true
 		}
 	}
@@ -148,7 +188,8 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 // settings need authorized and the secrets they store.
 func (collected *declarations) record(offer SummaryOffer, review transfer.ImportReview) {
 	collected.leftOut = review.LeftOutPaths
-	_, collected.nodeSettings = nodeSettings(offer, review)
+	_, summaryNodeSettings := nodeSettings(offer, review)
+	collected.nodeSettings = append(collected.nodeSettings, summaryNodeSettings...)
 	for index, setting := range review.Settings {
 		if offer.Hidden[index] {
 			continue

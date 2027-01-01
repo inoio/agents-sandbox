@@ -17,6 +17,7 @@ import (
 // It reads the isolated root state directly, so the test only needs a project
 // dir for the identity and a hand-written state file.
 func TestStepAssertFirstRunRecorded(t *testing.T) {
+	t.Parallel()
 	const agentName = "opencode2"
 
 	newContext := func(t *testing.T) *Context {
@@ -47,6 +48,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	}
 
 	t.Run("a matching record passes", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: learned\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c); err != nil {
@@ -55,6 +57,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("the host-seed choice records the same decision", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: learned\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnFromHost).Run(c); err != nil {
@@ -63,6 +66,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("the manual choice records the manual decision", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: manual\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceManual).Run(c); err != nil {
@@ -71,6 +75,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a missing root state fails", func(t *testing.T) {
+		t.Parallel()
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(newContext(t))
 		if err == nil {
 			t.Fatal("missing root state file: got nil error, want failure")
@@ -81,6 +86,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a missing key fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs: {}\n")
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c)
@@ -93,6 +99,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a malformed state file fails at the parse", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "first_runs: [unclosed\n")
 		err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c)
@@ -105,6 +112,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a choice no path records fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs: {}\n")
 		err := StepAssertFirstRunRecorded(firstrun.Choice("bogus")).Run(c)
@@ -117,6 +125,7 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 
 	t.Run("a mismatched choice fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeRootState(t, c, "schema: 1\nfirst_runs:\n  \""+keyFor(t, c)+"\":\n    choice: manual\n")
 		if err := StepAssertFirstRunRecorded(firstrun.ChoiceLearnByUsing).Run(c); err == nil {
@@ -125,15 +134,20 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 	})
 }
 
-// A harness without a reviewed policy asks nothing; a reviewed one has its
-// summary accepted and then the stub's endpoint taken over.
+// A harness without a reviewed policy asks nothing; a reviewed one is asked
+// about its import. opencode2 takes the stub's endpoint after its summary, and
+// pi's settings-only unit (#1461) answers the summary alone: no endpoint or
+// secret question follows it.
 func TestStepAnswerStrictImport(t *testing.T) {
-	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
+	t.Parallel()
+	if err := StepAnswerStrictImport().Run(&Context{Agent: ohMyPiAgentName}); err != nil {
 		t.Errorf("a harness without a policy: %v", err)
 	}
-	if err := StepAnswerStrictImport().Run(&Context{Agent: opencode2AgentName}); err == nil ||
-		!strings.Contains(err.Error(), "no session") {
-		t.Errorf("error = %v, want the missing session", err)
+	for _, agentName := range []string{opencode2AgentName, piAgentName} {
+		if err := StepAnswerStrictImport().Run(&Context{Agent: agentName}); err == nil ||
+			!strings.Contains(err.Error(), "no session") {
+			t.Errorf("error = %v on %s, want the missing session", err, agentName)
+		}
 	}
 
 	stub := fakeStubProvider{}
@@ -147,5 +161,20 @@ func TestStepAnswerStrictImport(t *testing.T) {
 	code, err := ses.WaitExit(10 * time.Second)
 	if err != nil || code != 0 {
 		t.Errorf("the answers were not the expected ones (exit %d): %v\n%s", code, err, ses.Output())
+	}
+
+	piScript := `echo 'Take over:'; echo '       harmless: 1 quietStartup'; echo '` + importSummaryClosing + `'; ` +
+		`read a; echo answered`
+	ses = driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", piScript)
+	c = &Context{TB: t, Agent: piAgentName, Session: ses}
+	if err := StepAnswerStrictImport().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	code, err = ses.WaitExit(10 * time.Second)
+	if err != nil || code != 0 {
+		t.Errorf("the answers were not the expected ones (exit %d): %v\n%s", code, err, ses.Output())
+	}
+	if output := string(ses.Output()); strings.Contains(output, endpointWarning(stubHost)) {
+		t.Errorf("pi's settings unit asked about the endpoint: %s", output)
 	}
 }

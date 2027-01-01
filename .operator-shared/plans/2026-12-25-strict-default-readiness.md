@@ -31,7 +31,7 @@ I6, I7.
 
 ## Save strand (#1459)
 
-The [save plan](2026-12-28-save-selection.md#prs) has the contents.
+The [config transfer spec](../specs/onboarding/learn-mode/config-transfer.md) has the save rules.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
@@ -74,7 +74,7 @@ config wins over it, as a repository's own does.
   secret they write can override a group's without a warning. A release in that state, and the default switch (#1227),
   waits for #1555 or documents the gap.
 
-Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I6 to I7 need a safety review.
+Behaviour PRs follow the [config transfer rules](../specs/onboarding/learn-mode/config-transfer.md); I6 to I7 need a safety review.
 
 ## Changing the defaults
 

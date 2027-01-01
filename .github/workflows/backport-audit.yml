@@ -64,7 +64,7 @@ jobs:
         # Build once outside the checkout: a port checks out a branch based on
         # the release line, so rebuilding from the checkout after the first port
         # could pick up a tree without these devtool commands.
-        run: go build -trimpath -o "${{ runner.temp }}/devtool" ./cmd/devtool
+        run: go build -trimpath -tags microsandbox_ffi_path -o "${{ runner.temp }}/devtool" ./cmd/devtool
       - name: Fetch the release branches
         # A full-history checkout still leaves the release branches to the local
         # resolver only when their refs exist; fetch them explicitly.

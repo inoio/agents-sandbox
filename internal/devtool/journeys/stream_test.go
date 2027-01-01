@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type failingReader struct {
@@ -90,6 +92,71 @@ func TestParseCells(t *testing.T) {
 	}
 	if failure.Cells[0].Detail != "Then it works: error: more" {
 		t.Errorf("failure detail = %q", failure.Cells[0].Detail)
+	}
+}
+
+func TestParseSortsCellsByJourneyAndHarness(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"pass","Test":"TestHarnessJourneys/zeta/opencode2","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/alpha/pi","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/zeta/codex","Elapsed":1}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/alpha/codex","Elapsed":1}`,
+	}...)
+
+	var names []string
+	for _, cell := range report.Cells {
+		names = append(names, cell.Journey+"/"+cell.Harness)
+	}
+	want := []string{"alpha/codex", "alpha/pi", "zeta/codex", "zeta/opencode2"}
+	if diff := cmp.Diff(want, names); diff != "" {
+		t.Errorf("cell order mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestParsePrefersTheLoggedCellDuration(t *testing.T) {
+	t.Parallel()
+	report := parseStream(t, []string{
+		`{"Action":"run","Test":"TestHarnessJourneys/a/preferred"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/preferred","Output":"    runner.go:12: journey cell duration: 3.5s\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/preferred","Elapsed":120}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/fallback"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/fallback","Output":"    runner.go:12: journey cell duration: bogus\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/fallback","Elapsed":2}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/latest"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/latest","Output":"    runner.go:12: journey cell duration: 1s\n"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/latest","Output":"    runner.go:13: journey cell duration: 750ms\n"}`,
+		`{"Action":"pass","Test":"TestHarnessJourneys/a/latest","Elapsed":999}`,
+		`{"Action":"run","Test":"TestHarnessJourneys/a/pending"}`,
+		`{"Action":"output","Test":"TestHarnessJourneys/a/pending","Output":"    runner.go:12: journey cell duration: 1s\n"}`,
+	}...)
+
+	var durations []string
+	for _, cell := range report.Cells {
+		durations = append(durations, cell.Duration)
+	}
+	if diff := cmp.Diff([]string{"2s", "750ms", "-", "4s"}, durations); diff != "" {
+		t.Errorf("durations mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestCellElapsedUsesTheLastUsableOutputLine pins the backward scan: only
+// output events supply the duration, a line without the marker or one that
+// does not parse is skipped, and the verdict's elapsed time is the fallback
+// when nothing parses.
+func TestCellElapsedUsesTheLastUsableOutputLine(t *testing.T) {
+	t.Parallel()
+	elapsed := 5.0
+	verdict := event{Action: actionPass, Elapsed: &elapsed}
+	events := []event{
+		{Action: actionOutput, Output: "    runner.go:12: journey cell duration: 3s\n"},
+		{Action: actionOutput, Output: "    runner.go:13: journey cell duration: bogus\n"},
+		{Action: actionOutput, Output: "    runner.go:14: an ordinary line\n"},
+		{Action: actionPass, Output: "    runner.go:15: journey cell duration: 99s\n"},
+	}
+	got := cellElapsed(events, verdict)
+	if got == nil || *got != 3 {
+		t.Errorf("cellElapsed = %v, want 3s from the last output line that parses", got)
 	}
 }
 

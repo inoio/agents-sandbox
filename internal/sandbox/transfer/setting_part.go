@@ -87,10 +87,21 @@ type settingPart struct {
 	// savedTogether is whether a write-back writes every changed member of the
 	// part or none.
 	savedTogether bool
+	// unreviewed marks a write-back part the policy has not reviewed, whose
+	// changed value is offered as an asked line.
+	unreviewed bool
 }
 
 // parts divides document into its parts, in document order.
 func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
+	return t.partsWithEffect(document, document)
+}
+
+// partsWithEffect divides document into its parts, judging each setting's
+// effect against effectDocument, which may hold the other files of its unit.
+func (t rowTable) partsWithEffect(
+	document, effectDocument *configdecode.TransferDocument,
+) []settingPart {
 	var parts []settingPart
 	joint := -1 // gomutants:disable INTEGER_INCREMENT reason="any negative index means there is no joint part yet"
 	var divide func(keyPath []string, node *configdecode.TransferValue)
@@ -102,7 +113,7 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 				divide(memberPath, member.Value)
 				continue
 			}
-			part := t.partAt(decisive, memberPath, member.Value, document)
+			part := t.partAt(decisive, memberPath, member.Value, effectDocument)
 			switch {
 			case !decisive.part.joint:
 				parts = append(parts, part)
@@ -269,6 +280,7 @@ func mergeSettingPart(target *settingPart, addition settingPart) {
 	target.paths = append(target.paths, addition.paths...)
 	target.nodes = append(target.nodes, addition.nodes...)
 	target.effects = append(target.effects, addition.effects...)
+	target.unreviewed = target.unreviewed || addition.unreviewed
 }
 
 // groupCodexSecurityParts puts codex's sandbox mode, approval policy and web
@@ -322,6 +334,7 @@ func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocum
 	mcp := settingPart{
 		paths: [][]string{{keyMCP}}, nodes: []*configdecode.TransferValue{lookupMember(document, keyMCP)},
 		effects: []settingEffect{effect}, effect: effect, leftOut: "", mcpServer: "", savedTogether: false,
+		unreviewed: false,
 	}
 
 	var grouped []settingPart
@@ -399,11 +412,12 @@ func (t rowTable) dividesBelow(decisive policyRow, keyPath []string) bool {
 }
 
 func (t rowTable) partAt(
-	decisive policyRow, keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	decisive policyRow, keyPath []string, node *configdecode.TransferValue,
+	effectDocument *configdecode.TransferDocument,
 ) settingPart {
-	effects := []settingEffect{t.effectOf(keyPath, node, document)}
+	effects := []settingEffect{t.effectOf(keyPath, node, effectDocument)}
 	if decisive.part.whole {
-		effects = t.effectsWithin(keyPath, node, document)
+		effects = t.effectsWithin(keyPath, node, effectDocument)
 	}
 	effect := strongestEffect(effects)
 	part := settingPart{
@@ -414,6 +428,7 @@ func (t rowTable) partAt(
 		leftOut:       "",
 		mcpServer:     "",
 		savedTogether: false,
+		unreviewed:    false,
 	}
 	if decisive.part.mcpServer {
 		part.mcpServer = keyPath[len(keyPath)-1]
@@ -434,14 +449,15 @@ func (t rowTable) partAt(
 // effectsWithin are the effects of the value at keyPath and of everything below
 // it. An array's elements share its path, as in the walk.
 func (t rowTable) effectsWithin(
-	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	keyPath []string, node *configdecode.TransferValue, effectDocument *configdecode.TransferDocument,
 ) []settingEffect {
-	effects := []settingEffect{t.effectOf(keyPath, node, document)}
+	effects := []settingEffect{t.effectOf(keyPath, node, effectDocument)}
 	for _, member := range node.Members {
-		effects = append(effects, t.effectsWithin(append(slices.Clone(keyPath), member.Key), member.Value, document)...)
+		effects = append(effects, t.effectsWithin(
+			append(slices.Clone(keyPath), member.Key), member.Value, effectDocument)...)
 	}
 	for _, element := range node.Elements {
-		effects = append(effects, t.effectsWithin(keyPath, element, document)...)
+		effects = append(effects, t.effectsWithin(keyPath, element, effectDocument)...)
 	}
 	return effects
 }

@@ -352,6 +352,92 @@ func TestRollBackKeepsASecretFileEditedAfterTheSeedWroteIt(t *testing.T) {
 	}
 }
 
+func TestInstallTransferredReportsAConflictOnTheFirstSecretWrite(t *testing.T) {
+	const competing = "OPERATOR:\n  value: user-secret-value\n  hosts: [mine.example]\n"
+	for name, prepare := range map[string]func(t *testing.T, path string){
+		"absent before the seed": func(*testing.T, string) {},
+		"existing before the seed": func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(path, []byte("PRE_SEED: {value: old, hosts: [old.example]}\n"), 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			restoreSecret := writeTransferSecret
+			t.Cleanup(func() { writeTransferSecret = restoreSecret })
+			scopeDir := t.TempDir()
+			run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
+			prepare(t, run.secretFile())
+			writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+				require.NoError(t, os.WriteFile(run.secretFile(), []byte(competing), 0o600))
+				return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret X_API_KEY: secret %q in %s: %w",
+					"X_API_KEY", run.secretFile(), envsecret.ErrSecretFileChanged)
+			}
+
+			outcome, err := run.installTransferred(
+				[]admittedTransfer{fileBinding("X_API_KEY")}, &transferUnit{}, nil)
+
+			require.ErrorIs(t, err, envsecret.ErrSecretFileChanged)
+			require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+			require.Empty(t, outcome.writtenSecrets, "the conflict wrote no secret")
+			content, readErr := os.ReadFile(run.secretFile())
+			require.NoError(t, readErr)
+			require.Equal(t, competing, string(content), "the competing edit survives rollback")
+			require.NoDirExists(t, run.targetDir, "no managed copy is installed")
+			var skips seedSkips
+			skips.addInstall(outcome)
+			warning := skips.err()
+			require.ErrorContains(t, warning, run.secretFile())
+			require.ErrorContains(t, warning, "conflict")
+			require.NotContains(t, warning.Error(), "the install wrote")
+			require.NotContains(t, warning.Error(), "user-secret-value")
+		})
+	}
+}
+
+func TestInstallTransferredReportsAConflictAfterEarlierSecretWrites(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	scopeDir := t.TempDir()
+	run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
+	const existing = "PRE_SEED: {value: old, hosts: [old.example]}\n"
+	require.NoError(t, os.WriteFile(run.secretFile(), []byte(existing), 0o600))
+	writes := 0
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		writes++
+		if writes == 1 {
+			return restoreSecret(dir, credential)
+		}
+		current, readErr := os.ReadFile(run.secretFile())
+		require.NoError(t, readErr)
+		competing := string(current) + "USER_EDIT: {value: user-secret-value, hosts: [mine.example]}\n"
+		require.NoError(t, os.WriteFile(run.secretFile(), []byte(competing), 0o600))
+		return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, run.secretFile(), envsecret.ErrSecretFileChanged)
+	}
+
+	outcome, err := run.installTransferred(
+		[]admittedTransfer{fileBinding("A_API_KEY", "B_API_KEY")}, &transferUnit{}, nil)
+
+	require.ErrorIs(t, err, envsecret.ErrSecretFileChanged)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.Equal(t, []string{"A_API_KEY"}, outcome.writtenSecrets, "only the secret already installed is reported")
+	content, readErr := os.ReadFile(run.secretFile())
+	require.NoError(t, readErr)
+	require.Contains(t, string(content), existing)
+	require.Contains(t, string(content), "A_API_KEY")
+	require.Contains(t, string(content), "USER_EDIT")
+	require.NotContains(t, string(content), "B_API_KEY")
+	require.NoDirExists(t, run.targetDir, "no managed copy is installed")
+	var skips seedSkips
+	skips.addInstall(outcome)
+	warning := skips.err()
+	require.ErrorContains(t, warning, run.secretFile())
+	require.ErrorContains(t, warning, "conflict")
+	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
+	require.NotContains(t, warning.Error(), "B_API_KEY")
+	require.NotContains(t, warning.Error(), "user-secret-value")
+}
+
 func TestRollBackRestoresASecretFileOnlyTheSeedWrote(t *testing.T) {
 	const existing = "# mine\nOLD: {value: v, hosts: [h]}\n"
 	restoreCopy := writeManagedCopy

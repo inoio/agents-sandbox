@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
 type requestCoderabbitReviewCapture struct {
@@ -108,8 +109,29 @@ func TestRunRequestCoderabbitReviewOptions(t *testing.T) {
 		if capture.deps.GH == nil || capture.deps.Clock == nil || capture.deps.Sleeper == nil {
 			t.Errorf("deps = %+v, want production defaults", capture.deps)
 		}
+		if capture.deps.RepoRoot != "" {
+			t.Errorf("RepoRoot = %q, want empty when DEVTOOL_REPO_ROOT is unset", capture.deps.RepoRoot)
+		}
 		if stdout.String() != "sweep-out\n" || stderr.String() != "sweep-err\n" {
 			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("passes DEVTOOL_REPO_ROOT from getenv", func(t *testing.T) {
+		var capture requestCoderabbitReviewCapture
+		stubRequestCoderabbitReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"request-coderabbit-review"},
+			&stdout,
+			&stderr,
+			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted"}),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		if capture.deps.RepoRoot != "/trusted" {
+			t.Errorf("RepoRoot = %q, want /trusted", capture.deps.RepoRoot)
 		}
 	})
 
@@ -298,6 +320,37 @@ func TestRunRequestCoderabbitReviewUsageErrors(t *testing.T) {
 				t.Errorf("stderr = %q, must not carry the old command prefix", stderr.String())
 			}
 		})
+	}
+}
+
+func TestRunRequestCoderabbitReviewUsageErrorUsesInjectedClock(t *testing.T) {
+	var capture requestCoderabbitReviewCapture
+	stubRequestCoderabbitReview(t, &capture)
+	deps := coderabbit.Deps{
+		GH:         nil,
+		Clock:      poll.ClockFunc(func() time.Time { return time.Date(2026, 12, 30, 12, 34, 56, 0, time.UTC) }),
+		Sleeper:    nil,
+		RepoRoot:   "",
+		Classifier: nil,
+	}
+	var stdout, stderr bytes.Buffer
+	status := runRequestCoderabbitReviewWithDeps(
+		context.Background(),
+		[]string{"--bogus"},
+		deps,
+		&stdout,
+		&stderr,
+		envMap(),
+	)
+	if status != 2 {
+		t.Fatalf("status = %d, want 2", status)
+	}
+	if capture.called {
+		t.Error("coderabbit.RequestReview ran on a usage error")
+	}
+	firstLine, _, _ := strings.Cut(stderr.String(), "\n")
+	if firstLine != "12:34:56 unexpected argument: --bogus" {
+		t.Errorf("stderr first line = %q, want the injected clock timestamp", firstLine)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -71,7 +73,12 @@ func TestStrictWriteBackCreatesTheFirstSnippetFromTheChangesOfAnEmptyStart(t *te
 	require.True(t, managed.CreatesFirstSnippet)
 	require.True(t, managed.ProvisionHostConfig)
 	require.False(t, FirstSnippetDisplacesHostConfig(facts))
-	require.Len(t, ui.WarnCalls, 1, "only the unreviewed setting is named")
+	require.Empty(t, ui.WarnCalls)
+	settings := managed.SelectionSettings
+	require.True(t, slices.ContainsFunc(settings, func(setting transfer.ImportSetting) bool {
+		return setting.Name == "not_reviewed" && setting.Unreviewed && setting.Asked && setting.Selectable &&
+			setting.Shown == "true or false"
+	}), "the unreviewed setting is offered on its own line")
 
 	writePerSlugConfig(t, facts.Paths, content)
 	require.Len(t, nextStart(t, facts), 1)

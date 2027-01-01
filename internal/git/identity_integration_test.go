@@ -186,11 +186,12 @@ func TestRepoSlugOutsideWorktree(t *testing.T) {
 	require.Equal(t, projectSlug(sanitizeFolderName("widget"), origin), MustRepoSlug())
 }
 
-// TestCheckoutSlugOutsideWorktreeOwnsItsIdentity pins the outside-worktree rule:
-// such a worktree cannot share its checkout's VM (its /workspace bind can only be
-// one of the two), so it is scoped as its own checkout by hashing its worktree
-// root. It keeps the origin-derived repo slug, so it still shares the per-slug
-// user config dir with its checkout.
+// TestCheckoutSlugOutsideWorktreeOwnsItsIdentity pins the deprecated
+// compatibility rule (eligible for removal in 0.10.0): such a worktree cannot
+// share its checkout's VM (its /workspace bind can only be one of the two), so
+// it is scoped as its own checkout by hashing its worktree root for non-launch
+// commands. It keeps the origin-derived repo slug, so it still shares the
+// per-slug user config dir with its checkout.
 func TestCheckoutSlugOutsideWorktreeOwnsItsIdentity(t *testing.T) {
 	const origin = "https://example.com/acme/widget.git"
 	repo := mustResolvePath(t, testutil.InitRepo(t))
@@ -220,10 +221,10 @@ func TestCheckoutSlugOutsideWorktreeOwnsItsIdentity(t *testing.T) {
 	require.NotEqual(t, mustResolveIdentity(t, sibling).CheckoutSlug, MustCheckoutSlug())
 }
 
-// TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot pins that the bind
-// root does not follow the cwd: a run from inside the worktree is scoped to the
-// worktree root (keeping the repository visible above the agent) and the slug
-// hashes the worktree root, not the subdirectory.
+// TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot pins the
+// deprecated compatibility rule (eligible for removal in 0.10.0) that the bind
+// root does not follow the cwd: the identity is scoped to the worktree root and
+// the slug hashes the worktree root, not the subdirectory.
 func TestCheckoutSlugOutsideWorktreeSubdirectoryUsesWorktreeRoot(t *testing.T) {
 	const origin = "https://example.com/acme/widget.git"
 	repo := mustResolvePath(t, testutil.InitRepo(t))
@@ -355,74 +356,6 @@ func TestResolveIdentityNamedBareRootKeepsLegacySlugEqualToCheckoutSlug(t *testi
 	require.Equal(t, pathSlug, got.CheckoutSlug)
 	require.NotEqual(t, pathSlug, got.RepoSlug)
 	require.Equal(t, []string{pathSlug}, got.LegacyRepoSlugs)
-}
-
-// TestResolveIdentityOutsideWorktreeReportsSharedGitDir pins what the VM needs
-// to mount for an outside worktree (#426): the resolved shared git dir as the
-// host source, and the path the worktree's .git file records as the guest
-// target, since that is the path git follows inside the VM.
-func TestResolveIdentityOutsideWorktreeReportsSharedGitDir(t *testing.T) {
-	repo := mustResolvePath(t, testutil.InitRepo(t))
-	worktree := filepath.Join(mustResolvePath(t, t.TempDir()), "wt")
-	// Pin the absolute form: an ambient worktree.useRelativePaths would record a
-	// relative path instead (the case TestResolveIdentityOutsideWorktreeWithRelativeGitdir
-	// covers), leaving the recorded path unresolvable as a guest mount target.
-	testutil.RunGit(t, repo, "config", "worktree.useRelativePaths", "false")
-	testutil.RunGit(t, repo, "worktree", "add", worktree)
-
-	identity := mustResolveIdentity(t, worktree)
-
-	require.True(t, identity.OutsideWorktree)
-	require.Equal(t, filepath.Join(repo, ".git"), identity.SharedGitDir)
-	require.Equal(t, filepath.Join(repo, ".git"), identity.RecordedSharedGitDir)
-}
-
-// TestResolveIdentityOutsideWorktreeKeepsRecordedSymlinkPath covers a .git file
-// that names the shared git dir through a symlink: git inside the VM follows
-// the recorded text, so the target keeps the symlink while the source resolves.
-func TestResolveIdentityOutsideWorktreeKeepsRecordedSymlinkPath(t *testing.T) {
-	repo := mustResolvePath(t, testutil.InitRepo(t))
-	worktree := filepath.Join(mustResolvePath(t, t.TempDir()), "wt")
-	testutil.RunGit(t, repo, "worktree", "add", worktree)
-	link := filepath.Join(mustResolvePath(t, t.TempDir()), "repo-link")
-	require.NoError(t, os.Symlink(repo, link))
-	writeGitdirFile(t, worktree, filepath.Join(link, ".git", "worktrees", "wt"))
-
-	identity := mustResolveIdentity(t, worktree)
-
-	require.True(t, identity.OutsideWorktree)
-	require.Equal(t, filepath.Join(repo, ".git"), identity.SharedGitDir)
-	require.Equal(t, filepath.Join(link, ".git"), identity.RecordedSharedGitDir)
-}
-
-// TestResolveIdentityOutsideWorktreeWithRelativeGitdir covers
-// worktree.useRelativePaths: the recorded path stays relative, so the caller
-// can tell that no guest mount can make it resolve.
-func TestResolveIdentityOutsideWorktreeWithRelativeGitdir(t *testing.T) {
-	repo := mustResolvePath(t, testutil.InitRepo(t))
-	worktree := filepath.Join(mustResolvePath(t, t.TempDir()), "wt")
-	testutil.RunGit(t, repo, "worktree", "add", worktree)
-	relativeSharedGitDir, err := filepath.Rel(worktree, filepath.Join(repo, ".git"))
-	require.NoError(t, err)
-	writeGitdirFile(t, worktree, filepath.Join(relativeSharedGitDir, "worktrees", "wt"))
-
-	identity := mustResolveIdentity(t, worktree)
-
-	require.True(t, identity.OutsideWorktree)
-	require.Equal(t, filepath.Join(repo, ".git"), identity.SharedGitDir)
-	require.Equal(t, relativeSharedGitDir, identity.RecordedSharedGitDir)
-}
-
-func TestResolveIdentityInsideWorktreeHasNoSharedGitDir(t *testing.T) {
-	repo := mustResolvePath(t, testutil.InitRepo(t))
-	worktree := filepath.Join(repo, "wt")
-	testutil.RunGit(t, repo, "worktree", "add", worktree)
-
-	for _, dir := range []string{repo, worktree} {
-		identity := mustResolveIdentity(t, dir)
-		require.Empty(t, identity.SharedGitDir, dir)
-		require.Empty(t, identity.RecordedSharedGitDir, dir)
-	}
 }
 
 func TestResolveIdentityNestedWorktree(t *testing.T) {

@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 // a passing run is silent unless VERBOSE=1, while a failing run prints the
 // shellcheck version before the findings.
 func TestShellcheckRecipe(t *testing.T) {
+	t.Parallel()
 	binDir := t.TempDir()
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/usr/bin/env bash
 case " $* " in
@@ -31,18 +33,31 @@ if [[ "${FAKE_SHELLCHECK_FAIL:-0}" == 1 ]]; then
 fi
 exit 0
 `))
-	t.Setenv("PATH", binDir+":"+os.Getenv("PATH")) //testenv:allow the shims run beside the caller's tools
 
-	run := func(extraEnv map[string]string) (string, error) {
-		for key, value := range extraEnv {
-			t.Setenv(key, value)
+	run := func(t *testing.T, pathDir string, extraEnv map[string]string) (string, error) {
+		t.Helper()
+		env := map[string]string{
+			"PATH": pathDir + string(
+				os.PathListSeparator,
+			) + os.Getenv(
+				"PATH",
+			), //testenv:allow the shims run beside the caller's tools
 		}
-		out, err := checkRunMake(t, "-C", repositoryRoot(t), "--no-print-directory", "shellcheck")
+		maps.Copy(env, extraEnv)
+		out, err := checkRunMakeWithEnv(
+			t,
+			env,
+			"-C",
+			repositoryRoot(t),
+			"--no-print-directory",
+			"shellcheck",
+		)
 		return string(out), err
 	}
 
 	t.Run("passing run is silent", func(t *testing.T) {
-		output, err := run(map[string]string{"VERBOSE": "", "FAKE_SHELLCHECK_FAIL": "0"})
+		t.Parallel()
+		output, err := run(t, binDir, map[string]string{"VERBOSE": "", "FAKE_SHELLCHECK_FAIL": "0"})
 		if err != nil {
 			t.Fatalf("make shellcheck: %v\n%s", err, output)
 		}
@@ -52,7 +67,8 @@ exit 0
 	})
 
 	t.Run("VERBOSE=1 prints the version", func(t *testing.T) {
-		output, err := run(map[string]string{"VERBOSE": "1", "FAKE_SHELLCHECK_FAIL": "0"})
+		t.Parallel()
+		output, err := run(t, binDir, map[string]string{"VERBOSE": "1", "FAKE_SHELLCHECK_FAIL": "0"})
 		if err != nil {
 			t.Fatalf("make shellcheck: %v\n%s", err, output)
 		}
@@ -61,7 +77,8 @@ exit 0
 	})
 
 	t.Run("failing run prints the version then the findings", func(t *testing.T) {
-		output, err := run(map[string]string{"VERBOSE": "", "FAKE_SHELLCHECK_FAIL": "1"})
+		t.Parallel()
+		output, err := run(t, binDir, map[string]string{"VERBOSE": "", "FAKE_SHELLCHECK_FAIL": "1"})
 		if err == nil {
 			t.Fatalf("make shellcheck passed, want a failure:\n%s", output)
 		}
@@ -73,16 +90,13 @@ exit 0
 	})
 
 	t.Run("no tracked shell scripts still fails loudly", func(t *testing.T) {
+		t.Parallel()
 		emptyGit := t.TempDir()
 		testutil.WriteExecutable(t, filepath.Join(emptyGit, "git"), []byte("#!/usr/bin/env bash\nexit 0\n"))
-		t.Setenv("PATH", emptyGit+":"+os.Getenv("PATH")) //testenv:allow the shim runs beside the caller's tools
-		t.Setenv("VERBOSE", "")
-		t.Setenv("FAKE_SHELLCHECK_FAIL", "0")
-		out, err := checkRunMake(t, "-C", repositoryRoot(t), "--no-print-directory", "shellcheck")
-		output := string(out)
+		out, err := run(t, emptyGit, map[string]string{"VERBOSE": "", "FAKE_SHELLCHECK_FAIL": "0"})
 		if err == nil {
-			t.Fatalf("make shellcheck passed with no tracked scripts:\n%s", output)
+			t.Fatalf("make shellcheck passed with no tracked scripts:\n%s", out)
 		}
-		assertContains(t, "output", output, "shellcheck: no tracked *.sh files found")
+		assertContains(t, "output", out, "shellcheck: no tracked *.sh files found")
 	})
 }

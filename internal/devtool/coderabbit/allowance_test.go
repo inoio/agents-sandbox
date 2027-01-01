@@ -439,18 +439,27 @@ func addReviewedTrigger(
 }
 
 func TestDefaultDeps(t *testing.T) {
-	t.Setenv("DEVTOOL_REPO_ROOT", "/trusted/checkout")
-
 	deps := DefaultDeps()
 
 	if deps.GH == nil || deps.Clock == nil || deps.Sleeper == nil {
 		t.Errorf("deps = %+v, want non-nil production seams", deps)
 	}
-	if deps.RepoRoot != "/trusted/checkout" {
-		t.Errorf("RepoRoot = %q, want /trusted/checkout", deps.RepoRoot)
+	if deps.RepoRoot != "" {
+		t.Errorf("RepoRoot = %q, want empty", deps.RepoRoot)
 	}
 	if deps.Classifier != nil {
 		t.Errorf("Classifier = %v, want nil", deps.Classifier)
+	}
+}
+
+func TestDefaultDepsDoesNotReadEnv(t *testing.T) {
+	t.Setenv("DEVTOOL_REPO_ROOT", "/from/env")
+
+	if deps := DefaultDeps(); deps.RepoRoot != "" {
+		t.Errorf("DefaultDeps().RepoRoot = %q, want empty", deps.RepoRoot)
+	}
+	if filled := (Deps{}).withDefaults(); filled.RepoRoot != "" {
+		t.Errorf("withDefaults().RepoRoot = %q, want empty", filled.RepoRoot)
 	}
 }
 
@@ -462,8 +471,8 @@ func TestWithDefaults(t *testing.T) {
 	if filled.GH == nil || filled.Clock == nil || filled.Sleeper == nil {
 		t.Fatalf("withDefaults() = %+v, want non-nil production seams", filled)
 	}
-	if filled.RepoRoot != "/from/env" {
-		t.Errorf("RepoRoot = %q, want /from/env", filled.RepoRoot)
+	if filled.RepoRoot != "" {
+		t.Errorf("RepoRoot = %q, want empty", filled.RepoRoot)
 	}
 
 	runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {

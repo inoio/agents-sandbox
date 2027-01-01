@@ -17,6 +17,7 @@ import (
 // launchShellCommand reports a shell that exits before its prompt, so a caller
 // never treats a dead client as a submitted command.
 func TestLaunchShellCommandReportsAMissingPrompt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
@@ -57,6 +58,7 @@ func (session *fakeShellCommandSession) Write([]byte) error {
 // exit is not delayed by the retype interval: a command that exits right after
 // the input is typed must be observed at once, not after keyRetypeInterval.
 func TestTypeUntilExitReturnsOnceTheShellExits(t *testing.T) {
+	t.Parallel()
 	session := &fakeShellCommandSession{exitAfterWrite: true}
 	start := time.Now()
 	if err := typeUntilExit(session, []byte("true; exit\r"), 10*time.Second); err != nil {
@@ -144,6 +146,7 @@ func (session *exitOnWaitShellSession) WaitExit(time.Duration) (int, error) {
 }
 
 func TestTypeUntilExitReturnsWhenWaitExitSucceeds(t *testing.T) {
+	t.Parallel()
 	session := &exitOnWaitShellSession{}
 	if err := typeUntilExit(session, []byte("true; exit\r"), 10*time.Second); err != nil {
 		t.Fatalf("typeUntilExit = %v, want nil after WaitExit reports the exit", err)
@@ -159,6 +162,7 @@ func (session *fakeShellCommandSession) WaitExit(time.Duration) (int, error) {
 }
 
 func TestRunShellCommandReturnsInputFailureWithoutWaiting(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("terminal write failed")
 	session := &fakeShellCommandSession{writeErr: cause, waitCode: 7}
 
@@ -172,6 +176,7 @@ func TestRunShellCommandReturnsInputFailureWithoutWaiting(t *testing.T) {
 }
 
 func TestRunShellCommandReturnsWaitFailure(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("process wait failed")
 	session := &fakeShellCommandSession{exited: true, waitCode: 7, waitErr: cause}
 
@@ -205,6 +210,7 @@ func (session *fakePromptSession) WaitForMarker(string, time.Duration) error {
 // answer to the reconfig prompt is reported, not swallowed by the following
 // prompt wait.
 func TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("terminal write failed")
 	session := &fakePromptSession{marker: reconfigPromptMarker, writeErr: cause}
 
@@ -221,6 +227,7 @@ func TestWaitForShellPromptWrapsTheReconfigAnswerWriteFailure(t *testing.T) {
 // which never shows its prompt after the reconfig answer is not treated as
 // ready.
 func TestWaitForShellPromptReturnsThePostAnswerPromptFailure(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell prompt never appeared")
 	session := &fakePromptSession{marker: reconfigPromptMarker, waitErr: cause}
 
@@ -231,6 +238,7 @@ func TestWaitForShellPromptReturnsThePostAnswerPromptFailure(t *testing.T) {
 }
 
 func TestRunInShellReturnsCommandFailure(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
@@ -255,6 +263,7 @@ func TestRunInShellReturnsCommandFailure(t *testing.T) {
 // TestRunInShellReturnsThePromptFailure pins that a shell exiting before its
 // prompt is reported instead of the command being typed into the dead session.
 func TestRunInShellReturnsThePromptFailure(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
@@ -272,6 +281,7 @@ func TestRunInShellReturnsThePromptFailure(t *testing.T) {
 }
 
 func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
+	t.Parallel()
 	root, home, project := t.TempDir(), t.TempDir(), t.TempDir()
 	context := &Context{
 		Root: root, Home: home, Project: project, Agent: opencode2AgentName,
@@ -289,6 +299,7 @@ func TestRunInShellAsideForCleanupReturnsStartFailure(t *testing.T) {
 // exiting before its prompt releases the session and reports the prompt failure
 // rather than running the command against a dead client.
 func TestRunInShellAsideForCleanupReportsAPromptFailure(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
@@ -313,6 +324,7 @@ func TestRunInShellAsideForCleanupReportsAPromptFailure(t *testing.T) {
 }
 
 func TestRunInShellAsideForCleanupReturnsTheCommandError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'dev@vm:/workspace$ '\nread _line\n"), 0o700); err != nil {
@@ -361,6 +373,7 @@ func (session *recordingCleanupShell) Close() {
 }
 
 func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name         string
 		code         int
@@ -372,6 +385,7 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 		{name: "drain stalls", drainStalled: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			session := &recordingCleanupShell{drainStalled: test.drainStalled}
 			code, outputComplete, err := finishCleanupShell(
 				session,
@@ -410,6 +424,7 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 // learn-mode run's observation proxy, say) takes the prompt's default instead of
 // typing its command into the prompt and reading the rejected input as output.
 func TestRunInShellKeepsTheCurrentVMWhenTheReconfigPromptAppears(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := `#!/bin/sh
@@ -442,6 +457,7 @@ exit 0
 // the prompt does not disturb the plain launch: the command is typed on the
 // prompt it already waited for.
 func TestRunInShellRunsTheCommandOnceTheShellPromptAppears(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := `#!/bin/sh
@@ -505,6 +521,7 @@ func (session *recordingHistoryShell) WaitForMarker(marker string, _ time.Durati
 }
 
 func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *testing.T) {
+	t.Parallel()
 	session := &recordingHistoryShell{markerErrors: map[string]error{}}
 	const credential = "host-key-value"
 
@@ -542,6 +559,7 @@ func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *tes
 }
 
 func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("shell exit write failed")
 	session := &recordingHistoryShell{
 		markerErrors:   map[string]error{},
@@ -571,6 +589,7 @@ func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
 }
 
 func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T) {
+	t.Parallel()
 	shellPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skipf("bash is not installed: %v", err)
@@ -588,6 +607,7 @@ func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T
 		{name: "failure", command: "false", wantCode: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			session := driver.MustStartUnderPTY(t, home, []string{
 				"HOME=" + home,
@@ -611,6 +631,7 @@ func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T
 }
 
 func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("history setup failed")
 	for _, test := range []struct {
 		name              string
@@ -654,6 +675,7 @@ func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			session := &recordingHistoryShell{
 				writeError: test.writeError, commandWriteError: test.commandWriteError, markerErrors: test.markerErrors,
 			}
@@ -670,6 +692,7 @@ func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.
 }
 
 func TestRunShellCommandWithoutHistoryRequiresMarkerSupport(t *testing.T) {
+	t.Parallel()
 	code, err := runShellCommandWithoutHistory(&fakeShellCommandSession{}, "true")
 	if code != 0 || err == nil || !strings.Contains(err.Error(), "cannot confirm history is disabled") {
 		t.Errorf("runShellCommandWithoutHistory = %d, %v; want the marker-support error", code, err)
@@ -677,6 +700,7 @@ func TestRunShellCommandWithoutHistoryRequiresMarkerSupport(t *testing.T) {
 }
 
 func TestRequireShellSuccessReportsTheShellFailure(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("no shell")
 	err := requireShellSuccess(&Context{TB: t}, func(*Context, string) (int, *driver.Session, error) {
 		return 0, nil, failure
@@ -687,6 +711,7 @@ func TestRequireShellSuccessReportsTheShellFailure(t *testing.T) {
 }
 
 func TestRequireShellSuccessReportsTheExitCodeAndOutput(t *testing.T) {
+	t.Parallel()
 	session := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf guest-output")
 	if _, err := session.WaitExit(time.Minute); err != nil {
 		t.Fatal(err)

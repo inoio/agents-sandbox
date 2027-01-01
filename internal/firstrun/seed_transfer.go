@@ -32,6 +32,11 @@ type SeedOptions struct {
 	// hooks path. Accepting none of a non-empty Runnable counts as declining.
 	// nil is non-interactive: hooks are not split.
 	SelectHooks func(HookOffer) ([]transfer.Hook, bool)
+	// SelectCommands offers to import the local MCP server commands that can
+	// run in the sandbox. It returns those of the offer's Runnable selected and
+	// whether the user accepted; accepting none of a non-empty Runnable counts
+	// as declining. nil is non-interactive: commands are not split.
+	SelectCommands func(CommandOffer) ([]transfer.Command, bool)
 	// ImportNodeHooks is told the selected hooks that need node, which the
 	// default image lacks, and reports whether to import them. nil imports them.
 	ImportNodeHooks func(hooks []transfer.Hook) bool
@@ -106,6 +111,14 @@ type declarations struct {
 	// per host file; leftOutPlugins names those.
 	plugins        map[string]transfer.PluginSelection
 	leftOutPlugins []string
+	// commands pin the MCP command entries reviewed and name the ones to leave
+	// out, per host file; askedCommands are the exact paths the command
+	// question decided.
+	commands            map[string]transfer.CommandSelection
+	askedCommands       map[string][][]string
+	unconsentedCommands bool
+	// dryRun marks the synthetic dry-run answers, which ask no command offer.
+	dryRun bool
 	// askedPlugins are the plugin lists asked about, per host file.
 	askedPlugins map[string][]string
 	// refusingPlugins names the plugins the user kept when the unit would
@@ -127,8 +140,14 @@ type declarations struct {
 	unitRefusals []transfer.UnitRefusal
 	// headerSecrets are the header tokens the summary named.
 	headerSecrets []transfer.HeaderSecret
-	raw           []string
-	patterns      []keypattern.Pattern
+	// plainTextApprovals approve the exact occurrences the summary approved to
+	// copy as plain text.
+	plainTextApprovals []transfer.PlainTextOccurrence
+	// plainTextDeclined is true when the user left out a setting whose value
+	// collides with a credential.
+	plainTextDeclined bool
+	raw               []string
+	patterns          []keypattern.Pattern
 }
 
 // authorize accepts the unreviewed path pattern raw for this import.
@@ -178,6 +197,12 @@ func (run seedRun) offerLaterDeclarations(
 		// No later answer could make the unit import.
 		return
 	}
+	if opts.SelectCommands != nil {
+		run.offerCommands(collected, policy, members, opts)
+	} else if !collected.dryRun && collected.commands == nil {
+		run.noteUnconsentedCommands(collected, policy, members, opts)
+	}
+	run.commands = collected.commands
 	run.offerSettings(collected, policy, members, declared, opts)
 }
 
@@ -192,6 +217,7 @@ func (run seedRun) dryRunInstall(
 	if err != nil {
 		return nil, false
 	}
+	decl.dryRun = true
 	run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
 	unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
 	if len(unit.refusals) > 0 || setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
@@ -217,12 +243,12 @@ func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]stri
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 	// Hooks imported apart from the config (codex) are chosen before the dry
 	// run, and no policy whose hooks travel in the config offers secrets.
-	opts.CreateSecrets, opts.SelectHooks, opts.ImportNodeSettings = nil, nil, nil
+	opts.CreateSecrets, opts.SelectHooks, opts.SelectCommands, opts.ImportNodeSettings = nil, nil, nil, nil
 	if opts.SelectPlugin != nil {
 		opts.SelectPlugin = leaveOutPlugin
 	}
 	if opts.ChooseSettings != nil {
-		opts.ChooseSettings = takeEverySetting
+		opts.ChooseSettings = approveEveryPlainTextCollision
 	}
 	return opts
 }
@@ -234,7 +260,7 @@ func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.leftOut, run.hooks, run.plugins = decl.leftOut, decl.hooks, decl.plugins
+	run.leftOut, run.hooks, run.plugins, run.commands = decl.leftOut, decl.hooks, decl.plugins, decl.commands
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil,
@@ -251,7 +277,7 @@ func (run seedRun) transferSeedUnit(
 	patterns := slices.Concat(loaded, decl.patterns)
 	var walked []transferredFile
 	var kept transfer.UnitWalk
-	results := run.walkSeedUnit(policy, members, patterns, declared)
+	results := run.walkSeedUnit(policy, members, patterns, declared, decl.plainTextApprovals)
 	for _, result := range results {
 		if result.refusal != "" {
 			unit.refusals = append(unit.refusals, result.refusal)
@@ -260,6 +286,7 @@ func (run seedRun) transferSeedUnit(
 		walked = append(walked, result.file)
 		kept.Members = append(kept.Members, result.walked)
 	}
+	kept = kept.WithPlainTextApprovals(decl.plainTextApprovals).WithPolicy(policy)
 	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
 	unit.refusals = append(summaryRefusals(policy.Name(), decl, results, unit.refusals), unit.refusals...)
 	if len(unit.refusals) > 0 {
@@ -338,9 +365,9 @@ type seedMemberWalk struct {
 // hold fixed; an unreadable or over-cap member refuses on its own.
 func (run seedRun) walkSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
-	declared envsecret.TransferDeclarations,
+	declared envsecret.TransferDeclarations, approvals []transfer.PlainTextOccurrence,
 ) []seedMemberWalk {
-	request, results, readable := run.unitRequest(policy, members, patterns, declared)
+	request, results, readable := run.unitRequest(policy, members, patterns, declared, approvals)
 	walk := transfer.WalkUnit(request)
 	for position, walked := range walk.Members {
 		index := readable[position]
@@ -370,7 +397,7 @@ func (run seedRun) walkSeedUnit(
 // requested file.
 func (run seedRun) unitRequest(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
-	declared envsecret.TransferDeclarations,
+	declared envsecret.TransferDeclarations, approvals []transfer.PlainTextOccurrence,
 ) (transfer.UnitWalkRequest, []seedMemberWalk, []int) {
 	results := make([]seedMemberWalk, len(members))
 	var files []transfer.UnitFile
@@ -395,20 +422,24 @@ func (run seedRun) unitRequest(
 	}
 	return transfer.UnitWalkRequest{
 		Policy: policy, Direction: transfer.TransferSeed, Files: files, LeftOut: run.leftOut,
+		PlainTextApprovals: approvals,
 		Shared: transfer.TransferRequest{
 			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil,
 			PruneHooks: "", KeptHooks: nil,
-			HookScripts:  run.hookScripts.check,
-			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
+			HookScripts:   run.hookScripts.check,
+			PrunePlugins:  transfer.PluginSelection{Fingerprint: "", Left: nil},
+			PruneCommands: transfer.CommandSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.
-			LeftOut: nil, SetAsideUnreviewed: false, Baseline: nil,
+			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Baseline: nil,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
-			selection := run.hooks[members[readable[position]].hostPath]
+			hostPath := members[readable[position]].hostPath
+			selection := run.hooks[hostPath]
 			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
-			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
+			request.PrunePlugins = run.plugins[hostPath]
+			request.PruneCommands = run.commands[hostPath]
 		},
 	}, results, readable
 }
@@ -422,7 +453,7 @@ func (run seedRun) transferMember(
 		members,
 		func(candidate seedCandidate) bool { return candidate.hostPath == member.hostPath },
 	)
-	return run.walkSeedUnit(policy, members, patterns, declared)[index].file
+	return run.walkSeedUnit(policy, members, patterns, declared, nil)[index].file
 }
 
 // unitShapeRefusals refuses the unit the way the write-back does, through the

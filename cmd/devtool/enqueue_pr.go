@@ -8,9 +8,6 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
-	"github.com/inoio/agents-sandbox/internal/devtool/gh"
-	"github.com/inoio/agents-sandbox/internal/devtool/poll"
-	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
 const enqueuePrHelp = `devtool enqueue-pr - put a pull request into the merge queue: wait for its required checks, then enqueue it.
@@ -77,7 +74,7 @@ func runEnqueuePr(
 	if !ok {
 		return 2
 	}
-	return enqueuePR(ctx, options, gh.Default(), prreview.Gate, poll.Real{}, poll.Real{}, stdout, stderr)
+	return enqueuePR(ctx, options, enqueue.DefaultDeps(), stdout, stderr)
 }
 
 func parseEnqueuePrArgs(args []string) (enqueuePrArgs, prReviewParseOutcome, string) {

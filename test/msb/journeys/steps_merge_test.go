@@ -8,6 +8,7 @@ import (
 )
 
 func TestAgentConfigMergeJourneySeedsEachRouteAndReadsEachBack(t *testing.T) {
+	t.Parallel()
 	if agentConfigMergeJourney.Name != "agent-config-merge" {
 		t.Fatalf("journey name = %q", agentConfigMergeJourney.Name)
 	}
@@ -51,6 +52,7 @@ func TestAgentConfigMergeJourneySeedsEachRouteAndReadsEachBack(t *testing.T) {
 }
 
 func TestStepSeedAgentSnippetsWritesForTheJourneysAgent(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	err := StepSeedAgentSnippets(map[string]string{mergeSnippetFile: mergeSnippetDocument}).
 		Run(&Context{TB: t, Agent: opencode2AgentName, Home: home})

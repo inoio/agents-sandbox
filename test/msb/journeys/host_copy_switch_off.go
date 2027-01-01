@@ -98,7 +98,7 @@ func stepReplaceHomeVolume() Step {
 		Name: "the user confirms a new home volume, and the old one is kept",
 		Run: func(c *Context) error {
 			launchClient(c, []string{"shell"}, nil)
-			if err := c.Session.WaitForMarker(newHomeVolumeQuestion, scaled(shellPromptTimeout)); err != nil {
+			if err := c.Session.WaitForMarker(newHomeVolumeQuestion, c.scaled(shellPromptTimeout)); err != nil {
 				return fmt.Errorf("the launcher did not ask %q: %w", newHomeVolumeQuestion, err)
 			}
 			if err := writeLine(c, "y"); err != nil {
