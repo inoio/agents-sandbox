@@ -55,6 +55,30 @@ func TestNotImportedReportIsEmptyWhenEverythingWasImported(t *testing.T) {
 	require.Empty(t, notImportedReport("codex", firstrun.SeedResult{}))
 }
 
+// TestNotImportedReportShowsTheClaudeMCPServersAndHowToAddOne pins the state
+// file's line: the servers are named under their host path, and the line tells
+// how to add one in the sandbox.
+func TestNotImportedReportShowsTheClaudeMCPServersAndHowToAddOne(t *testing.T) {
+	t.Parallel()
+
+	report := notImportedReport("claude-code", firstrun.SeedResult{NotImported: []firstrun.NotImported{{
+		Item:   "MCP servers `github-mcp`",
+		Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+		File:   "/home/you/.claude.json",
+	}}})
+
+	if diff := cmp.Diff([]string{
+		"These parts of your host config were not imported:",
+		"  /home/you/.claude.json",
+		"    MCP servers `github-mcp`: not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+		"To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.",
+		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
+			"then run `agents-sandbox run --agent claude-code --setup`.",
+	}, strings.Split(report, "\n")); diff != "" {
+		t.Errorf("report lines (-want +got):\n%s", diff)
+	}
+}
+
 func TestImportSummaryAnswersWhyEachSettingIsLeftOut(t *testing.T) {
 	t.Parallel()
 	offer := claudeOffer(t, `{"statusLine":{"type":"command","command":"x"},"apiKeyHelper":"/bin/k"}`)

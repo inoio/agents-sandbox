@@ -79,7 +79,8 @@ accepts only HTTP/SSE servers without `${VAR}`.
 
 1. **Say it is not copied.** When a claude-code host import runs and `~/.claude.json` has user- or local-scope servers, the report
    says: "Your MCP servers in ~/.claude.json were not copied. To add one, run `claude mcp add --scope user` in the
-   sandbox." Tests: present, absent, invalid file, no other content of the file in the output.
+   sandbox." Tests: present, absent, invalid file, no other content of the file in the output. (Done on this branch;
+   the message is a line of the not-imported list naming the servers.)
 2. **Launcher `mcp.json`.** Scope merge, write into `~/.claude.json`, base and removal, no mirroring; usable by hand,
    with docs. Tests: unit tests of the merge (foreign keys, numbers, replace, remove, invalid file, no change no write),
    a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server.

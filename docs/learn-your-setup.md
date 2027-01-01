@@ -263,6 +263,12 @@ copies this directory into the VM, so a file you add there is what the agent use
 listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
 into. A long list is cut off per file. The list is not saved to a file.
 
+claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves. One line
+names the servers Claude Code holds there in user scope, and the ones it holds for this checkout in local scope. To add
+one in the sandbox, run `claude mcp add --scope user` there. Only the server names are read out of the file; a file
+agents-sandbox cannot read — unreadable, over its size bound, or not JSON — adds only a line that says that, with no
+names.
+
 ### Settings that run a program
 
 A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
