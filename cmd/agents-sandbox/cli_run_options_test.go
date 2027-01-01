@@ -3655,3 +3655,10 @@ func TestRunFirstRunSeedAddsDebianNodeWithAConfiguredBuildCA(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", filepath.Join(directory, "ca.pem"))
 	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
 }
+
+func TestRunFirstRunSeedAddsDebianNodeWithADiscoveredBuildCA(t *testing.T) {
+	previous := discoversBuildCA
+	t.Cleanup(func() { discoversBuildCA = previous })
+	discoversBuildCA = func() bool { return true }
+	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
+}

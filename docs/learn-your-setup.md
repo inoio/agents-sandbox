@@ -251,8 +251,8 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 [Secrets]({% link configuration/secrets.md %}).
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
-  as [for hooks](#claude-code-hooks). The offered lines install the Node 24 of pi's image; with `build-ca-certificates`
-  configured they install Debian's Node `20.x`, which may be too old for current npm tools. Answer no and the settings that need Node stay out. If the
+  as [for hooks](#claude-code-hooks). The offered lines install the Node 24 of pi's image; when the build needs an extra CA (`build-ca-certificates`,
+  or a sandbox's proxy CA) they install Debian's Node `20.x`, which may be too old for current npm tools. Answer no and the settings that need Node stay out. If the
   import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.

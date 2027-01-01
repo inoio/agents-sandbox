@@ -62,7 +62,7 @@ func nodeNeedLine(state firstrun.NodeAddState) string {
 	return nodeNeedLines[state]
 }
 
-const debianNodeNotice = "These lines install Debian's Node because build-ca-certificates is set; " +
+const debianNodeNotice = "These lines install Debian's Node because the build needs an extra CA certificate; " +
 	"it may be too old for current npm tools."
 
 // block is what adds node to a Dockerfile the user has.
