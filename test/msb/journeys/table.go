@@ -16,8 +16,8 @@ var Journeys = []Journey{
 	strictSeedJourney,
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
-	setupInstructionsJourney,
-	strictClaudeSaveJourney,
+	strictPiSeedJourney,
+	setupInstructionsJourney, strictClaudeSaveJourney,
 	reviewSaveJourney,
 	strictCodexSeedJourney,
 	strictCodexSaveJourney,
@@ -143,6 +143,12 @@ var Exemptions = map[string]map[string]string{
 		strictClaudeSubscriptionSeedJourney,
 		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
 			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
+		nil,
+	),
+	strictPiSeedJourney.Name: exemptionsFor(
+		strictPiSeedJourney,
+		"the strict-pi-seed journey drives pi's settings.json seed; pi's provider and MCP files take their own "+
+			"journeys with their rows (#1461)",
 		nil,
 	),
 	setupInstructionsJourney.Name: exemptionsFor(

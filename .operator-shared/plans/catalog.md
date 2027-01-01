@@ -17,9 +17,9 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-26-per-setting-selection.md`
   - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
-- `plans/2026-12-29-pi-strict-transfer.md`
-  - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
-  - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
+- `plans/2026-12-31-pi-strict-transfer.md`
+  - Description: Plan for pi strict config transfer (#1461): settings-first PR, models.json, mcp.json, tokenizer, write-back and decisions.
+  - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, config-value grammar, built-in provider allowlist, local endpoints, seed/save, `strict-pi-*` journeys.
 - `plans/2026-12-29-coderabbit-review-start-allowance.md`
   - Description: CodeRabbit check-run allowance.
   - Read If: `coderabbit-allowance` timestamps, check-run reads.

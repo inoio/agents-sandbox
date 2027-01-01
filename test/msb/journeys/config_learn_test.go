@@ -21,7 +21,9 @@ func TestStepAssertNoStrictManagedConfig(t *testing.T) {
 		"reviewed, one written": {
 			agent: opencode2AgentName, harness: opencode2Harness, written: true, want: "wrote a managed config",
 		},
-		"not reviewed": {agent: piAgentName, harness: piHarness(), written: true, want: ""},
+		"not reviewed": {
+			agent: ohMyPiAgentName, harness: ohMyPiHarness(), written: true, want: "",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

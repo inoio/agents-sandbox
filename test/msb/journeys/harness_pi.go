@@ -28,6 +28,12 @@ const piSettingsSnippet = "settings-journeys.json"
 // piSettingsDocument marks the intro as already shown.
 const piSettingsDocument = `{"radiusIntroShown": true}`
 
+// piHostSettingsDocument is the host settings slice a journey seeds: pi's
+// reviewed preferences beside the intro heading pi records its own use in,
+// which the strict import drops and names (DropState). The keys it then holds
+// in the managed config are the LearnFacts.ManagedConfigKeys.
+const piHostSettingsDocument = `{"radiusIntroShown": true, "quietStartup": true, "theme": "dark", "tuiMode": "fullscreen"}`
+
 // pi's settings file and its login store, home-relative. The host seed never
 // selects the login store, so the exclusion check guards that choice against
 // regression; the journey's store names a login type without a value, so the
@@ -47,17 +53,18 @@ func piHarness() Harness {
 	}
 	harness.Learn = &LearnFacts{
 		// The seedable host config is the settings file. The provider and its
-		// key stay in models.json, which neither the seed nor the write-back
-		// copies (so the managed config never holds the credential); the
-		// read-back reads it from the stub's provisioned file.
+		// key stay in models.json, which the strict seed imports only when its
+		// reviewed rows land (and the write-back never), so the managed config
+		// never holds the credential; the read-back reads it from the stub's
+		// provisioned file.
 		HostConfig: func(string) map[string]string {
-			return map[string]string{piConfigPath: piSettingsDocument}
+			return map[string]string{piConfigPath: piHostSettingsDocument}
 		},
 		HostLoginStore: map[string]string{piLoginStorePath: piLoginStoreDocument},
 		// The read-back derives <PROVIDERID>_API_KEY from the stub provider's
 		// literal apiKey in models.json.
 		CredentialEnvVar:  stubCredentialEnvVar,
-		ManagedConfigKeys: []string{"radiusIntroShown"},
+		ManagedConfigKeys: []string{"quietStartup", "theme"},
 	}
 	return harness
 }

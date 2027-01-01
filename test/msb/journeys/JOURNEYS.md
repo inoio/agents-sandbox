@@ -61,7 +61,7 @@ Scenario: uc4-learn-from-host
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
   When the user switches the raw host-config copy off for learning
-  And the user accepts what a strict import asks, if the harness has one, except on codex
+  And the user answers what a strict import asks, if the harness has one, except on codex
   And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
@@ -476,6 +476,41 @@ Scenario: strict-claude-subscription-seed
   And the VM holds no copy of the host's login
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
+```
+
+## strict-pi-seed
+
+Runs on: pi
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, qwen-code: the strict-pi-seed journey drives pi's settings.json seed; pi's provider and MCP files take their own journeys with their rows (#1461)
+
+```gherkin
+Scenario: strict-pi-seed
+  Given the journey runs on a project of its own (strictpiseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  When the user switches the raw host-config copy off for learning
+  # check
+  When the user accepts the import summary, which names Leave out:, packages, httpProxy, runs pi packages; install them in the sandbox, sends model requests and keys through a proxy
+  And the user declines a new home volume, if the launcher offers one
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the imported settings without pi's state or the left-out settings
+  When the user sends the prompt "journeys pi strict-seed turn"
+  # check
+  Then the harness shows the stub's reply
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Discard
 ```
 
 ## run-setup-instructions

@@ -10,4 +10,5 @@ var Reviewed = map[string]string{
 	"opencode2":   "v2.2.5",
 	"claude-code": "2.1.358",
 	"codex":       "0.180.0",
+	"pi":          "1.12.0",
 }
