@@ -460,6 +460,21 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "check-changelog",
+		helpLine:                "  check-changelog           Validate changelog fragment names, presence, and PR slugs.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runCheckChangelog(
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (

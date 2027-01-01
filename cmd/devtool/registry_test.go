@@ -109,6 +109,7 @@ Subcommands:
   coverage-patch            Report uncovered added Go lines from a coverage profile.
   check-base-merge          Verify HEAD merges with the base branch and compiles.
   check-deadcode            Run the dead-code gate over the pinned analysis.
+  check-changelog           Validate changelog fragment names, presence, and PR slugs.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
