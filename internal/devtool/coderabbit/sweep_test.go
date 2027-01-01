@@ -2963,6 +2963,17 @@ func TestRequestCoderabbitReviewPreferenceLatestReviewedHead(t *testing.T) {
 	if got := latestReviewedHead([]gh.Review{humanReview}, nil); got != "" {
 		t.Fatalf("latestReviewedHead() with only human review = %q, want empty", got)
 	}
+	unparseableSummary := gh.IssueComment{
+		User:      gh.User{Login: "coderabbitai[bot]"},
+		Body:      strings.Replace(summary, reviewedCommit, strings.Repeat("b", 40), 1),
+		CreatedAt: "not-a-timestamp",
+	}
+	if got := latestReviewedHead(
+		[]gh.Review{humanReview},
+		[]gh.IssueComment{summaryComment, unparseableSummary},
+	); got != reviewedCommit {
+		t.Fatalf("latestReviewedHead() with unparseable summary = %q, want %q", got, reviewedCommit)
+	}
 }
 
 func TestDiscoverCandidatesResetsCandidates(t *testing.T) {
@@ -3087,21 +3098,6 @@ func TestSweepHelpersErrorReturns(t *testing.T) {
 
 		if epoch != 0 || code != 1 {
 			t.Fatalf("readHeadCommitTime = %d/%d, want 0/1", epoch, code)
-		}
-	})
-
-	t.Run("readReviewedAtHead reports false on failure", func(t *testing.T) {
-		h := newSweepHarness(t)
-		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
-			pattern: "/pulls/42/reviews",
-			err:     errors.New("boom"),
-		})
-		run := h.directRun()
-
-		reviewed, code := run.readReviewedAtHead(sweepCandidate{number: 42, head: "head42"})
-
-		if reviewed || code != 1 {
-			t.Fatalf("readReviewedAtHead = %v/%d, want false/1", reviewed, code)
 		}
 	})
 

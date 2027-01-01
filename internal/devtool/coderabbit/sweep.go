@@ -559,14 +559,6 @@ func reviewedAtHead(reviews []gh.Review, head string) bool {
 	return false
 }
 
-func (r *sweepRun) readReviewedAtHead(candidate sweepCandidate) (bool, int) {
-	reviews, code := r.readReviews(candidate)
-	if code != 0 {
-		return false, code
-	}
-	return reviewedAtHead(reviews, candidate.head), 0
-}
-
 func (r *sweepRun) readComments(candidate sweepCandidate) ([]gh.IssueComment, int) {
 	comments, err := gh.APIPaginatedRaw[gh.IssueComment](
 		r.ctx,
