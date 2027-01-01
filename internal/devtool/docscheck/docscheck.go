@@ -59,6 +59,9 @@ func Check(root string) ([]Violation, error) {
 		checker.pages[rel] = parsed
 		violations = append(violations, checker.checkLinks(rel, "docs", parsed)...)
 	}
+	for _, rel := range docsFiles {
+		violations = append(violations, checkTerminology(rel, checker.pages[rel].VisibleLines)...)
+	}
 	if checker.err != nil {
 		return nil, checker.err
 	}
