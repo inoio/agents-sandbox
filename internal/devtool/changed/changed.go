@@ -261,7 +261,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/wait_for_review_test.go":          {waitForReviewTest},
 	"test/scripts/wait_for_greptile_test.go":        {waitForGreptileTest},
 	"test/scripts/wait_for_checks_test.go":          {waitForChecksTest},
-	"scripts/coverage-patch.sh":                     {coveragePatchTest},
 	"test/scripts/coverage_patch_test.go":           {coveragePatchTest},
 	".codecov.yml":                                  {coveragePatchTest},
 	"scripts/check-base-merge.sh":                   {"check-base-merge-test"},
@@ -330,6 +329,10 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
 		add("cleanup-branches-test")
 		return true
+	case shellMatch("internal/devtool/coveragepatch/*", path),
+		path == "cmd/devtool/coverage_patch.go",
+		path == "cmd/devtool/coverage_patch_test.go":
+		return addAndReport(add, coveragePatchTest)
 	case shellMatch("internal/devtool/basefetch/*", path):
 		return addAndReport(add, fetchBaseTest)
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
@@ -338,6 +341,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-files-test",
 			"changed-packages-test",
 			"changed-targets-test",
+			coveragePatchTest,
 			docsLinkcheckTest,
 			fetchBaseTest,
 			"open-backport-pr-test",
@@ -355,9 +359,6 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	case shellMatch("ci/deadcodecheck/*", path):
 		add("deadcode-test")
-		return true
-	case shellMatch("internal/coveragepatch/*", path):
-		add(coveragePatchTest)
 		return true
 	case shellMatch("internal/docsexamples/*.go", path):
 		add(docsLinkcheck, docsLinkcheckTest)

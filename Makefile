@@ -495,10 +495,10 @@ base_option = $(if $(value BASE),--base $(call shell_quote,$(value BASE)))
 base_assignment = $(if $(value BASE),BASE=$(call shell_quote,$(value BASE)))
 
 coverage-patch:
-	@./scripts/coverage-patch.sh --check-clean
+	@./scripts/devtool.sh coverage-patch --check-clean
 	@./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $(PKGS)
 	go tool cover -func=coverage.out | tail -1
-	./scripts/coverage-patch.sh --profile coverage.out --base $(call shell_quote,$(base_arg))
+	./scripts/devtool.sh coverage-patch --profile coverage.out --base $(call shell_quote,$(base_arg))
 
 # Patch coverage for the changed Go packages only, for the inner loop. Full
 # coverage-patch remains the final-checkout proof; this target skips the suite
@@ -507,8 +507,8 @@ coverage-patch:
 # A changed module input falls back to the full ./... selection, matching
 # changed-packages; an unresolvable base fails before running the suite.
 coverage-patch-changed:
-	@./scripts/coverage-patch.sh --check-clean
-	@base="$$(./scripts/coverage-patch.sh --resolve-base --base $(call shell_quote,$(base_arg)))" || { \
+	@./scripts/devtool.sh coverage-patch --check-clean
+	@base="$$(./scripts/devtool.sh coverage-patch --resolve-base --base $(call shell_quote,$(base_arg)))" || { \
 		status=$$?; \
 		echo "coverage-patch-changed: base resolution failed" >&2; \
 		exit $$status; \
@@ -518,15 +518,15 @@ coverage-patch-changed:
 	echo "coverage-patch-changed:" $$packages; \
 	./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out $$packages || exit $$?; \
 	go tool cover -func=coverage.out | tail -1 || exit $$?; \
-	./scripts/coverage-patch.sh --profile coverage.out --base "$$base"
+	./scripts/devtool.sh coverage-patch --profile coverage.out --base "$$base"
 
 # Test the quiet-run wrapper and its recipe wiring (fixtures only).
 quiet-run-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run QuietRun
 
-# Test the patch-coverage helper and its script wrapper (fixtures only).
+# Test the patch-coverage command and its harness (fixtures only).
 coverage-patch-test:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/coveragepatch/...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/coveragepatch
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CoveragePatch
 
 # Verify HEAD merges with BASE (default: origin/main) and the merged tree

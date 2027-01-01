@@ -74,11 +74,11 @@ func TestScopedTargetRecipes(t *testing.T) {
 			target: "coverage-patch-changed",
 			flags:  []string{"-coverprofile=coverage.out", "-tags microsandbox_ffi_path"},
 			command: []string{
-				"scripts/coverage-patch.sh --resolve-base",
+				"scripts/devtool.sh coverage-patch --resolve-base",
 				"scripts/devtool.sh changed-packages",
 				"--tags 'microsandbox_ffi_path'",
 				"scripts/quiet-run.sh coverage-patch",
-				"scripts/coverage-patch.sh --profile coverage.out",
+				"scripts/devtool.sh coverage-patch --profile coverage.out",
 			},
 		},
 		{
@@ -135,6 +135,17 @@ func TestScopedTargetsFilterIntegrationOnlyPackages(t *testing.T) {
 				"scripts/devtool.sh",
 				`#!/usr/bin/env bash
 set -euo pipefail
+first="${1:-}"
+if [[ "$first" == "coverage-patch" ]]; then
+  shift
+  printf 'coverage-patch %s\n' "$*" >> "$RECORD"
+  case "$*" in
+    *--check-clean*) exit 0 ;;
+    *--resolve-base*) printf '%s\n' "$RESOLVED_BASE"; exit 0 ;;
+    *--profile*) exit 0 ;;
+  esac
+  exit 0
+fi
 exec "$REAL_DEVTOOL" "$@"
 `,
 			},
@@ -143,19 +154,6 @@ exec "$REAL_DEVTOOL" "$@"
 				`#!/usr/bin/env bash
 set -euo pipefail
 printf 'quiet-run %s\n' "$*" >> "$RECORD"
-exit 0
-`,
-			},
-			{
-				"scripts/coverage-patch.sh",
-				`#!/usr/bin/env bash
-set -euo pipefail
-printf 'coverage-patch %s\n' "$*" >> "$RECORD"
-case "$*" in
-  *--check-clean*) exit 0 ;;
-  *--resolve-base*) printf '%s\n' "$RESOLVED_BASE"; exit 0 ;;
-  *--profile*) exit 0 ;;
-esac
 exit 0
 `,
 			},
@@ -274,29 +272,27 @@ func TestCoveragePatchChangedRecipe(t *testing.T) {
 			source   string
 		}{
 			{
-				"scripts/coverage-patch.sh",
-				`#!/usr/bin/env bash
-set -euo pipefail
-printf 'coverage-patch %s\n' "$*" >> "$RECORD"
-case "$*" in
-  *--check-clean*) exit "${CHECK_CLEAN_STATUS:-0}" ;;
-  *--resolve-base*)
-    if [[ "${RESOLVE_BASE_STATUS:-0}" -ne 0 ]]; then
-      printf 'coverage-patch: cannot resolve base ref\n' >&2
-      exit "$RESOLVE_BASE_STATUS"
-    fi
-    printf '%s\n' "${RESOLVED_BASE:-}"
-    exit 0
-    ;;
-  *--profile*) exit "${COVERAGE_CHECK_STATUS:-0}" ;;
-esac
-exit 0
-`,
-			},
-			{
 				"scripts/devtool.sh",
 				`#!/usr/bin/env bash
 set -euo pipefail
+first="${1:-}"
+if [[ "$first" == "coverage-patch" ]]; then
+  shift
+  printf 'coverage-patch %s\n' "$*" >> "$RECORD"
+  case "$*" in
+    *--check-clean*) exit "${CHECK_CLEAN_STATUS:-0}" ;;
+    *--resolve-base*)
+      if [[ "${RESOLVE_BASE_STATUS:-0}" -ne 0 ]]; then
+        printf 'coverage-patch: cannot resolve base ref\n' >&2
+        exit "$RESOLVE_BASE_STATUS"
+      fi
+      printf '%s\n' "${RESOLVED_BASE:-}"
+      exit 0
+      ;;
+    *--profile*) exit "${COVERAGE_CHECK_STATUS:-0}" ;;
+  esac
+  exit 0
+fi
 printf 'devtool %s\n' "$*" >> "$RECORD"
 if [[ -n "${CHANGED_PACKAGES:-}" ]]; then printf '%s\n' "$CHANGED_PACKAGES"; fi
 `,

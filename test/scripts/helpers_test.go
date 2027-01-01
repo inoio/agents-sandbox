@@ -414,6 +414,9 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "args")
 	scriptPath := filepath.Join(dir, "scripts", target+".sh")
+	if target == "coverage-patch" {
+		scriptPath = filepath.Join(dir, "scripts", "devtool.sh")
+	}
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o750); err != nil {
 		t.Fatalf("create scripts dir: %v", err)
 	}

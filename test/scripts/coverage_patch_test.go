@@ -1,10 +1,7 @@
 package scripts
 
 import (
-	"io/fs"
-	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,146 +13,15 @@ import (
 func TestCoveragePatchScript(t *testing.T) {
 	t.Parallel()
 
-	helper := buildCoveragePatchHelper(t, repositoryRoot(t))
 	runCoveragePatch := func(
 		tb testing.TB,
 		dir string,
 		extraEnv map[string]string,
-		script string,
 		args ...string,
 	) ScriptResult {
 		tb.Helper()
-		env := make(map[string]string, len(extraEnv)+1)
-		maps.Copy(env, extraEnv)
-		if _, ok := env["COVERAGE_PATCH_HELPER"]; !ok {
-			env["COVERAGE_PATCH_HELPER"] = helper
-		}
-		return RunScript(tb, dir, env, script, args...)
+		return RunDevtool(tb, dir, extraEnv, append([]string{"coverage-patch"}, args...)...)
 	}
-
-	t.Run("supplied helper skips go build", func(t *testing.T) {
-		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		writeUncoveredPatchProfile(t, repo.Dir())
-		fakeBin := t.TempDir()
-		marker := filepath.Join(fakeBin, "go-invoked")
-		testutil.WriteExecutable(t, filepath.Join(fakeBin, "go"), []byte(
-			"#!/usr/bin/env bash\nset -eu\nprintf invoked > \"$GO_INVOKED_MARKER\"\nexit 99\n",
-		))
-
-		result := runCoveragePatch(
-			t,
-			repo.Dir(),
-			map[string]string{
-				"PATH": fakeBin + string(
-					os.PathListSeparator,
-				) + os.Getenv(
-					"PATH",
-				), //testenv:allow the fake go shim runs beside the caller's tools
-				"GO_INVOKED_MARKER": marker,
-			},
-			repositoryScript(t, "coverage-patch.sh"),
-			"--profile",
-			"coverage.out",
-			"--base",
-			"main",
-		)
-
-		assertStatus(t, result, 1)
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			t.Fatalf("coverage-patch invoked go with a supplied helper (stat err: %v)", err)
-		}
-	})
-
-	t.Run("supplied helper without slash runs the checked relative file", func(t *testing.T) {
-		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		writeUncoveredPatchProfile(t, repo.Dir())
-		localMarker := filepath.Join(t.TempDir(), "local-ran")
-		testutil.WriteExecutable(t, filepath.Join(repo.Dir(), "coveragepatch"), []byte(
-			"#!/usr/bin/env bash\nset -eu\nprintf invoked > \"$LOCAL_HELPER_MARKER\"\nexit 7\n",
-		))
-		fakeBin := t.TempDir()
-		decoyMarker := filepath.Join(t.TempDir(), "decoy-ran")
-		testutil.WriteExecutable(t, filepath.Join(fakeBin, "coveragepatch"), []byte(
-			"#!/usr/bin/env bash\nset -eu\nprintf invoked > \"$DECOY_HELPER_MARKER\"\nexit 9\n",
-		))
-
-		result := runCoveragePatch(
-			t,
-			repo.Dir(),
-			map[string]string{
-				"COVERAGE_PATCH_HELPER": "coveragepatch",
-				"PATH": fakeBin + string(
-					os.PathListSeparator,
-				) + os.Getenv(
-					"PATH",
-				), //testenv:allow the decoy coveragepatch runs beside the caller's tools
-				"LOCAL_HELPER_MARKER": localMarker,
-				"DECOY_HELPER_MARKER": decoyMarker,
-			},
-			repositoryScript(t, "coverage-patch.sh"),
-			"--profile",
-			"coverage.out",
-			"--base",
-			"main",
-		)
-
-		assertStatus(t, result, 7)
-		if _, err := os.Stat(localMarker); err != nil {
-			t.Fatalf("coverage-patch did not run the checked relative helper (stat err: %v)", err)
-		}
-		if _, err := os.Stat(decoyMarker); !os.IsNotExist(err) {
-			t.Fatalf("coverage-patch ran a coveragepatch from PATH instead of the checked file (stat err: %v)", err)
-		}
-	})
-
-	t.Run("supplied helper must be executable", func(t *testing.T) {
-		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		writeUncoveredPatchProfile(t, repo.Dir())
-		missing := filepath.Join(t.TempDir(), "missing-helper")
-
-		result := runCoveragePatch(
-			t,
-			repo.Dir(),
-			map[string]string{"COVERAGE_PATCH_HELPER": missing},
-			repositoryScript(t, "coverage-patch.sh"),
-			"--profile",
-			"coverage.out",
-			"--base",
-			"main",
-		)
-
-		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr,
-			"COVERAGE_PATCH_HELPER is not an executable file: "+missing)
-	})
-
-	t.Run("supplied helper must be a file", func(t *testing.T) {
-		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		writeUncoveredPatchProfile(t, repo.Dir())
-		directory := filepath.Join(t.TempDir(), "helper-dir")
-		if err := os.Mkdir(directory, 0o755); err != nil {
-			t.Fatalf("create helper directory: %v", err)
-		}
-
-		result := runCoveragePatch(
-			t,
-			repo.Dir(),
-			map[string]string{"COVERAGE_PATCH_HELPER": directory},
-			repositoryScript(t, "coverage-patch.sh"),
-			"--profile",
-			"coverage.out",
-			"--base",
-			"main",
-		)
-
-		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr,
-			"COVERAGE_PATCH_HELPER is not an executable file: "+directory)
-	})
 
 	t.Run("reports uncovered lines and excludes ignored files", func(t *testing.T) {
 		t.Parallel()
@@ -171,7 +37,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -205,7 +70,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_CONFIG_KEY_1":   "color.diff",
 				"GIT_CONFIG_VALUE_1": "always",
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -233,7 +97,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_CONFIG_KEY_0":   "diff.noprefix",
 				"GIT_CONFIG_VALUE_0": "true",
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -263,7 +126,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				t,
 				repo.Dir(),
 				nil,
-				repositoryScript(t, "coverage-patch.sh"),
 				"--profile",
 				writeCoverageProfile(t, repo.Dir()),
 				"--base",
@@ -288,7 +150,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			subdir,
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 		assertStatus(t, fromSubdir, 2)
@@ -298,7 +159,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--repo",
 			subdir,
 			"--check-clean",
@@ -323,7 +183,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_INDEX_FILE":       filepath.Join(decoy.Dir(), ".git", "index"),
 				"GIT_OBJECT_DIRECTORY": filepath.Join(decoy.Dir(), ".git", "objects"),
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 
@@ -341,7 +200,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 
@@ -360,7 +218,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 
@@ -380,7 +237,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 
@@ -400,7 +256,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				t,
 				repo.Dir(),
 				map[string]string{variable: "1"},
-				repositoryScript(t, "coverage-patch.sh"),
 				"--check-clean",
 			)
 
@@ -418,7 +273,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 
@@ -450,7 +304,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_CONFIG_KEY_0":   "diff.hide.textconv",
 				"GIT_CONFIG_VALUE_0": "tr -d 0-9",
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -488,7 +341,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_CONFIG_KEY_1":   "diff.hide.textconv",
 				"GIT_CONFIG_VALUE_1": "printf constant",
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -518,7 +370,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				"GIT_CONFIG_KEY_0":   "diff.external",
 				"GIT_CONFIG_VALUE_0": externalDiff,
 			},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -542,7 +393,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -562,7 +412,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -582,7 +431,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -606,7 +454,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -628,7 +475,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -647,7 +493,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--resolve-base",
 			"--base",
 			"release/0.8",
@@ -667,7 +512,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--resolve-base",
 			"--base",
 			"release/0.8",
@@ -687,7 +531,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--resolve-base",
 			"--base",
 			"no-such-base",
@@ -707,7 +550,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -733,7 +575,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -757,7 +598,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -779,7 +619,6 @@ func TestCoveragePatchScript(t *testing.T) {
 				t,
 				repo.Dir(),
 				nil,
-				repositoryScript(t, "coverage-patch.sh"),
 				"--profile",
 				"coverage.out",
 				"--base",
@@ -801,7 +640,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -842,7 +680,6 @@ func TestCoveragePatchScript(t *testing.T) {
 					t,
 					repo.Dir(),
 					nil,
-					repositoryScript(t, "coverage-patch.sh"),
 					"--profile",
 					"coverage.out",
 					"--base",
@@ -874,7 +711,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -926,7 +762,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 		assertStatus(t, clean, 0)
@@ -940,7 +775,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 		assertStatus(t, dirty, 2)
@@ -958,7 +792,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 		assertStatus(t, clean, 0)
@@ -968,7 +801,6 @@ func TestCoveragePatchScript(t *testing.T) {
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--check-clean",
 		)
 		assertStatus(t, dirty, 2)
@@ -983,37 +815,11 @@ func TestCoveragePatchScript(t *testing.T) {
 				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 1\n"+
 				"example.com/fixture/internal/foo/foo.go:6.1,6.10 1 1\n"+
 				"example.com/fixture/internal/foo/foo.go:7.1,7.2 1 1\n")
-		fakeBin := t.TempDir()
-		testutil.WriteExecutable(t, filepath.Join(fakeBin, "go"), []byte(`#!/usr/bin/env bash
-set -euo pipefail
-out=
-pkg=
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -o) out="$2"; shift 2 ;;
-    *) pkg="$1"; shift ;;
-  esac
-done
-[[ "$pkg" == "./internal/coveragepatch/cmd/coveragepatch" ]] || {
-  echo "unexpected go package: $pkg" >&2
-  exit 2
-}
-cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
-`))
 
 		result := runCoveragePatch(
 			t,
 			repo.Dir(),
-			map[string]string{
-				"COVERAGE_PATCH_HELPER": "",
-				"PATH": fakeBin + string(
-					os.PathListSeparator,
-				) + os.Getenv(
-					"PATH",
-				), //testenv:allow the fake go shim runs beside the caller's tools
-				"FAKE_COVERAGE_PATCH_HELPER_SOURCE": helper,
-			},
-			repositoryScript(t, "coverage-patch.sh"),
+			nil,
 			"--profile",
 			"coverage.out",
 			"--base",
@@ -1037,7 +843,6 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help status = %d, want 0", result.Status)
@@ -1048,7 +853,6 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--unknown",
 		); result.Status != 2 {
 			t.Errorf("--unknown status = %d, want 2", result.Status)
@@ -1057,7 +861,6 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			"missing.out",
 		); result.Status != 2 {
@@ -1067,7 +870,6 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--profile",
 			writeCoverageProfile(t, repo.Dir()),
 			"--base",
@@ -1080,44 +882,12 @@ cp "$FAKE_COVERAGE_PATCH_HELPER_SOURCE" "$out"
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "coverage-patch.sh"),
 			"--repo",
 			missingRepo,
 		)
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "directory not found: "+missingRepo)
 	})
-}
-
-func buildCoveragePatchHelper(t *testing.T, root string) string {
-	t.Helper()
-	trackCoveragePatchInputs(t, root)
-	path := filepath.Join(t.TempDir(), "coveragepatch")
-	build := exec.Command("go", "build", "-o", path, "./internal/coveragepatch/cmd/coveragepatch")
-	build.Dir = root
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build coveragepatch helper: %v\n%s", err, output)
-	}
-	return path
-}
-
-// trackCoveragePatchInputs records the helper's Go sources as test-cache
-// inputs: the build runs in a subprocess, so cmd/go cannot observe them here.
-func trackCoveragePatchInputs(tb testing.TB, root string) {
-	tb.Helper()
-	directory := filepath.Join(root, "internal", "coveragepatch")
-	if err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			return nil
-		}
-		_, err := os.ReadFile(path)
-		return err
-	}); err != nil {
-		tb.Fatalf("track coveragepatch inputs: %v", err)
-	}
 }
 
 func seedCoveragePatchRepo(tb testing.TB) *Repo {
