@@ -401,18 +401,19 @@ vulncheck:
 
 # Fail when production code is unreachable from any main package and carries no
 # reason-bearing //deadcode:ignore marker. deadcode always exits 0, so
-# ci/check-deadcode.sh decides the verdict; a failed analysis is a hard error,
+# devtool check-deadcode decides the verdict; a failed analysis is a hard error,
 # never a silent pass. Analyses the host's own GOOS, once per build-tag
 # configuration. See the specs/ci/quality-gates contract in .operator-shared/.
 #   make deadcode
 #   make deadcode PKG=./cmd/...         # inspection only; stale markers not checked
 #   make deadcode TAGS=integration      # one configuration instead of the matrix
 deadcode:
-	$(GOFLAGS_TRIMPATH) DEADCODE_VERSION='$(DEADCODE_VERSION)' PKG='$(PKG)' $(if $(TAGS),TAGS='$(TAGS)',) ci/check-deadcode.sh
+	$(GOFLAGS_TRIMPATH) DEADCODE_VERSION='$(DEADCODE_VERSION)' PKG='$(PKG)' $(if $(TAGS),TAGS='$(TAGS)',) ./scripts/devtool.sh check-deadcode
 
-# Test the dead-code gate script itself (fixtures only: never runs deadcode).
+# Test the dead-code gate command and its harness (fixtures only: never runs deadcode).
 deadcode-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run Deadcode
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/deadcodecheck
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run Deadcode
 
 # Mutation testing: mutate the code and check whether the tests notice. Run on
 # demand (at release time) and as an advisory CI signal, never as a gate — a
