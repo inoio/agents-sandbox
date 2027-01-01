@@ -645,7 +645,7 @@ func (c *checker) checkMSBPRGating(content string) {
 	if !blockMatchesFixed(harness, "actions/setup-go@") {
 		c.report("msb-pr.yml: 'harness' is missing actions/setup-go before invoking devtool")
 	}
-	if !blockMatchesFixed(content, "./scripts/devtool.sh event-base") {
+	if !blockMatchesFixed(harness, "./scripts/devtool.sh event-base") {
 		c.report(
 			"msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)",
 		)

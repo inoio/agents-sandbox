@@ -20,7 +20,7 @@ read_if: 'Executing #1383 classifier env cleanup: prreview/coderabbit Deps, cmd/
 - After this slice, `pr-review-state`, `pr-review-record`, `pr-review-resolve`, `pr-review-gate`, `coderabbit-allowance`, `request-coderabbit`, `request-coderabbit-review`, `wait-for-checks`, `wait-for-review`, `wait-for-greptile`, and `enqueue-pr` do not read `DEVTOOL_REPO_ROOT` and succeed when it is unset (other inputs/seams satisfied).
 - `changed-targets` still resolves its Makefile root from `--make-root` then `DEVTOOL_REPO_ROOT`; launcher behavior and all unrelated commands unchanged.
 - Keep `ClassifyChanges(ctx, deps, paths) (bool, error)` and the `Classifier` seam.
-- Do not touch `ci/event-base.sh`.
+- Do not touch the base-SHA resolver (later ported to `devtool event-base`).
 
 ## Review Focus
 

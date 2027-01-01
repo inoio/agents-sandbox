@@ -950,6 +950,21 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base")
 	})
 
+	t.Run("msb PR harness event-base token outside harness does not satisfy the gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"if base=$(./scripts/devtool.sh event-base); then",
+			`if base=$(git merge-base origin/main "$GITHUB_SHA"); then`,
+		)
+		f.write(
+			".github/workflows/msb-pr.yml",
+			f.contents(".github/workflows/msb-pr.yml")+"# ./scripts/devtool.sh event-base\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base")
+	})
+
 	t.Run("msb PR workflow ungating the suite", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)

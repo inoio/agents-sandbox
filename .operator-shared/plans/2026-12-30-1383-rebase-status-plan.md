@@ -21,7 +21,7 @@ read_if: 'Executing #1383 rebase-status: internal/devtool/rebase scanner and sta
 - Exact usage diagnostics: `rebase-status: --repo needs a directory` and `rebase-status: unknown argument: <arg>`, both on stderr with exit 2. `-h`/`--help` prints help to stdout and exits 0.
 - Repository probe is `git rev-parse --git-dir`; probe failure prints `rebase-status: not a git repository: <repo>` to stderr and exits 2. Every later unexpected git failure writes captured git stderr when present and returns `git.ExitStatus(err)`.
 - Keep the exact report layout, including the two spaces before a non-empty `(<head-name>)`, four-space path indentation, counts on every section, and no path lines for zero items.
-- Do not change the report semantics, add conflict-resolution actions, or touch `ci/event-base.sh`.
+- Do not change the report semantics, add conflict-resolution actions, or touch the base-SHA resolver (later ported to `devtool event-base`).
 - Do not add `rebase-status` to `cancellationAwareCommands`; the CLI calls `rebase.Run` with `context.Background()` and `git.DefaultRunner()`.
 
 ## Review Focus
