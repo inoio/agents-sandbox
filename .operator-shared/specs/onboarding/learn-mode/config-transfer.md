@@ -85,6 +85,10 @@ additions below still ask. The remaining
 compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
+A loosening a session made is asked on write-back: its own line, default No, naming the effect, never answered by
+`Save all`. A save is refused only for what one line cannot be judged by: programs, literal credentials, and a changed
+endpoint or key of an existing provider. Telemetry switches get no exception.
+
 Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
 the setting name, the escaped redacted value of the leaves the write will hold when that value and name can be shown
 safely, consent details, and stored credentials; a credential's host appears only when it passes the same printable and
@@ -826,8 +830,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
   `permissions.defaultMode` in `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`, and `$schema`
   with SchemaStore's claude-code URL. `auto` and `bypassPermissions` loosen, so the summary leaves them out. The
-  write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
-  in `auto` or `bypassPermissions` (`importOnlySettings`).
+  write-back admits the same modes, and a session's change to either is asked with its effect named, default No, never
+  answered by `Save all`; an imported one does not block a later save.
 - **What claude-code saves itself.** `editorMode` (`normal`, `vim`), `tui` (`default`, `fullscreen`), `effortLevel`
   (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`),
   `preferredNotifChannel` (`auto`, `terminal_bell`, `iterm2`, `iterm2_with_bell`, `kitty`, `ghostty`,
@@ -953,8 +957,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   `ANTHROPIC_BASE_URL` compare exactly, so a redirected endpoint or a typed key never carries; `permissions.defaultMode`
   may change but not disappear (`CompareHeld`). A rule list is a flat array of strings, in the seed and the write-back
   alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
-  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
-  mode counts as `default`); the finding names them and asks
+  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`, worded by the mode's
+  effect in `claudeDefaultModeEffects`; an absent baseline mode counts as `default`); the finding names them and asks
   as a whole, defaulting to Skip. A new provider — no key, token or base URL in the baseline or current launch
   config — is asked as one part with its key, endpoint and model; a second credential refuses, and when any of the
   three already exists, changing one refuses the whole save. An `env` credential that holds the entry's own

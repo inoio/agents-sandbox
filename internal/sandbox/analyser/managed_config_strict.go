@@ -1268,10 +1268,7 @@ func boundedConsentCommand(text string) string {
 
 // permissionModeMeaning says what the agent does without asking in a mode.
 func permissionModeMeaning(mode string) string {
-	if mode == "dontAsk" {
-		return "the agent denies what it would ask for and runs what your allow rules permit"
-	}
-	return "the agent edits files without asking"
+	return transfer.ClaudeDefaultModeMeaning(mode)
 }
 
 // fileExists reports whether path names an existing file system entry.

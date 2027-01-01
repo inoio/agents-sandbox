@@ -163,7 +163,8 @@ For claude-code the setting covers the first-run copy of `~/.claude/settings.jso
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, `$schema` with the SchemaStore address, the `permissions` rule lists (`allow`, `ask`, `deny`) and
 the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontAsk`. `auto` and `bypassPermissions` are
-listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+listed with what they do and left out unless you switch them on; a learning session asks about a change to either,
+naming the effect, with the line under **Leave out**. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
 `https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
