@@ -422,9 +422,9 @@ func TestOpencode2UnreviewedPaths(t *testing.T) {
 		`{"provider":{"p":{"models":{"m":{"options":{"reasoningEffort":"high"}}}}}}`,
 		`{"provider":{"p":{"settings":{}}}}`,
 		`{"plugins":["opencode-plugin@1.2.3"]}`,
-		`{"mcp":{"local":{"type":"local","command":["npx","server"]}}}`,
+		`{"mcp":{"local":{"type":"local","command":["npx","server"],"cwd":"."}}}`,
 		`{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp"}}}`,
-		`{"mcp":{"oauth":{"type":"local"}}}`,
+		`{"mcp":{"oauth":{"type":"remote"}}}`,
 		`{"agent":{"reviewer":{"prompt":"x"}}}`,
 		`{"command":{"test":{"template":"x"}}}`,
 		`{"instructions":["AGENTS.md"]}`,
@@ -1211,7 +1211,8 @@ func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
 		{`{"mcp":"x"}`, "mcp", outside},
 		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
 		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
-		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
+		{`{"mcp":{"s":{"type":"local","command":["echo"]}}}`, "mcp.s.type", allowed},
+		{`{"mcp":{"s":{"type":"local","command":[]}}}`, "mcp.s.command", outside},
 		{
 			`{"mcp":{"s":{"identity":"acme"}}}`, "mcp.s.identity",
 			Decision{Disposition: Refuse, Reason: ReasonExcludedPath, CredentialHelper: true},
@@ -1529,7 +1530,7 @@ func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
 func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
 	t.Parallel()
 
-	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"local"},"srv-other":{}}}`, "mcp.srv.**")
+	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"remote"},"srv-other":{}}}`, "mcp.srv.**")
 
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals),
 		"a sibling sharing the container's prefix stays unreviewed")
@@ -3129,4 +3130,37 @@ func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 			require.Equal(t, []TransferReason{test.reason}, reasons(opencode2Seed(t, test.document).Refusals))
 		})
 	}
+}
+
+func TestMcpLocalCommandsNamesCommandsAndEndpointsAndRefusesTheRest(t *testing.T) {
+	t.Parallel()
+	mcp := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, content), "mcp")
+	}
+	commands, ok := mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"sleep":{"type":"local","command":["sleep","60"]},` +
+			`"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "sleep 60, https://mcp.context7.com/mcp", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"off":{"type":"local","command":["echo","off"],"disabled":true}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "echo off ("+mcpSwitchedOffConsent+")", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","` +
+			strings.Repeat("x", 201) + `"]}}}}`))
+	require.False(t, ok)
+	require.Empty(t, commands)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.False(t, ok)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"local":{"type":"local","command":["echo"]},` +
+			`"other":{"type":"remote","url":"https://other.example/mcp","oauth":false}}}}`))
+	require.False(t, ok)
 }

@@ -235,9 +235,9 @@ var opencode2Rows = func() []policyRow {
 		} {
 			rows = append(
 				rows,
-				row(valueRow(reviewed.decision), server...).asMCPServer(reviewedEntryEffect(reviewed)),
+				row(reviewedOrLocalEntryDecision(reviewed), server...).asMCPServer(reviewedEntryEffect(reviewed)),
 				rowAndBelow(
-					reviewedScalarRow(configdecode.TransferString, remoteServerType),
+					valueRow(reviewedOrLocalTypeDecision),
 					under(server, named("type"))...).
 					havingByValue(onlyHarmless(remoteServerType), undecided),
 				rowAndBelow(
@@ -246,10 +246,28 @@ var opencode2Rows = func() []policyRow {
 					havingByValue(onlyHarmless(reviewed.endpoints...), undecided),
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
 				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
+				row(pathRow(localMCPServerCommandDecision), under(server, named(keyCommand))...).
+					havingEffect(localMCPServerCommandEffect),
 				// Spelled so a refusal below them can name them.
-				unreviewedRowAndBelow(under(server, named("command", "cwd"))...),
+				unreviewedRowAndBelow(under(server, named(keyCwd))...),
+				row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
+					having(harmless),
 			)
 		}
+	}
+	for _, server := range [][]segment{
+		{named(keyMCP), named(keyMCPServers), mcpServerKey(nil)},
+		{named(keyMCP), mcpServerKey(legacyServerName)},
+	} {
+		rows = append(
+			rows,
+			row(pathRow(localMCPServerMemberTypeDecision), under(server, named("type"))...).having(harmless),
+			row(pathRow(localMCPServerCommandDecision), under(server, named(keyCommand))...).
+				havingEffect(localMCPServerCommandEffect),
+			row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
+				having(harmless),
+			unreviewedRowAndBelow(under(server, named(keyCwd))...),
+		)
 	}
 	rows = append(rows, opencode2NativeProviderRows()...)
 	return append(
@@ -257,8 +275,8 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
-		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
-		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
+		row(pathRow(mcpServerEntryDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
+		row(pathRow(mcpServerEntryDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
 		unreviewedRow(named(keyMCP), anyKey, named("type", "url", "enabled", "command")),

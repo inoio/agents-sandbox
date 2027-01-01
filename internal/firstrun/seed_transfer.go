@@ -32,6 +32,11 @@ type SeedOptions struct {
 	// hooks path. Accepting none of a non-empty Runnable counts as declining.
 	// nil is non-interactive: hooks are not split.
 	SelectHooks func(HookOffer) ([]transfer.Hook, bool)
+	// SelectCommands offers to import the local MCP server commands that can
+	// run in the sandbox. It returns those of the offer's Runnable selected and
+	// whether the user accepted; accepting none of a non-empty Runnable counts
+	// as declining. nil is non-interactive: commands are not split.
+	SelectCommands func(CommandOffer) ([]transfer.Command, bool)
 	// ImportNodeHooks is told the selected hooks that need node, which the
 	// default image lacks, and reports whether to import them. nil imports them.
 	ImportNodeHooks func(hooks []transfer.Hook) bool
@@ -106,6 +111,14 @@ type declarations struct {
 	// per host file; leftOutPlugins names those.
 	plugins        map[string]transfer.PluginSelection
 	leftOutPlugins []string
+	// commands pin the MCP command entries reviewed and name the ones to leave
+	// out, per host file; askedCommands are the exact paths the command
+	// question decided.
+	commands            map[string]transfer.CommandSelection
+	askedCommands       map[string][][]string
+	unconsentedCommands bool
+	// dryRun marks the synthetic dry-run answers, which ask no command offer.
+	dryRun bool
 	// askedPlugins are the plugin lists asked about, per host file.
 	askedPlugins map[string][]string
 	// refusingPlugins names the plugins the user kept when the unit would
@@ -184,6 +197,12 @@ func (run seedRun) offerLaterDeclarations(
 		// No later answer could make the unit import.
 		return
 	}
+	if opts.SelectCommands != nil {
+		run.offerCommands(collected, policy, members, opts)
+	} else if !collected.dryRun && collected.commands == nil {
+		run.noteUnconsentedCommands(collected, policy, members, opts)
+	}
+	run.commands = collected.commands
 	run.offerSettings(collected, policy, members, declared, opts)
 }
 
@@ -198,6 +217,7 @@ func (run seedRun) dryRunInstall(
 	if err != nil {
 		return nil, false
 	}
+	decl.dryRun = true
 	run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
 	unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
 	if len(unit.refusals) > 0 || setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
@@ -223,7 +243,7 @@ func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]stri
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 	// Hooks imported apart from the config (codex) are chosen before the dry
 	// run, and no policy whose hooks travel in the config offers secrets.
-	opts.CreateSecrets, opts.SelectHooks, opts.ImportNodeSettings = nil, nil, nil
+	opts.CreateSecrets, opts.SelectHooks, opts.SelectCommands, opts.ImportNodeSettings = nil, nil, nil, nil
 	if opts.SelectPlugin != nil {
 		opts.SelectPlugin = leaveOutPlugin
 	}
@@ -240,7 +260,7 @@ func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.leftOut, run.hooks, run.plugins = decl.leftOut, decl.hooks, decl.plugins
+	run.leftOut, run.hooks, run.plugins, run.commands = decl.leftOut, decl.hooks, decl.plugins, decl.commands
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil,
@@ -408,15 +428,18 @@ func (run seedRun) unitRequest(
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil,
 			PruneHooks: "", KeptHooks: nil,
-			HookScripts:  run.hookScripts.check,
-			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
+			HookScripts:   run.hookScripts.check,
+			PrunePlugins:  transfer.PluginSelection{Fingerprint: "", Left: nil},
+			PruneCommands: transfer.CommandSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.
 			LeftOut: nil, PlainTextApprovals: nil, SetAsideUnreviewed: false, Baseline: nil,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
-			selection := run.hooks[members[readable[position]].hostPath]
+			hostPath := members[readable[position]].hostPath
+			selection := run.hooks[hostPath]
 			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
-			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
+			request.PrunePlugins = run.plugins[hostPath]
+			request.PruneCommands = run.commands[hostPath]
 		},
 	}, results, readable
 }

@@ -14,6 +14,7 @@ var Journeys = []Journey{
 	attributionJourney,
 	strictWriteBackJourney,
 	strictSeedJourney,
+	strictOpencode2CommandsJourney,
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
 	strictPiSeedJourney,
@@ -132,6 +133,11 @@ var Exemptions = map[string]map[string]string{
 		map[string]string{
 			codexAgentName: "strict-codex-seed drives codex's seed",
 		},
+	),
+	strictOpencode2CommandsJourney.Name: exemptionsFor(
+		strictOpencode2CommandsJourney,
+		"the journey drives opencode2's local MCP command seed; the other harnesses have no reviewed local MCP command policy under opencode2's config seed (#1407)",
+		nil,
 	),
 	strictClaudeSeedJourney.Name: exemptionsFor(
 		strictClaudeSeedJourney,
