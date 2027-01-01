@@ -106,16 +106,15 @@ a spent allowance still waits for its reset first. It cannot be combined with `-
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
-`.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
-`main`/`release/*` unless the base is another open PR's head branch (a stack member, manual or native),
+`.coderabbit.yaml`'s author rules and adds its own base eligibility: it skips PRs not authored by the
+gh account, bot authors, bases outside `main`/`release/*` unless the base is another open PR's head
+branch (a stack member, manual or native),
 PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
-head, then lowest PR number. It labels an unlabelled non-stack PR whose base is `main`/`release/*`
-`review-ready` (keeping the label path's filters), comments `@coderabbitai review` on an already-labelled
-PR or an unlabelled stack member (whose non-`main`/`release/*` base the label path's `base_branches`
-filter ignores), and re-reads the head and landing state
+head, then lowest PR number. It labels every unlabelled candidate `review-ready`, comments
+`@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
@@ -212,7 +211,8 @@ needs a hosted review at content; `scripts/devtool.sh enqueue-pr` refuses the re
 Automatic review is off: `reviews.auto_review` sets `enabled: false` with `labels: ["review-ready"]`, so
 adding that label starts one review, and `auto_incremental_review: false` keeps a later push from
 spending another. Comment `@coderabbitai review` to start a round by hand, including the re-review after
-a push. The label path still honours `base_branches` and `ignore_usernames`: a `release/*` backport pull
+a push. The label path accepts every base branch, so labelling a stacked pull request starts its review;
+it still honours `ignore_usernames`: a `release/*` backport pull
 request from `github-actions[bot]` is excluded by `ignore_usernames`, so labelling it does nothing and it
 needs an explicit request. The allowance these switches bound is documented under
 [CodeRabbit OSS plan limits](#coderabbit-oss-plan-limits).
