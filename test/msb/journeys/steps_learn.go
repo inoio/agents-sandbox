@@ -262,10 +262,12 @@ func StepQuit() Step {
 // still runs when the learn exit prompt never appears. The active launcher
 // session is kept; the command runs in a shell beside it.
 func logQuitDiagnostics(c *Context) {
-	active, clients := c.Session, c.Clients
-	defer func() { c.Session, c.Clients = active, clients }()
-	code, ses, err := runInShell(c, quitDiagnosticsCommand(harnessBinaryName(c.Agent)))
-	c.TB.Logf("quit diagnostics (exit %d, %v):\n%s", code, err, driver.StripANSI(ses.Output()))
+	code, ses, err := runInShellAsideForCleanup(c, quitDiagnosticsCommand(harnessBinaryName(c.Agent)))
+	output := ""
+	if ses != nil {
+		output = driver.StripANSI(ses.Output())
+	}
+	c.TB.Logf("quit diagnostics (exit %d, %v):\n%s", code, err, output)
 }
 
 // quitDiagnosticsCommand renders the shell diagnostics for a quit timeout:
