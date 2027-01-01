@@ -716,11 +716,10 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 func codexMCPKeyBinding(
 	document *configdecode.TransferDocument, server []string,
 ) (CredentialBinding, bool) {
-	endpoint, ok := codexMCPServerURL(lookupMember(document, append(slices.Clone(server), "url")...))
+	host, ok := remoteMCPHost(lookupMember(document, append(slices.Clone(server), "url")...))
 	if !ok {
 		return CredentialBinding{}, false
 	}
-	host := strings.ToLower(endpoint.Hostname())
 	return CredentialBinding{
 		Provider: "mcp-" + server[1], EnvVar: "", Hosts: []string{host}, Host: host,
 		HeaderField: codexAuthHeader, Form: ReferenceVariable,
@@ -779,24 +778,38 @@ func codexVariableKeyDecision(
 	return decision
 }
 
-// codexMCPServerURL parses an MCP server URL that names its https host
-// literally: a plain DNS name with no userinfo, query or fragment, and no
-// reference or dollar expansion.
-func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
+// remoteMCPHost parses an MCP server URL that names its https host literally:
+// a plain DNS name with no userinfo, query or fragment, and no reference or
+// dollar expansion. It returns the lower-cased host.
+func remoteMCPHost(node *configdecode.TransferValue) (string, bool) {
 	if node == nil || holdsReference(node.Scalar) ||
 		strings.Contains(node.Scalar, "$") ||
 		strings.ContainsFunc(node.Scalar, func(character rune) bool {
 			return unicode.IsSpace(character) || unicode.IsControl(character)
 		}) {
-		return nil, false
+		return "", false
 	}
 	endpoint, err := url.Parse(node.Scalar)
 	if err != nil || endpoint.Scheme != schemeHTTPS || endpoint.User != nil ||
 		strings.ContainsAny(node.Scalar, "?#") {
-		return nil, false
+		return "", false
 	}
 	host := strings.ToLower(endpoint.Hostname())
 	if !plainDNSName.MatchString(host) || ambiguousHostSpelling(host) {
+		return "", false
+	}
+	return host, true
+}
+
+// codexMCPServerURL parses an MCP server URL that names its https host
+// literally: a plain DNS name with no userinfo, query or fragment, and no
+// reference or dollar expansion.
+func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
+	if _, ok := remoteMCPHost(node); !ok {
+		return nil, false
+	}
+	endpoint, err := url.Parse(node.Scalar)
+	if err != nil {
 		return nil, false
 	}
 	return endpoint, true

@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -58,12 +59,53 @@ type hostFile struct {
 }
 
 func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, string) {
+	return hostFilesWithPaths(a, hostHome, strictTransfer, configpaths.Get())
+}
+
+func hostFilesWithPaths(
+	a agent.Agent, hostHome string, strictTransfer bool, paths configpaths.ConfigPaths,
+) ([]string, string) {
 	provisioner, ok := agent.AsProvisioner(a)
 	if !ok {
 		return nil, ""
 	}
 	agentName := a.Name()
 
+	selected, ruleSelected := hostFilesForRules(agentName, hostHome, strictTransfer, provisioner)
+	selected = append(selected, strictUnitMembers(agentName, hostHome, strictTransfer, ruleSelected)...)
+	if agentName == claudeCodeName && strictTransfer {
+		if file, ok := claudeMCPHostFile(hostHome, paths); ok {
+			selected = append(selected, file)
+		}
+	}
+	if content, ok := codexHooksFile(agentName, hostHome, strictTransfer); ok {
+		selected = append(selected, hostFile{
+			rel: codexHooksPath, path: filepath.Join(hostHome, codexHooksPath), data: content,
+		})
+	}
+	if len(selected) == 0 {
+		return nil, ""
+	}
+
+	// The relative paths are unique (each comes from a distinct host file), so a
+	// non-strict comparator orders identically to this one.
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="rel paths are unique, so <= and < order identically"
+	sort.Slice(selected, func(i, j int) bool { return selected[i].rel < selected[j].rel })
+	files := make([]string, len(selected))
+	digest := sha256.New()
+	for i, file := range selected {
+		files[i] = file.path
+		writeHashField(digest, []byte(file.rel))
+		writeHashField(digest, file.data)
+	}
+	return files, hex.EncodeToString(digest.Sum(nil))
+}
+
+// hostFilesForRules walks the agent's provision rules and returns the selected
+// host files and the relative paths the rules selected.
+func hostFilesForRules(
+	agentName, hostHome string, strictTransfer bool, provisioner agent.Provisioner,
+) ([]hostFile, map[string]bool) {
 	var selected []hostFile
 	ruleSelected := map[string]bool{}
 	for _, rule := range agent.ProvisionRulesWithoutContentTrees(provisioner.ProvisionRules()) {
@@ -89,28 +131,19 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 			selected = append(selected, hostFile{rel: rel, path: hostPath, data: content})
 		}
 	}
-	selected = append(selected, strictUnitMembers(agentName, hostHome, strictTransfer, ruleSelected)...)
-	if content, ok := codexHooksFile(agentName, hostHome, strictTransfer); ok {
-		selected = append(selected, hostFile{
-			rel: codexHooksPath, path: filepath.Join(hostHome, codexHooksPath), data: content,
-		})
-	}
-	if len(selected) == 0 {
-		return nil, ""
-	}
+	return selected, ruleSelected
+}
 
-	// The relative paths are unique (each comes from a distinct host file), so a
-	// non-strict comparator orders identically to this one.
-	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="rel paths are unique, so <= and < order identically"
-	sort.Slice(selected, func(i, j int) bool { return selected[i].rel < selected[j].rel })
-	files := make([]string, len(selected))
-	digest := sha256.New()
-	for i, file := range selected {
-		files[i] = file.path
-		writeHashField(digest, []byte(file.rel))
-		writeHashField(digest, file.data)
+// claudeMCPHostFile is the host file the menu offer and source hash include
+// when the host state file projects at least one MCP server: its data is the
+// canonical projection, never the rest of the state file.
+func claudeMCPHostFile(hostHome string, paths configpaths.ConfigPaths) (hostFile, bool) {
+	statePath := claudeStateHostPath(hostHome, claudeConfigDirFromHost(nil))
+	projection := readClaudeMCPProjection(statePath, paths.WorkspaceRoot())
+	if projection.serverCount == 0 || projection.unreadable || projection.missing {
+		return hostFile{}, false
 	}
-	return files, hex.EncodeToString(digest.Sum(nil))
+	return hostFile{rel: claudeStateFile, path: statePath, data: projection.content}, true
 }
 
 // selectHostPaths returns the host paths under hostHome the provision rule

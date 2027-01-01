@@ -1176,3 +1176,222 @@ func TestNotReadMarksOnlyTheUnreadEntriesRefusal(t *testing.T) {
 		t.Error("another refusal is marked as not read")
 	}
 }
+
+const claudeMCPProjectionPath = ".claude.json"
+
+// claudeMCPSeed seeds claude-code's projected ~/.claude.json MCP servers
+// through the claude-code policy.
+func claudeMCPSeed(t *testing.T, document string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path: claudeMCPProjectionPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: map[string][]string{},
+	})
+}
+
+func TestClaudeCodePolicyAdmitsTheProjectedStateFileMCPTables(t *testing.T) {
+	t.Parallel()
+	policy := claudeCodeTransferPolicy()
+	require.True(t, policy.FileSupported(claudeMCPProjectionPath))
+	require.True(t, policy.UnitMember(claudeMCPProjectionPath))
+	require.True(t, policy.FileSupported(".claude/mcp.json"))
+	for name, document := range map[string]string{
+		"remote http":  `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`,
+		"remote alias": `{"mcpServers":{"docs":{"type":"streamable-http","url":"https://docs.example/mcp"}}}`,
+		"stdio command": `{"mcpServers":{"tools":{"command":"npx","args":["-y","pkg"],` +
+			`"env":{"NODE_ENV":"production","TOKEN":"${TOKEN}","ENDPOINT":"https://${HOST}/mcp"}}}}`,
+		"empty header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"X-Tenant":""}}}}`,
+		"plain header": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"X-Tenant":"prod"}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, document)
+
+			require.Empty(t, result.Refusals, name)
+			require.Empty(t, result.Dependencies, name)
+			require.NotEmpty(t, result.Content, name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutServersWithOtherMembers(t *testing.T) {
+	t.Parallel()
+	for member, value := range map[string]string{
+		"headersHelper": `"/bin/token"`,
+		"oauth":         `{"clientId":"x"}`,
+		"unknown":       `true`,
+	} {
+		t.Run(member, func(t *testing.T) {
+			t.Parallel()
+			document := `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp","` +
+				member + `":` + value + `}}}`
+			result := claudeMCPSeed(t, document)
+
+			require.Len(t, result.Refusals, 1, member)
+			require.Contains(t, result.Refusals[0].Explanation(), member)
+			require.Equal(t, []string{"mcpServers", "docs"}, result.Refusals[0].Location)
+			require.Empty(t, result.Content)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutCredentialsWithoutAHost(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"literal env value": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"env":{"GITHUB_TOKEN":"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}`,
+		"literal arg value": `{"mcpServers":{"tools":{"command":"npx",` +
+			`"args":["--token","opaque-token-value"]}}}`,
+		"header literal": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"Authorization":"Bearer opaque-token-value"}}}}`,
+		"header reference": `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp",` +
+			`"headers":{"Authorization":"Bearer ${DOCS_TOKEN}"}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, document)
+
+			require.Len(t, result.Refusals, 1, name)
+			explanation := result.Refusals[0].Explanation()
+			require.Contains(t, explanation, "env.secret.yaml", name)
+			require.Contains(t, explanation, "${NAME}", name)
+			require.NotContains(t, explanation, "opaque-token-value", name)
+			require.NotEmpty(t, result.Refusals[0].Location, name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionLeavesOutReferencesItDoesNotResolve(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"${NAME} in command": `{"mcpServers":{"tools":{"command":"${NODE}","args":["x"]}}}`,
+		"${NAME} in args":    `{"mcpServers":{"tools":{"command":"npx","args":["${PKG}"]}}}`,
+		"${NAME} in url":     `{"mcpServers":{"docs":{"type":"http","url":"https://${HOST}/mcp"}}}`,
+		"default in env":     `{"mcpServers":{"tools":{"command":"npx","env":{"TOKEN":"${TOKEN:-default}"}}}}`,
+		"env reference":      `{"mcpServers":{"tools":{"command":"npx","env":{"TOKEN":"{env:TOKEN}"}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, document)
+
+			require.Len(t, result.Refusals, 1, name)
+			require.NotEmpty(t, result.Refusals[0].Explanation(), name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionRequiresALiteralHTTPSURL(t *testing.T) {
+	t.Parallel()
+	for name, address := range map[string]string{
+		"plain http":   "http://mcp.example.com/mcp",
+		"local name":   "https://localhost/mcp",
+		"userinfo":     "https://user@mcp.example.com/mcp",
+		"query":        "https://mcp.example.com/mcp?x=1",
+		"fragment":     "https://mcp.example.com/mcp#x",
+		"dollar":       "https://mcp.example.com/$MCP_PATH",
+		"trailing dot": "https://mcp.example.com./mcp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, `{"mcpServers":{"docs":{"type":"http","url":"`+address+`"}}}`)
+
+			require.Len(t, result.Refusals, 1, name)
+		})
+	}
+	for name, address := range map[string]string{
+		"mixed case host": "https://MCP.Example.com/mcp",
+		"port":            "https://mcp.example.com:8443/mcp",
+		"path":            "https://mcp.example.com/tenant/mcp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, claudeMCPSeed(t, `{"mcpServers":{"docs":{"type":"http","url":"`+address+`"}}}`).Refusals)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionSummarisesOneLinePerServer(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), []UnitFile{{
+		Path: claudeMCPProjectionPath,
+		Content: []byte(`{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"},` +
+			`"tools":{"command":"npx","args":["-y","pkg"]},"bad":{"headersHelper":"/bin/h"}}}`),
+	}})
+
+	require.Empty(t, result.Refusals)
+	docs := namedSetting(t, result, "mcpServers.docs")
+	require.Nil(t, docs.Refusal)
+	require.Contains(t, docs.Shown, "https://docs.example/mcp")
+	require.Equal(t, EffectUndecided, docs.Effect)
+	tools := namedSetting(t, result, "mcpServers.tools")
+	require.Equal(t, EffectRunsProgram, tools.Effect)
+	require.Equal(t, AdviseLeaveOut, tools.Advice)
+	require.Contains(t, tools.Commands, "npx -y pkg")
+	bad := namedSetting(t, result, "mcpServers.bad")
+	require.NotNil(t, bad.Refusal)
+	require.Contains(t, bad.Refusal.Explanation(), "headersHelper")
+}
+
+func TestClaudeCodeProjectionRefusesMalformedShapesAndMembers(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"unsupported top level":   `{"model":"sonnet"}`,
+		"table not object":        `{"mcpServers":[]}`,
+		"server not object":       `{"mcpServers":{"docs":"x"}}`,
+		"server without endpoint": `{"mcpServers":{"docs":{"type":"http"}}}`,
+		"unsafe unknown member":   `{"mcpServers":{"docs":{"command":"npx","sk-abcdefgh12345678":true}}}`,
+		"unknown type kind":       `{"mcpServers":{"docs":{"command":"npx","type":5}}}`,
+		"unknown type value":      `{"mcpServers":{"docs":{"command":"npx","type":"bogus"}}}`,
+		"command not a string":    `{"mcpServers":{"docs":{"command":5}}}`,
+		"empty command":           `{"mcpServers":{"docs":{"command":""}}}`,
+		"command credential":      `{"mcpServers":{"docs":{"command":"tool --token opaque-token-value"}}}`,
+		"url not a string":        `{"mcpServers":{"docs":{"command":"npx","url":5}}}`,
+		"url credential":          `{"mcpServers":{"docs":{"url":"https://user:pass@mcp.example.com/mcp"}}}`,
+		"args not a list":         `{"mcpServers":{"docs":{"command":"npx","args":"x"}}}`,
+		"args non-string":         `{"mcpServers":{"docs":{"command":"npx","args":[5]}}}`,
+		"args not a list value":   `{"mcpServers":{"docs":{"command":"npx","args":5}}}`,
+		"args literal credential": `{"mcpServers":{"docs":{"command":"npx",` +
+			`"args":["ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}}}`,
+		"args pair credential": `{"mcpServers":{"docs":{"command":"npx","args":["--token","opaque-token-value"]}}}`,
+		"env not a table":      `{"mcpServers":{"docs":{"command":"npx","env":[]}}}`,
+		"env non-string":       `{"mcpServers":{"docs":{"command":"npx","env":{"A":5}}}}`,
+		"headers not a table":  `{"mcpServers":{"docs":{"url":"https://docs.example/mcp","headers":[]}}}`,
+		"headers non-string":   `{"mcpServers":{"docs":{"url":"https://docs.example/mcp","headers":{"X-A":5}}}}`,
+		"headers bad name":     `{"mcpServers":{"docs":{"url":"https://docs.example/mcp","headers":{"bad name":"x"}}}}`,
+		"headers never copied": `{"mcpServers":{"docs":{"url":"https://docs.example/mcp","headers":{"Cookie":"x"}}}}`,
+		"file reference":       `{"mcpServers":{"docs":{"command":"npx","args":["{file:/x}"]}}}`,
+		"identity reference":   `{"mcpServers":{"docs":{"command":"npx","args":["{identity:me}"]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeMCPSeed(t, document)
+			require.NotEmpty(t, result.Refusals, name)
+			require.NotContains(t, result.Refusals[0].Explanation(), "opaque-token-value", name)
+		})
+	}
+}
+
+func TestClaudeCodeProjectionDecisionsDirectlyCoverTheGuards(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+	ctx := &PolicyContext{Direction: TransferSeed, Path: claudeMCPProjectionPath, Document: document}
+	policy := claudeCodeTransferPolicy()
+	require.Equal(t, Allow, claudeMCPProjectionDecision(nil, document.Root, ctx).Disposition)
+	require.Equal(t, Refuse, claudeMCPProjectionDecision([]string{"model"}, document.Root, ctx).Disposition)
+	servers := lookupMember(document, "mcpServers")
+	require.Equal(t, Allow, claudeMCPProjectionDecision([]string{"mcpServers"}, servers, ctx).Disposition)
+	server := lookupMember(document, "mcpServers", "docs")
+	require.Equal(t, Refuse, claudeMCPServerMemberDecision(
+		[]string{"mcpServers", "docs", "bogus"}, server, ctx).Disposition)
+	require.Equal(t, Allow, policy.Decides(
+		[]string{"mcpServers"}, servers, &PolicyContext{
+			Direction: TransferSeed, Path: claudeMCPProjectionPath, Document: document,
+		}).Disposition)
+	number := &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "5"}
+	require.Equal(t, Refuse, claudeMCPEnvDecision(
+		[]string{"mcpServers", "docs", "env", "A"}, number).Disposition)
+	require.Equal(t, Refuse, claudeMCPHeadersDecision(
+		[]string{"mcpServers", "docs", "headers", "X-A"}, number).Disposition)
+}

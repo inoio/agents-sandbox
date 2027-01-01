@@ -125,15 +125,29 @@ func (run seedRun) existingCopies(policy transfer.TransferPolicy) []string {
 	}
 	var existing []string
 	for _, entry := range entries {
-		if policy.FileSupported(entry.Name()) {
-			existing = append(existing, filepath.Join(run.targetDir, entry.Name()))
+		if !policy.FileSupported(entry.Name()) {
+			continue
 		}
+		if entry.Name() == claudeMCPFile && run.agentName == claudeCodeName && !run.claudeMCPProjectionPresent() {
+			continue
+		}
+		existing = append(existing, filepath.Join(run.targetDir, entry.Name()))
 	}
 	return existing
 }
 
+// claudeMCPProjectionPresent reports whether the host state file currently
+// projects at least one MCP server for the strict claude-code import.
+func (run seedRun) claudeMCPProjectionPresent() bool {
+	if run.agentName != claudeCodeName || !run.strict || run.paths == nil || run.hostHome == "" {
+		return false
+	}
+	_, ok := claudeMCPStateMember(run.hostHome, run.paths, run.lookupEnv)
+	return ok
+}
+
 func (run seedRun) managedTarget(file admittedTransfer) string {
-	return filepath.Join(run.targetDir, filepath.Base(file.hostPath))
+	return filepath.Join(run.targetDir, claudeManagedCopyName(file.hostPath))
 }
 
 // installOutcome is what installTransferred did: the secrets it migrated and

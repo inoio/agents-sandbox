@@ -120,3 +120,37 @@ func TestRefusalWithoutAskingNamesNoSettingThatCannotBeTaken(t *testing.T) {
 	require.Contains(t, refusal, "open")
 	require.NotContains(t, refusal, "refused")
 }
+
+func TestAnnotateClaudeMCPScopesNamesEachServerAndItsRefusal(t *testing.T) {
+	t.Parallel()
+	review := transfer.ImportReview{
+		Settings: []transfer.ImportSetting{
+			{File: "/other/settings.json", Paths: [][]string{{claudeMCPServersKey, "docs"}}},
+			{File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey}}},
+			{File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "unknown"}}},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "docs"}},
+				Shown: "https://docs.example/mcp",
+			},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "bad"}},
+				Refusal: &transfer.TransferRefusal{Reason: transfer.ReasonValueOutsideDomain},
+			},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "bad2"}},
+				Refusal: &transfer.TransferRefusal{
+					Reason: transfer.ReasonValueOutsideDomain, Meaning: "has a member",
+				},
+				Shown: "x",
+			},
+		},
+		LeftOutPaths: nil, Refusals: nil, PlainTextProviders: nil, PlainTextCollisions: nil,
+	}
+	annotated := annotateClaudeMCPScopes(review,
+		map[string]string{"docs": "local", "bad": "user", "bad2": "user"})
+
+	require.Equal(t, "https://docs.example/mcp (local scope)", annotated.Settings[3].Shown)
+	require.Equal(t, "user scope", annotated.Settings[4].Refusal.Meaning)
+	require.Equal(t, "has a member (user scope)", annotated.Settings[5].Refusal.Meaning)
+	require.Equal(t, "x (user scope)", annotated.Settings[5].Shown)
+}

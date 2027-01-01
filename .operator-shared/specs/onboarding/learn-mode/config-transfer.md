@@ -812,9 +812,10 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   never-offered, never-saved treatment) and
   `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out.
-  The `mcpServers` table refuses too (`value-outside-domain`), with the meaning
-  `claude-code does not read servers from settings.json`: the import never offers the table's servers and lists them as
-  not imported, and no program check or node proposal reaches them. The write-back still leaves a session's table to the
+  The `mcpServers` table of settings.json refuses too (`value-outside-domain`), with the meaning
+  `claude-code does not read servers from settings.json`: the import never offers that table's servers from settings.json
+  and lists them as not imported, and no program check or node proposal reaches them; the state file's servers are
+  imported by the [MCP server contract](#claude-code-mcp-servers) instead. The write-back still leaves a session's table to the
   user tier, so the table is not refused there for being unread; the pattern and baseline checks apply as for any unreviewed setting. `hooks`, `statusLine` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
@@ -918,6 +919,44 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
+
+### claude-code MCP servers
+
+The strict claude-code host seed imports the user- and local-scope MCP servers of `~/.claude.json`, the file a host
+`CLAUDE_CONFIG_DIR` moves. The file is read with a plain host read that follows the path and is bounded by
+`configread.MaxBytes`; a relative `CLAUDE_CONFIG_DIR` resolves against the directory agents-sandbox was launched in, as
+Claude Code does. A missing file reads as nothing; an unreadable, over-bound or non-JSON file imports no server and is
+reported without content. The decode is the standard library's strict JSON into the top-level `mcpServers` table and
+`projects[<root>].mcpServers`, where `<root>` is the checkout bound as `/workspace`; local wins per server name. Only
+those two tables leave the file: no other project's entry is read into the projection, and nothing else of the file is
+copied, logged, shown or hashed. `~/.claude.json` is never a read-back or write-back path and is not a `ConfigUnit`
+file; the projection is a synthetic document the policy accepts beside `settings.json` in the same strict walk and
+summary.
+
+The projection is `{"mcpServers": {...}}`, reviewed by the claude-code strict policy and installed at
+`<per-slug scope>/claude/mcp.json`; provisioning merges `mcp.json` from the launcher scopes into the VM's
+`~/.claude.json` user-scope servers. An existing managed `mcp.json` is never overwritten. The menu offers "Learn from my
+host setup" when the only host config is a server in either scope; the source hash covers the canonical projection
+only, so Claude Code's state writes to the rest of the file do not change it. No state file, or no servers, leaves the
+offer silent and the report empty.
+
+Each server is taken over or left out in the import summary, one line per server, with its scope and its command or
+URL. Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`; a server with any other member
+(`headersHelper`, `oauth`, unknown ones) is left out and named. `type` is one of `stdio`, `http`, `streamable-http`,
+`sse`, `ws`, and a server needs a `command` or a `url`. A `command` runs a program and is never preselected; the
+`seed_programs.go` program and Node checks apply. A remote `url` follows the shared `remoteMCPHost` rule with codex:
+`https`, a literal DNS host, no userinfo, query, fragment or dollar expansion; claude-code leaves references in it out.
+A literal credential in `env`, `url` or `args` leaves the server out, with a message naming `env.secret.yaml` and
+`${NAME}`: no host scopes it. Whole `${NAME}` references in `env` stay and resolve from the sandbox environment and are
+no secret dependency; any `${VAR:-default}`, `{env:NAME}` or other reference in `env`, and any `${NAME}` or other
+reference in `url`, `command` or `args`, leaves the server out. A header that is a credential or a reference needs a
+secret and leaves the server out with the reason naming `env.secret.yaml` and `${NAME}`; a plain non-credential header
+is admitted. Literal credentials of the projection join the [screened values](#screened-values), also for a server left
+out, read from the projection only; a left-out server stays on the host and is named with its reason.
+
+The strict write-back reads neither `~/.claude.json` nor `mcp.json`; the `mcpServers` table of `settings.json` stays
+refused as [above](#claude-code-settingsjson). Without `strict-config-transfer`, step 1's not-imported note stays and
+no server is imported.
 
 ### codex `config.toml`
 

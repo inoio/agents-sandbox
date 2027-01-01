@@ -231,6 +231,11 @@ or is not a JSON object is left alone with a warning. A change that a running Cl
 the very moment the launcher rewrites it can be lost (the launcher writes only when the merged file changed, whether a
 server entry changed or a state default the launcher fills in was missing).
 
+With `experimental.strict-config-transfer` on, "Learn from my host setup" imports the user- and local-scope MCP servers
+of the host's `~/.claude.json` (local wins per name) into this per-slug `claude/mcp.json`, leaving servers that need a
+secret or have a member such as `headersHelper` or `oauth` on the host with the reason. The import takes over only the
+admitted server fields and never copies the rest of the state file.
+
 To add a server by hand inside the sandbox instead, run
 `claude mcp add --scope user --transport http <name> <url>`; servers under names the launcher does not own stay in the
 file. Keep credentials out of `mcp.json` as for every file in these config directories — see

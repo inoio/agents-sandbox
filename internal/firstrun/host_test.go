@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -665,4 +666,45 @@ func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("HostFiles blocked on a FIFO unit member")
 	}
+}
+
+// TestHostFilesOffersClaudeCodeStateServersAndHashesOnlyTheProjection pins
+// that a host whose only setup is MCP servers in ~/.claude.json gets the
+// "Learn from my host setup" offer, and that the source hash covers only the
+// canonical projection: writes to the state file's other keys do not change it.
+func TestHostFilesOffersClaudeCodeStateServersAndHashesOnlyTheProjection(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	claude, ok := agent.Lookup("claude-code")
+	require.True(t, ok)
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome,
+		`{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}},"primaryApiKey":"sk-untold-value"}`)
+
+	files, digest := HostFiles(claude, hostHome, true)
+
+	require.Equal(t, []string{filepath.Join(hostHome, claudeStateFile)}, files)
+	require.NotEmpty(t, digest)
+
+	writeClaudeState(t, hostHome,
+		`{"mcpServers":{"docs":{"url":"https://docs.example/mcp","type":"http"}},"numStartups":12345678901234567}`)
+	_, rewritten := HostFiles(claude, hostHome, true)
+	require.Equal(t, digest, rewritten, "an unrelated state write or member reorder keeps the hash")
+
+	writeClaudeState(t, hostHome,
+		`{"mcpServers":{"docs":{"type":"http","url":"https://other.example/mcp"}},"numStartups":12345678901234567}`)
+	_, changed := HostFiles(claude, hostHome, true)
+	require.NotEqual(t, digest, changed, "a changed server re-arms the offer")
+
+	writeClaudeState(t, hostHome, `{"projects":{},"primaryApiKey":"sk-untold-value"}`)
+	offeredFiles, offeredHash := HostFiles(claude, hostHome, true)
+	require.Empty(t, offeredFiles, "no servers means no state-file host setup")
+	require.Empty(t, offeredHash)
+	require.Empty(t, HostFilesNonStrict(t, claude, t.TempDir()))
+}
+
+func HostFilesNonStrict(t *testing.T, a agent.Agent, home string) []string {
+	t.Helper()
+	writeClaudeState(t, home, `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`)
+	files, _ := HostFiles(a, home, false)
+	return files
 }

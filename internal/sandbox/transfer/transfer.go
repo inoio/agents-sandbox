@@ -144,7 +144,10 @@ func (b CredentialBinding) HeaderFields() []string {
 // PolicyContext is what a policy may consult beyond the entry itself.
 type PolicyContext struct {
 	Direction Direction
-	Document  *configdecode.TransferDocument
+	// Path is the file path of the document being walked, as TransferRequest
+	// names it.
+	Path     string
+	Document *configdecode.TransferDocument
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
@@ -691,6 +694,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction:           req.Direction,
+			Path:                req.Path,
 			Document:            document,
 			DeclaredEnvVars:     req.DeclaredEnvVars,
 			HeaderScopes:        req.HeaderScopes,

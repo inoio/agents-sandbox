@@ -413,7 +413,7 @@ func (run seedRun) unitRequest(
 	var readable []int
 	for index, member := range members {
 		results[index].file = transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
-		content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
+		content, ok := run.memberContent(member)
 		if !ok {
 			// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
 			results[index].refusal = fmt.Sprintf(
@@ -547,4 +547,14 @@ func crossMemberRefusals(
 func emptyTransferResult() transfer.TransferResult {
 	//exhaustruct:ignore // no walk ran, so every field is empty
 	return transfer.TransferResult{}
+}
+
+// memberContent reads the content the unit walk sees for member: claude-code's
+// host state file walks as its projected MCP server document, everything else
+// through the regular capped read.
+func (run seedRun) memberContent(member seedCandidate) ([]byte, bool) {
+	if run.strict && run.agentName == claudeCodeName && isClaudeStatePath(member.path) {
+		return claudeMCPProjectionForMember(member.hostPath, run.paths.WorkspaceRoot())
+	}
+	return readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
 }
