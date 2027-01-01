@@ -18,6 +18,20 @@ const claudeCodeBinaryName = "claude"
 // merge with the user's and the project's, and neither can turn them off.
 const claudeCodeHooksPath = "/etc/claude-code/managed-settings.d/50-agents-sandbox.json"
 
+// claudeEnvKeyVar is the env var claude-code reads a console API key from: the
+// secret mechanism injects it into the VM.
+const claudeEnvKeyVar = "ANTHROPIC_API_KEY"
+
+// claudeEnvKeyPlaceholder is the value the secret mechanism injects for
+// claudeEnvKeyVar: env secrets hand the VM the variable's reference form, and
+// the model transport substitutes the real key into the traffic. It is 20
+// characters, the length claude-code records an env-key answer by, so the form
+// it stores for the injected value is the placeholder itself.
+const claudeEnvKeyPlaceholder = "${" + claudeEnvKeyVar + "}"
+
+// claudeCodeStatePath is claude-code's global state file, home-relative.
+const claudeCodeStatePath = ".claude.json"
+
 type claudeCodeProfile struct{}
 
 func (claudeCodeProfile) Name() string          { return claudeCodeName }
@@ -102,14 +116,26 @@ func (claudeCodeProfile) LoginHosts() map[string][]string {
 
 // StateDefaults pre-accepts Claude Code's folder-trust question for the
 // workspace in ~/.claude.json, its state file: the user chose the directory on
-// the host, and the VM is the isolation boundary.
+// the host, and the VM is the isolation boundary. It also pre-approves the env
+// key's placeholder, as a whole value that fills a missing key only: claude-code
+// asks once whether to use an API key from its environment and remembers the
+// answer by the key's last 20 characters, the placeholder is 20 characters —
+// the only value ANTHROPIC_API_KEY takes in the VM, and one no real key can
+// match — so the recorded form is the placeholder, and the injected value it
+// then finds in its environment matches it. An answer claude-code already
+// recorded, a "No" included, is kept byte-for-byte.
 func (claudeCodeProfile) StateDefaults() []StateDefault {
-	return []StateDefault{{
-		Path: ".claude.json",
-		Keys: map[string]any{"projects": map[string]any{
-			mounts.WorkspaceMountPath: map[string]any{"hasTrustDialogAccepted": true},
-		}},
-	}}
+	return []StateDefault{
+		{
+			Path: claudeCodeStatePath,
+			Keys: map[string]any{
+				"projects": map[string]any{mounts.WorkspaceMountPath: map[string]any{
+					"hasTrustDialogAccepted": true,
+				}},
+				"customApiKeyResponses": IfAbsent{"approved": []string{claudeEnvKeyPlaceholder}},
+			},
+		},
+	}
 }
 
 func (claudeCodeProfile) AttachCommand(_ string, args []string) string {

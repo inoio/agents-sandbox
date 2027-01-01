@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -157,6 +159,112 @@ func TestLoadConfigFilesCarriesTheAgentsStateDefaults(t *testing.T) {
 	plain, _ := agent.Lookup("codex")
 	if got := stateDefaultsFor(plain, "/home/dev"); len(got) != 0 {
 		t.Errorf("stateDefaultsFor(codex) = %+v, want none", got)
+	}
+}
+
+// TestMergeStateDefaultsKeepsStoredEnvKeyAnswers: claude-code's answer about
+// the env key sits in customApiKeyResponses, and the launcher's approval is
+// declared as a whole value that fills a missing key only: whatever claude-code
+// recorded there — a rejection, an approval of another key, or an empty table —
+// is kept byte-for-byte through the merge, and only a file without the object
+// gains the pre-approval. The trust default fills its missing key regardless.
+func TestMergeStateDefaultsKeepsStoredEnvKeyAnswers(t *testing.T) {
+	const answeredElsewhere = "claude0000answer0012"
+	a, _ := agent.Lookup("claude-code")
+	defaults := stateDefaultsFor(a, "/home/dev")
+	if len(defaults) != 1 {
+		t.Fatalf("stateDefaultsFor = %+v, want one default for .claude.json", defaults)
+	}
+	acceptedTrust := `"projects":{"/workspace":{"hasTrustDialogAccepted":true}}`
+	cases := map[string]struct {
+		content     string
+		wantChanged bool
+		responses   map[string]any
+	}{
+		// A state file without customApiKeyResponses gains the pre-approval.
+		"a state file without the object gains the approval": {
+			`{"numStartups":3}`,
+			true,
+			map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+		},
+		"a stored answer survives the merge of an otherwise changed file": {
+			`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"],"approved":["` +
+				answeredElsewhere + `"]}}`,
+			true,
+			map[string]any{
+				"approved": []any{answeredElsewhere},
+				"rejected": []any{"${ANTHROPIC_API_KEY}"},
+			},
+		},
+		// The answer is kept byte-for-byte: with the trust already accepted
+		// nothing is missing, so the merge changes nothing and rewrites no file.
+		"a stored rejection of the placeholder is left alone": {
+			`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+		"a stored approval of another key is left alone": {
+			`{"customApiKeyResponses":{"approved":["` + answeredElsewhere + `"]},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+		"an empty object is left alone": {
+			`{"customApiKeyResponses":{},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+	}
+	for name, tc := range cases {
+		merged, changed, ok := mergeStateDefaults([]byte(tc.content), defaults[0].Keys)
+		if changed != tc.wantChanged || !ok {
+			t.Errorf("%s: changed, ok = %v, %v; want %v, true", name, changed, ok, tc.wantChanged)
+			continue
+		}
+		if !changed {
+			if tc.responses != nil {
+				t.Fatalf("%s: nothing was merged, want %v evaluated", name, tc.responses)
+			}
+			continue
+		}
+		var document map[string]any
+		if err := json.Unmarshal(merged, &document); err != nil {
+			t.Fatalf("%s: merged is not JSON: %v", name, err)
+		}
+		projects, _ := document["projects"].(map[string]any)
+		workspace, _ := projects["/workspace"].(map[string]any)
+		if workspace["hasTrustDialogAccepted"] != true {
+			t.Errorf("%s: merged = %s, want the trust accepted", name, merged)
+		}
+		if diff := cmp.Diff(tc.responses, document["customApiKeyResponses"]); diff != "" {
+			t.Errorf("%s: customApiKeyResponses (-want +got):\n%s", name, diff)
+		}
+	}
+}
+
+// TestProvisionNeverRewritesAStoredEnvKeyAnswer: a settled claude-code state
+// file holds both the accepted trust and the key answer it recorded; provisioning
+// must leave exactly that file on disk, byte-for-byte.
+func TestProvisionNeverRewritesAStoredEnvKeyAnswer(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	stateDefaults := stateDefaultsFor(a, "/home/dev")
+	settled := []byte(`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` +
+		`"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}`)
+	cf := &ConfigFiles{StateDefaults: stateDefaults}
+	fs := newProvisionTestFS(map[string][]byte{claudeState: settled})
+	if _, err := Provision(
+		context.Background(),
+		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
+		cf,
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if _, written := fs.Writes[claudeState+stateTempSuffix]; written {
+		t.Errorf("a settled state file with a stored answer was rewritten")
+	}
+	if content, err := fs.Read(context.Background(), claudeState); err != nil ||
+		!bytes.Equal(content, settled) {
+		t.Errorf("the stored answer changed: %q, %v", content, err)
 	}
 }
 

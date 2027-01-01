@@ -1573,28 +1573,30 @@ func TestStepAnswerHomeVolumeOfferRacesTheTUIPastADelayedReadinessMarker(t *test
 	}
 }
 
-// TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog pins the harness-dialog
-// shape between the offer and the ready marker: claude-code launched with an
-// imported env key asks about the key before its splash, so the step treats the
-// dialog as the launch's own progress instead of waiting the budget out, and
-// answers nothing that belongs to the approval step after it.
-func TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog(t *testing.T) {
+// TestStepAnswerHomeVolumeOfferWaitsPastTheEnvKeyDialog pins the imported-key
+// shape: claude-code no longer asks about the key agents-sandbox pre-approved,
+// so the question's marker is not among the race markers and the step keeps
+// waiting for the harness's own readiness signal before it resolves.
+func TestStepAnswerHomeVolumeOfferWaitsPastTheEnvKeyDialog(t *testing.T) {
 	t.Parallel()
-	script := "echo 'Detected a custom API key in your environment'; read marker; exit 5"
+	script := "echo 'Detected a custom API key in your environment'; sleep 0.15; echo '📁 /workspace'; read marker; exit 5"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	c := &Context{
 		TB:            t,
 		Session:       ses,
 		Agent:         claudeCodeAgentName,
 		Harness:       Harnesses[claudeCodeAgentName],
-		Spec:          driver.Spec{ReadyMarker: "Claude Code"},
+		Spec:          driver.Spec{ReadyMarker: "📁 /workspace"},
 		TimeoutFactor: shortStepBudget(t),
 	}
 	if err := StepAnswerHomeVolumeOffer().Run(c); err != nil {
 		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
 	}
-	if ses.HasExited() {
-		t.Fatalf("child exited although the step raced the env-key dialog and wrote nothing")
+	if !strings.Contains(driver.StripANSI(ses.Output()), "📁 /workspace") {
+		t.Fatalf(
+			"the step returned at the env-key question instead of the harness marker:\n%s",
+			driver.StripANSI(ses.Output()),
+		)
 	}
 }
 
