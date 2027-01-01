@@ -44,6 +44,12 @@ func TestParseGoDocTargets(t *testing.T) {
 				"var _ = SectionURL(\"install\", \"bad/anchor\")\n",
 		},
 		{
+			name: "non-identifier callees ignored",
+			content: "package fixture\n\n" +
+				"var _ = func(page, anchor string) string { return page }(\"install\", \"a\")\n" +
+				"var _ = (SectionURL)(\"install\", \"b\")\n",
+		},
+		{
 			name:    "raw and interpreted literal values",
 			content: "package fixture\n\nvar _ = SectionURL(`troubleshooting`, `a`)\nvar _ = SectionURL(\"install\", \"b\")\n",
 			want: []goDocTarget{
@@ -215,6 +221,29 @@ func TestCheckGoLinks(t *testing.T) {
 		}
 		if len(violations) != 1 || violations[0].Path != "cmd/app/main.go" {
 			t.Fatalf("violations = %+v", violations)
+		}
+	})
+}
+
+func TestGoSourceFiles(t *testing.T) {
+	t.Run("skips non-directory tree", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureFile(t, fixturePath(root, "cmd"), "not a directory\n")
+		files, err := goSourceFiles(root)
+		if err != nil {
+			t.Fatalf("goSourceFiles() error = %v", err)
+		}
+		if len(files) != 0 {
+			t.Fatalf("goSourceFiles() = %+v, want none", files)
+		}
+	})
+
+	t.Run("propagates stat error", func(t *testing.T) {
+		root := t.TempDir()
+		rootFile := fixturePath(root, "rootfile")
+		writeFixtureFile(t, rootFile, "x\n")
+		if _, err := goSourceFiles(rootFile); err == nil {
+			t.Fatal("goSourceFiles() error = nil, want stat error")
 		}
 	})
 }

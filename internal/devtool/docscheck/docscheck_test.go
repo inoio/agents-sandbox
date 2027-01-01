@@ -1,6 +1,8 @@
 package docscheck
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -297,6 +299,13 @@ func TestCheckResolvesLinks(t *testing.T) {
 			},
 		},
 		{
+			name: "root site index link",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, fixturePath(root, "docs/index.md"), "# Home\n\n## Start\n")
+				appendFixtureFile(t, fixturePath(root, "README.md"), "\n[Start]("+siteURL("#start")+")\n")
+			},
+		},
+		{
 			name: "ignored docs trees",
 			mutate: func(t *testing.T, root string) {
 				writeFixtureFile(t, fixturePath(root, "docs/_site/note.md"), "[Missing]({% link nope.md %})\n")
@@ -376,6 +385,136 @@ func TestCheckSiteLinkMissingIndexPages(t *testing.T) {
 	}}
 	if !slices.Equal(violations, want) {
 		t.Fatalf("violations = %+v, want %+v", violations, want)
+	}
+}
+
+func TestCheckReportsReadErrors(t *testing.T) {
+	sentinel := errors.New("read failed")
+	t.Run("root markdown", func(t *testing.T) {
+		root := checkFixture(t)
+		stubReadError(t, fixturePath(root, "README.md"), sentinel)
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+	t.Run("docs markdown", func(t *testing.T) {
+		root := checkFixture(t)
+		stubReadError(t, fixturePath(root, "docs/introduction.md"), sentinel)
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+	t.Run("go source", func(t *testing.T) {
+		root := checkFixture(t)
+		stubReadError(t, fixturePath(root, "internal/fixture/fixture.go"), sentinel)
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+	t.Run("deferred docs page", func(t *testing.T) {
+		root := checkFixture(t)
+		writeFixtureFile(t, fixturePath(root, "docs/superpowers/hidden.md"), "# Hidden\n")
+		appendFixtureFile(
+			t,
+			fixturePath(root, "README.md"),
+			"\n[Hidden]("+siteURL("superpowers/hidden.html#hidden")+")\n",
+		)
+		stubReadError(t, fixturePath(root, "docs/superpowers/hidden.md"), sentinel)
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+}
+
+func TestCheckReportsWalkErrors(t *testing.T) {
+	sentinel := errors.New("walk failed")
+	t.Run("docs tree", func(t *testing.T) {
+		root := checkFixture(t)
+		previous := walkDirectory
+		t.Cleanup(func() { walkDirectory = previous })
+		walkDirectory = func(path string, fn fs.WalkDirFunc) error {
+			return fn(path, nil, sentinel)
+		}
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+	t.Run("go tree", func(t *testing.T) {
+		root := checkFixture(t)
+		previous := walkDirectory
+		t.Cleanup(func() { walkDirectory = previous })
+		walkDirectory = func(path string, fn fs.WalkDirFunc) error {
+			if filepath.Base(path) == "internal" {
+				return fn(path, nil, sentinel)
+			}
+			return previous(path, fn)
+		}
+		if _, err := Check(root); !errors.Is(err, sentinel) {
+			t.Fatalf("Check() error = %v, want %v", err, sentinel)
+		}
+	})
+}
+
+func TestDocsMarkdownFilesPropagatesStatError(t *testing.T) {
+	root := t.TempDir()
+	file := fixturePath(root, "note.txt")
+	writeFixtureFile(t, file, "x\n")
+	files, err := docsMarkdownFiles(file)
+	if err == nil {
+		t.Fatal("docsMarkdownFiles() error = nil, want stat error")
+	}
+	if files != nil {
+		t.Fatalf("docsMarkdownFiles() = %+v, want nil", files)
+	}
+}
+
+func TestCheckDocsPathIsFile(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, fixturePath(root, "README.md"), "# Root\n")
+	writeFixtureFile(t, fixturePath(root, "docs"), "not a directory\n")
+	violations, err := Check(root)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("violations = %+v, want none", violations)
+	}
+}
+
+func TestExtractJekyllTarget(t *testing.T) {
+	cases := []struct {
+		target   string
+		wantPath string
+		wantRest string
+	}{
+		{target: "{% link install.md %}", wantPath: "install.md"},
+		{target: "{% link install.md %}#install", wantPath: "install.md", wantRest: "install"},
+		{target: "{% link install.md", wantPath: "install.md"},
+	}
+	for _, testCase := range cases {
+		path, rest := extractJekyllTarget(testCase.target)
+		if path != testCase.wantPath || rest != testCase.wantRest {
+			t.Fatalf(
+				"extractJekyllTarget(%q) = (%q, %q), want (%q, %q)",
+				testCase.target,
+				path,
+				rest,
+				testCase.wantPath,
+				testCase.wantRest,
+			)
+		}
+	}
+}
+
+func stubReadError(tb testing.TB, unreadable string, sentinel error) {
+	tb.Helper()
+	previous := readFile
+	tb.Cleanup(func() { readFile = previous })
+	readFile = func(path string) ([]byte, error) {
+		if path == unreadable {
+			return nil, sentinel
+		}
+		return previous(path)
 	}
 }
 

@@ -13,6 +13,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/docslink"
 )
 
+var (
+	readFile      = os.ReadFile
+	walkDirectory = filepath.WalkDir
+)
+
 // Violation is one documentation problem found by Check. Line is 1-based.
 type Violation struct {
 	Path    string
@@ -44,7 +49,7 @@ func Check(root string) ([]Violation, error) {
 	}
 	var violations []Violation
 	for _, rel := range rootFiles {
-		content, readErr := os.ReadFile(filepath.Join(root, rel))
+		content, readErr := readFile(filepath.Join(root, rel))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -52,7 +57,7 @@ func Check(root string) ([]Violation, error) {
 		violations = append(violations, checker.checkLinks(rel, "root", parsed)...)
 	}
 	for _, rel := range docsFiles {
-		content, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		content, readErr := readFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -65,7 +70,7 @@ func Check(root string) ([]Violation, error) {
 		return nil, err
 	}
 	for _, rel := range goFiles {
-		content, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		content, readErr := readFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -216,7 +221,7 @@ func (c *checker) page(rel string) (parsedMarkdown, error) {
 	if parsed, cached := c.pages[rel]; cached {
 		return parsed, nil
 	}
-	content, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(rel)))
+	content, err := readFile(filepath.Join(c.root, filepath.FromSlash(rel)))
 	if err != nil {
 		return parsedMarkdown{}, err
 	}
@@ -288,14 +293,11 @@ func docsMarkdownFiles(root string) ([]string, error) {
 		return nil, nil
 	}
 	var files []string
-	err = filepath.WalkDir(docsDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	err = walkDirectory(docsDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		relative, relErr := filepath.Rel(docsDir, path)
-		if relErr != nil {
-			return relErr
-		}
+		relative, _ := filepath.Rel(docsDir, path)
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
 			if relative == "superpowers" || relative == "_site" || relative == "vendor" {

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -38,13 +39,12 @@ func parseMarkdown(content string) parsedMarkdown {
 	source := []byte(rewriteJekyllLinks(blankFrontMatter(content)))
 	document := goldmark.DefaultParser().Parse(text.NewReader(source))
 	parser := &markdownParser{
-		source:      source,
-		lineStarts:  lineStarts(source),
-		links:       nil,
-		anchors:     map[string]struct{}{},
-		usedSlugs:   map[string]int{},
-		visible:     map[int]*strings.Builder{},
-		currentLine: 1,
+		source:     source,
+		lineStarts: lineStarts(source),
+		links:      nil,
+		anchors:    map[string]struct{}{},
+		usedSlugs:  map[string]int{},
+		visible:    map[int]*strings.Builder{},
 	}
 	parser.walk(document)
 	return parsedMarkdown{
@@ -55,13 +55,12 @@ func parseMarkdown(content string) parsedMarkdown {
 }
 
 type markdownParser struct {
-	source      []byte
-	lineStarts  []int
-	links       []markdownLink
-	anchors     map[string]struct{}
-	usedSlugs   map[string]int
-	visible     map[int]*strings.Builder
-	currentLine int
+	source     []byte
+	lineStarts []int
+	links      []markdownLink
+	anchors    map[string]struct{}
+	usedSlugs  map[string]int
+	visible    map[int]*strings.Builder
 }
 
 func (p *markdownParser) walk(document ast.Node) {
@@ -95,9 +94,7 @@ func (p *markdownParser) walk(document ast.Node) {
 		case *ast.CodeSpan, *ast.FencedCodeBlock, *ast.CodeBlock:
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
-			p.appendText(n.Segment.Start, string(n.Segment.Value(p.source)))
-		case *ast.String:
-			p.appendLineText(p.currentLine, string(n.Value))
+			p.appendLineText(p.lineOf(n.Segment.Start), string(n.Segment.Value(p.source)))
 		}
 		return ast.WalkContinue, nil
 	})
@@ -114,7 +111,7 @@ func (p *markdownParser) addHeadingAnchor(headingText string) {
 	if count, exists := p.usedSlugs[slug]; exists {
 		count++
 		p.usedSlugs[slug] = count
-		slug = slug + "-" + itoa(count)
+		slug = slug + "-" + strconv.Itoa(count)
 	} else {
 		p.usedSlugs[slug] = 0
 	}
@@ -141,27 +138,7 @@ func (p *markdownParser) collectHTMLAnchors(rawHTML string) {
 	}
 }
 
-func (p *markdownParser) appendText(offset int, value string) {
-	line := p.lineOf(offset)
-	start := 0
-	for index := range len(value) {
-		if value[index] != '\n' {
-			continue
-		}
-		p.appendLineText(line, value[start:index])
-		line++
-		start = index + 1
-	}
-	if start < len(value) {
-		p.appendLineText(line, value[start:])
-	}
-	p.currentLine = line
-}
-
 func (p *markdownParser) appendLineText(line int, value string) {
-	if value == "" {
-		return
-	}
 	builder := p.visible[line]
 	if builder == nil {
 		builder = &strings.Builder{}
@@ -224,20 +201,6 @@ func slugifyHeading(headingText string) string {
 	return builder.String()
 }
 
-func itoa(value int) string {
-	if value == 0 {
-		return "0"
-	}
-	var digits [20]byte
-	position := len(digits)
-	for value > 0 {
-		position--
-		digits[position] = byte('0' + value%10)
-		value /= 10
-	}
-	return string(digits[position:])
-}
-
 func blankFrontMatter(content string) string {
 	firstLine, nextOffset := readLine(content, 0)
 	if !frontMatterFencePattern.MatchString(strings.TrimSuffix(firstLine, "\n")) {
@@ -248,9 +211,6 @@ func blankFrontMatter(content string) string {
 		line, following := readLine(content, offset)
 		if frontMatterFencePattern.MatchString(strings.TrimSuffix(line, "\n")) {
 			end = following
-			break
-		}
-		if following == offset {
 			break
 		}
 		offset = following
@@ -277,12 +237,9 @@ func readLine(content string, offset int) (string, int) {
 func nodeText(node ast.Node, source []byte) string {
 	var builder strings.Builder
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-		switch typed := child.(type) {
-		case *ast.Text:
-			builder.Write(typed.Segment.Value(source))
-		case *ast.String:
-			builder.Write(typed.Value)
-		default:
+		if text, ok := child.(*ast.Text); ok {
+			builder.Write(text.Segment.Value(source))
+		} else {
 			builder.WriteString(nodeText(child, source))
 		}
 		if lineBreak, ok := child.(interface{ SoftLineBreak() bool }); ok && lineBreak.SoftLineBreak() {

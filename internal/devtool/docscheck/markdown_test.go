@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/text"
 )
 
 func TestParseMarkdownLinks(t *testing.T) {
@@ -174,6 +177,40 @@ func TestParseMarkdownHeadingsAndAnchors(t *testing.T) {
 			t.Fatalf("anchors = %v, want %v", got.Anchors, want)
 		}
 	})
+
+	t.Run("html block anchors lines and closure", func(t *testing.T) {
+		content := "<script>\n<a id=\"script-anchor\"></a>\n</script>\n\n<div>\n<a id=\"div-anchor\"></a>\n</div>\n"
+		got := parseMarkdown(content)
+		for _, anchor := range []string{"script-anchor", "div-anchor"} {
+			if _, ok := got.Anchors[anchor]; !ok {
+				t.Fatalf("anchors = %v, want %s", slices.Sorted(maps.Keys(got.Anchors)), anchor)
+			}
+		}
+	})
+}
+
+func TestNodeTextJoinsSoftLineBreaks(t *testing.T) {
+	source := []byte("line one\nline two\n===\n")
+	document := goldmark.DefaultParser().Parse(text.NewReader(source))
+	heading := document.FirstChild()
+	if got := nodeText(heading, source); got != "line one\nline two" {
+		t.Fatalf("nodeText() = %q, want %q", got, "line one\nline two")
+	}
+}
+
+func TestLineOfNegativeOffset(t *testing.T) {
+	parser := &markdownParser{lineStarts: []int{0, 5}}
+	if got := parser.lineOf(-1); got != 1 {
+		t.Fatalf("lineOf(-1) = %d, want 1", got)
+	}
+}
+
+func TestParseMarkdownWithoutTrailingNewline(t *testing.T) {
+	got := parseMarkdown("no trailing newline")
+	want := []lineText{{Line: 1, Text: "no trailing newline"}}
+	if !slices.Equal(got.VisibleLines, want) {
+		t.Fatalf("visible lines = %+v, want %+v", got.VisibleLines, want)
+	}
 }
 
 func TestParseMarkdownVisibleLines(t *testing.T) {

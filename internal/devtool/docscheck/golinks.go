@@ -44,10 +44,11 @@ func parseGoDocTargets(rel, content string) ([]goDocTarget, error) {
 				targets = append(targets, target)
 			}
 		case *ast.BasicLit:
-			if typed.Kind != token.STRING {
+			value, ok := stringLiteralValue(typed)
+			if !ok {
 				return true
 			}
-			targets = append(targets, literalURLTargets(fileSet, typed)...)
+			targets = append(targets, literalURLTargets(fileSet, typed, value)...)
 		}
 		return true
 	})
@@ -103,17 +104,10 @@ func stringLiteralValue(expression ast.Expr) (string, bool) {
 		return "", false
 	}
 	value, err := strconv.Unquote(literal.Value)
-	if err != nil {
-		return "", false
-	}
-	return value, true
+	return value, err == nil
 }
 
-func literalURLTargets(fileSet *token.FileSet, literal *ast.BasicLit) []goDocTarget {
-	value, err := strconv.Unquote(literal.Value)
-	if err != nil {
-		return nil
-	}
+func literalURLTargets(fileSet *token.FileSet, literal *ast.BasicLit, value string) []goDocTarget {
 	startLine := fileSet.Position(literal.Pos()).Line
 	var targets []goDocTarget
 	for _, match := range goLiteralURL.FindAllStringSubmatchIndex(value, -1) {
@@ -149,17 +143,14 @@ func goSourceFiles(root string) ([]string, error) {
 		if !info.IsDir() {
 			continue
 		}
-		err = filepath.WalkDir(treeDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		err = walkDirectory(treeDir, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
 			if entry.IsDir() || !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
 				return nil
 			}
-			relative, relErr := filepath.Rel(root, path)
-			if relErr != nil {
-				return relErr
-			}
+			relative, _ := filepath.Rel(root, path)
 			files = append(files, filepath.ToSlash(relative))
 			return nil
 		})
