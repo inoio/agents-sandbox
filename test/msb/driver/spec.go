@@ -8,9 +8,10 @@ package driver
 import "time"
 
 // Terminal keys that leave a harness's full-screen TUI: Ctrl-D is `opencode2`'s,
-// `pi`'s, and `oh-my-pi`'s documented `app_exit`/`app.exit`, and Ctrl-C is the
-// interrupt `claude-code` announces as its exit ("Press Ctrl-C again to exit")
-// and `codex`, `qwen-code`, `grok-build`, and `mistral-vibe` quit on.
+// `pi`'s, and `oh-my-pi`'s documented `app_exit`/`app.exit`, and `codex`'s quit
+// key while a turn is running (Ctrl-C only interrupts the turn); and Ctrl-C is
+// the interrupt `claude-code` announces as its exit ("Press Ctrl-C again to
+// exit") and `qwen-code`, `grok-build`, and `mistral-vibe` quit on.
 const (
 	CtrlC = 0x03
 	CtrlD = 0x04
@@ -73,9 +74,10 @@ var Specs = map[string]Spec{
 		ReadyMarker:       claudeCodeReadyMarker,
 		Seeds:             Seeds{HomeManifest: map[string]string{ClaudeCodeConfigPath: ClaudeCodeSmokeConfig}},
 	},
-	// codex quits on Ctrl-C and may reach its API at startup, so it gets
-	// egress like claude-code; its TUI uses the alternate screen.
-	"codex": {QuitKey: []byte{CtrlC}, Network: PublicNetwork, KeepsNormalBuffer: false},
+	// codex quits on Ctrl-D, because while a turn is running Ctrl-C interrupts
+	// the turn instead of leaving the TUI, and it may reach its API at startup,
+	// so it gets egress like claude-code; its TUI uses the alternate screen.
+	"codex": {QuitKey: []byte{CtrlD}, Network: PublicNetwork, KeepsNormalBuffer: false},
 	// hermes' classic CLI keeps the terminal's normal buffer, so the alternate
 	// screen never announces that its UI is up. The subtest seeds a home config
 	// that makes a dummy, loopback provider count as configured, so hermes starts

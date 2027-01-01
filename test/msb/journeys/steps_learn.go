@@ -170,15 +170,11 @@ func waitOfferProgress(ses *driver.Session, c *Context, budget time.Duration) (i
 // offerRaceMarkers lists what the answer step waits between, question first: a
 // launcher that asks the offer has not reached its setup screen or its harness
 // yet, so the first non-question marker settles the run's volume and leaves the
-// offer unasked. The env-key dialog a harness asks about an imported key with
-// joins the later screens: it can be up before the ready marker (claude-code
-// shows it before its splash) and means the launcher's questions are over, with
-// the approval steps after this one to answer it.
+// offer unasked. An imported key no longer raises an env-key dialog of its own
+// — agents-sandbox pre-approves the placeholder — so the harness's screen or
+// readiness marker is the next signal.
 func offerRaceMarkers(c *Context) []string {
 	markers := []string{newHomeVolumeQuestion}
-	if route := exposedLoginKeys[c.Agent].envRoute; route != nil {
-		markers = append(markers, route.Approval.Marker)
-	}
 	if setup := c.Harness.Drive.Setup; setup != nil {
 		markers = append(markers, setup.Marker)
 	}

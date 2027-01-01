@@ -285,7 +285,7 @@ func StepAssertCodexConfigSaved() Step {
 // continue".
 func StepTrustCodexHooks() Step {
 	return Step{Name: "codex asks to review the hooks, and the user trusts them", Run: func(c *Context) error {
-		return approveEnvLoginKey(c, codexHooksReview, codexComposerHint, c.scaled(driver.TuiReadyTimeout))
+		return answerKeyApproval(c, codexHooksReview, codexComposerHint, c.scaled(driver.TuiReadyTimeout))
 	}}
 }
 

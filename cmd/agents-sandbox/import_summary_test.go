@@ -576,6 +576,7 @@ func TestImportSummaryDefaultsToNoOnACollidingValueAndShowsTheHint(t *testing.T)
 		"plainvalue42", "provider.lm-studio.name", "provider.lm-studio.options.apiKey",
 		"No leaves them out")
 	require.Equal(t, []string{"provider.lm-studio"}, namesOf(offer, answer.LeftOut))
+	require.Equal(t, collisionReason, reasonsByName(offer, answer)["provider.lm-studio"])
 	require.True(t, answer.DeclinedPlainText)
 	require.Empty(t, answer.PlainTextApprovals)
 	require.NotContains(t, ui.questions[0], "plainvalue42", "the summary never shows the value")
@@ -605,6 +606,7 @@ func TestImportSummaryLeavesOutAHiddenCollisionSetting(t *testing.T) {
 
 	require.Len(t, ui.ConfirmCalls, 1)
 	require.Equal(t, []int{hidden}, answer.LeftOut)
+	require.Equal(t, collisionReason, answer.Reasons[hidden])
 	require.True(t, answer.DeclinedPlainText)
 }
 
@@ -684,6 +686,140 @@ func TestImportSummaryRefusesWhenADeclinedCollisionCoversNoSetting(t *testing.T)
 	require.Equal(t, 1, confirms)
 	require.NotEmpty(t, answer.Refusal)
 	require.NotContains(t, answer.Refusal, "plainvalue42")
+}
+
+func TestImportSummaryKeepsWhyASettingWasForcedOutAfterAnotherChange(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "c", "a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"openrouter\"\n"+
+			"[model_providers.openrouter]\nbase_url = \"https://openrouter.ai\"\n")
+	ui.inputs = []string{"3", "1"}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, "cannot stay without `model_providers.openrouter`", reasonsByName(offer, answer)["model_provider"])
+}
+
+func reasonsByName(offer firstrun.SummaryOffer, answer firstrun.SummaryAnswer) map[string]string {
+	settings := offer.Review(nil, nil).Settings
+	reasons := map[string]string{}
+	for index, reason := range answer.Reasons {
+		reasons[settings[index].Name] = reason
+	}
+	return reasons
+}
+
+// dependantsOffer reviews a unit whose first setting is "a" and whose next
+// `count` settings are each invalid while "a" is left out, naming "a" as what
+// they cannot stay without.
+func dependantsOffer(count int) firstrun.SummaryOffer {
+	return reviewedOffer(func(leftOut []int) []transfer.ImportSetting {
+		settings := []transfer.ImportSetting{advised("a", transfer.AdviseTakeOver)}
+		for range count {
+			setting := advised("b", transfer.AdviseTakeOver)
+			if slices.Contains(leftOut, 0) {
+				setting.Invalid = &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+				setting.Needs = []int{0}
+			}
+			settings = append(settings, setting)
+		}
+		return settings
+	})
+}
+
+func TestImportSummaryNamesTheRefusalOfAForcedSettingThatNeedsNothing(t *testing.T) {
+	t.Parallel()
+	invalid := &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		setting := advised("b", transfer.AdviseTakeOver)
+		setting.Invalid = invalid
+		return []transfer.ImportSetting{advised("a", transfer.AdviseTakeOver), setting}
+	})
+	summary := newImportSummary(offer)
+
+	require.True(t, summary.settle())
+
+	if diff := cmp.Diff(map[int]string{1: invalid.Explanation()}, summary.leftOutReasons()); diff != "" {
+		t.Errorf("reasons (-want +got):\n%s", diff)
+	}
+}
+
+func TestImportSummaryForgetsTheForcedReasonOnceWhatItNeededIsBack(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(dependantsOffer(1))
+	summary.selection.Choose(0, stateLeave)
+
+	require.True(t, summary.settle())
+	require.Equal(t, "cannot stay without `a`", summary.leftOutReasons()[1])
+
+	summary.selection.Choose(0, stateTake)
+	summary.settle()
+
+	require.Equal(t, "you left it out", summary.leftOutReasons()[1])
+}
+
+// TestImportSummaryForgetsTheForcedReasonOfEverySettingTheUserSwitches pins
+// that switching a forced setting makes its reason the user's own: the dialog
+// drops what it forced, so switching the settings back leaves them out with
+// "you left it out", not the reason the dialog gave while a was out.
+func TestImportSummaryForgetsTheForcedReasonOfEverySettingTheUserSwitches(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(dependantsOffer(2))
+	summary.selection.Choose(0, stateLeave)
+
+	require.True(t, summary.settle())
+	require.Equal(t, "cannot stay without `a`", summary.leftOutReasons()[1])
+	require.Equal(t, "cannot stay without `a`", summary.leftOutReasons()[2])
+
+	summary.switchSettings("2 3")
+	summary.switchSettings("2 3")
+
+	if diff := cmp.Diff(map[int]string{
+		0: "you left it out", 1: "you left it out", 2: "you left it out",
+	}, summary.leftOutReasons()); diff != "" {
+		t.Errorf("reasons (-want +got):\n%s", diff)
+	}
+}
+
+func TestNotSelectedNamesAnUnreviewedSettingOnlyWhenItsReasonDoesNot(t *testing.T) {
+	t.Parallel()
+	consent := []transfer.DeclarablePath{{Path: []string{"a"}}}
+	for name, test := range map[string]struct {
+		reason string
+		want   string
+	}{
+		"reason does not say so": {
+			"runs a program",
+			"you left it out (runs a program; agents-sandbox has not reviewed it)",
+		},
+		"reason says so": {
+			"a model the catalogue does not list, not reviewed",
+			"you left it out (a model the catalogue does not list, not reviewed)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			setting := transfer.ImportSetting{Reason: test.reason, Consent: consent}
+			require.Equal(t, test.want, notSelected(setting))
+		})
+	}
+}
+
+func TestImportSummarySaysWhereAMissingSecretGoesAndWhatToDo(t *testing.T) {
+	t.Parallel()
+	offer := claudeOffer(t, `{"model":"opus"}`)
+	review := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := review(leftOut, approvals)
+		result.Settings[0].Missing = []transfer.MissingSecret{{EnvVar: "ACME_KEY", Host: "api.acme.example"}}
+		return result
+	}
+
+	answer := chooseImportSettings(scripted("a"), offer)
+
+	require.Equal(t, "cannot be taken over: needs the secret ACME_KEY for api.acme.example, which is not declared; "+
+		"declare it in `env.secret.yaml`", reasonsByName(offer, answer)["model"])
 }
 
 func TestImportSummaryLeavesOutDependantsAfterACollisionNo(t *testing.T) {
@@ -1102,7 +1238,7 @@ func TestImportSummaryKeepsAnAnsweredSettingWhenItsAdviceChanges(t *testing.T) {
 
 	answer := chooseImportSettings(ui, offer)
 
-	require.Equal(t, firstrun.SummaryAnswer{LeftOut: []int{1}}, answer)
+	require.Equal(t, firstrun.SummaryAnswer{LeftOut: []int{1}, Reasons: map[int]string{1: "you left it out"}}, answer)
 }
 
 func TestImportSummaryAddsNoNoteForASettingItsAdviceLeavesOut(t *testing.T) {
