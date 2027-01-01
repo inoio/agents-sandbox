@@ -50,8 +50,8 @@ var piChatApis = []string{
 // radius, typesafe) resolve their endpoint per model, account, or login, so
 // the transfer cannot name the host a reroute would move away from.
 var piBuiltinAPIHosts = []piBuiltinAPIHost{
-	{"anthropic", "api.anthropic.com"},
 	{"ant-ling", "api.ant-ling.com"},
+	{"anthropic", "api.anthropic.com"},
 	{"baseten", "inference.baseten.co"},
 	{"cerebras", "api.cerebras.ai"},
 	{"deepseek", "api.deepseek.com"},
@@ -69,7 +69,7 @@ var piBuiltinAPIHosts = []piBuiltinAPIHost{
 	{"moonshotai", "api.moonshot.ai"},
 	{"moonshotai-cn", "api.moonshot.cn"},
 	{"nvidia", "integrate.api.nvidia.com"},
-	{"piIDOpenAI", "api.openai.com"},
+	{piIDOpenAI, "api.openai.com"},
 	{"openai-codex", "chatgpt.com"},
 	{"qwen-token-plan", "token-plan.maas.qwencloudapi.com"},
 	{"qwen-token-plan-cn", "token-plan.maas.qianwenaiapi.com"},
@@ -101,6 +101,11 @@ var piProviderIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,49}$`)
 // and none of the wordings the endpoint rules refuse. The path is reviewed
 // when all of its segments fit the spelling and none reads as a token.
 var piAPIPathSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,256}$`)
+
+// piProviderModelID is the id of one pi chat model in the provider file: the
+// same spelling pi's settings keys read, with the colon pi's own ids carry
+// (qwen2.5-coder:7b), which a thinking suffix behind it renders.
+var piProviderModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/:-]{0,127}$`)
 
 // piEndpointKind is what a provider endpoint host names, as reached from the
 // VM the provider runs in.
@@ -168,10 +173,10 @@ func piBaseURLEndpoint(raw string) (*url.URL, piEndpointKind, bool) {
 // or a hash inside a path is what nobody reviewed.
 func piReviewedURLPath(path string) bool {
 	trimmed := strings.TrimSuffix(path, "/")
-	if trimmed == "" {
+	if trimmed == "" || trimmed == "/" {
 		return true
 	}
-	for segment := range strings.SplitSeq(trimmed, "/") {
+	for segment := range strings.SplitSeq(strings.TrimPrefix(trimmed, "/"), "/") {
 		if segment == "" || !piAPIPathSegment.MatchString(segment) || mayHoldToken(segment) {
 			return false
 		}
@@ -401,24 +406,27 @@ func piEntryEndpoint(ctx *PolicyContext, id string) (*url.URL, piEndpointKind, b
 // piModelEntryDecision judges the models array and one of its entries: an
 // entry is pi's own addition to the provider, a chat model by its absent or
 // chat type, and an image or classifier entry leaves the whole array out with
-// its reason.
-func piModelEntryDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if node != lookupMember(ctx.Document, keyPath...) {
-		return piModelEntry(node)
-	}
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null as the array value reaches piModelEntry beside its members, where it refuses"
+// its reason. An array element shares the array's path, so the kinds say
+// which one the walk handed the row.
+func piModelEntryDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if node.Kind != configdecode.TransferArray {
-		return refuse(ReasonValueOutsideDomain)
+		return piModelEntry(node)
 	}
 	return allow()
 }
 
 // piModelEntry separates the entry kinds pi's models carry: a chat model by
 // its absent or chat type, and one pi declared image or classifier, which the
-// transfer leaves out whole with its reason.
+// transfer leaves out whole with its reason. A chat model always carries the
+// id pi sends to the API, so one without it refuses too.
 func piModelEntry(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferObject {
 		return refuse(ReasonValueOutsideDomain)
+	}
+	if lookupChild(node, "id") == nil {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = piModelWithoutID
+		return decision
 	}
 	if kind := lookupChild(node, "type"); kind != nil && kind.Kind == configdecode.TransferString {
 		switch kind.Scalar {
@@ -431,33 +439,44 @@ func piModelEntry(node *configdecode.TransferValue) Decision {
 	return allow()
 }
 
+// piModelWithoutID is what a chat model entry without its id does: nothing pi
+// could register.
+const piModelWithoutID = "a chat model carries no id; name one in the sandbox"
+
 // piModelIDDecision judges a chat model's id: pi's own model id grammar, no
 // token-shaped run.
 func piModelIDDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	if !piModelID.MatchString(node.Scalar) || piTokenShapedModel(node.Scalar) {
+	if !piProviderModelID.MatchString(node.Scalar) || piTokenShapedModel(node.Scalar) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return allow()
 }
 
-// piModelInputsRow judges a chat model's input modalities: a list of the words
-// pi reads, wrong kinds and off-list entries refusing.
-func piModelInputsRow(node *configdecode.TransferValue) Decision {
-	if node.Kind != configdecode.TransferArray {
+// piModelInputsDecision judges a chat model's input modalities: the list of
+// the words pi reads, and an element one of them. Wrong kinds and off-list
+// entries refuse. An element shares the array's path, so the kinds say which
+// one the walk handed the row.
+func piModelInputsDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	// The walk hands the row a list, one of its string elements, and nothing
+	// else, so every remaining kind is a wrong kind of input too.
+	//exhaustive:ignore
+	switch node.Kind {
+	case configdecode.TransferArray:
+		return allow()
+	case configdecode.TransferString:
+		return wordIn(node, slices.Contains(piModalities, node.Scalar))
+	default:
 		return refuse(ReasonValueOutsideDomain)
 	}
-	for _, element := range node.Elements {
-		if element.Kind != configdecode.TransferString {
-			return refuse(ReasonValueOutsideDomain)
-		}
-		if !slices.Contains(piModalities, element.Scalar) {
-			return refuse(ReasonValueOutsideDomain)
-		}
-	}
-	return allow()
+}
+
+// piModelTypeRow admits the chat spelling of a models entry's type; the
+// element's own decision handles the image and classifier kinds.
+func piModelTypeRow(node *configdecode.TransferValue) Decision {
+	return wordIn(node, node.Kind == configdecode.TransferString && node.Scalar == "chat")
 }
 
 // piLevelValueDecision judges a thinking level's provider value: pi sends a
@@ -522,10 +541,11 @@ var piModelRows = func() []policyRow {
 		row(pathRow(piModelEntryDecision), providers, id, models).having(harmless),
 
 		// Chat model fields, of the schema pi validates its own file against.
+		row(valueRow(piModelTypeRow), providers, id, models, named("type")).having(harmless),
 		row(valueRow(piModelIDDecision), providers, id, models, named("id")).having(harmless),
 		row(valueRow(piNameDecision), providers, id, models, named("name")).having(harmless),
 		row(valueRow(piChatAPIRow), providers, id, models, named("api")).havingWordList(piChatApis, harmless),
-		row(valueRow(piModelInputsRow), providers, id, models, named("input")).having(harmless),
+		row(pathRow(piModelInputsDecision), providers, id, models, named("input")).having(harmless),
 		row(valueRow(boolOnly), providers, id, models, named("reasoning")).having(harmless),
 		row(piPositiveNumberRow, providers, id, models, providerNumbers).having(harmless),
 		row(objectRow, providers, id, models, named("cost")).having(harmless),
@@ -571,58 +591,78 @@ func piFixedOutPath(meaning string, path ...segment) policyRow {
 }
 
 // piCredentialEndpoint is the endpoint and its host a provider's credential is
-// scoped to. ok is false when the entry names no endpoint pi's rules review:
-// a built-in id without a pinned default, or a custom provider without its
-// baseUrl.
+// scoped to: parsed, of the kind the endpoint rules classify.
 type piCredentialEndpoint struct {
-	url    *url.URL
-	kind   piEndpointKind
-	hasURL bool
+	url  *url.URL
+	kind piEndpointKind
 }
 
-func piCredentialEndpointOf(ctx *PolicyContext, id string) (piCredentialEndpoint, bool) {
-	endpoint, kind, ok := piEntryEndpoint(ctx, id)
-	if !ok {
-		return piCredentialEndpoint{}, false
+// piKeyCredential is the config-value form of one provider key: what pi runs,
+// interpolates, and reads as literal text when it composes the value.
+type piKeyCredential struct {
+	// command marks the leading "!" pi would run as a shell command.
+	command bool
+	// ref is the one variable pi interpolates, empty beside a literal.
+	ref string
+	// several is true when pi interpolates more than one variable, which no
+	// binding the import offers covers.
+	several bool
+	// tokenPiece is true when the literal pi composes holds an opaque run,
+	// which the imported copy would carry as raw credential text.
+	tokenPiece bool
+	// literal is the value pi composes from the command's escapes, escaped
+	// forms resolved and references removed: empty beside a reference.
+	literal string
+}
+
+// piKeyCredentialOf lexes the key value and classifies it: a command, one
+// reference, one credential composed of a literal run, or a template whose
+// literal piece is token-shaped, which nothing stores as one secret or covers
+// with one reference.
+func piKeyCredentialOf(value string) piKeyCredential {
+	parsed := readback.ParsePiConfigValue(value)
+	credential := piKeyCredential{
+		command:    parsed.Command,
+		several:    len(parsed.Refs) > 1,
+		literal:    joinPiLiterals(parsed.Literals),
+		ref:        "",
+		tokenPiece: false,
 	}
-	return piCredentialEndpoint{url: endpoint, kind: kind, hasURL: true}, true
+	if len(parsed.Refs) == 1 {
+		credential.ref = parsed.Refs[0]
+	}
+	credential.tokenPiece = len(parsed.Literals) > 0 && holdsOpaqueRun(credential.literal)
+	return credential
 }
 
 // piAPIKeyDecision judges a provider's apiKey under pi's config-value grammar
 // and the endpoint's rules. A literal stores as an msb secret scoped to the
-// endpoint host; a template interpolation reserves the namespace inside the
-// existing offer, and every other credential on a local route refuses.
+// endpoint host; a reference uses the declarations or the secret offer; and
+// every other credential on a local route refuses.
 func piAPIKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	parsed := readback.ParsePiConfigValue(node.Scalar)
-	if parsed.Command {
-		return refuseOutsideDomain(piRunsCommandMeaning)
-	}
 	if node.Scalar == "" {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if len(parsed.Refs) > 1 {
+	credential := piKeyCredentialOf(node.Scalar)
+	switch {
+	case credential.command:
+		return refuseOutsideDomain(piRunsCommandMeaning)
+	case credential.several:
 		return refuseOutsideDomain(piSeveralVariables)
-	}
-	if len(parsed.Literals) > 0 && holdsOpaqueRun(readback.PiUnescape(strings.Join(parsed.Literals, ""))) {
+	case credential.tokenPiece:
 		return refuseOutsideDomain(piMixedCredential)
 	}
 	provider := keyPath[1]
-	builtin := slices.Contains(piBuiltinProviders, provider)
-	if baseURL := lookupMember(ctx.Document, piUnitProviderKey, provider, piModelsEndpointKey); baseURL != nil {
-		if decision, refused := piBuiltinRerouteKey(provider, builtin, baseURL.Scalar); refused {
-			return decision
-		}
+	endpoint, refusal, hasEndpoint := piKeyEndpoint(ctx, provider)
+	if refusal != nil {
+		return *refusal
 	}
-	endpoint, hasEndpoint := piCredentialEndpointOf(ctx, provider)
 	if !hasEndpoint {
-		if builtin {
+		if slices.Contains(piBuiltinProviders, provider) {
 			return refuseOutsideDomain(piUnpinnedBuiltin)
-		}
-		if baseURL := lookupMember(ctx.Document, piUnitProviderKey, provider, piModelsEndpointKey); baseURL != nil {
-			return refuseOutsideDomain(piUnreadableEndpoint)
 		}
 		decision := refuse(ReasonCredentialUnclassified)
 		decision.Meaning = piHostlessKey
@@ -637,20 +677,60 @@ func piAPIKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 	switch {
 	case endpoint.kind == piEndpointLoopback:
 		return refuseOutsideDomain(piLoopbackKey)
-	case endpoint.kind == piEndpointGateway && joinPiLiterals(parsed.Literals) == piDummyKey:
+	case endpoint.kind == piEndpointGateway && credential.literal == piDummyKey:
 		// The host-gateway dummy stands in the copied config as plain text: no
 		// secret is stored for it and nothing else is substituted there.
 		//exhaustruct:ignore // the domain holds one value, so the shape rules are exempt
 		return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 	case endpoint.kind == piEndpointGateway:
 		return refuseOutsideDomain(piLocalKey)
-	case len(parsed.Refs) == 1:
-		binding.EnvVar, binding.Form = parsed.Refs[0], ReferenceEnv
-		return declaredReference(ctx, binding)
+	case credential.ref != "":
+		binding.EnvVar, binding.Form = credential.ref, ReferenceEnv
+		return piKeyReference(ctx, binding, node, keyPath)
 	default:
+		// pi composes the key it sends from its $$ and $! escapes: the secret
+		// holds the composed value, so the walked value is pi's own reading,
+		// and the copied file carries no escape beside its placeholder.
+		node.Scalar = credential.literal
 		binding.EnvVar = readback.DerivedEnvVarName(provider)
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
 	}
+}
+
+// piKeyEndpoint is the endpoint credential below keyPath scoped to, its kind,
+// and the reroute refusals the endpoint carries: the endpoint row refuses the
+// moved value on its own, so the key row names it beside it and refuses with
+// or without a key. ok is false when the entry names no endpoint pi's rules
+// review, and refusal of nil pairs with it.
+func piKeyEndpoint(ctx *PolicyContext, provider string) (piCredentialEndpoint, *Decision, bool) {
+	if baseURL := lookupMember(ctx.Document, piUnitProviderKey, provider, piModelsEndpointKey); baseURL != nil {
+		if decision, refused := piBuiltinRerouteKey(
+			provider,
+			slices.Contains(piBuiltinProviders, provider),
+			baseURL.Scalar,
+		); refused {
+			return piCredentialEndpoint{}, &decision, false
+		}
+	}
+	endpoint, kind, ok := piEntryEndpoint(ctx, provider)
+	if !ok {
+		return piCredentialEndpoint{}, nil, false
+	}
+	return piCredentialEndpoint{url: endpoint, kind: kind}, nil, true
+}
+
+// piKeyReference decides a key the file interpolates: the declaration that
+// covers its host, else the secret the offer could create. A declaration
+// limited to header fields names what it must cover, since pi sends its key
+// in any header.
+func piKeyReference(ctx *PolicyContext, binding CredentialBinding, _ *configdecode.TransferValue, _ []string) Decision {
+	decision := declaredReference(ctx, binding)
+	if decision.Disposition == Refuse {
+		if _, headerBound := ctx.HeaderScopes[binding.EnvVar]; headerBound {
+			decision.Meaning = headerLimitMeaning(nil)
+		}
+	}
+	return decision
 }
 
 // piPortRefusal refuses a credential whose remote endpoint sits on a port the

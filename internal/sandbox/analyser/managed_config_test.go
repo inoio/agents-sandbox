@@ -207,16 +207,41 @@ func TestManagedConfigNamesPiChangedSettingsAndProposesNothing(t *testing.T) {
 	}, ui.WarnCalls, "the warning names the changed unit member once, never a value")
 }
 
-// A changed file pi's unit does not read is not pi's settings change: neither a
-// finding nor the settings warning names it.
-func TestManagedConfigWarnsNothingButChangedPiUnitMembers(t *testing.T) {
+// A changed file pi's unit reads is named once under the strict switch, beside
+// a changed settings file: models.json carries the reviewable providers now.
+func TestManagedConfigNamesChangedPiUnitMembers(t *testing.T) {
 	home := t.TempDir()
 	writeManagedConfig(t, home, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-stub-key"}}}`)
+	writeManagedConfig(t, home, ".pi/agent/settings.json", `{"theme":"dark","quietStartup":true}`)
 	ui := &termiotest.Mock{}
 
 	findings, err := ManagedConfigFindings(ManagedConfigFacts{
 		Home: home, Agent: "pi", StrictTransfer: true,
-		ReadBack: changedConfigBack(".pi/agent/models.json"), Logger: ui,
+		ReadBack: readback.ReadBack{
+			ConfigPaths: []string{".pi/agent/settings.json", ".pi/agent/models.json"},
+			Changed:     []string{".pi/agent/settings.json", ".pi/agent/models.json"},
+		},
+		Logger: ui,
+	})
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	require.Equal(t, []string{
+		"Did not save changed .pi/agent/settings.json, .pi/agent/models.json: the strict transfer for pi " +
+			"does not save changes yet. Set them in your agents-sandbox config instead.",
+	}, ui.WarnCalls, "the warning names the changed unit members once, never a value")
+}
+
+// A changed file pi's unit does not read is not pi's settings change: neither a
+// finding nor the settings warning names it.
+func TestManagedConfigWarnsNothingButChangedPiUnitMembers(t *testing.T) {
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/mcp.json", `{"mcpServers":{"stub":{"type":"http",`+
+		`"url":"https://mcp.example.net"}}}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(ManagedConfigFacts{
+		Home: home, Agent: "pi", StrictTransfer: true,
+		ReadBack: changedConfigBack(".pi/agent/mcp.json"), Logger: ui,
 	})
 	require.NoError(t, err)
 	require.Empty(t, findings)

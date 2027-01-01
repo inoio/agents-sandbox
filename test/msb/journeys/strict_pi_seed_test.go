@@ -41,40 +41,55 @@ func TestPiSeedScopeProblemPinsTheManagedSettings(t *testing.T) {
 		fails   bool
 	}{
 		"the imported settings": {managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"another theme": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "light", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"theme": "light", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-powershell"},
+		})},
+		"the selector not naming the imported provider": {fails: true, managed: mustJSON(map[string]any{
+			"theme": "dark", "quietStartup": true, "defaultProvider": "stub",
+			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"the quiet startup flag unset": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "defaultTools": []any{"read", "bash", "-powershell"},
+			"theme": "dark", "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"the startup tools pi keeps": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"bash", "edit"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"bash", "edit"},
 		})},
 		"the startup tools pi restores": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash"},
 		})},
 		"the tool pi starts with replaced": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"x", "bash", "-powershell"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"x", "bash", "-powershell"},
 		})},
 		"a second tool of pi's set replaced": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "y", "-powershell"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "y", "-powershell"},
 		})},
 		"the excluded tool unmarked": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-z"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-z"},
 		})},
 		"the schema link": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
-			"$schema": "https://pi.dev/schemas/settings.schema.json",
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-powershell"},
+			"$schema":      "https://pi.dev/schemas/settings.schema.json",
 		})},
 		"the state pi recorded": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools":         []any{"read", "bash", "-powershell"},
 			"lastChangelogVersion": "1.12.0",
 		})},
 		"the package left out": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultTools": []any{"read", "bash", "-powershell"},
-			"packages": []any{piSeedPackage},
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"defaultTools": []any{"read", "bash", "-powershell"},
+			"packages":     []any{piSeedPackage},
 		})},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -98,5 +113,56 @@ func TestPiSeedScopeProblemNamesTheDecodedCause(t *testing.T) {
 	}
 	if errors.Unwrap(err) == nil {
 		t.Errorf("decode error = %v, want the decoded cause underneath", err)
+	}
+}
+
+// TestPiSeedModelsProblemPinsTheManagedProviders walks piSeedModelsProblem
+// over the managed providers the journey cares about: the imported reference
+// and the host gateway's dummy as written, and every stray value pi's host
+// holds no copy of.
+func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		managed string
+		fails   bool
+	}{
+		"the imported providers": {managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}", "baseUrl": "https://acme-gateway.example.net/v1"},
+				"ollama-host": map[string]any{"apiKey": "ollama"},
+			},
+		})},
+		"the key values pi holds no copy of": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"acme":        map[string]any{"apiKey": piSeedAccessValue},
+				"ollama-host": map[string]any{"apiKey": "ollama"},
+			},
+		})},
+		"the loopback provider pi's import leaves out": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"ollama-local": map[string]any{"baseUrl": "http://localhost:11434/v1"},
+			},
+		})},
+		"the host gateway's dummy spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"ollama-host": map[string]any{"apiKey": "ollama2"},
+				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+			},
+		})},
+		"the schema link": {fails: true, managed: mustJSON(map[string]any{
+			"$schema": "https://pi.dev/schemas/models.schema.json",
+			"providers": map[string]any{
+				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				"ollama-host": map[string]any{"apiKey": "ollama"},
+			},
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := piSeedModelsProblem(test.managed)
+			if (err != nil) != test.fails {
+				t.Errorf("problem = %v, want one: %v", err, test.fails)
+			}
+		})
 	}
 }

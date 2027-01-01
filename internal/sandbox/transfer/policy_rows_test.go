@@ -624,6 +624,7 @@ var pinnedRows = map[string][]string{
 		"providers.*.oauth: fixed",
 		"providers.*.modelOverrides|imageModelOverrides|classifierModelOverrides: fixed",
 		"providers.*.models: fixed",
+		"providers.*.models.type: fixed",
 		"providers.*.models.id: fixed",
 		"providers.*.models.name: fixed",
 		"providers.*.models.api: fixed",

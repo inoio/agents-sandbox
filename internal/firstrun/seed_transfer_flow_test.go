@@ -2196,3 +2196,199 @@ func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *t
 		})
 	}
 }
+
+// TestSeedImportsThePiModelsMembers pins the providers import: the reviewed
+// provider entries and their chat models install beside the settings, the key
+// value is stored as a per-slug secret and carried as its placeholder, the
+// selector naming the imported provider travels with the settings, and what
+// pi composes or routes around is named and left out without a question.
+func TestSeedImportsThePiModelsMembers(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark","defaultProvider":"llm-lab"}`,
+		"models.json": `{
+			"$schema": "https://pi.dev/schemas/models.schema.json",
+			"providers": {
+				"llm-lab": {
+					"name": "LLM Lab",
+					"baseUrl": "https://llm.example.net/v1",
+					"api": "openai-completions",
+					"apiKey": "sk-host-lab-key-9881",
+					"headers": {"X-Title": "journeys"},
+					"compat": {"supportsMidConvoEffort": true},
+					"oauth": "radius",
+					"modelOverrides": {"lab-chat": {"name": "Lab Chat"}},
+					"models": [
+						{"id": "lab-chat", "type": "chat", "api": "openai-completions",
+						 "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+						 "contextWindow": 128000, "maxTokens": 16384}
+					]
+				},
+				"lab-vision": {
+					"api": "openai-completions",
+					"models": [{"id": "lab-vision-1", "type": "image"}]
+				}
+			}
+		}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets, "the key of the reviewed provider stores once")
+	require.Empty(t, result.CreatedSecrets)
+	require.Empty(t, result.PlainTextProviders)
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.Contains(t, managed, "${LLM_LAB_API_KEY}")
+	require.NotContains(t, managed, "sk-host-lab-key-9881")
+	// The fields pi composes or routes around stay out, and so does the image
+	// provider's models, which refuse their own parts.
+	for _, absent := range []string{"$schema", "headers", "compat", "oauth", "modelOverrides"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+	require.Contains(t, managed, `"id": "lab-chat"`)
+	require.Contains(t, managed, `"contextWindow": 128000`)
+	settings, ok := managedPi(slugDir, "settings.json")
+	require.True(t, ok)
+	require.Contains(t, settings, `"defaultProvider": "llm-lab"`,
+		"the selector naming the imported provider travels with the settings")
+	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.headers", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.compat", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.oauth", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.modelOverrides", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.lab-vision.models", result.LeftOutSettings)
+}
+
+// TestSeedOffersTheSecretAPiReferenceLacks pins the secret offer for pi: a
+// `${NAME}` reference the unit's provider file holds and nothing declares
+// names a secret the seed creates from the host variable of that name, and
+// the copy keeps the reference as written.
+func TestSeedOffersTheSecretAPiReferenceLacks(t *testing.T) {
+	var offers []SecretOffer
+
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{
+			"providers": {
+				"llm-lab": {
+					"baseUrl": "https://llm.example.net/v1",
+					"api": "openai-completions",
+					"apiKey": "${JOURNEYS_LLM_LAB_KEY}",
+					"models": [{"id": "lab-chat"}]
+				}
+			}
+		}`,
+	},
+		SeedOptions{
+			ChooseSettings: takeEverySetting,
+			CreateSecrets:  acceptSecretOffers(&offers),
+			LookupEnv:      hostEnvironment(map[string]string{"JOURNEYS_LLM_LAB_KEY": "sk-host-lab-key-9881"}),
+		},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Secrets, 1)
+	secret := offers[0].Secrets[0]
+	require.Equal(t, "JOURNEYS_LLM_LAB_KEY", secret.EnvVar)
+	require.Equal(t, "llm.example.net", secret.Host)
+	require.Nil(t, secret.HeaderFields, "pi sends its key on any header, so the secret stays unlimited")
+	require.Equal(t, []string{"JOURNEYS_LLM_LAB_KEY"}, result.CreatedSecrets)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "JOURNEYS_LLM_LAB_KEY")
+	require.Contains(t, string(secrets), "sk-host-lab-key-9881")
+	require.Contains(t, string(secrets), "llm.example.net")
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.Contains(t, managed, "${JOURNEYS_LLM_LAB_KEY}")
+	require.NotContains(t, managed, "sk-host-lab-key-9881")
+}
+
+// TestSeedImportsThePiGatewayDummyAsPlainText pins the host-gateway provider:
+// the reviewed dummy literal travels as written and stores no secret.
+func TestSeedImportsThePiGatewayDummyAsPlainText(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{
+			"providers": {
+				"ollama-host": {
+					"baseUrl": "http://host.microsandbox.internal:11434/v1",
+					"api": "openai-completions",
+					"apiKey": "ollama",
+					"models": [{"id": "qwen3:8b"}]
+				}
+			}
+		}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets, "the dummy literal is no secret")
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"apiKey": "ollama"`)
+}
+
+// TestSeedLeavesAPiLocalEndpointPartOut pins the loopback leave-out: the URL
+// and its key travel nowhere, whatever the value holds, and the rest of the
+// provider imports without a question.
+func TestSeedLeavesAPiLocalEndpointPartOut(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{
+			"providers": {
+				"ollama-host": {
+					"baseUrl": "http://localhost:11434/v1",
+					"api": "openai-completions",
+					"apiKey": "sk-host-lab-key-9881",
+					"models": [{"id": "qwen3:8b"}]
+				}
+			}
+		}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets, "no key stores for an endpoint no copy reaches")
+	require.Contains(t, result.LeftOutSettings, "providers.ollama-host.baseUrl", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "providers.ollama-host.apiKey", result.LeftOutSettings)
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	for _, absent := range []string{"baseUrl", "apiKey"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+	require.Contains(t, managed, `"id": "qwen3:8b"`)
+}
+
+// TestSeedLeavesAHostGatewayKeyPartOut pins that no key on the host-gateway
+// route copies: only the reviewed dummy literal travels there, and the rest
+// of the provider imports without a question.
+func TestSeedLeavesAHostGatewayKeyPartOut(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{
+			"providers": {
+				"ollama-host": {
+					"baseUrl": "http://host.microsandbox.internal:11434/v1",
+					"api": "openai-completions",
+					"apiKey": "sk-host-lab-key-9881",
+					"models": [{"id": "qwen3:8b"}]
+				}
+			}
+		}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets)
+	require.Contains(t, result.LeftOutSettings, "providers.ollama-host.apiKey", result.LeftOutSettings)
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.NotContains(t, managed, "apiKey", managed)
+	require.Contains(t, managed, `"baseUrl": "http://host.microsandbox.internal:11434/v1"`)
+	require.Contains(t, managed, `"id": "qwen3:8b"`)
+}
