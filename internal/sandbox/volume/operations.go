@@ -110,6 +110,9 @@ type volCallbacks struct {
 	origin                   volumeOrigin
 	// lockSourceVolume serializes the operation with keep merges writing the
 	// source volume for the whole operation, including the interactive session.
+	// It holds the exclusive project-VM lock before the source-volume write
+	// lock, so no launch can recreate or start the VM while the volume is
+	// mounted writable, and rechecks the active VM under that exclusion.
 	lockSourceVolume bool
 	// guard, if set, can refuse the commit under the state lock.
 	guard func(*state.HomeState) error
@@ -309,14 +312,7 @@ func volumeOp(
 		return err
 	}
 
-	// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
-	// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
-	// empty until home resolution runs. Use the pending volume as the source so
-	// a first volume op works instead of failing.
-	resolveSource := func(st *state.HomeState) string {
-		return cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
-	}
-	oldVolume := resolveSource(st)
+	oldVolume := resolveSourceVolume(volumeName, st)
 	if oldVolume == "" {
 		return errors.New("no volume to operate on: state has no home_volume set")
 	}
@@ -339,41 +335,18 @@ func volumeOp(
 		return nil
 	}
 	if cbs.lockSourceVolume {
-		for {
-			release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
-			if err != nil {
-				return err
-			}
-			refreshed, readErr := readState()
-			if readErr != nil {
-				release()
-				return readErr
-			}
-			refreshedSource := resolveSource(refreshed)
-			if refreshedSource == "" {
-				release()
-				return errors.New("no volume to operate on: state has no home_volume set")
-			}
-			if refreshedSource != oldVolume {
-				// A queued operation committed a new home while this one waited;
-				// re-check under the lock of the now-current source volume before
-				// any session opens against a stale plan.
-				release()
-				st = refreshed
-				oldVolume = refreshedSource
-				continue
-			}
-			st = refreshed
-			newVolumeName, reused, staleRetained, err = planReplacement(
-				ctx, client, k, st, oldVolume, cbs.reuseRetainedReplacement, ui,
-			)
-			if err != nil {
-				release()
-				return err
-			}
-			defer release()
-			break
+		lease, leaseErr := acquireWritableSourceLease(
+			ctx, client, k, volumeName, oldVolume, readState, cbs.reuseRetainedReplacement, ui,
+		)
+		if leaseErr != nil {
+			return leaseErr
 		}
+		defer lease.release()
+		st = lease.state
+		oldVolume = lease.oldVolume
+		newVolumeName = lease.newVolumeName
+		reused = lease.reused
+		staleRetained = lease.staleRetained
 	}
 	for _, name := range staleRetained {
 		clearRetainedRecord(k, name, ui)
@@ -448,6 +421,116 @@ func removeOldVolumeAfterCommit(
 		ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
 	} else {
 		ui.Infof("removed old volume %q", oldVolume)
+	}
+}
+
+// resolveSourceVolume names the home volume a volume operation reads from:
+// the explicit selection, else the recorded home, else a pending recovered
+// volume from a 0.6–0.8 VM-only identity adoption. The pending volume is used
+// so a first volume op works instead of failing.
+func resolveSourceVolume(volumeName string, st *state.HomeState) string {
+	return cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
+}
+
+// sourceVolumeLease is the refreshed state and replacement plan a writable
+// volume operation runs under, with the release of its held locks.
+type sourceVolumeLease struct {
+	state         *state.HomeState
+	oldVolume     string
+	newVolumeName string
+	reused        bool
+	staleRetained []string
+	release       func()
+}
+
+// acquireWritableSourceLease takes the exclusive project-VM lifecycle lock and
+// then the source-volume write lock. Holding the project-VM lock across the
+// wait and the whole operation prevents a keep merge from recreating or
+// starting the project VM while the edit mounts its home volume writable; the
+// active-VM check runs again under that exclusion before waiting.
+func acquireWritableSourceLease(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	volumeName, oldVolume string,
+	readState func() (*state.HomeState, error),
+	reuse bool,
+	ui OpsUI,
+) (sourceVolumeLease, error) {
+	releaseProjectVM, err := acquireProjectVMLock(k)
+	if err != nil {
+		return sourceVolumeLease{}, fmt.Errorf("acquire project-VM lock for volume edit: %w", err)
+	}
+	if vmErr := checkForActiveVMs(ctx, client, k); vmErr != nil {
+		releaseProjectVM()
+		return sourceVolumeLease{}, vmErr
+	}
+	lease, err := acquireSourceVolumeLease(
+		ctx, client, k, volumeName, oldVolume, readState, reuse, ui,
+	)
+	if err != nil {
+		releaseProjectVM()
+		return sourceVolumeLease{}, err
+	}
+	releaseVolume := lease.release
+	lease.release = func() {
+		releaseVolume()
+		releaseProjectVM()
+	}
+	return lease, nil
+}
+
+// acquireSourceVolumeLease waits for the source-volume write lock, re-reads
+// state and re-plans under it, and retries with the new source when a queued
+// operation committed a different home meanwhile. It releases the volume lock
+// on every failure path.
+func acquireSourceVolumeLease(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	volumeName, oldVolume string,
+	readState func() (*state.HomeState, error),
+	reuse bool,
+	ui OpsUI,
+) (sourceVolumeLease, error) {
+	for {
+		release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
+		if err != nil {
+			return sourceVolumeLease{}, err
+		}
+		refreshed, readErr := readState()
+		if readErr != nil {
+			release()
+			return sourceVolumeLease{}, readErr
+		}
+		refreshedSource := resolveSourceVolume(volumeName, refreshed)
+		if refreshedSource == "" {
+			release()
+			return sourceVolumeLease{}, errors.New("no volume to operate on: state has no home_volume set")
+		}
+		if refreshedSource != oldVolume {
+			// A queued operation committed a new home while this one waited;
+			// re-check under the lock of the now-current source volume before
+			// any session opens against a stale plan.
+			release()
+			oldVolume = refreshedSource
+			continue
+		}
+		newVolumeName, reused, staleRetained, planErr := planReplacement(
+			ctx, client, k, refreshed, oldVolume, reuse, ui,
+		)
+		if planErr != nil {
+			release()
+			return sourceVolumeLease{}, planErr
+		}
+		return sourceVolumeLease{
+			state:         refreshed,
+			oldVolume:     oldVolume,
+			newVolumeName: newVolumeName,
+			reused:        reused,
+			staleRetained: staleRetained,
+			release:       release,
+		}, nil
 	}
 }
 

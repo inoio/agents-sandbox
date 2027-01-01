@@ -173,6 +173,13 @@ func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
 				} else if !strings.Contains(lockErr.Error(), "already held") {
 					t.Errorf("source volume lock error = %v, want held by the edit session", lockErr)
 				}
+				release, ok, probeErr := state.TryProjectVMLock(k)
+				if probeErr != nil {
+					t.Errorf("probe project-VM lock: %v", probeErr)
+				} else if ok {
+					release()
+					t.Error("edit session ran without holding the project-VM lifecycle lock")
+				}
 				sessionChecked = true
 				return 0, nil
 			},
@@ -194,6 +201,106 @@ func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
 		t.Fatalf("source volume lock still held after CmdEdit: %v", lockErr)
 	}
 	release()
+	projectRelease, ok, projectLockErr := state.TryProjectVMLock(k)
+	if projectLockErr != nil {
+		t.Fatalf("source project-VM lock probe after CmdEdit: %v", projectLockErr)
+	}
+	if !ok {
+		t.Fatal("project-VM lifecycle lock still held after CmdEdit")
+	}
+	projectRelease()
+}
+
+func TestCmdEditRechecksActiveVMUnderProjectVMLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-1mjusbm3wikhb0", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	vmName := k.Slug + "-" + k.Agent
+	var listCalls int
+	var createdVolumes []string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVolumes = append(createdVolumes, name)
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	recheckHeldProjectLock := false
+	mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+		listCalls++
+		if listCalls == 1 {
+			return []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{Name_: vmName, Status_: msb.SandboxStatusStopped},
+			}, nil
+		}
+		release, ok, err := state.TryProjectVMLock(k)
+		switch {
+		case err != nil:
+			t.Errorf("probe project-VM lock during recheck: %v", err)
+		case ok:
+			release()
+		default:
+			recheckHeldProjectLock = true
+		}
+		return []msb.SandboxHandle{
+			&msbtest.MockSandboxHandle{Name_: vmName, Status_: msb.SandboxStatusRunning},
+		}, nil
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "VM still running") {
+		t.Fatalf("CmdEdit error = %v, want active VM refusal", err)
+	}
+	if listCalls < 2 {
+		t.Fatalf("ListSandboxes calls = %d, want initial check and recheck", listCalls)
+	}
+	if !recheckHeldProjectLock {
+		t.Error("active VM recheck ran without holding the project-VM lifecycle lock")
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want no edit session after the active VM refusal", mock.CreatedSandboxes)
+	}
+	if len(createdVolumes) != 0 {
+		t.Errorf("created volumes = %v, want no replacement after the active VM refusal", createdVolumes)
+	}
+	release, ok, lockErr := state.TryProjectVMLock(k)
+	if lockErr != nil {
+		t.Fatalf("project-VM lock probe after refusal: %v", lockErr)
+	}
+	if !ok {
+		t.Fatal("project-VM lifecycle lock still held after the active VM refusal")
+	}
+	release()
+}
+
+func TestCmdEditReportsProjectVMLockFailure(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-lockfail-1mjusbm3wikhb0", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	var createdVolumes []string
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		createdVolumes = append(createdVolumes, name)
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+	original := acquireProjectVMLock
+	t.Cleanup(func() { acquireProjectVMLock = original })
+	acquireProjectVMLock = func(state.Key) (func(), error) {
+		return nil, errors.New("project lock busy")
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "project lock busy") {
+		t.Fatalf("CmdEdit error = %v, want project-VM lock failure", err)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none after project-VM lock failure", mock.CreatedSandboxes)
+	}
+	if len(createdVolumes) != 0 {
+		t.Errorf("created volumes = %v, want none after project-VM lock failure", createdVolumes)
+	}
 }
 
 func TestCmdEdit_MainPath(t *testing.T) {

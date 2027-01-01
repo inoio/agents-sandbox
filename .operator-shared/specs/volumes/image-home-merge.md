@@ -78,8 +78,10 @@ deterministic name a user entry could occupy. All backups and their journal reco
 write succeeds. A write failure rolls the replacements back immediately. At the start of the next merge only
 journaled backups are recovered: a backup that still exists is restored over the unfinished target (or stale journal
 removed when its backup is already gone), so the retry sees the base entry again and retries the replacement instead of
-treating the absent path as a user deletion. A user file that merely has a backup- or journal-like name is never
-interpreted as merge ownership, overwritten, or deleted.
+treating the absent path as a user deletion. A recovery whose target path is blocked by a non-directory ancestor is
+abandoned: its journal is removed while its backup is preserved, so a later merge cannot apply the interrupted
+replacement over user data created after the ancestor is restored. A user file that merely has a backup- or
+journal-like name is never interpreted as merge ownership, overwritten, or deleted.
 
 ## Pre-manifest state
 
@@ -97,11 +99,15 @@ any stop failure aborts the merge. The VM's status is re-read under the lock, re
 same name and stopping any VM still active at that point even when planning saw it inactive. The keep merge and a
 writable `volume edit` session serialize on a per-volume advisory lock keyed by the volume name: `volume edit` holds it
 for the whole operation, including its interactive `/src` session, and the keep merge holds it from state read through
-the final manifest record. A keep merge that finds the lock held waits (announcing the wait) rather than racing saves
-in the edit session; cancellation or a failed acquire returns an actionable error naming the volume and the edit
-session. After acquiring the lock, a volume operation re-reads state and re-runs its source/replacement plan; if the
-current home changed while it waited, it releases the stale lock, reacquires the lock for the new source, and re-plans
-before opening any session. Dry runs and `--dry-run-vm` take no lock. Merged and partially
+the final manifest record. A keep merge holds the key's project-VM lock while it takes and holds this lock; a
+writable `volume edit` session takes the same exclusive project-VM lock first, rechecks that no project VM is active
+under it, then waits for the volume lock and holds both for the whole operation, so a keep merge that recreated or
+started the project VM while the edit waited is refused instead of mutating a mounted home. A keep merge that finds
+the lock held waits (announcing the wait) rather than racing saves in the edit session; cancellation or a failed
+acquire returns an actionable error naming the volume and the edit session. After acquiring the volume lock, a volume
+operation re-reads state and re-runs its source/replacement plan; if the current home changed while it waited, it
+releases the stale lock, reacquires the lock for the new source, and re-plans before opening any session. Dry runs and
+`--dry-run-vm` take no lock. Merged and partially
 merged entries are handed back to the `dev` user through a recursive chown after the merge command; the success path
 uses the run context, while a failed merge or chown failure (including cancellation after the merge succeeded) chowns
 under a bounded non-cancelled context so partial writes are not left root-owned. A chown failure surfaces, joined with
@@ -122,7 +128,8 @@ without a merge.
 A fresh home volume, a `reset`, a `migrate`, and a fresh `volume edit` replacement record the current image's
 canonical manifest in the new state when one is readable; an absent manifest leaves `HomeManifest` empty, and another
 read failure warns and leaves it empty. The state digest and manifest describe the image the new volume was built
-from. A retained replacement keeps the seed manifest of the image it was originally prefilled from in
+from. Recovery clears `HomeManifest` when it adopts a different home volume than the recorded one, because the
+recorded baseline belongs to the old volume; an unchanged recovered volume keeps it. A retained replacement keeps the seed manifest of the image it was originally prefilled from in
 `HomeState.RetainedHomeVolumeManifests`; when a retried `volume edit` reuses it, the commit records that seed manifest
 (not the current image's manifest), and when the seed baseline is unknown it records an empty manifest. A rebuilt
 image's files are therefore not marked synchronized, and a later keep merge compares against the seed baseline (or

@@ -1090,9 +1090,10 @@ anything, because no interactive session could run. `--dry-run` needs no termina
 replacement volume it would create and exits, writing no state (a stale retained record is cleared only by the real
 edit).
 
-`volume edit` holds a per-volume write lock on the selected source for the whole operation, including the interactive
-session, so a keep merge from a concurrent launch waits for the edit to finish instead of racing files saved in `/src`;
-another edit of the same source volume waits likewise. `--dry-run` takes no lock.
+`volume edit` holds the project's exclusive VM lifecycle lock and a per-volume write lock on the selected source for
+the whole operation, including the interactive session, rechecking that no project VM is active before waiting for the
+volume lock; a keep merge or edit from a concurrent launch waits for the edit to finish instead of racing files saved
+in `/src`, and a project VM recreated or started while the edit waited is refused. `--dry-run` takes no lock.
 
 The new volume is **aborted** — left unrecorded and removed — when the edit fails before the session can start: the new
 volume's prefill fails, or the pre-session login-shell check fails (a timeout, a dropped guest request, a transport

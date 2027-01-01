@@ -310,8 +310,8 @@ current home, or build a fresh volume from the image and copy only your other fi
 `agents-sandbox volume edit`.
 
 `volume edit` opens a shell with your current home at `/src` and the new volume at `/dst`; while it runs, it holds
-the source volume's write lock, so a concurrent keep merge waits for the edit to finish instead of racing saves in
-`/src`. The new volume is built from the image first, so the image's version of every changed or conflicting file is
+the project's VM lifecycle lock and the source volume's write lock, so a concurrent keep merge waits for the edit to
+finish instead of racing saves in `/src` and cannot start the project VM meanwhile. The new volume is built from the image first, so the image's version of every changed or conflicting file is
 already at its path in `/dst`; your current home is not copied automatically. In the shell, copy only the other files you need (for example
 credentials) from `/src` to `/dst`, and leave the image's conflicting file in `/dst` unchanged: copying your old
 version over it brings back the file you are trying to replace. Check `/dst` before you leave: after a clean exit, the

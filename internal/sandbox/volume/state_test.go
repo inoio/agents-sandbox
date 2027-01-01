@@ -2378,8 +2378,11 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 		t.Fatalf("sentinel setup failed: LoginShell=%v ResourcePressure=%v DiskPressure=%v Learn=%v",
 			got.LoginShell, got.ResourcePressure, got.DiskPressure, got.Learn)
 	}
+	if got.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", got.HomeManifest)
+	}
 	ownedFields := map[string]bool{
-		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true,
+		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true, "HomeManifest": true,
 	}
 	homeType := reflect.TypeFor[state.HomeState]()
 	beforeValue := reflect.ValueOf(before)
@@ -2394,6 +2397,35 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 		if diff := cmp.Diff(want, have); diff != "" {
 			t.Errorf("%s = %#v, want preserved %#v (-want +got):\n%s", field.Name, have, want, diff)
 		}
+	}
+}
+
+func TestRecoverHomeStateClearsAManifestOfADifferentVolume(t *testing.T) {
+	prior := state.HomeState{
+		HomeVolume:   "old-home",
+		HomeManifest: "old-manifest",
+	}
+
+	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", false, state.Fingerprints{})
+
+	if got.HomeVolume != "new-home" {
+		t.Errorf("HomeVolume = %q, want new-home", got.HomeVolume)
+	}
+	if got.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", got.HomeManifest)
+	}
+}
+
+func TestRecoverHomeStateKeepsAManifestOfTheRecoveredVolume(t *testing.T) {
+	prior := state.HomeState{
+		HomeVolume:   "same-home",
+		HomeManifest: "same-volume-manifest",
+	}
+
+	got := applyRecoveredHomeState(&prior, "same-home", "sha256:new", false, state.Fingerprints{})
+
+	if got.HomeManifest != "same-volume-manifest" {
+		t.Errorf("HomeManifest = %q, want preserved for the same recovered volume", got.HomeManifest)
 	}
 }
 
@@ -2450,9 +2482,10 @@ func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
 	const recovered = "agents-sandbox-home-preserve-flow-20260101T000000"
 	key := state.Key{Slug: "preserve", Agent: "opencode"}
 	seedHomeState(key, state.HomeState{
-		HomeVolume:  recorded,
-		ImageDigest: "sha256:old",
-		LoginShell:  &state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/zsh"},
+		HomeVolume:   recorded,
+		ImageDigest:  "sha256:old",
+		HomeManifest: "stale-manifest",
+		LoginShell:   &state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/zsh"},
 		ResourcePressure: &state.ResourcePressureState{
 			Kind: "memory", Evidence: "oom", Victim: "sandbox",
 		},
@@ -2497,6 +2530,9 @@ func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
 	if persisted.HomeVolume != recovered || persisted.ImageDigest != "sha256:new" {
 		t.Errorf("owned fields = (%q, %q), want (%q, sha256:new)",
 			persisted.HomeVolume, persisted.ImageDigest, recovered)
+	}
+	if persisted.HomeManifest != "" {
+		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", persisted.HomeManifest)
 	}
 	if persisted.LoginShell == nil || persisted.LoginShell.Shell != "/bin/zsh" ||
 		persisted.LoginShell.ImageDigest != "sha256:old" {

@@ -334,14 +334,16 @@ func confirmedRecoveredVolume(ctx context.Context, client msb.Client, candidate 
 }
 
 // applyRecoveredHomeState updates cur in place with the recovered volume and
-// digest and returns the resulting document. Recovery owns exactly three
-// fields: HomeVolume, ImageDigest, and clearing RecoveredHomeVolume; every
-// other field of a usable prior survives by default, including fields added
-// to HomeState later. Learn is the exception: it survives only when it names
-// the recovered volume, including across a rebuild from a pending adoption
-// marker. With rebuild set (no usable prior: missing, unparsable, or carrying
-// a pending identity-adoption marker), cur is reset to a fresh fingerprinted
-// state so recovery never leaves a fingerprint-less state beside a live VM.
+// digest and returns the resulting document. Recovery owns HomeVolume,
+// ImageDigest, and clearing RecoveredHomeVolume; it also clears HomeManifest
+// when the recovered volume differs from the prior one, because the recorded
+// baseline belongs to the previous volume. Every other field of a usable prior
+// survives by default, including fields added to HomeState later. Learn is
+// the exception: it survives only when it names the recovered volume,
+// including across a rebuild from a pending adoption marker. With rebuild set
+// (no usable prior: missing, unparsable, or carrying a pending
+// identity-adoption marker), cur is reset to a fresh fingerprinted state so
+// recovery never leaves a fingerprint-less state beside a live VM.
 func applyRecoveredHomeState(
 	cur *state.HomeState,
 	recoveredVolume, digest string,
@@ -357,6 +359,9 @@ func applyRecoveredHomeState(
 		cur.RetainedHomeVolumes = retained
 		cur.RetainedHomeVolumeManifests = retainedManifests
 	} else {
+		if cur.HomeVolume != recoveredVolume {
+			cur.HomeManifest = ""
+		}
 		cur.HomeVolume = recoveredVolume
 		cur.ImageDigest = digest
 		cur.RecoveredHomeVolume = ""

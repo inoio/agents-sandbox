@@ -1871,6 +1871,63 @@ func TestMergeRecoverySkipsBlockedAncestors(t *testing.T) {
 	})
 }
 
+func TestMergeAbandonedBlockedReplacementCannotDeleteLaterUserData(t *testing.T) {
+	root := t.TempDir()
+	makeMergeDir(t, root, "a", 0o755)
+	writeMergeFile(t, root, "a/p", "base", 0o644)
+	backup := filepath.Join(root, "a", ".home-merge-backup-old")
+	if err := os.Rename(filepath.Join(root, "a/p"), backup); err != nil {
+		t.Fatalf("simulate interrupted replacement: %v", err)
+	}
+	journal := writeTestReplacementJournal(t, root, "a/p", backup)
+
+	// The user moves a aside and replaces it with a symlink, and a later image
+	// removes a. Recovery skips the blocked replacement, then the merge succeeds
+	// and advances the recorded manifest.
+	aside := filepath.Join(root, "a-aside")
+	if err := os.Rename(filepath.Join(root, "a"), aside); err != nil {
+		t.Fatalf("move a aside: %v", err)
+	}
+	makeMergeSymlink(t, root, "a", "a-aside")
+	source := t.TempDir()
+	withMergeImageHome(t, source)
+	base := mergeManifest(
+		mergeDirEntry("a"),
+		mergeFileEntry("a/p", "base", 0o644),
+	)
+	if _, err := Merge(root, MergeRequest{Base: &base, Theirs: mergeManifest()}); err != nil {
+		t.Fatalf("baseline Merge: %v", err)
+	}
+	if _, err := os.Lstat(journal); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("blocked replacement journal stat = %v, want removed", err)
+	}
+
+	// The user restores a and creates new data under a/p.
+	if err := os.Remove(filepath.Join(root, "a")); err != nil {
+		t.Fatalf("remove a symlink: %v", err)
+	}
+	if err := os.Rename(aside, filepath.Join(root, "a")); err != nil {
+		t.Fatalf("restore a: %v", err)
+	}
+	writeMergeFile(t, root, "a/p/user-data", "precious", 0o644)
+
+	// A later unrelated image merge must not revive the abandoned journal.
+	writeMergeFile(t, source, "b.txt", "new", 0o644)
+	newerBase := mergeManifest()
+	newerTheirs := mergeManifest(mergeFileEntry("b.txt", "new", 0o644))
+	result, err := Merge(root, MergeRequest{Base: &newerBase, Theirs: newerTheirs})
+	if err != nil {
+		t.Fatalf("later Merge: %v", err)
+	}
+	assertNoMergeConflicts(t, result)
+	if got := readMergeFile(t, root, "a/p/user-data"); got != "precious" {
+		t.Fatalf("a/p/user-data = %q, want preserved", got)
+	}
+	if got := readMergeFile(t, root, "a/.home-merge-backup-old"); got != "base" {
+		t.Fatalf("backup = %q, want preserved", got)
+	}
+}
+
 func TestMergeRecoveryErrors(t *testing.T) {
 	t.Run("merge propagates recovery stat error", func(t *testing.T) {
 		root := t.TempDir()
@@ -1995,6 +2052,22 @@ func TestMergeRecoveryFailurePaths(t *testing.T) {
 		); err == nil ||
 			!strings.Contains(err.Error(), "read journal boom") {
 			t.Fatalf("recoverInterruptedReplacements error = %v, want journal read error", err)
+		}
+	})
+
+	t.Run("recovery blocked ancestor journal remove error", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeSymlink(t, root, ".config", ".config")
+		backup := filepath.Join(root, ".config", ".home-merge-backup-test")
+		writeTestReplacementJournal(t, root, ".config/app.conf", backup)
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return errors.New("journal remove boom")
+		})
+		if err := recoverInterruptedReplacements(
+			root,
+		); err == nil ||
+			!strings.Contains(err.Error(), "remove abandoned replacement journal") {
+			t.Fatalf("recoverInterruptedReplacements error = %v, want abandoned journal remove error", err)
 		}
 	})
 

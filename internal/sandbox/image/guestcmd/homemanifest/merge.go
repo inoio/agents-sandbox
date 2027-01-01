@@ -435,7 +435,10 @@ func removeReplacementJournal(journalPath string) error {
 // journal. Only journaled backups are recovered: a user entry that merely looks
 // like a backup sibling is never touched. The backup preserves the pre-merge
 // base entry, so the next merge sees the path as unchanged and retries the
-// replacement instead of treating its absence as a user deletion.
+// replacement instead of treating its absence as a user deletion. A journal
+// blocked by a non-directory ancestor is abandoned: its journal is removed
+// while its backup stays, so a restored ancestor cannot revive it over later
+// user data.
 func recoverInterruptedReplacements(root string) error {
 	entries, err := readDirectory(root)
 	if err != nil {
@@ -485,6 +488,9 @@ func recoverReplacementJournal(root, journalPath string, record replacementJourn
 		return err
 	}
 	if blocked {
+		if removeErr := removeReplacementJournal(journalPath); removeErr != nil {
+			return fmt.Errorf("remove abandoned replacement journal for %s: %w", record.Target, removeErr)
+		}
 		return nil
 	}
 	backup := filepath.Join(root, filepath.FromSlash(record.Backup))
