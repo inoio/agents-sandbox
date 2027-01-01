@@ -84,7 +84,7 @@ func piSeedModelsDocument(addr string) string {
       "baseUrl": "https://` + piSeedAcmeHost + `/v1",
       "api": "openai-completions",
       "apiKey": "${` + piSeedAccessKeyEnvVar + `}",
-      "headers": {"X-Title": "journeys", "Cookie": "session=journeys"},
+      "headers": {"X-Title": "journeys", "Cookie": "session=cookie-secret"},
       "compat": {"imageInput": "images"},
       "authHeader": true,
       "models": [

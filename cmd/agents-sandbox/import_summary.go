@@ -515,7 +515,7 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 // secret-offer prompt names it. No limit and scopes that differ show none.
 func headerScopeText(secrets []transfer.HeaderSecret) string {
 	fields := secrets[0].HeaderFields
-	for _, secret := range secrets[1:] {
+	for _, secret := range secrets {
 		if !slices.Equal(secret.HeaderFields, fields) {
 			return ""
 		}

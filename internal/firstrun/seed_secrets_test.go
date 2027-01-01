@@ -4,13 +4,38 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
+
+// TestHeaderSecretsOfSkipsCredentialsWithoutAHeaderField pins that only a
+// header-bound credential becomes a header secret, and that skipping one leaves
+// the later credentials of the file in the list.
+func TestHeaderSecretsOfSkipsCredentialsWithoutAHeaderField(t *testing.T) {
+	t.Parallel()
+	file := transferredFile{result: transfer.TransferResult{Credentials: []readback.Credential{
+		{Path: []string{"apiKey"}, Hosts: []string{"a.example.net"}, Field: ""},
+		{
+			Path: []string{"headers", "X-Token"}, Hosts: []string{"b.example.net"},
+			Field: "x-token", HeaderFields: []string{"x-token"},
+		},
+	}}}
+
+	got := headerSecretsOf(file)
+	want := []transfer.HeaderSecret{{
+		Path: []string{"headers", "X-Token"}, Host: "b.example.net",
+		HeaderFields: []string{"x-token"},
+	}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("header secrets (-want +got):\n%s", diff)
+	}
+}
 
 func TestWithCreatedSecretsScopesEachSecretAsOfferedAndLeavesTheInputUntouched(t *testing.T) {
 	declared := envsecret.TransferDeclarations{

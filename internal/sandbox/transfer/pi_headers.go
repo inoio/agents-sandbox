@@ -45,18 +45,21 @@ func piHeaderRefusal(header string, node *configdecode.TransferValue) (Decision,
 // scope for a provider and a model rejects.
 func piHeaderValueOf(header string, node *configdecode.TransferValue) (Decision, piHeaderKind) {
 	if decision, refused := piHeaderRefusal(header, node); refused {
+		// gomutants:disable-next-line RETURN_ZERO reason="piHeaderRefused is the zero piHeaderKind"
 		return decision, piHeaderRefused
 	}
 	if !readback.IsPlainPiHeaderName(header) {
 		return Decision{}, piHeaderCredential
 	}
 	if len(readback.ParsePiConfigValue(node.Scalar).Refs) > 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="piHeaderRefused is the zero piHeaderKind"
 		return refuseOutsideDomain(piModelHeaderCredential), piHeaderRefused
 	}
 	if holdsOpaqueRun(node.Scalar) {
+		// gomutants:disable-next-line RETURN_ZERO reason="piHeaderRefused is the zero piHeaderKind"
 		return refuseOutsideDomain(piHeaderPlaintextToken), piHeaderRefused
 	}
-	return allow(), piHeaderPlain
+	return Decision{}, piHeaderPlain
 }
 
 // piHeaderKind is what one pi header entry's value is, which the two header
@@ -172,7 +175,7 @@ func piRefusesHeaderEnvName(ctx *PolicyContext, provider, name string) (Decision
 		return refuse(ReasonCredentialConflict), true
 	}
 	for _, id := range piProviderIDs(ctx.Document) {
-		if id != provider && name == readback.DerivedEnvVarName(id) &&
+		if name == readback.DerivedEnvVarName(id) &&
 			lookupMember(ctx.Document, piUnitProviderKey, id, keyAPIKey) != nil {
 			return refuse(ReasonCredentialConflict), true
 		}
@@ -222,7 +225,7 @@ func piCredentialHeaderNames(document *configdecode.TransferDocument, id string)
 // and a command, a value that is no string, or one of the shapes
 // piProviderHeaderDecision refuses stores nothing under it.
 func piHeaderStoresUnderDerivedName(node *configdecode.TransferValue) bool {
-	if node.Kind != configdecode.TransferString || node.Scalar == "" {
+	if node.Kind != configdecode.TransferString {
 		return false
 	}
 	if readback.ParsePiConfigValue(node.Scalar).Command {

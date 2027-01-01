@@ -763,9 +763,6 @@ func piKeyEndpoint(ctx *PolicyContext, provider string) (piCredentialEndpoint, *
 // that covers the headers but not the host leaves the host's conflict saying.
 func piKeyReference(ctx *PolicyContext, binding CredentialBinding) Decision {
 	decision := declaredReference(ctx, binding)
-	if decision.Disposition != Refuse {
-		return decision
-	}
 	if _, declared := scopesFor(
 		ctx.DeclaredEnvVars,
 		ctx.HeaderScopes,

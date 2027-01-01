@@ -1710,6 +1710,40 @@ func TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold(t *testing.T) {
 	}
 }
 
+// TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyClaims pins the two
+// header names that merely resemble another key's derived name: the provider's
+// own key of another name claims nothing, and another provider id's derived
+// name claims nothing without a key beside it.
+func TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyClaims(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ document, envVar, field string }{
+		"beside the providers own key of another name": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
+				`"apiKey":"host-key","headers":{"X-Token":"host-token"}}}}`,
+			envVar: "CORP_X_TOKEN", field: "x-token",
+		},
+		"beside another providers id without a key": {
+			document: `{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
+				`"a-b":{"baseUrl":"https://b.example.net/v1"}}}`,
+			envVar: "A_B_API_KEY", field: "b-api-key",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			require.Empty(t, piRefusalTexts(result))
+			stored := slices.IndexFunc(result.Credentials, func(credential readback.Credential) bool {
+				return credential.EnvVar == test.envVar
+			})
+			require.NotEqual(t, -1, stored, "want credential %s among %+v", test.envVar, result.Credentials)
+			if diff := cmp.Diff([]string{test.field}, result.Credentials[stored].HeaderFields); diff != "" {
+				t.Errorf("header fields (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers pins the port
 // rule of a header reference: a declaration limited to the header it is sent
 // in covers it on a port the runtime substitutes on nothing else, and one
@@ -1816,8 +1850,9 @@ func TestPiModelSeedRefusesTheOverridesItDoesNotReview(t *testing.T) {
 func TestPiModelSeedAsksAboutAnOverrideNobodyReviewed(t *testing.T) {
 	t.Parallel()
 	for name, overrides := range map[string]string{
-		"an unknown field":     `{"m":{"mystery":1}}`,
-		"a token-shaped model": `{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"name":"M"}}`,
+		"an unknown field":               `{"m":{"mystery":1}}`,
+		"a token-shaped model":           `{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"name":"M"}}`,
+		"a model id outside the grammar": `{"bad model":{"name":"M"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
