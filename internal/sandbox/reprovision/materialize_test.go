@@ -486,3 +486,13 @@ func writeSibling(t *testing.T, home string) string {
 	testutil.WritePath(t, path, "{}")
 	return path
 }
+
+// Removing a recorded base that is not there is no failure.
+func TestHostConfigStoreRemovesAMissingBaseSilently(t *testing.T) {
+	home := t.TempDir()
+	store := hostConfigStore{vmHome: home, targetDir: t.TempDir()}
+
+	if err := store.remove(filepath.Join(home, mainConfigBaseDir, "absent.json")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+}

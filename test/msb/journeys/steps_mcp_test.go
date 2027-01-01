@@ -390,11 +390,12 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 func TestStepAssertClaudeMCPListShowsServerChecksTheListing(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		output  string
-		wantErr bool
+		output, exit, wantErr string
 	}{
-		"lists the server": {output: "journeys: https://stub/mcp (HTTP)"},
-		"lists another":    {output: "other: https://stub/mcp (HTTP)", wantErr: true},
+		"lists the server":     {output: "journeys: https://stub/mcp (HTTP)", exit: "0"},
+		"lists another":        {output: "other: https://stub/mcp (HTTP)", exit: "0", wantErr: "did not show"},
+		"the listing fails":    {output: "journeys: https://stub/mcp (HTTP)", exit: "3", wantErr: "exited 3"},
+		"the shell never came": {exit: "no-prompt", wantErr: "dev@"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -405,7 +406,11 @@ func TestStepAssertClaudeMCPListShowsServerChecksTheListing(t *testing.T) {
 				"printf 'dev@journey $ '\n" +
 				"IFS= read -r command\n" +
 				"[ \"$command\" = " + shellQuote("claude mcp list; exit") + " ] || exit 92\n" +
-				"printf '" + tc.output + "\\n'\n"
+				"printf '" + tc.output + "\\n'\n" +
+				"exit " + tc.exit + "\n"
+			if tc.exit == "no-prompt" {
+				script = "#!/bin/sh\nexit 1\n"
+			}
 			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -414,10 +419,10 @@ func TestStepAssertClaudeMCPListShowsServerChecksTheListing(t *testing.T) {
 				Agent: claudeCodeAgentName, Harness: claudeCodeHarness,
 			}
 			err := StepAssertClaudeMCPListShowsServer().Run(c)
-			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "did not show")) {
-				t.Errorf("step error = %v, want the missing-server failure", err)
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("step error = %v, want one naming %q", err, tc.wantErr)
 			}
-			if !tc.wantErr && err != nil {
+			if tc.wantErr == "" && err != nil {
 				t.Errorf("step error = %v, want nil", err)
 			}
 		})
