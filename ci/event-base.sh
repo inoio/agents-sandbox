@@ -8,10 +8,12 @@
 #   push          the event's `before` commit, if it is a real commit. A created
 #                 branch (all-zero `before`) or a missing one is undecidable.
 #   pull_request  the merge base of the pull request's base branch and
-#                 `GITHUB_SHA`. `GH_PR_BASE_REF`, when set, names the branch the
-#                 pull request directly targets; otherwise `GITHUB_BASE_REF` is
-#                 used. A failed fetch or an unresolvable merge base is
-#                 undecidable.
+#                 `GITHUB_SHA` (the changelog job passes the pull request head
+#                 rather than the event's merge ref, which for a stack member
+#                 also carries the trunk). `GH_PR_BASE_REF`, when set, names the
+#                 branch the pull request directly targets; otherwise
+#                 `GITHUB_BASE_REF` is used. A failed fetch or an unresolvable
+#                 merge base is undecidable.
 #   merge_group   the event's `base_sha`, if non-empty.
 #
 # Anything else (`schedule`, `workflow_dispatch`, an unknown event) is

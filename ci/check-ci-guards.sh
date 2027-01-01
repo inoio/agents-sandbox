@@ -605,6 +605,12 @@ has_token "$(job_block changelog)" 'ci/event-base.sh' \
 # fragment in the stack trips its slug gate.
 has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
   "ci.yml: 'changelog' does not pass the pull request's own base (GH_PR_BASE_REF); a stacked PR would diff against the stack trunk"
+# GitHub's merge ref for a native-stack member merges the stack base into the
+# trunk before the pull request head, so diffing it against the direct base
+# still carries the trunk's (and lower pull requests') changes. The changelog
+# job must diff the pull request head itself.
+has_token "$(job_block changelog)" 'GITHUB_SHA: ${{ github.event.pull_request.head.sha }}' \
+  "ci.yml: 'changelog' diffs the merge ref instead of the pull request head; a stacked PR would pick up the trunk's changes"
 
 # Presence is a pull-request gate. `main` and `release/*` accept no change
 # without a pull request (the protect rulesets have no bypass actors), so the

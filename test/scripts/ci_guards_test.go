@@ -422,6 +422,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "does not pass the pull request's own base")
 	})
 
+	t.Run("changelog diffing the merge ref instead of the pull request head", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}\n",
+			"          GITHUB_SHA: ${{ github.sha }}\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "diffs the merge ref instead of the pull request head")
+	})
+
 	t.Run("changelog dropping the changed list", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1744,7 +1755,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GH_PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

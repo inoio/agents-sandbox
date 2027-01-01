@@ -131,7 +131,10 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          # Diff the pull request head, not GitHub's merge ref: for a stack
+          # member the merge ref merges the stack base into the trunk first, so
+          # it carries the trunk's and lower pull requests' changes too.
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           # A pull request in a stack is evaluated as if it targets the stack
           # base, so GITHUB_BASE_REF carries that trunk; passing the branch it
