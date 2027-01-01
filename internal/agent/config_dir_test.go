@@ -40,10 +40,13 @@ func TestConfigDirNamesWithoutAliasesIsThePrimaryOnly(t *testing.T) {
 }
 
 func TestRegisteredConfigDirNamesIncludesPrimaryAndAliasesOnce(t *testing.T) {
-	const duplicateAliasAgent = "test-duplicate-config-dir-alias"
+	const (
+		duplicateAliasAgent  = "test-duplicate-config-dir-alias"
+		uniqueAfterDuplicate = "test-unique-config-dir-after-duplicate"
+	)
 	Register(aliasedStubAgent{
 		name:    duplicateAliasAgent,
-		aliases: []string{"opencode"},
+		aliases: []string{"opencode", uniqueAfterDuplicate},
 	})
 	t.Cleanup(func() { delete(registry, duplicateAliasAgent) })
 
@@ -62,6 +65,9 @@ func TestRegisteredConfigDirNamesIncludesPrimaryAndAliasesOnce(t *testing.T) {
 	}
 	if count := countNames(names, "opencode2"); count != 1 {
 		t.Errorf("RegisteredConfigDirNames lists opencode2 %d times, want once: %v", count, names)
+	}
+	if !slices.Contains(names, uniqueAfterDuplicate) {
+		t.Errorf("RegisteredConfigDirNames = %v, want %q after the skipped duplicate", names, uniqueAfterDuplicate)
 	}
 }
 

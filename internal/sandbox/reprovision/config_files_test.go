@@ -252,6 +252,16 @@ func TestDescribeConfigScopes(t *testing.T) {
 	), fmt.Sprintf("user: %q, project: %q", existing, existing); got != want {
 		t.Errorf("onlyExisting with a per-slug scope = %q, want %q", got, want)
 	}
+	// A missing user dir before an existing one must not stop the remaining
+	// scopes, and a short scope-kind slice labels the extra dir as "user".
+	if got, want := describeConfigScopes(
+		userDirs(missing, existing),
+		userKinds(configpaths.ScopeGenericUser),
+		"",
+		true,
+	), fmt.Sprintf("user: %q", existing); got != want {
+		t.Errorf("onlyExisting with missing first = %q, want %q", got, want)
+	}
 	// An empty projectDir must not be named as if it were a read scope: the
 	// project entry is emitted only when a dir is present.
 	if got := describeConfigScopes(
