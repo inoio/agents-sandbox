@@ -214,6 +214,20 @@ func slicesConcat[T any](lists ...[]T) []T {
 	return joined
 }
 
+func TestReviewCommandsClearsNeedsNodeOnAHiddenNodeCommand(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"tool":{"type":"local","command":["npx","-y","` +
+		strings.Repeat("x", 201) + `"]}}}}`
+
+	review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+
+	require.True(t, ok)
+	require.Len(t, review.Blocked, 1)
+	require.Equal(t, hiddenHook, review.Blocked[0].Shown)
+	require.Contains(t, review.Blocked[0].Reason, "cannot be shown")
+	require.False(t, review.Blocked[0].NeedsNode)
+}
+
 func TestReviewCommandsHandlesOtherPoliciesAndMalformedInputs(t *testing.T) {
 	t.Parallel()
 	_, ok := ReviewCommands(claudeCodeTransferPolicy(), parsedEffect(t, `{}`))

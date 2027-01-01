@@ -287,6 +287,28 @@ func TestSeedWithholdsACommandHoldingACredentialOfItsConfig(t *testing.T) {
 	require.Equal(t, "holds a credential of your config", offers[0].Blocked[0].Reason)
 }
 
+func TestSeedWithholdsACommandHoldingAShortCredential(t *testing.T) {
+	var offers []CommandOffer
+	_, _, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1",` +
+			`"apiKey":"abcde"}}},"mcp":{"servers":{"tool":{"type":"local",` +
+			`"command":["echo","abcde"]}}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offers = append(offers, offer)
+			return nil, false
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Empty(t, offers[0].Runnable)
+	require.Len(t, offers[0].Blocked, 1)
+	require.Equal(t, "not shown", offers[0].Blocked[0].Shown)
+	require.Equal(t, "holds a credential of your config", offers[0].Blocked[0].Reason)
+}
+
 func TestSeedRefusesAnUnconsentedCommandBesideASymlinkedSecretFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()

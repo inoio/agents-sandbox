@@ -122,9 +122,6 @@ func (run seedRun) selectCommands(offer CommandOffer, opts SeedOptions) (selecte
 	chosen = slices.DeleteFunc(slices.Clone(chosen), func(command transfer.Command) bool {
 		return !slices.Contains(offer.Runnable, command)
 	})
-	if len(chosen) == 0 && len(offer.Runnable) > 0 {
-		accepted = false
-	}
 	if !accepted {
 		return selectedCommands{
 			chosen: nil, leftOut: slices.Concat(offer.Blocked, offer.Runnable), nodeSettings: nil,
