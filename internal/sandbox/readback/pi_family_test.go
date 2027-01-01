@@ -73,7 +73,7 @@ func TestPiMCPCredentialsAreScopedToTheServer(t *testing.T) {
 	host := []string{"mcp.example.com"}
 
 	require.ElementsMatch(t, []classified{
-		{"MCP_REMOTE_X_SESSION", "x-session", harmlessHeaderToken, host},
+		{"MCP_REMOTE_X_SESSION_839C97CE", "x-session", harmlessHeaderToken, host},
 		{"", "", "client-secret-12345", host},
 		{"GREETING", "", harmlessHeaderToken, nil},
 	}, classify(".pi/agent/mcp.json", document))
@@ -491,6 +491,40 @@ func TestDerivedPiHeaderEnvVarName(t *testing.T) {
 		name := DerivedPiHeaderEnvVarName(pair[0], pair[1])
 		require.Regexp(t, `^[A-Z][A-Z0-9_]*$`, name, pair)
 		require.Regexp(t, `_[0-9A-F]{8}$`, name, pair)
+		require.False(t, seen[name], name)
+		seen[name] = true
+	}
+}
+
+// TestDerivedPiMCPHeaderEnvVarName pins the name a pi MCP server's credential
+// header stores under: the plan's MCP_<SERVER>_TOKEN/_API_KEY/header spelling
+// with the upper-case hex of the exact (server name, header name) pair behind
+// it, so folding server or header names keep their own name.
+func TestDerivedPiMCPHeaderEnvVarName(t *testing.T) {
+	t.Parallel()
+	pinned := map[string][2]string{
+		"MCP_DOCS_TOKEN_6912ACF7":       {"docs", "Authorization"},
+		"MCP_DOCS_API_KEY_7A225985":     {"docs", "X-API-Key"},
+		"MCP_DOCS_X_TOKEN_686D3D32":     {"docs", "X-Token"},
+		"MCP_DOCS_X_TOKEN_155B3BC4":     {"docs", "X_Token"},
+		"MCP_A_B_X_TOKEN_054C25AF":      {"a-b", "X-Token"},
+		"MCP_A_B_X_TOKEN_D57EBCC1":      {"a_b", "X-Token"},
+		"MCP_REMOTE_X_SESSION_839C97CE": {"remote", "X-Session"},
+	}
+	for want, pair := range pinned {
+		require.Equal(t, want, DerivedPiMCPHeaderEnvVarName(pair[0], pair[1]))
+	}
+	seen := map[string]bool{}
+	for _, pair := range [][2]string{
+		{"docs", "Authorization"},
+		{"docs", "authorization"},
+		{"docs", "X-Token"},
+		{"docs", "X_Token"},
+		{"a-b", "X-Token"},
+		{"a_b", "X-Token"},
+	} {
+		name := DerivedPiMCPHeaderEnvVarName(pair[0], pair[1])
+		require.Regexp(t, `^MCP_[A-Z0-9_]+_[0-9A-F]{8}$`, name, pair)
 		require.False(t, seen[name], name)
 		seen[name] = true
 	}

@@ -314,12 +314,14 @@ func piBaseURLDecision(keyPath []string, node *configdecode.TransferValue, _ *Po
 	if !piReviewedURLPath(endpoint.EscapedPath()) {
 		return refuseOutsideDomain(piUnreviewedEndpoint)
 	}
-	defaultHost, pinned := piBuiltinAPIHostOf(keyPath[1])
-	if pinned && !strings.EqualFold(endpoint.Hostname(), defaultHost) {
-		return refuseOutsideDomain(piReroutedBuiltin)
-	}
-	if !pinned && slices.Contains(piBuiltinProviders, keyPath[1]) {
-		return refuseOutsideDomain(piUnpinnedBuiltin)
+	if keyPath[0] == piUnitProviderKey {
+		defaultHost, pinned := piBuiltinAPIHostOf(keyPath[1])
+		if pinned && !strings.EqualFold(endpoint.Hostname(), defaultHost) {
+			return refuseOutsideDomain(piReroutedBuiltin)
+		}
+		if !pinned && slices.Contains(piBuiltinProviders, keyPath[1]) {
+			return refuseOutsideDomain(piUnpinnedBuiltin)
+		}
 	}
 	return allow()
 }
@@ -351,8 +353,11 @@ func piBaseURLEffect(
 		// The effect for a reviewed or unreviewed remote endpoint follows
 		// below, where the host kind decides.
 	}
-	reviewedHost := strings.EqualFold(strings.ToLower(endpoint.Hostname()),
-		strings.ToLower(builtinHostOf(keyPath[1])))
+	reviewedHost := true
+	if keyPath[0] == piUnitProviderKey {
+		reviewedHost = strings.EqualFold(strings.ToLower(endpoint.Hostname()),
+			strings.ToLower(builtinHostOf(keyPath[1])))
+	}
 	pathReviewed := piReviewedURLPath(endpoint.EscapedPath())
 	if reviewedHost && pathReviewed {
 		return harmless
@@ -787,7 +792,11 @@ func piKeyReference(ctx *PolicyContext, binding CredentialBinding) Decision {
 func piPortRefusal(
 	ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue, wanted []string,
 ) (Decision, bool) {
-	address := append(slices.Clone(keyPath[:2]), piModelsEndpointKey)
+	endpointKey := piModelsEndpointKey
+	if keyPath[0] == piMCPServersKey {
+		endpointKey = piMCPEndpointKey
+	}
+	address := append(slices.Clone(keyPath[:2]), endpointKey)
 	parsed := readback.ParsePiConfigValue(node.Scalar)
 	if len(parsed.Refs) == 0 {
 		if refusesUninterceptedPortCredential(ctx, keyPath, node, address...) {

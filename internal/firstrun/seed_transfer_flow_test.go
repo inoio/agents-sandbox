@@ -2205,6 +2205,87 @@ func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *t
 	}
 }
 
+// TestSeedImportsThePiMCPMembers pins the MCP servers import: a remote HTTP
+// server installs with its credential header stored as a header-scoped secret,
+// its plain fields kept, and a stdio server left out whole with its program
+// reason; the schema link drops.
+func TestSeedImportsThePiMCPMembers(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"mcp.json": `{
+			"$schema": "https://pi.dev/schemas/mcp.schema.json",
+			"mcpServers": {
+				"docs": {
+					"type": "http",
+					"url": "https://mcp.example.com/mcp",
+					"description": "Docs server",
+					"headers": {"X-Title": "journeys", "Authorization": "Bearer tok-docs-1234"}
+				},
+				"local": {"command": "npx", "args": ["-y", "server"], "env": {"API_KEY": "sk-local-1234"}},
+				"oauth": {"url": "https://mcp.example.com/oauth", "oauth": {"clientSecret": "secret-1234"}}
+			}
+		}`,
+	}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	managed, ok := managedPi(slugDir, "mcp.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"url": "https://mcp.example.com/mcp"`)
+	require.Contains(t, managed, `"X-Title": "journeys"`)
+	require.Contains(t, managed, `"Authorization": "Bearer ${MCP_DOCS_TOKEN_6912ACF7}"`)
+	require.Contains(t, managed, `"description": "Docs server"`)
+	for _, absent := range []string{"$schema", "tok-docs-1234", "npx", "sk-local-1234", "clientSecret", "secret-1234"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+	require.NotContains(t, managed, `"local"`, managed)
+	require.NotContains(t, managed, `"oauth"`, managed)
+	require.Contains(t, result.LeftOutSettings, "mcpServers.local", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "mcpServers.oauth", result.LeftOutSettings)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "MCP_DOCS_TOKEN_6912ACF7")
+	require.Contains(t, string(secrets), "authorization")
+	require.Contains(t, string(secrets), "mcp.example.com")
+}
+
+// TestSeedOffersTheSecretAPiMCPHeaderReferenceLacks pins the secret offer for a
+// pi MCP server's header reference: the created secret is scoped to the
+// server's host and that header, and the copy keeps the reference as written.
+func TestSeedOffersTheSecretAPiMCPHeaderReferenceLacks(t *testing.T) {
+	var offers []SecretOffer
+
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"mcp.json": `{"mcpServers":{"docs":{"url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"Bearer ${JOURNEYS_MCP_TOKEN}"}}}}`,
+	},
+		SeedOptions{
+			ChooseSettings: takeEverySetting,
+			CreateSecrets:  acceptSecretOffers(&offers),
+			LookupEnv:      hostEnvironment(map[string]string{"JOURNEYS_MCP_TOKEN": "mcp-host-token-1234"}),
+		},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Secrets, 1)
+	secret := offers[0].Secrets[0]
+	require.Equal(t, "JOURNEYS_MCP_TOKEN", secret.EnvVar)
+	require.Equal(t, "mcp.example.com", secret.Host)
+	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
+	require.Equal(t, []string{"JOURNEYS_MCP_TOKEN"}, result.CreatedSecrets)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "mcp-host-token-1234")
+	require.Contains(t, string(secrets), "mcp.example.com")
+	require.Contains(t, string(secrets), "authorization")
+	managed, ok := managedPi(slugDir, "mcp.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"Authorization": "Bearer ${JOURNEYS_MCP_TOKEN}"`)
+	require.NotContains(t, managed, "mcp-host-token-1234")
+}
+
 // TestSeedImportsThePiModelsMembers pins the providers import: the reviewed
 // provider entries and their chat models install beside the settings, the key
 // value is stored as a per-slug secret and carried as its placeholder, the
