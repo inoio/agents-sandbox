@@ -41,53 +41,53 @@ func TestPiSeedScopeProblemPinsTheManagedSettings(t *testing.T) {
 		fails   bool
 	}{
 		"the imported settings": {managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"another theme": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "light", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "light", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"the selector not naming the imported provider": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "stub",
+			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
 			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"the quiet startup flag unset": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "defaultProvider": "acme",
+			"theme": "dark", "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-powershell"},
 		})},
 		"the startup tools pi keeps": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"bash", "edit"},
 		})},
 		"the startup tools pi restores": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash"},
 		})},
 		"the tool pi starts with replaced": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"x", "bash", "-powershell"},
 		})},
 		"a second tool of pi's set replaced": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "y", "-powershell"},
 		})},
 		"the excluded tool unmarked": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-z"},
 		})},
 		"the schema link": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-powershell"},
 			"$schema":      "https://pi.dev/schemas/settings.schema.json",
 		})},
 		"the state pi recorded": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools":         []any{"read", "bash", "-powershell"},
 			"lastChangelogVersion": "1.12.0",
 		})},
 		"the package left out": {fails: true, managed: mustJSON(map[string]any{
-			"theme": "dark", "quietStartup": true, "defaultProvider": "acme",
+			"theme": "dark", "quietStartup": true, "defaultProvider": stubProviderID,
 			"defaultTools": []any{"read", "bash", "-powershell"},
 			"packages":     []any{piSeedPackage},
 		})},
@@ -128,32 +128,41 @@ func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
 	}{
 		"the imported providers": {managed: mustJSON(map[string]any{
 			"providers": map[string]any{
-				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}", "baseUrl": "https://acme-gateway.example.net/v1"},
-				"ollama-host": map[string]any{"apiKey": "ollama"},
+				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}", "baseUrl": "https://" + piSeedAcmeHost + "/v1"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama", "baseUrl": "http://host.microsandbox.internal:8081/v1"},
+				"ollama-local": map[string]any{"api": "openai-completions"},
 			},
 		})},
 		"the key values pi holds no copy of": {fails: true, managed: mustJSON(map[string]any{
 			"providers": map[string]any{
-				"acme":        map[string]any{"apiKey": piSeedAccessValue},
-				"ollama-host": map[string]any{"apiKey": "ollama"},
+				"acme":         map[string]any{"apiKey": piSeedAccessValue},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
 			},
 		})},
+		// pi registers a provider only beside its baseUrl, so the members the
+		// import leaves out are what the remnant must not carry.
 		"the loopback provider pi's import leaves out": {fails: true, managed: mustJSON(map[string]any{
 			"providers": map[string]any{
 				"ollama-local": map[string]any{"baseUrl": "http://localhost:11434/v1"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
 			},
 		})},
 		"the host gateway's dummy spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
 			"providers": map[string]any{
-				"ollama-host": map[string]any{"apiKey": "ollama2"},
-				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				"ollama-host":  map[string]any{"apiKey": "ollama2"},
+				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
 			},
 		})},
 		"the schema link": {fails: true, managed: mustJSON(map[string]any{
 			"$schema": "https://pi.dev/schemas/models.schema.json",
 			"providers": map[string]any{
-				"acme":        map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
-				"ollama-host": map[string]any{"apiKey": "ollama"},
+				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
 			},
 		})},
 	} {

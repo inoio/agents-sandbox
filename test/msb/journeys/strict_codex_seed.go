@@ -240,7 +240,8 @@ func codexHookOfferProblem(prompt string) error {
 // StepAssertCodexSecretOffer waits for the seed's offer to create the secret
 // the gateway's env_key names.
 func StepAssertCodexSecretOffer() Step {
-	return stepAssertSecretOffer(codexSeedKeyVariable, codexSeedGatewayHost, codexSeedKeyValue)
+	return stepAssertSecretOffer(codexSeedKeyVariable+" -> "+codexSeedGatewayHost+" (authorization header only)",
+		codexSeedKeyValue)
 }
 
 // StepAssertCodexKeySecret asserts the secret of the gateway's env_key: the
