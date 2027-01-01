@@ -1259,6 +1259,7 @@ func TestCodexReviewedMCPBearerTokenIsScopedToTheServerHost(t *testing.T) {
 		}, codexSettings(t, result)), name)
 		require.Equal(t, []string{"MCP_TOKEN"}, result.Dependencies, name)
 		require.Len(t, result.References, 1, name)
+		require.Equal(t, "mcp-remote", result.References[0].Provider, name)
 		require.True(t, result.References[0].BoundBy(test.hosts, test.headers, nil), name)
 	}
 }
@@ -1293,6 +1294,8 @@ func TestCodexMCPBearerTokenRequiresALiteralHTTPSURL(t *testing.T) {
 		"https://mcp.example.com/mcp?":           {ReasonCredentialUnclassified},
 		"https://mcp.example.com/mcp#":           {ReasonCredentialUnclassified},
 		"https://mcp.example.com/mcp\x7f":        {ReasonCredentialUnclassified},
+		"https://mcp.example.com/mcp\u0092":      {ReasonCredentialUnclassified},
+		"https://foo.localhost/mcp":              {ReasonCredentialUnclassified},
 		"https://mcp.example.com/mcp/%zz":        {ReasonCredentialUnclassified},
 		"https://${MCP_HOST}/mcp":                {ReasonCredentialUnclassified, ReasonUnauthorizedReference},
 		"https://mcp.example.com/${MCP_PATH}":    {ReasonCredentialUnclassified, ReasonUnauthorizedReference},
@@ -1395,6 +1398,41 @@ func TestCodexMCPReviewedServerShape(t *testing.T) {
 
 	badURL := codexRequest(codexMCPConfigWith("http://mcp.example.com/mcp", "MCP_TOKEN"))
 	require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(badURL).Refusals))
+}
+
+// codexReviewedMCPServer judges a server entry: only a table of exactly the
+// url and bearer_token_env_var members, with a literal https url and a string
+// bearer, is reviewed; nil is no entry.
+func TestCodexReviewedMCPServer(t *testing.T) {
+	t.Parallel()
+	entry := func(server string) *configdecode.TransferValue {
+		document, err := configdecode.ParseTransfer(
+			configdecode.FormatTOML, []byte("[mcp_servers.remote]\n"+server), readback.MaxHashedBytes,
+		)
+		require.NoError(t, err)
+		return lookupMember(document, "mcp_servers", "remote")
+	}
+	for name, test := range map[string]struct {
+		server   string
+		reviewed bool
+	}{
+		"the reviewed shape": {
+			server:   "url = \"https://mcp.example.com/mcp\"\nbearer_token_env_var = \"MCP_TOKEN\"\n",
+			reviewed: true,
+		},
+		"a third member": {
+			server: "url = \"https://mcp.example.com/mcp\"\nbearer_token_env_var = \"MCP_TOKEN\"\nenabled = false\n",
+		},
+		"an http url": {
+			server: "url = \"http://mcp.example.com/mcp\"\nbearer_token_env_var = \"MCP_TOKEN\"\n",
+		},
+		"a bearer that is no string": {
+			server: "url = \"https://mcp.example.com/mcp\"\nbearer_token_env_var = true\n",
+		},
+	} {
+		require.Equal(t, test.reviewed, codexReviewedMCPServer(entry(test.server)), name)
+	}
+	require.False(t, codexReviewedMCPServer(nil), "nil is no server entry")
 }
 
 // A system variable, a name that may be a pasted key, a local host and an

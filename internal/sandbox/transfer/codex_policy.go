@@ -428,6 +428,7 @@ var codexRows = func() []policyRow {
 			uncompared(),
 		// The URL is admitted for every server, and only a bound bearer
 		// variable has its literal https host checked.
+		// gomutants:disable-next-line RETURN_ZERO reason="allow() is the zero Decision"
 		row(valueRow(func(*configdecode.TransferValue) Decision { return allow() }),
 			named(keyCodexMCP), id, named("url")).
 			having(harmless),
@@ -782,7 +783,7 @@ func codexVariableKeyDecision(
 // literally: a plain DNS name with no userinfo, query or fragment, and no
 // reference or dollar expansion.
 func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
-	if node == nil || node.Kind != configdecode.TransferString || holdsReference(node.Scalar) ||
+	if node == nil || holdsReference(node.Scalar) ||
 		strings.Contains(node.Scalar, "$") ||
 		strings.ContainsFunc(node.Scalar, func(character rune) bool {
 			return unicode.IsSpace(character) || unicode.IsControl(character)
@@ -804,7 +805,8 @@ func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
 // codexReviewedMCPServer reports whether the entry is a reviewed remote server:
 // exactly a fixed url and bearer_token_env_var.
 func codexReviewedMCPServer(node *configdecode.TransferValue) bool {
-	if node == nil || node.Kind != configdecode.TransferObject || len(node.Members) != 2 {
+	// Only a table has members, so two of them are the reviewed shape's.
+	if node == nil || len(node.Members) != 2 {
 		return false
 	}
 	address := lookupChild(node, "url")
