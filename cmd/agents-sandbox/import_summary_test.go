@@ -478,6 +478,40 @@ func TestImportSummaryNamesTheFieldThatIsOutsideAndSaysWhatToDo(t *testing.T) {
 		reasonsByName(offer, answer))
 }
 
+func TestImportSummaryNamesAnOpencode2FormatterTableAndSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := summaryOffer(t, "opencode2", "/home/u/.config/opencode/opencode.jsonc",
+		`{"formatter":{"x":{"command":["formatter-secret-value"]}}}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	const reason = "cannot be taken over: a value is outside what the transfer policy admits; " +
+		"change or remove the value on your host; your formatters do not run in the sandbox"
+	if diff := cmp.Diff(map[string]string{"formatter": reason}, reasonsByName(offer, answer)); diff != "" {
+		t.Errorf("reasons (-want +got):\n%s", diff)
+	}
+	require.Contains(t, ui.questions[0], "formatter")
+	require.NotContains(t, ui.questions[0], "formatter-secret-value")
+}
+
+func TestImportSummaryNamesACodexMCPServerEnvTableAndSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\n"+
+			"env = { PATH = \"/usr/local/bin/value-not-shown\" }\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	const reason = "cannot be taken over: a value is outside what the transfer policy admits " +
+		"(at `mcp_servers.remote.env`); change or remove the value on your host"
+	if diff := cmp.Diff(map[string]string{"mcp_servers.remote": reason}, reasonsByName(offer, answer)); diff != "" {
+		t.Errorf("reasons (-want +got):\n%s", diff)
+	}
+	require.NotContains(t, ui.questions[0], "value-not-shown")
+}
+
 func TestImportSummarySaysWhatToDoAboutAValueItsRowAlreadyNames(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a")
