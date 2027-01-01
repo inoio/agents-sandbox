@@ -33,10 +33,12 @@ type nodeAddition struct {
 	// asked reports that the user was asked about the file, and agreed that
 	// they consented to the launcher creating it.
 	asked, agreed bool
+	// buildCA reports a configured build CA, which selects Debian's node.
+	buildCA bool
 }
 
 func newNodeAddition(paths configpaths.ConfigPaths) *nodeAddition {
-	return &nodeAddition{paths: paths, asked: false, agreed: false}
+	return &nodeAddition{paths: paths, asked: false, agreed: false, buildCA: false}
 }
 
 const (
@@ -58,6 +60,33 @@ var nodeNeedLines = map[firstrun.NodeAddState]string{
 // create the project Dockerfile and the answer to its question.
 func nodeNeedLine(state firstrun.NodeAddState) string {
 	return nodeNeedLines[state]
+}
+
+const debianNodeNotice = "These lines install Debian's Node because build-ca-certificates is set; " +
+	"it may be too old for current npm tools."
+
+// block is what adds node to a Dockerfile the user has.
+func (n *nodeAddition) block() string {
+	if n.buildCA {
+		return image.DebianNodeBlock
+	}
+	return image.NodeBlock
+}
+
+// dockerfile is the project Dockerfile the launcher creates.
+func (n *nodeAddition) dockerfile() string {
+	if n.buildCA {
+		return image.DebianNodeDockerfile
+	}
+	return image.NodeDockerfile
+}
+
+// shown is lines as the user reads them, with the notice Debian's node needs.
+func (n *nodeAddition) shown(lines string) string {
+	if n.buildCA {
+		return indented(lines) + "\n" + debianNodeNotice
+	}
+	return indented(lines)
 }
 
 // nodeAddState reports whether the launcher can create the project Dockerfile
@@ -127,7 +156,7 @@ func (n *nodeAddition) offerFor(ui loggerPrompterUI, subject string, needing []s
 	lines := []string{"These " + subject + " need node, which the sandbox image lacks:"}
 	lines = append(lines, needing...)
 	lines = append(lines,
-		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(image.NodeDockerfile),
+		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), n.shown(n.dockerfile()),
 		"The file is part of your project: if you commit it, your team gets node in the image too.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	n.asked, n.agreed = true, err == nil && accepted
@@ -164,7 +193,7 @@ func (n *nodeAddition) write(checkoutSlug string) error {
 	if !ok {
 		return errors.New("the project Dockerfile changed since the question")
 	}
-	content := []byte(image.NodeDockerfile)
+	content := []byte(n.dockerfile())
 	if err := createFile(path, content); err != nil {
 		return err
 	}
@@ -258,19 +287,19 @@ func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.H
 	case missing:
 		lines = append(lines,
 			fmt.Sprintf("If your image lacks it, create %s with these lines and rebuild:", termio.EscapeControl(path)),
-			indented(image.NodeDockerfile))
+			addition.shown(addition.dockerfile()))
 	case errors.Is(statErr, fs.ErrNotExist):
 		lines = append(lines,
 			fmt.Sprintf("This run reads %s, which does not exist, not the checkout root's Dockerfile.",
 				termio.EscapeControl(path)),
 			"If your image lacks it, run agents-sandbox from the checkout root and add these lines to its",
 			".agents-sandbox/Dockerfile, in its final stage and before a non-root USER instruction, and rebuild:",
-			indented(image.NodeBlock))
+			addition.shown(addition.block()))
 	default:
 		lines = append(lines,
 			fmt.Sprintf("If your image lacks it, add these lines to %s,", termio.EscapeControl(path)),
 			"in its final stage and before a non-root USER instruction, and rebuild:",
-			indented(image.NodeBlock))
+			addition.shown(addition.block()))
 	}
 	consequence := "Until node is there they do not work"
 	if len(hooks) > 0 {

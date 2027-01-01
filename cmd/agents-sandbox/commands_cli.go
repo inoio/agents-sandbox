@@ -178,6 +178,7 @@ func seedSetupFromHost(
 	opts options.RunOptions,
 ) {
 	node := newNodeAddition(paths)
+	node.buildCA = len(opts.BuildCACertificates) > 0
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:

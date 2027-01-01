@@ -390,6 +390,10 @@ directories/socket, and a migrated home volume.
 
 The node stage exists to install/run npm-based agents.
 
+- The Node block offered for a project Dockerfile (`image.NodeBlock`) installs the same pinned release from the same
+  official tarball, because the project body cannot reference the tool stages. With `build-ca-certificates` configured
+  the offer uses `image.DebianNodeBlock` (apt over plain HTTP) instead: the body does not trust that CA, and the CA must
+  not enter the runner.
 - The `agents-sandbox-node` stage is emitted only for agents whose `ImageSpec.RequiresNode` is true. Today only `pi`
   sets it: its published package is a `#!/usr/bin/env node` bundle installed through npm, so it needs node at install and
   at runtime. opencode2 and claude-code ship self-contained native binaries and need neither node nor npm;

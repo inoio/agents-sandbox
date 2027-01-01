@@ -3648,3 +3648,10 @@ func TestSelectRunnableCommandsChooseEachShowsTheDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestRunFirstRunSeedAddsDebianNodeWithAConfiguredBuildCA(t *testing.T) {
+	directory := t.TempDir()
+	testutil.WriteFile(t, directory, "ca.pem", "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n")
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", filepath.Join(directory, "ca.pem"))
+	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
+}
