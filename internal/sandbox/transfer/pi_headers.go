@@ -157,40 +157,60 @@ func piHeaderCredentialOf(token string) piKeyCredential {
 	return piKeyCredentialOfParsed(readback.ParsePiTemplateText(token))
 }
 
-// piRefusesHeaderEnvName refuses a header credential's derived name when
-// another credential of the unit carries it already — a second header of one
-// provider or of another, another provider's apiKey, or the provider's own
-// apiKey beside this header — or when the name shadows a variable the sandbox
-// owns (NODE_OPTIONS, SSH_AUTH_SOCK, ...). Refusing the one header, with
-// credential-conflict, keeps the rest of the file.
+// piRefusesHeaderEnvName refuses a header credential's derived name when the
+// unit already stores a credential under it — a second header of one provider
+// or of another, or the literal apiKey of a provider id folding to the name
+// (a header named api-key without an apiKey keeps the conventional name) — or
+// when the name shadows a variable the sandbox owns (NODE_OPTIONS,
+// SSH_AUTH_SOCK, ...). Refusing the one header, with credential-conflict,
+// keeps the rest of the file.
 func piRefusesHeaderEnvName(ctx *PolicyContext, name string) (Decision, bool) {
 	if systemVariableName(name) {
 		return refuse(ReasonCredentialConflict), true
 	}
-	// A provider's conventional key name beside an apiKey, its own or another's,
-	// is the one credential pi derives from that entry itself; a header named
-	// api-key without an apiKey keeps the name.
-	for _, id := range piProviderIDs(ctx.Document) {
-		if name == readback.DerivedEnvVarName(id) &&
-			lookupMember(ctx.Document, piUnitProviderKey, id, keyAPIKey) != nil {
-			return refuse(ReasonCredentialConflict), true
-		}
+	// The count holds the caller's own pair once, so a second owner of the
+	// name is a collision.
+	if piDerivedNameOwners(ctx, name) > 1 {
+		return refuse(ReasonCredentialConflict), true
 	}
-	// The count holds the caller's own pair once, so a second header folding
-	// to the name — of the same provider or of another — is a collision.
+	// gomutants:disable-next-line RETURN_ZERO reason="no collision leaves the header to the caller's credential"
+	return Decision{}, false
+}
+
+// piDerivedNameOwners counts the credentials of the unit that store under
+// name: a provider's literal apiKey under the key name pi derives of its
+// provider, and each literal credential header under the name pi derives of
+// its header. A reference keeps the name it offers or declares and claims
+// none, key or header, so the count is of the names actually stored.
+func piDerivedNameOwners(ctx *PolicyContext, name string) int {
 	owners := 0
 	for _, id := range piProviderIDs(ctx.Document) {
+		apiKey := lookupMember(ctx.Document, piUnitProviderKey, id, keyAPIKey)
+		if piKeyStoresUnderDerivedName(apiKey) && readback.DerivedEnvVarName(id) == name {
+			owners++
+		}
 		for _, header := range piCredentialHeaderNames(ctx.Document, id) {
 			if piHeaderEnvNameOf(id, header) == name {
 				owners++
 			}
 		}
 	}
-	if owners > 1 {
-		return refuse(ReasonCredentialConflict), true
+	return owners
+}
+
+// piKeyStoresUnderDerivedName reports whether the unit stores the apiKey's
+// secret under the key name pi derives of its provider: one literal does. A
+// reference keeps the name it offers or declares, and a command, a value that
+// is no string, or one of the shapes piAPIKeyDecision refuses stores nothing
+// under it. pi takes the key value as it stands, so unlike a header's one
+// token a literal of several words stores too.
+func piKeyStoresUnderDerivedName(node *configdecode.TransferValue) bool {
+	if node == nil || node.Kind != configdecode.TransferString {
+		return false
 	}
-	// gomutants:disable-next-line RETURN_ZERO reason="no collision leaves the header to the caller's credential"
-	return Decision{}, false
+	credential := piKeyCredentialOf(node.Scalar)
+	return !credential.command && credential.literal != "" &&
+		credential.ref == "" && !credential.several
 }
 
 // piCredentialHeaderNames lists the header names of id's entry whose secret

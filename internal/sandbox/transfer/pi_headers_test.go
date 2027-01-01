@@ -153,3 +153,100 @@ func TestPiHeaderStoresUnderDerivedNameJudgesOneLiteralToken(t *testing.T) {
 		})
 	}
 }
+
+// TestPiKeyStoresUnderDerivedNameJudgesOneLiteral pins when the unit stores a
+// provider apiKey's secret under the key name pi derives of it: only one
+// literal, not a command, a reference, several references, or a value that is
+// no string — while any words travel, since pi sends the key value as it
+// stands.
+func TestPiKeyStoresUnderDerivedNameJudgesOneLiteral(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		node   *configdecode.TransferValue
+		stores bool
+	}{
+		"one literal": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "token"},
+			stores: true,
+		},
+		"a scheme and a token": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "Bearer token"},
+			stores: true,
+		},
+		"two words": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "a b"},
+			stores: true,
+		},
+		"a command": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "!id"},
+			stores: false,
+		},
+		"a reference": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "$CORP"},
+			stores: false,
+		},
+		"several references": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "$ONE$TWO"},
+			stores: false,
+		},
+		"words beside a reference": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "pre $REF"},
+			stores: false,
+		},
+		"empty": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: ""},
+			stores: false,
+		},
+		"a value that is no string": {
+			node:   &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "7"},
+			stores: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(test.stores, piKeyStoresUnderDerivedName(test.node)); diff != "" {
+				t.Errorf("stores (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestPiDerivedNameOwnersCountsTheStoredCredentialsOfOneUnit pins the owner
+// count a header's derived name reads: the entries of the unit that store
+// under it hold one each — the caller's own pair and a folding literal apiKey
+// of any words — while every reference claims none of the name, whatever it
+// names.
+func TestPiDerivedNameOwnersCountsTheStoredCredentialsOfOneUnit(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		apiKey string
+		owners int
+	}{
+		"the own pair holds one":                    {apiKey: "", owners: 1},
+		"a literal folding key holds two":           {apiKey: "hidden-key", owners: 2},
+		"a key of words holds two":                  {apiKey: "a b", owners: 2},
+		"a reference key holds one":                 {apiKey: "$OTHER", owners: 1},
+		"a reference of the folding name holds one": {apiKey: "$A_B_API_KEY", owners: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := piDocument(t, `{"providers":{"a":{"baseUrl":"https://a.example.net/v1",`+
+				`"headers":{"b-api-key":"left"}},`+
+				`"a-b":{"baseUrl":"https://b.example.net/v1"`+apiKeyTailOf(test.apiKey)+`}}}`)
+			if diff := cmp.Diff(test.owners, piDerivedNameOwners(
+				&PolicyContext{Document: document}, "A_B_API_KEY",
+			)); diff != "" {
+				t.Errorf("owners (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// apiKeyTailOf renders provider a-b's apiKey member: none on the plain row,
+// the value itself beside the key rows.
+func apiKeyTailOf(apiKey string) string {
+	if apiKey == "" {
+		return ""
+	}
+	return `,"apiKey":"` + apiKey + `"`
+}

@@ -401,9 +401,10 @@ that is not remote `https` itself, so no later left-out walk moves the secret to
 [MCP header token](#opencode-2-mcp-header-tokens), the token behind the scheme lexed as template text (pi marks a command
 at the first character of a whole value only, so `Bearer !ab12` stores the token `!ab12`); the literal is stored as
 `<PROVIDER>_<HEADER>`. The header whose secret name the unit already carries another way refuses as
-`credential-conflict` — a second header of one provider or of another whose secret takes the same derived name, another
-provider's `apiKey` name, the provider's own `apiKey` beside the header (a header named `api-key` without an `apiKey`
-keeps the conventional name) — and so does one whose name shadows a variable the sandbox owns (`systemVariableName`:
+`credential-conflict` — a second header of one provider or of another whose secret takes the same derived name, and
+the literal `apiKey` of a provider id folding to it, own or another's, a reference `apiKey` keeping the name it
+declares and claiming none (a header named `api-key` without an `apiKey` keeps the conventional name) — and so does
+one whose name shadows a variable the sandbox owns (`systemVariableName`:
 `NODE_OPTIONS`, `SSH_AUTH_SOCK`, ...). The count of owners reads the names actually derived: a header that references
 another secret has no derived name of its own and claims none. Refusing the one header keeps the rest of the file. A
 model or override header that is not plain refuses: secrets are stored for a whole provider.

@@ -1744,6 +1744,47 @@ func TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyClaims(t *testing.T) 
 	}
 }
 
+// TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyReferences pins that a
+// header credential stores under its derived name beside an apiKey whose value
+// references another secret: the reference keeps the name it declares and
+// claims none of the name the header derives, own or another's.
+func TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyReferences(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		envVar   string
+		field    string
+		declared map[string][]string
+	}{
+		"beside another providers key that references another name": {
+			document: `{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
+				`"a-b":{"baseUrl":"https://b.example.net/v1","apiKey":"$OTHER"}}}`,
+			envVar: "A_B_API_KEY", field: "b-api-key",
+			declared: map[string][]string{"OTHER": {"b.example.net"}},
+		},
+		"beside the providers own key that references another name": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
+				`"apiKey":"$OTHER","headers":{"api-key":"host-token"}}}}`,
+			envVar: "CORP_API_KEY", field: "api-key",
+			declared: map[string][]string{"OTHER": {"llm.example.net"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeedDeclared(t, test.document, test.declared)
+
+			require.Empty(t, piRefusalTexts(result))
+			stored := slices.IndexFunc(result.Credentials, func(credential readback.Credential) bool {
+				return credential.EnvVar == test.envVar
+			})
+			require.NotEqual(t, -1, stored, "want credential %s among %+v", test.envVar, result.Credentials)
+			if diff := cmp.Diff([]string{test.field}, result.Credentials[stored].HeaderFields); diff != "" {
+				t.Errorf("header fields (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers pins the port
 // rule of a header reference: a declaration limited to the header it is sent
 // in covers it on a port the runtime substitutes on nothing else, and one
