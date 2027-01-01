@@ -346,6 +346,7 @@ func waitForFirstMarker(ses *driver.Session, markers []string, offset int, timeo
 			// launcher printed in its last output is still found.
 			ses.DrainOutput(outputDrainGrace)
 			if index = firstShownMarker(string(ses.Output()[offset:]), markers); index >= 0 {
+				// gomutants:disable-next-line RETURN_FALSE reason="the next poll finds the drained output through the check above"
 				return true, nil
 			}
 			return false, fmt.Errorf("the session exited before any of %q appeared (%s); output: %s",

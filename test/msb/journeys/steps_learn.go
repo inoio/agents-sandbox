@@ -152,6 +152,7 @@ func waitOfferProgress(ses *driver.Session, c *Context, budget time.Duration) (i
 			ses.DrainOutput(outputDrainGrace)
 			if index := firstShownMarker(string(ses.Output()), markers); index >= 0 {
 				winner = index
+				// gomutants:disable-next-line RETURN_FALSE reason="the next poll finds the drained output through the check above"
 				return true, nil
 			}
 			// gomutants:disable-next-line RETURN_TRUE reason="the closure already returns the exit error, so its done flag reads identically"
