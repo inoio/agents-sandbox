@@ -31,7 +31,7 @@ later git failures propagate their stderr and non-zero exit status.
 `
 
 func runUpstreamDrift(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	base := "origin/main"
+	base := defaultBaseRef
 	repo := ""
 	noFetch := false
 	quiet := false
@@ -40,7 +40,7 @@ func runUpstreamDrift(ctx context.Context, args []string, stdout, stderr io.Writ
 		argument := remaining[0]
 		remaining = remaining[1:]
 		switch argument {
-		case "--base":
+		case baseFlag:
 			if len(remaining) == 0 {
 				fmt.Fprintln(stderr, "upstream-drift: --base needs a ref")
 				return 2
