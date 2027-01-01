@@ -221,9 +221,11 @@ Each start merges the result into user-scope `mcpServers` of the VM's `~/.claude
 defaults. The launcher owns only the server entries it writes, each as a whole: every other key and every server added
 in the VM under another name stays, a changed entry is replaced whole, and a server dropped from `mcp.json` is removed
 on the next start using a base recorded on the home volume. `mcp.json` is not mirrored to `~/.claude/mcp.json`. A
-missing `mcp.json` is ignored, and one that cannot be read or has no JSON object at `mcpServers` is skipped with a
-warning while the other scopes still merge. The VM file is written only when the result differs, preserving exact
-numbers; a `~/.claude.json` that cannot be read or is not a JSON object is left alone with a warning.
+missing `mcp.json` is ignored. One that cannot be read or has no JSON object at `mcpServers` is named in a warning. On
+such a start the servers and the recorded base stay as they are: the launcher replaces or removes server entries only
+once every `mcp.json` that exists was read and decoded, so a broken file cannot drop servers an earlier start wrote.
+The VM file is written only when the result differs, preserving exact numbers; a `~/.claude.json` that cannot be read
+or is not a JSON object is left alone with a warning.
 
 To add a server by hand inside the sandbox instead, run `claude mcp add --scope user`; servers under names the launcher
 does not own stay in the file. Keep credentials out of `mcp.json` as for every file in these config directories — see

@@ -27,14 +27,17 @@ func mainConfigBasePath(vmHome, mergedPath string) string {
 	return filepath.Join(vmHome, mainConfigBaseDir, rel)
 }
 
-// mainConfigStore reads and writes the main config and its base: the VM through
-// the sandbox SDK, or a host directory for Materialize.
+// mainConfigStore reads and writes config the launcher owns: the VM through the
+// sandbox SDK, or a host directory for Materialize.
 type mainConfigStore interface {
 	// read returns a file's content (nil when it does not exist), and false
 	// when it exists but cannot be read.
 	read(path string) ([]byte, bool)
 	// write writes data with mode, or with the store's default for mode 0.
 	write(path string, data []byte, mode os.FileMode) error
+	// replace atomically installs data at path with mode by renaming a freshly
+	// written file over it, so the agent never reads a partial state file.
+	replace(path string, data []byte, mode os.FileMode) error
 	// remove removes a file; one that does not exist counts as removed.
 	remove(path string) error
 }

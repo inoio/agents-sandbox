@@ -142,9 +142,7 @@ func runProvision(
 			return err
 		}
 	}
-	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults, ui)
-	paths = append(paths, written...)
-	return err
+	return applyStateDefaults(store, cf.StateDefaults, ui)
 }
 
 // checksBeforeFirstWrite runs everything Provision does before its first write
@@ -401,6 +399,31 @@ func (s *sandboxConfigStore) write(path string, data []byte, mode os.FileMode) e
 			return fmt.Errorf("chmod %s: %w", path, err)
 		}
 	}
+	return nil
+}
+
+// replace writes data to a temporary file beside path, makes it private, and
+// renames it over path, recording the created directories and path for the
+// caller's chown. A failed rename or chmod cleans up the temporary file.
+func (s *sandboxConfigStore) replace(path string, data []byte, mode os.FileMode) error {
+	made, err := mkdirAllFS(s.ctx, s.fs, filepath.Dir(path))
+	*s.written = append(*s.written, made...)
+	if err != nil {
+		return err
+	}
+	temporary := path + stateTempSuffix
+	if err := s.fs.Write(s.ctx, temporary, data); err != nil {
+		return fmt.Errorf("write agent state %s: %w", path, err)
+	}
+	if err := chmodFile(s.ctx, s.sb, temporary, mode); err != nil {
+		_ = s.fs.Remove(s.ctx, temporary)
+		return fmt.Errorf("replace agent state %s: %w", path, err)
+	}
+	if err := s.fs.Rename(s.ctx, temporary, path); err != nil {
+		_ = s.fs.Remove(s.ctx, temporary)
+		return fmt.Errorf("replace agent state %s: %w", path, err)
+	}
+	*s.written = append(*s.written, path)
 	return nil
 }
 

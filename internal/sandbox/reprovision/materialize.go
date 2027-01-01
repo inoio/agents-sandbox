@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // chmodPath is the file-permission seam. A real filesystem makes Chmod's failure
@@ -25,7 +28,7 @@ var chmodPath = os.Chmod
 func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 	store := hostConfigStore{
 		vmHome: vmHome, targetDir: targetDir,
-		hostHome: cf.HostHome, basePath: cf.MergedBasePath,
+		hostHome: cf.HostHome,
 	}
 	// Remove stale targets first so a previous materialization cannot shadow the
 	// files written below. Best-effort, as Provision's removal is: the merged
@@ -57,7 +60,10 @@ func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 			}
 		}
 	}
-	return materializeStateDefaults(cf.StateDefaults, vmHome, targetDir)
+	if err := applyStateDefaults(store, cf.StateDefaults, termio.DiscardLogger()); err != nil {
+		return fmt.Errorf("materialize the agent's state defaults: %w", err)
+	}
+	return nil
 }
 
 // writeMaterializedFile creates the destination's parent directories and writes
@@ -106,7 +112,7 @@ func targetPath(vmPath, vmHome, targetDir string) (string, error) {
 
 // hostConfigStore is the mainConfigStore over a host directory, mapping each VM
 // path under vmHome into targetDir.
-type hostConfigStore struct{ vmHome, targetDir, hostHome, basePath string }
+type hostConfigStore struct{ vmHome, targetDir, hostHome string }
 
 func (s hostConfigStore) read(vmPath string) ([]byte, bool) {
 	// A path outside the home maps to "", which reads as absent; a write to
@@ -128,16 +134,34 @@ func (s hostConfigStore) write(vmPath string, data []byte, mode os.FileMode) err
 	return writeMaterializedFile(vmPath, data, modes, s.vmHome, s.targetDir)
 }
 
+// replace installs data by the same atomic rename the VM write uses, so a
+// reader of the target file sees the old or the new content whole.
+func (s hostConfigStore) replace(vmPath string, data []byte, mode os.FileMode) error {
+	dest, err := targetPath(vmPath, s.vmHome, s.targetDir)
+	if err != nil {
+		return err
+	}
+	return atomicwrite.WriteFileMode(dest, data, mode)
+}
+
 // remove removes the materialized file best-effort: Materialize renders a
 // target directory, which records no provisioning. A file of the host home is
-// kept. The base is the launcher's own record, so it goes wherever it is.
+// kept; a recorded base is the launcher's own record and goes wherever it is.
 func (s hostConfigStore) remove(vmPath string) error {
 	// A path outside the home maps to "", which no removal affects.
 	dest, _ := targetPath(vmPath, s.vmHome, s.targetDir)
-	if vmPath == s.basePath || !s.isHostFile(vmPath, dest) {
-		_ = os.Remove(dest)
+	if !isRecordedBasePath(vmPath, s.vmHome) && s.isHostFile(vmPath, dest) {
+		return nil
 	}
+	_ = os.Remove(dest)
 	return nil
+}
+
+// isRecordedBasePath reports whether vmPath is, or is below, where the launcher
+// records what it wrote beside the VM home.
+func isRecordedBasePath(vmPath, vmHome string) bool {
+	rel, _ := filepath.Rel(filepath.Join(vmHome, mainConfigBaseDir), vmPath)
+	return filepath.IsLocal(rel)
 }
 
 // isHostFile reports whether dest is, after following symlinks, the host home's

@@ -121,3 +121,11 @@ switch.
   withheld.
 - The not-imported report's footer yields to a line's own advice ("unless its line already says how").
 - An import that returns an error reports no state-file note.
+
+## Decisions (review of step 2, 2027-01-01)
+
+- A launcher `mcp.json` that exists but cannot be read or decoded holds the table's merge and its base off for that
+  run; only a run whose every present launcher file was read removes or replaces. An invalid file never drops servers
+  the launcher wrote before.
+- One apply code path serves Provision and Materialize over the shared `mainConfigStore` (as the main config does),
+  and a state default's base path is derived once, when the defaults are resolved.

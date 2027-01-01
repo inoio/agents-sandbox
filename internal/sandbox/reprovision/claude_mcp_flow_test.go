@@ -253,6 +253,75 @@ func TestClaudeMCPFlowMergesScopesAndMaintainsTheVMStateFile(t *testing.T) {
 	assertChangedClaudeMCPProvision(t, flow, baseContent, basePath)
 }
 
+// TestClaudeMCPFlowKeepsServersWhenALauncherFileIsInvalid pins what the plan
+// demands of the state write against a broken launcher file: an unreadable or
+// invalid mcp.json must not make the next start remove servers the launcher
+// wrote before, so the state file and its base stay untouched and the file is
+// named in a warning.
+func TestClaudeMCPFlowKeepsServersWhenALauncherFileIsInvalid(t *testing.T) {
+	flow := setupClaudeMCPFlow(t)
+	ui := termiotest.NewTestMock(t)
+	cf := loadClaudeMCPConfig(t, flow, &ui)
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	fs := newProvisionTestFS(map[string][]byte{
+		claudeState: []byte(`{"numStartups":12345678901234567,"oauthAccount":{"email":"a@b"},` +
+			`"mcpServers":{"vm-added":{"type":"stdio","command":"guest"}}}`),
+	})
+	provisionClaudeMCP(t, cf, fs, &ui)
+	stateContent, baseContent := assertFirstClaudeMCPProvision(t, fs, basePath)
+
+	testutil.WriteFile(t, flow.perSlugDir, "mcp.json", `{not json`)
+	cf = loadClaudeMCPConfig(t, flow, &ui)
+	nextFS := newProvisionTestFS(map[string][]byte{
+		claudeState: stateContent,
+		basePath:    baseContent,
+	})
+	provisionClaudeMCP(t, cf, nextFS, &ui)
+	if nextFS.Writes[claudeState+stateTempSuffix] != nil || nextFS.Writes[basePath] != nil {
+		t.Errorf("writes = %v, want files of an unreadable launcher scope left alone", nextFS.Writes)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+		return strings.Contains(warning, filepath.Join(flow.perSlugDir, "mcp.json"))
+	}) {
+		t.Errorf("warnings = %v, want one naming the invalid mcp.json", ui.WarnCalls)
+	}
+}
+
+// TestClaudeMCPFlowRemovesServersWhenAllLauncherFilesVanish pins the other side
+// of the base: deleting every launcher mcp.json removes exactly the recorded
+// servers, keeping the VM-added one, and drops the base with them.
+func TestClaudeMCPFlowRemovesServersWhenAllLauncherFilesVanish(t *testing.T) {
+	flow := setupClaudeMCPFlow(t)
+	ui := termiotest.NewTestMock(t)
+	cf := loadClaudeMCPConfig(t, flow, &ui)
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	fs := newProvisionTestFS(map[string][]byte{
+		claudeState: []byte(`{"numStartups":12345678901234567,"oauthAccount":{"email":"a@b"},` +
+			`"mcpServers":{"vm-added":{"type":"stdio","command":"guest"}}}`),
+	})
+	provisionClaudeMCP(t, cf, fs, &ui)
+	stateContent, baseContent := assertFirstClaudeMCPProvision(t, fs, basePath)
+
+	for _, dir := range []string{flow.genericDir, flow.perSlugDir, flow.projectDir} {
+		if err := os.Remove(filepath.Join(dir, "mcp.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cf = loadClaudeMCPConfig(t, flow, &ui)
+	nextFS := newProvisionTestFS(map[string][]byte{
+		claudeState: stateContent,
+		basePath:    baseContent,
+	})
+	provisionClaudeMCP(t, cf, nextFS, &ui)
+	if diff := cmp.Diff(decodeTestJSON(t, `{"vm-added":{"type":"stdio","command":"guest"}}`),
+		claudeServers(t, nextFS.Writes[claudeState+stateTempSuffix])); diff != "" {
+		t.Errorf("mcpServers (-want +got):\n%s", diff)
+	}
+	if !slices.Contains(nextFS.Removed, basePath) {
+		t.Errorf("removed = %v, want the vanished launcher's base removed", nextFS.Removed)
+	}
+}
+
 func TestClaudeMCPFlowLeavesAnInvalidStateFileAloneWithAWarning(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()

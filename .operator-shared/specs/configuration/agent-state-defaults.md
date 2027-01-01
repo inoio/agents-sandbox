@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s workspace trust, the `ANTHROPIC_API_KEY` placeholder approval, and its launcher-owned `mcpServers` table with its recorded base.'
-read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`mergeStateDefaults`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`loadLauncherTable`/`materializeStateDefaults`, claude-code''s workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
+read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`loadLauncherTable`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`applyStateDefaults`/`recordOwnedBase`, claude-code''s workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
 ---
 
 # Agent state defaults
@@ -21,9 +21,11 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
   and merged into `Key` of the state file. The launcher owns each named entry as a whole: a changed entry replaces the
   live value, every other key and every foreign entry stays, and the entries written are recorded as the base beside the
   state file (`mainConfigBasePath`), so an entry recorded in the base that the launcher no longer sets is removed. The
-  file is not mirrored into the agent's VM config dir. A launcher file that cannot be read or whose table is not a JSON
-  object is skipped with a warning while the other scopes still merge. A state file that cannot be read or is not a
-  JSON object is left alone with a warning, base untouched; a write only happens when the merged document differs, by
+  file is not mirrored into the agent's VM config dir. A launcher file that exists but cannot be read, or whose table is
+  not a JSON object, is skipped with a warning and holds the whole table's merge and its base off for that run: the base
+  only tracks entries from a run whose every present launcher file was read and decoded, so a broken launcher file never
+  removes an entry the launcher wrote before. A state file that cannot be read or is not a JSON
+  object is left alone with a warning, base untouched; a write only happens when the merged document differs, by
   rename with mode 0600 and exact numbers preserved.
 - **claude-code's `~/.claude.json` defaults.** `projects["/workspace"].hasTrustDialogAccepted: true` pre-answers the
   folder-trust question for the directory the user chose on the host, and the VM is the isolation boundary (#780). Its
