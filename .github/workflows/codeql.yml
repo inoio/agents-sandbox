@@ -5,26 +5,12 @@ name: CodeQL
 # scanned languages and query suite live in the repo like every other workflow.
 # Default setup must be disabled for this to run; see the code-scanning spec.
 on:
-  push:
-    branches: [main]
+  pull_request:
     # The complement of the `changes` gate in ci.yml: a change that cannot alter
     # scanned code (docs, the operator brain, the Homebrew formula, issue
     # templates, the dev VM, repo agent tooling (.agents), opencode.jsonc,
     # .gitignore) is skipped. Everything else — code,
     # go.mod, .go-version, the Makefile, the workflows themselves — still scans.
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.operator-shared/**'
-      - 'Formula/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.agents-sandbox/**'
-      - '.agents/**'
-      - '.idea/**'
-      - 'opencode.jsonc'
-      - '.gitignore'
-      - '.coderabbit.yaml'
-  pull_request:
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -65,14 +51,10 @@ jobs:
     strategy:
       # One language's failure must not hide the others.
       fail-fast: false
+      # ruby scans only the Jekyll Gemfile, so it runs on schedule/dispatch and
+      # not on a pull_request, whose docs/** paths-ignore covers that file.
       matrix:
-        include:
-          - language: actions
-            build-mode: none
-          - language: go
-            build-mode: autobuild
-          - language: ruby
-            build-mode: none
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - if: matrix.language == 'go'
