@@ -81,7 +81,9 @@ func MSBHome() string {
 		return standardHome
 	}
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" || dataDir != filepath.Join(home, ".local", "share", pathPrefix) {
+	// On Unix os.UserHomeDir fails exactly when $HOME is unset, so err already
+	// covers an empty home.
+	if err != nil || dataDir != filepath.Join(home, ".local", "share", pathPrefix) {
 		return standardHome
 	}
 	if !SocketPathTooLong(standardHome) {
