@@ -44,8 +44,9 @@ without an active rate-limit or skip notice.
 
 Selection prefers labelled candidates, then the highest preference score
 (lower stack depth, functional changes, semantic changes since the last review,
-larger diff since the last review; a stacked PR with a prior review leaves the
-since-review components neutral), then the oldest head commit, then the lowest
+larger diff since the last review; a PR with a prior review that is stacked or
+whose base changed since that review leaves the since-review components
+neutral), then the oldest head commit, then the lowest
 PR number. --list prints every eligible pull request in that order, one
 would-label or would-comment line each with its score breakdown, without
 checking the allowance or writing. The head and landing state are re-read before writing; a push, or a PR

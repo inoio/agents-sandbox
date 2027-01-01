@@ -389,7 +389,8 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if code != 0 {
 		return false, code
 	}
-	candidate.lastReviewedHead = latestReviewedHead(reviews, comments)
+	lastReviewedHead, reviewedEpoch := latestReviewedHead(reviews, comments)
+	candidate.lastReviewedHead = lastReviewedHead
 	if summarizedAtHead(comments, candidate.head) {
 		return false, 0
 	}
@@ -404,6 +405,7 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if code != 0 {
 		return false, code
 	}
+	baseChanged := baseChangedSince(events, reviewedEpoch)
 	recent, code := r.hasRecentTrigger(*candidate, headEpoch, comments, events)
 	if code != 0 {
 		// gomutants:disable-next-line RETURN_TRUE reason="the run loop returns on code != 0 without reading the eligible flag"
@@ -419,7 +421,7 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if !hasCode {
 		return false, 0
 	}
-	r.fillPreference(candidate, functional)
+	r.fillPreference(candidate, functional, baseChanged)
 	return true, 0
 }
 
@@ -744,7 +746,10 @@ func (r *sweepRun) classification(candidate *sweepCandidate) (bool, bool, int) {
 	return hasCode, functional, 0
 }
 
-func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string {
+func latestReviewedHead(
+	reviews []gh.Review,
+	comments []gh.IssueComment,
+) (string, int64) {
 	latestEpoch := int64(-1)
 	head := ""
 	for _, review := range reviews {
@@ -782,15 +787,45 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 			head = commit
 		}
 	}
-	return head
+	return head, latestEpoch
 }
 
-func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
+func baseChangedSince(events []gh.IssueEvent, reviewEpoch int64) bool {
+	for _, event := range events {
+		if event.Event != "base_ref_changed" {
+			continue
+		}
+		at, err := parseTimestamp(event.CreatedAt)
+		if err != nil {
+			// An unparseable base-change time cannot show the base stayed stable
+			// since the review, so treat it as changed.
+			return true
+		}
+		if at.Unix() > reviewEpoch {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *sweepRun) fillPreference(
+	candidate *sweepCandidate,
+	functional bool,
+	baseChanged bool,
+) {
 	score := sweepScore{
 		stack:      stackScore(candidate.depth),
 		functional: functionalScore(functional),
 		semantic:   0,
 		diff:       0,
+	}
+	// A stacked PR's review-time base was another PR's branch, and a PR whose
+	// base changed since its last review has a different base now. In both
+	// cases the historical compare cannot reconstruct what the review covered,
+	// so leave the since-review components neutral without issuing compares.
+	if candidate.lastReviewedHead != "" && (candidate.depth > 0 || baseChanged) {
+		candidate.score = score
+		return
 	}
 	current, err := compareContribution(r.ctx, r.deps.GH, candidate.base, candidate.head)
 	if err != nil {
@@ -810,13 +845,6 @@ func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
 		candidate.lastReviewedHead,
 	)
 	if err != nil {
-		candidate.score = score
-		return
-	}
-	// A stacked PR's review-time base was another PR's branch, which may have
-	// been rebased or reset since, so the historical compare cannot reconstruct
-	// what the review covered. Leave the since-review components neutral.
-	if candidate.depth > 0 {
 		candidate.score = score
 		return
 	}
