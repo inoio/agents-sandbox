@@ -769,6 +769,13 @@ for job in lint test race deadcode; do
   fi
 done
 
+# Post-merge validation is the queue's: a main push re-runs nothing the landed
+# SHA already proved, while PRs, tags, release pushes, and dispatch keep running.
+for job in lint test race deadcode hermetic vulncheck; do
+  has_token "$(job_block "$job")" "github.event_name != 'push' || github.ref != 'refs/heads/main'" \
+    "ci.yml: '$job' is missing the main-push exclusion (post-merge validation is the queue's)"
+done
+
 # Every required Go job must always run: GitHub reports a skipped required check
 # as Success, so the job-level `if` stays `!cancelled()` — a status-check
 # function, which keeps the job running when the `changes` dependency was skipped

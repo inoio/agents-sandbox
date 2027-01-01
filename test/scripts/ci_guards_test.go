@@ -379,10 +379,44 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    if: ${{ !cancelled() }}\n",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
 			"    if: ${{ success() }}\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "'lint' job-level if: is missing !cancelled()")
+	})
+
+	t.Run("ci.yml validation job running on main push", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
+			"    if: ${{ !cancelled() }}\n",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion inverted", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			"github.event_name != 'push' || github.ref != 'refs/heads/main'",
+			"github.event_name == 'push' || github.ref == 'refs/heads/main'",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
 	})
 
 	t.Run("body-step gate dropping merge_group", func(t *testing.T) {
@@ -1848,7 +1882,7 @@ jobs:
   lint:
     name: lint
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1862,7 +1896,7 @@ jobs:
   test:
     name: test
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1878,7 +1912,7 @@ jobs:
   race:
     name: race
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1889,7 +1923,7 @@ jobs:
   deadcode:
     name: deadcode
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1903,6 +1937,7 @@ jobs:
     if: >-
       !cancelled() &&
       github.event_name != 'merge_group' &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       needs.changes.outputs.code != 'false')
@@ -1944,7 +1979,7 @@ jobs:
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

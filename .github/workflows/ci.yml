@@ -162,14 +162,15 @@ jobs:
 
   lint:
     name: lint
-    # A required check, so it always runs: `!cancelled()` (not a bare
-    # `success()`) keeps it running when the `changes` dependency was skipped on
-    # a merge group. The Go-toolchain steps below skip when the changeset is
-    # inert (`changes.outputs.code == 'false'`), but the doc- and
-    # script-gates still run — a docs-only or shell-only change is exactly what
-    # they cover.
+    # A required check, so it runs on PR/queue/tags/release pushes/dispatch:
+    # `!cancelled()` (not a bare `success()`) keeps it running when the
+    # `changes` dependency was skipped on a merge group. A main push is skipped
+    # because the merge queue already validated that SHA. The Go-toolchain steps
+    # below skip when the changeset is inert (`changes.outputs.code == 'false'`),
+    # but the doc- and script-gates still run — a docs-only or shell-only change
+    # is exactly what they cover.
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -286,11 +287,12 @@ jobs:
 
   test:
     name: test
-    # Required check; see `lint` for why the job itself is `!cancelled()` and its
-    # Go-toolchain step skips on an inert changeset. The second Codecov
-    # step's `!cancelled()` is composed with the gate, not replaced by it.
+    # Required check; see `lint` for why the job itself is `!cancelled()` with the
+    # main-push exclusion and its Go-toolchain step skips on an inert changeset.
+    # The second Codecov step's `!cancelled()` is composed with the gate, not
+    # replaced by it.
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -320,13 +322,13 @@ jobs:
 
   race:
     name: race
-    # A required check (see the `protect main` ruleset), so the job always runs —
-    # a gated required check reports Success without running it. Only its body
-    # step is gated by the `changes` `code` output, so an inert
-    # changeset pays the checkout but not the race suite. It runs in parallel
-    # with lint/test, so the always-on job costs the queue no extra wall-clock.
+    # A required check (see the `protect main` ruleset), so the job always runs
+    # except on a main push — a gated required check reports Success without
+    # running it. Only its body step is gated by the `changes` `code` output, so
+    # an inert changeset pays the checkout but not the race suite. It runs in
+    # parallel with lint/test, so the job costs the queue no extra wall-clock.
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -342,13 +344,15 @@ jobs:
 
   vulncheck:
     name: vulncheck
-    # Not a required check; skipped on a code-free change, and never run on a
+    # Not a required check; skipped on a code-free change, never run on a
     # merge group — a network-dependent red must not appear on the queue's
-    # throwaway ref, where it could only be noise.
+    # throwaway ref, where it could only be noise — and skipped on a main push
+    # because the queue validated that SHA and nightly runs the scan.
     needs: [changes]
     if: >-
       !cancelled() &&
       github.event_name != 'merge_group' &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       needs.changes.outputs.code != 'false')
@@ -366,11 +370,12 @@ jobs:
 
   deadcode:
     name: deadcode
-    # A required check (see the `protect main` ruleset), so the job always runs,
-    # like race. Only its body step is gated by the `changes` `code` output, so
-    # an inert changeset pays the checkout but not the analysis.
+    # A required check (see the `protect main` ruleset), so the job always runs
+    # except on a main push, like race. Only its body step is gated by the
+    # `changes` `code` output, so an inert changeset pays the checkout but not
+    # the analysis.
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -397,7 +402,7 @@ jobs:
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
