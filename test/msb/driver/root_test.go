@@ -41,9 +41,9 @@ func TestSmokeRootStaysShortEnoughForSandboxSockets(t *testing.T) {
 }
 
 // The runtime home below a root plus the 52-byte socket suffix must stay under
-// macOS's 104 bytes: a 27-byte root is the longest that fits.
+// the platform's sun_path limit; the home adds 24 bytes to the root.
 func TestRootFitsSandboxSocketUpToTheLongestRoot(t *testing.T) {
-	longest := "/" + strings.Repeat("r", 26)
+	longest := "/" + strings.Repeat("r", sunPathLimit-1-52-24-1)
 	if !RootFitsSandboxSocket(longest) {
 		t.Errorf("RootFitsSandboxSocket(%d bytes) = false, want true", len(longest))
 	}

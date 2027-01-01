@@ -90,7 +90,7 @@ Failure modes the surface implies; each is pinned by a check in the task named.
 - `surface-sweep.sh init` → prints the root path, creating `<root>/{data,runs}`, `chmod 700`-ing the root, recording
   the runner images present before the run (`<root>/.runner-images`; an unreachable docker warns and records none),
   and
-  validating the socket-path budget (`len("<root>/data/agents-sandbox/msb") + 52 < 104`); the budget is re-checked for
+  validating the socket-path budget (`len("<root>/data/agents-sandbox/msb") + 52 < sun_path`, 104 on macOS and 108 on Linux); the budget is re-checked for
   every subcommand, and a relative `ASB_SURFACE_ROOT` is resolved absolute first.
 - `surface-sweep.sh env <journey>` → creates `<root>/runs/<journey>/{home,config,state,cache,tmp,project}` and prints
   shell `export` lines for `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` (the shared `data/`), `XDG_STATE_HOME`,

@@ -43,9 +43,10 @@ if [[ "$ROOT" != /* ]]; then
 fi
 # microsandbox derives its control socket from <XDG_DATA_HOME>/agents-sandbox/msb
 # and appends a fixed suffix ("/run/sandboxes/<24-digit hash>/control.sock");
-# the sum must stay below sun_path (104).
+# the sum must stay below sun_path (104 on macOS, 108 on Linux).
 SOCKET_SUFFIX=52
 SUN_PATH_LIMIT=104
+if [[ "$(uname -s)" == Linux ]]; then SUN_PATH_LIMIT=108; fi
 
 socket_path_len() {
   printf '%s' "$ROOT/data/agents-sandbox/msb" | wc -c | tr -d ' '
