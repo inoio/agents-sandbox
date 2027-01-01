@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -273,6 +274,48 @@ func TestLayerSettingOwnerInfoReportsLiteralOrNestedOwner(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLayerSettingOwnerInfoReportsLiteralDottedPrefix pins that a literal
+// dotted key at a prefix or nested inside a mapping marks the resolution
+// literal, and reports the resolved value.
+func TestLayerSettingOwnerInfoReportsLiteralDottedPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, key string
+	}{
+		{"literal mapping prefix", "a.b:\n  c: x\n", "a.b.c"},
+		{"nested literal key", "a:\n  b.c: x\n", "a.b.c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			testutil.WriteFile(t, cp.UserConfigDir(), "config.yaml", tc.config)
+
+			dir, literal, ok := LayerSettingOwnerInfo(cp, settingSlug, tc.key)
+			if dir != cp.UserConfigDir() || !literal || !ok {
+				t.Errorf(
+					"LayerSettingOwnerInfo(%q) = (%q, %v, %v), want (%q, true, true)",
+					tc.key, dir, literal, ok, cp.UserConfigDir(),
+				)
+			}
+			value, ok := SettingValue(cp, settingSlug, tc.key)
+			if !ok || value != "x" {
+				t.Errorf("SettingValue(%q) = %v, %v; want x, true", tc.key, value, ok)
+			}
+		})
+	}
+}
+
+// TestResolveSourcedSettingMissingKeyReportsNoLiteral pins the not-found return:
+// a missing key is neither literal nor found.
+func TestResolveSourcedSettingMissingKeyReportsNoLiteral(t *testing.T) {
+	if _, literal, ok := resolveSourcedSetting(
+		map[string]sourcedSetting{},
+		[]string{"memory"},
+		false,
+	); ok || literal {
+		t.Errorf("resolveSourcedSetting missing = (ok %v, literal %v), want both false", ok, literal)
+	}
 }
 
 // TestLayerSettingOwnerRanksGroupsBetweenGenericAndPerSlug pins the layer
@@ -936,6 +979,41 @@ func TestWriteSettingForTargetPicksLiteralOverrideShape(t *testing.T) {
 	}
 }
 
+// TestWriteSettingForTargetKeepsNestedWriteForLiteralPrefixInOwnerDir pins that
+// when the owner is the target directory, a literal dotted mapping prefix is
+// edited in place through its nested child instead of gaining a new literal key.
+func TestWriteSettingForTargetKeepsNestedWriteForLiteralPrefixInOwnerDir(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ownerDir := cp.UserConfigDir()
+	testutil.WriteFile(t, ownerDir, "config.yaml", "a.b:\n  c: false\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, ownerDir, "a.b.c", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	want := "a.b:\n  c: false\na:\n  b:\n    c: true\n"
+	if got := readTestFile(t, filepath.Join(ownerDir, "config.yaml")); got != want {
+		t.Errorf("config = %q, want nested write %q", got, want)
+	}
+}
+
+// TestWriteSettingForTargetReplacesLiteralKeyWhenKeyUnowned pins that with no
+// owner the target's existing literal dotted key is replaced in place rather
+// than left inert beside a new nested mapping.
+func TestWriteSettingForTargetReplacesLiteralKeyWhenKeyUnowned(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	targetDir := t.TempDir()
+	testutil.WriteFile(t, targetDir, "config.yaml", "a.b: false\n")
+
+	if err := WriteSettingForTarget(cp, settingSlug, targetDir, "a.b", true); err != nil {
+		t.Fatalf("WriteSettingForTarget: %v", err)
+	}
+	if got, want := readTestFile(t, filepath.Join(targetDir, "config.yaml")), "a.b: true\n"; got != want {
+		t.Errorf("config = %q, want literal %q", got, want)
+	}
+}
+
 // TestWriteSettingForTargetKeepsNestedWriteBesideLiteralNull pins that a
 // nested group winner writes the nested mapping path even when the per-slug
 // target holds an inert literal dotted null: the null stays untouched, and a
@@ -1058,8 +1136,12 @@ func TestSettingWriteLeavesNullReportsPrepareError(t *testing.T) {
 	cp := configpaths.Get()
 	targetDir := cp.UserSlugConfigDir(settingSlug)
 	testutil.WriteFile(t, targetDir, "config.json5", "{memory: '4G'}\n")
-	if _, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none"); err == nil {
-		t.Fatal("SettingWriteLeavesNull accepted a non-YAML target config")
+	got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+	if !errors.Is(err, ErrUnsupportedConfigFormat) {
+		t.Fatalf("SettingWriteLeavesNull error = %v, want ErrUnsupportedConfigFormat", err)
+	}
+	if got {
+		t.Error("SettingWriteLeavesNull = true on a prepare error, want false")
 	}
 }
 
@@ -1067,8 +1149,9 @@ func TestSettingWriteLeavesNullReportsPrepareError(t *testing.T) {
 // cannot be prepared is returned before any write.
 func TestWriteSettingForTargetReportsPrepareError(t *testing.T) {
 	_, _ = withGroupLauncherConfig(t)
-	if err := WriteSettingForTarget(configpaths.Get(), settingSlug, "", "memory", "8G"); err == nil {
-		t.Fatal("WriteSettingForTarget accepted an empty config dir")
+	err := WriteSettingForTarget(configpaths.Get(), settingSlug, "", "memory", "8G")
+	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
+		t.Fatalf("WriteSettingForTarget error = %v, want the empty-dir refusal", err)
 	}
 }
 
@@ -1199,9 +1282,12 @@ func TestSettingWriteLeavesNullReturnsDecodeError(t *testing.T) {
 	}
 	t.Cleanup(func() { parseSettingProbe = original })
 
-	_, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
+	got, err := SettingWriteLeavesNull(cp, settingSlug, targetDir, "network.profile", "none")
 	if err == nil || !strings.Contains(err.Error(), "boom decode") {
 		t.Fatalf("SettingWriteLeavesNull error = %v, want the decode failure", err)
+	}
+	if got {
+		t.Error("SettingWriteLeavesNull = true on a decode error, want false")
 	}
 }
 
@@ -1412,6 +1498,28 @@ func TestRemoveSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
 		}
 	})
 
+	t.Run("absent key aliasing group config is a no-op", func(t *testing.T) {
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		groupConfig := filepath.Join(groupDir, "config.yaml")
+		const original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		perSlugDir := cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(perSlugDir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", perSlugDir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(perSlugDir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		if err := RemoveSettingForTarget(cp, settingSlug, perSlugDir, "cpus"); err != nil {
+			t.Fatalf("RemoveSettingForTarget absent key: %v", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	})
+
 	t.Run("empty dir reports prepare error", func(t *testing.T) {
 		_, _ = withGroupLauncherConfig(t)
 		if err := RemoveSettingForTarget(configpaths.Get(), settingSlug, "", "memory"); err == nil {
@@ -1482,8 +1590,9 @@ func TestWriteSettingAtForTargetReportsPrepareError(t *testing.T) {
 	cp := configpaths.Get()
 	keyPath := []string{"home", ".codex/auth.json"}
 	value := map[string]any{"source": "home/codex-auth.json", "keep-login": true}
-	if err := WriteSettingAtForTarget(cp, settingSlug, "", keyPath, value); err == nil {
-		t.Fatal("WriteSettingAtForTarget accepted an empty config dir")
+	err := WriteSettingAtForTarget(cp, settingSlug, "", keyPath, value)
+	if err == nil || !strings.Contains(err.Error(), "config dir is empty") {
+		t.Fatalf("WriteSettingAtForTarget error = %v, want the empty-dir refusal", err)
 	}
 	if err := ValidateSettingAtForTarget(cp, settingSlug, "", keyPath, value); err == nil {
 		t.Fatal("ValidateSettingAtForTarget accepted an empty config dir")
@@ -1503,6 +1612,108 @@ func TestPathAliasFormsToleratesUnresolvableSymlinks(t *testing.T) {
 	}
 	if _, ok := resolveExistingAncestor(missing); ok {
 		t.Error("resolveExistingAncestor reported a resolved path through a failing link seam")
+	}
+}
+
+// TestPathAliasFormsIncludesAbsoluteAndResolvedSpellings pins every alias form:
+// the cleaned path, its absolute form, and the symlink-resolved path and its
+// absolute form.
+func TestPathAliasFormsIncludesAbsoluteAndResolvedSpellings(t *testing.T) {
+	t.Run("absolute form survives unresolved symlinks", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "", errors.New("link loop") }
+		t.Cleanup(func() { evalSymlinks = original })
+		absolute, err := filepath.Abs("config.yaml")
+		if err != nil {
+			t.Fatalf("Abs: %v", err)
+		}
+		want := []string{"config.yaml", absolute}
+		if got := pathAliasForms("config.yaml"); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("resolved forms include a relative resolution and its absolute form", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		target := filepath.Join(t.TempDir(), "config.yaml")
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "alias.yaml", nil }
+		t.Cleanup(func() { evalSymlinks = original })
+		absoluteAlias, err := filepath.Abs("alias.yaml")
+		if err != nil {
+			t.Fatalf("Abs: %v", err)
+		}
+		want := []string{target, "alias.yaml", absoluteAlias}
+		if got := pathAliasForms(target); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("omits absolute form when the working directory is gone", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		original := evalSymlinks
+		evalSymlinks = func(string) (string, error) { return "", errors.New("link loop") }
+		t.Cleanup(func() { evalSymlinks = original })
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatalf("remove working directory: %v", err)
+		}
+		want := []string{"relative/config.yaml"}
+		if got := pathAliasForms("relative/config.yaml"); !slices.Equal(got, want) {
+			t.Errorf("pathAliasForms = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestResolveExistingAncestorAppendsMissingSuffixThroughSymlink pins that a
+// target below a linked ancestor keeps its missing suffix appended.
+func TestResolveExistingAncestorAppendsMissingSuffixThroughSymlink(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", realDir, err)
+	}
+	resolvedReal, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", realDir, err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	target := filepath.Join(link, "nested", "config.yaml")
+	got, ok := resolveExistingAncestor(target)
+	if !ok {
+		t.Fatalf("resolveExistingAncestor(%q) = not resolved, want a resolved path", target)
+	}
+	if want := filepath.Join(resolvedReal, "nested", "config.yaml"); got != want {
+		t.Errorf("resolveExistingAncestor(%q) = %q, want %q", target, got, want)
+	}
+}
+
+// TestEditYAMLSettingRemovalReportsUnchangedOnErrors pins that both parse and
+// document edit failures return changed=false and no bytes.
+func TestEditYAMLSettingRemovalReportsUnchangedOnErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+	}{
+		{"parse error", "home: [\n"},
+		{"non-mapping root", "- item\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited, changed, err := editYAMLSettingRemoval("config.yaml", []byte(tc.content), "memory")
+			if err == nil {
+				t.Fatal("editYAMLSettingRemoval accepted an invalid document")
+			}
+			if changed {
+				t.Error("editYAMLSettingRemoval = changed true on error, want false")
+			}
+			if edited != nil {
+				t.Errorf("editYAMLSettingRemoval = %q on error, want nil", edited)
+			}
+		})
 	}
 }
 
