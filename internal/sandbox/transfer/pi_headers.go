@@ -117,7 +117,7 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 		return decision
 	}
 	prefix, token := mcpSplitScheme(node.Scalar)
-	credential := piKeyCredentialOf(token)
+	credential := piHeaderCredentialOf(token)
 	binding.Prefix = prefix
 	switch {
 	case credential.several:
@@ -143,6 +143,15 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 // digit an underscore.
 func piHeaderEnvNameOf(provider, header string) string {
 	return envVarSegment(provider) + "_" + envVarSegment(header)
+}
+
+// piHeaderCredentialOf lexes the token a header's scheme split frees the way
+// pi holds template text: no leading "!" is a command, for pi runs the first
+// character of a whole value only and the header refusal already turned a
+// whole-value command away. What pi composes of the token is what it sends
+// behind the prefix.
+func piHeaderCredentialOf(token string) piKeyCredential {
+	return piKeyCredentialOfParsed(readback.ParsePiTemplateText(token))
 }
 
 // piRefusesHeaderEnvName refuses a header credential's derived name when
@@ -185,9 +194,11 @@ func piRefusesHeaderEnvName(ctx *PolicyContext, provider, name string) (Decision
 	return Decision{}, false
 }
 
-// piCredentialHeaderNames lists the header names of id's entry that hold a
-// credential the way piProviderHeaderDecision takes one: every name off the
-// plain list, and none pi's rules refuse, for these never store a secret.
+// piCredentialHeaderNames lists the header names of id's entry whose secret
+// stores under the name piHeaderEnvNameOf derives: every credential name
+// whose value is one literal token. A reference keeps the name it offers or
+// declares, and a value pi refuses or one that is no string stores nothing,
+// so the count of owners of a derived name counts the names actually derived.
 func piCredentialHeaderNames(document *configdecode.TransferDocument, id string) []string {
 	table := lookupMember(document, piUnitProviderKey, id, keyHeaders)
 	if table == nil {
@@ -197,9 +208,28 @@ func piCredentialHeaderNames(document *configdecode.TransferDocument, id string)
 	for _, member := range table.Members {
 		if !readback.IsPlainPiHeaderName(member.Key) &&
 			!slices.Contains(mcpNeverCopiedHeaders, strings.ToLower(member.Key)) &&
-			httpHeaderName.MatchString(member.Key) {
+			httpHeaderName.MatchString(member.Key) &&
+			piHeaderStoresUnderDerivedName(member.Value) {
 			names = append(names, member.Key)
 		}
 	}
 	return names
+}
+
+// piHeaderStoresUnderDerivedName reports whether a header entry's value
+// stores its secret under the name piHeaderEnvNameOf derives of the header:
+// one literal token does. A reference keeps the name it offers or declares,
+// and a command, a value that is no string, or one of the shapes
+// piProviderHeaderDecision refuses stores nothing under it.
+func piHeaderStoresUnderDerivedName(node *configdecode.TransferValue) bool {
+	if node.Kind != configdecode.TransferString || node.Scalar == "" {
+		return false
+	}
+	if readback.ParsePiConfigValue(node.Scalar).Command {
+		return false
+	}
+	_, token := mcpSplitScheme(node.Scalar)
+	credential := piHeaderCredentialOf(token)
+	return !credential.several && credential.ref == "" &&
+		token != "" && !strings.ContainsFunc(token, unicode.IsSpace)
 }

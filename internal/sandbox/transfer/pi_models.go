@@ -641,7 +641,12 @@ type piKeyCredential struct {
 // literal piece is token-shaped, which nothing stores as one secret or covers
 // with one reference.
 func piKeyCredentialOf(value string) piKeyCredential {
-	parsed := readback.ParsePiConfigValue(value)
+	return piKeyCredentialOfParsed(readback.ParsePiConfigValue(value))
+}
+
+// piKeyCredentialOfParsed classifies what one pi lexing holds, whatever read
+// it came from.
+func piKeyCredentialOfParsed(parsed readback.PiConfigValue) piKeyCredential {
 	credential := piKeyCredential{
 		command:    parsed.Command,
 		several:    len(parsed.Refs) > 1,

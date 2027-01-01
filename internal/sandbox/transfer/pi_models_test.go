@@ -1314,6 +1314,12 @@ func TestPiModelSeedStoresACredentialHeaderForItsHostAndName(t *testing.T) {
 	for name, test := range map[string]struct {
 		header, value, envVar, secret, installed string
 	}{
+		// A bang starts a command at the first character of a whole value only, so
+		// the token behind the kept scheme is template text pi sends as written.
+		"a bang behind the scheme": {
+			"Authorization", "Bearer !abc123", "CORP_AUTHORIZATION", "!abc123",
+			"Bearer ${CORP_AUTHORIZATION}",
+		},
 		"a bearer token": {
 			"Authorization", "Bearer t0k3n", "CORP_AUTHORIZATION", "t0k3n",
 			"Bearer ${CORP_AUTHORIZATION}",
@@ -1623,6 +1629,46 @@ func TestPiModelSeedRefusesACollidingHeaderName(t *testing.T) {
 			require.Empty(t, result.Content)
 		})
 	}
+}
+
+// TestPiModelSeedCountsOnlyTheStoringHeaders pins the owner count of the
+// derived-name check: a header that stores nothing on its own — a value that
+// is no string, a value pi runs as a command — refuses as itself and never
+// refuses the folding literal beside it as `credential-conflict`.
+func TestPiModelSeedCountsOnlyTheStoringHeaders(t *testing.T) {
+	t.Parallel()
+	result := piModelSeed(t, `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",`+
+		`"headers":{"X_Tenant":7,"X.Tenant":"!pass show","X-Tenant":"left"}}}}`)
+
+	require.Equal(t, []string{
+		"providers.corp.headers.X_Tenant: value-outside-domain",
+		"providers.corp.headers.<key 1>: value-outside-domain: " + piRunsCommandMeaning,
+	}, piRefusalTexts(result))
+	require.Empty(t, result.Content)
+}
+
+// TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference pins the owner
+// count a folding header pair reads: a header whose value references an
+// existing secret keeps the name it declares and derives none of the folding
+// name, so the literal header folding beside it stores its secret.
+func TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference(t *testing.T) {
+	t.Parallel()
+	document := piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"left"}`)
+
+	result := piModelSeedDeclared(t, document, map[string][]string{"OTHER": {"llm.example.net"}})
+
+	require.Empty(t, piRefusalTexts(result))
+	require.JSONEq(t, piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"${CORP_X_TOKEN}"}`),
+		string(result.Content))
+	require.Len(t, result.References, 1)
+	require.Equal(t, "OTHER", result.References[0].EnvVar)
+	require.Equal(t, []string{"x-token"}, result.References[0].HeaderFields)
+	literal := slices.IndexFunc(result.Credentials, func(c readback.Credential) bool {
+		return c.EnvVar == "CORP_X_TOKEN"
+	})
+	require.NotEqual(t, -1, literal)
+	require.Equal(t, "left", result.Credentials[literal].Value)
+	require.Equal(t, []string{"x_token"}, result.Credentials[literal].HeaderFields)
 }
 
 // TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold pins the headers whose

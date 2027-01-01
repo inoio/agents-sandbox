@@ -79,6 +79,26 @@ func TestParsePiConfigValueReadsPisGrammar(t *testing.T) {
 	}
 }
 
+// TestParsePiTemplateTextKeepsABangLiteral pins the lexing that skips the
+// command branch: pi runs a command from the first character of a whole value
+// only, so text that follows a prefix the import keeps has no command to name
+// and its leading "!" stays template text, while escapes and interpolations
+// read as ParsePiConfigValue's literals do.
+func TestParsePiTemplateTextKeepsABangLiteral(t *testing.T) {
+	t.Parallel()
+	behind := ParsePiTemplateText("Bearer !abc123")
+	require.Equal(t, []string{"Bearer !abc123"}, behind.Literals)
+	require.Empty(t, behind.Refs)
+	require.False(t, behind.Command)
+
+	head := ParsePiTemplateText("!abc123")
+	require.Equal(t, []string{"!abc123"}, head.Literals)
+
+	parsed := ParsePiTemplateText("Bearer $$x${OTHER}")
+	require.Equal(t, []string{"Bearer ", "$$", "x"}, parsed.Literals)
+	require.Equal(t, []string{"OTHER"}, parsed.Refs)
+}
+
 // TestPiConfigRefsNamesPisInterpolation pins the names of the tokens pi's own
 // resolver interpolates out of any text, what a file whose references the
 // reference screen cannot decode needs: bare and braced spellings keep names,
