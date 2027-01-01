@@ -40,6 +40,18 @@ func TestSmokeRootStaysShortEnoughForSandboxSockets(t *testing.T) {
 	}
 }
 
+// The runtime home below a root plus the 52-byte socket suffix must stay under
+// macOS's 104 bytes: a 27-byte root is the longest that fits.
+func TestRootFitsSandboxSocketUpToTheLongestRoot(t *testing.T) {
+	longest := "/" + strings.Repeat("r", 26)
+	if !RootFitsSandboxSocket(longest) {
+		t.Errorf("RootFitsSandboxSocket(%d bytes) = false, want true", len(longest))
+	}
+	if RootFitsSandboxSocket(longest + "r") {
+		t.Errorf("RootFitsSandboxSocket(%d bytes) = true, want false", len(longest)+1)
+	}
+}
+
 // shortTempDir creates a unique, symlink-resolved directory under
 // smokeRootBaseDefault. Its path leaves room for a short child under the sandbox
 // socket budget on macOS, where /tmp resolves to /private/tmp.
