@@ -2,8 +2,15 @@ package journeys
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // TestPiSeedSettingsDocumentHoldsTheAssertedValues pins the host settings the
@@ -226,5 +233,38 @@ func TestFixedHostReturnsItsHost(t *testing.T) {
 	}
 	if host != "llm.example.net" {
 		t.Errorf("fixedHost host = %q, want llm.example.net", host)
+	}
+}
+
+// TestStepTakeOverGatewayEndpointsAnswersAQuestionAlreadyShown pins the step
+// against the race with the preceding step's answer: the first question can be
+// on screen before this step takes its output offset, and the step must still
+// answer it and then wait for the next question.
+func TestStepTakeOverGatewayEndpointsAnswersAQuestionAlreadyShown(t *testing.T) {
+	t.Parallel()
+	answersPath := filepath.Join(t.TempDir(), "answers")
+	script := "printf '%s\\n' " + shellQuote(piGatewayEndpointWarning) +
+		"; IFS= read -r first || exit 4; printf '%s\\n' \"$first\" >> " + shellQuote(answersPath) +
+		"; printf '%s\\n' " + shellQuote(piGatewayEndpointWarning) +
+		"; IFS= read -r second || exit 5; printf '%s\\n' \"$second\" >> " + shellQuote(answersPath) +
+		"; exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := ses.WaitForMarker(piGatewayEndpointWarning, 5*time.Second); err != nil {
+		t.Fatalf("the fake session did not show the first question: %v", err)
+	}
+	step := stepTakeOverGatewayEndpoints("ollama-host", stubProviderID)
+	if err := step.Run(&Context{TB: t, Session: ses, TimeoutFactor: 0.01}); err != nil {
+		t.Fatalf("%s: %v", step.Name, err)
+	}
+	code, err := ses.WaitExit(3 * time.Second)
+	if err != nil || code != 0 {
+		t.Fatalf("the fake session exited %d (%v), want 0", code, err)
+	}
+	answers, err := os.ReadFile(answersPath)
+	if err != nil {
+		t.Fatalf("read the answers: %v", err)
+	}
+	if diff := cmp.Diff([]string{"t", "t"}, strings.Fields(string(answers))); diff != "" {
+		t.Errorf("answers (-want +got):\n%s", diff)
 	}
 }

@@ -146,6 +146,15 @@ func waitOfferProgress(ses *driver.Session, c *Context, budget time.Duration) (i
 			return true, nil
 		}
 		if ses.HasExited() {
+			// The reap can land before the read loop has taken the question
+			// the launcher printed last; drain it, so a launcher whose exit
+			// beat the reader still counts as having asked.
+			ses.DrainOutput(outputDrainGrace)
+			if index := firstShownMarker(string(ses.Output()), markers); index >= 0 {
+				winner = index
+				// gomutants:disable-next-line RETURN_FALSE reason="the next poll finds the drained output through the check above"
+				return true, nil
+			}
 			// gomutants:disable-next-line RETURN_TRUE reason="the closure already returns the exit error, so its done flag reads identically"
 			return false, fmt.Errorf("the launcher exited before the offer and any progress signal (%s); output: %s",
 				ses.ExitStatus(), ses.OutputTail())
@@ -355,24 +364,22 @@ func switchManagedConfigSelection(
 }
 
 func waitForSaveSelection(ses *driver.Session, occurrence int, expected []string, budget time.Duration) error {
-	var prompt string
 	if err := pollUntil(budget, stubPollInterval, func() (bool, error) {
 		if ses.HasExited() {
+			// The reap can land before the read loop has taken the selection
+			// the launcher printed in its last output; drain it, so the wait
+			// reports the selection it printed rather than only the exit.
+			ses.DrainOutput(outputDrainGrace)
+			if saveSelectionShown(ses, occurrence, expected) {
+				return true, nil
+			}
 			// gomutants:disable-next-line RETURN_FALSE reason="pollUntil returns a non-nil check error before consulting done"
 			return true, errors.New("the launcher exited before the managed-config selection")
 		}
-		visible := driver.MarkerText(string(ses.Output()))
-		marker := driver.MarkerText(saveSelectionPromptMarker)
-		if strings.Count(visible, marker) < occurrence {
-			return false, nil
+		if saveSelectionShown(ses, occurrence, expected) {
+			return true, nil
 		}
-		prompt = visible[strings.LastIndex(visible, marker):]
-		for _, text := range expected {
-			if !strings.Contains(prompt, driver.MarkerText(text)) {
-				return false, nil
-			}
-		}
-		return true, nil
+		return false, nil
 	}, func() error {
 		return fmt.Errorf(
 			"managed-config selection %d did not show %q; output: %s",
@@ -384,6 +391,23 @@ func waitForSaveSelection(ses *driver.Session, occurrence int, expected []string
 		return err
 	}
 	return nil
+}
+
+// saveSelectionShown reports whether the session output shows the selection's
+// occurrence-th heading and, behind its last block, every expected text.
+func saveSelectionShown(ses *driver.Session, occurrence int, expected []string) bool {
+	visible := driver.MarkerText(string(ses.Output()))
+	marker := driver.MarkerText(saveSelectionPromptMarker)
+	if strings.Count(visible, marker) < occurrence {
+		return false
+	}
+	prompt := visible[strings.LastIndex(visible, marker):]
+	for _, text := range expected {
+		if !strings.Contains(prompt, driver.MarkerText(text)) {
+			return false
+		}
+	}
+	return true
 }
 
 // StepAcceptAllProposalsWithSaveSelection answers the per-finding prompts and
