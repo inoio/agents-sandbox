@@ -607,10 +607,6 @@ func (r *runner) settleFailedAttempt(
 	if !r.sleep(r.options.SettleDelay) {
 		return "", true, false
 	}
-	if r.ctx.Err() != nil {
-		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
-		return "", true, false
-	}
 	headAfter := r.headCommit(pr)
 	if headAfter == "" || headAfter != headBefore {
 		r.reportMovedHead(pr, headAfter)

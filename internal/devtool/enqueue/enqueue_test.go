@@ -2550,6 +2550,35 @@ func TestRunNativeStack(t *testing.T) {
 		}
 	})
 
+	t.Run("incomplete base reads fail closed", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"absent base":      `{"number":900,"pull_requests":[{"number":41,"state":"open"}]}`,
+			"null base":        `{"number":900,"base":null,"pull_requests":[{"number":41,"state":"open"}]}`,
+			"missing base ref": `{"number":900,"base":{},"pull_requests":[{"number":41,"state":"open"}]}`,
+			"empty base ref":   `{"number":900,"base":{"ref":""},"pull_requests":[{"number":41,"state":"open"}]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newMulti(nil,
+					pullStackRoute(41),
+					newRoute(
+						exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+						okResult(body),
+					),
+				)
+				gate := &gateStub{calls: nil, results: nil}
+
+				result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+				assertStatus(t, result, 1)
+				assertContains(t, "stderr", result.stderr, "stack 900: could not read its members")
+				assertNotContains(t, "stdout", result.stdout, "already landed")
+				if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+					t.Errorf("incomplete base read was processed: %v", fake.joinedCalls())
+				}
+			})
+		}
+	})
+
 	t.Run("empty pull requests array is already landed", func(t *testing.T) {
 		fake := newMulti(nil,
 			pullStackRoute(41),

@@ -284,3 +284,155 @@ func TestRunEmptyRulesetRefusesRequiredChecks(t *testing.T) {
 		t.Errorf("merge-async called after an empty ruleset: %v", fake.joinedCalls())
 	}
 }
+
+func TestRunPendingRequiredCheckSleepCancellationStopsWatch(t *testing.T) {
+	fake := newSingle(checksReadRoute(42, checksPending()))
+	sleeper := &fakeSleeper{err: context.Canceled}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+	assertStatus(t, result, 1)
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+		t.Errorf("sleeps = %v, want the single cancelled retry delay", sleeper.delays)
+	}
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+		t.Errorf("checks reads = %d, want 1 after a cancelled pending wait", count)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("merge-async called after a cancelled pending wait: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunBaseReadCancellationStopsWatch(t *testing.T) {
+	t.Run("initial base read cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fake := newSingle()
+		fake.onCall = cancelOnNthBaseRead(cancel, 1)
+
+		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stderr", result.stderr, "could not read its base branch")
+		if calls := countBaseReads(fake); calls != 1 {
+			t.Errorf("base reads = %d, want 1 after initial base read cancellation", calls)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after base read cancellation: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("ref verification base read cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fake := newSingle()
+		fake.onCall = cancelOnNthBaseRead(cancel, 2)
+
+		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stderr", result.stderr, "could not read its base branch")
+		if calls := countBaseReads(fake); calls != 2 {
+			t.Errorf("base reads = %d, want 2 after ref verification base read cancellation", calls)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after base read cancellation: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("settle base read cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		fake := newSingle(checksReadRoute(42, checksFail()))
+		fake.onCall = cancelOnNthBaseRead(cancel, 3)
+		sleeper := &fakeSleeper{}
+
+		result := runEnqueue(ctx, testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stderr", result.stderr, "could not read its base branch")
+		if calls := countBaseReads(fake); calls != 3 {
+			t.Errorf("base reads = %d, want 3 after settle base read cancellation", calls)
+		}
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want one settle delay", sleeper.delays)
+		}
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 after settle base read cancellation", count)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after settle base read cancellation: %v", fake.joinedCalls())
+		}
+	})
+}
+
+func cancelOnNthBaseRead(cancel context.CancelFunc, target int) func([]string) {
+	calls := 0
+	return func(args []string) {
+		if strings.Join(args, " ") != "pr view 42 --json baseRefName" {
+			return
+		}
+		calls++
+		if calls == target {
+			cancel()
+		}
+	}
+}
+
+func countBaseReads(fake *fakeGH) int {
+	calls := 0
+	for _, call := range fake.joinedCalls() {
+		if call == "pr view 42 --json baseRefName" {
+			calls++
+		}
+	}
+	return calls
+}
+
+func TestRunMovedHeadConflictDuringRefVerificationRefuses(t *testing.T) {
+	const clean = `{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
+	const conflicting = `{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`
+	fake := newSingle(
+		headRoute(42, "old-head", "new-head"),
+		newRoute(
+			containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
+			okResult(clean),
+			okResult(conflicting),
+		),
+		checksReadRoute(42, checksPass()),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stdout", result.stdout, "its head moved to new-head")
+	assertContains(t, "stderr", result.stderr, "has merge conflicts")
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+		t.Errorf("checks reads = %d, want 1 before the moved-head conflict refusal", count)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("merge-async called after a moved-head conflict refusal: %v", fake.joinedCalls())
+	}
+}
+
+func TestNativeStackWatchGivesUpWhenMemberHeadKeepsMoving(t *testing.T) {
+	fake := newMulti([]int{41},
+		pullStackRoute(41),
+		stackRoute(stackMember(41, "open", "")),
+		headRoute(41, "h0", "h1", "h1", "h2", "h2", "h3"),
+		conflictRoute(41, "MERGEABLE", "CLEAN"),
+		checksReadRoute(41, checksPass()),
+	)
+
+	result := runEnqueue(context.Background(), nativeOptions(41), fake, nil, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
+	assertContains(t, "stdout", result.stdout, "its head moved to h1")
+	if count := fake.countExact("pr", "checks", "41", "--json", "name,bucket,startedAt"); count != 3 {
+		t.Errorf("checks reads = %d, want 3 attempts before giving up", count)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("merge-async called after giving up on the member watch: %v", fake.joinedCalls())
+	}
+}
