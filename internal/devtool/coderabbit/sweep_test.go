@@ -1746,33 +1746,6 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		h.assertNoWrites()
 	})
 
-	t.Run("list orders higher preference score first and shows its breakdown", func(t *testing.T) {
-		h := newSweepHarness(t)
-		h.addPR(sweepPRFixture{
-			number: 3, head: "head3", files: []string{"internal/a.go"},
-			headDate: sweepNow.Add(-40 * time.Minute),
-		})
-		h.addPR(sweepPRFixture{
-			number: 2, head: "head2", files: []string{"internal/b.go"},
-			headDate: sweepNow.Add(-20 * time.Minute),
-		})
-		h.setCompare("main", "head2", sweepComparePayload(25, "larger"))
-
-		status := h.run(RequestReviewOptions{List: true, SettleWindow: 900 * time.Second})
-
-		if status != 0 {
-			t.Fatalf("status = %d; stderr: %s", status, h.stderr.String())
-		}
-		want := "12:00:00 PR #2: would label review-ready" +
-			" (score 10: stack 0, functional +4, semantic +3, diff +3)\n" +
-			"12:00:00 PR #3: would label review-ready" +
-			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n"
-		if h.stdout.String() != want {
-			t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
-		}
-		h.assertNoWrites()
-	})
-
 	t.Run("head moved before trigger writes nothing", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "head42"})
@@ -2630,24 +2603,51 @@ func TestWaitForAllowanceOutcomes(t *testing.T) {
 	})
 }
 
-func evaluateCandidateScore(t *testing.T, h *sweepHarness, number int) sweepScore {
+func evaluateCandidateScore(t *testing.T, h *sweepHarness) sweepScore {
 	t.Helper()
 	run := h.directRun()
 	if code := run.discoverCandidates(); code != 0 {
 		t.Fatalf("discoverCandidates code = %d; stderr: %s", code, h.stderr.String())
 	}
 	for index := range run.candidates {
-		if run.candidates[index].number != number {
+		if run.candidates[index].number != 42 {
 			continue
 		}
 		eligible, code := run.evaluateCandidate(&run.candidates[index])
 		if !eligible || code != 0 {
-			t.Fatalf("evaluateCandidate(%d) = %v/%d; stderr: %s", number, eligible, code, h.stderr.String())
+			t.Fatalf("evaluateCandidate(42) = %v/%d; stderr: %s", eligible, code, h.stderr.String())
 		}
 		return run.candidates[index].score
 	}
-	t.Fatalf("candidate %d was not discovered", number)
+	t.Fatal("candidate 42 was not discovered")
 	return sweepScore{}
+}
+
+func TestRequestCoderabbitReviewListPreferenceOrder(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{
+		number: 3, head: "head3", files: []string{"internal/a.go"},
+		headDate: sweepNow.Add(-40 * time.Minute),
+	})
+	h.addPR(sweepPRFixture{
+		number: 2, head: "head2", files: []string{"internal/b.go"},
+		headDate: sweepNow.Add(-20 * time.Minute),
+	})
+	h.setCompare("main", "head2", sweepComparePayload(25, "larger"))
+
+	status := h.run(RequestReviewOptions{List: true, SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d; stderr: %s", status, h.stderr.String())
+	}
+	want := "12:00:00 PR #2: would label review-ready" +
+		" (score 10: stack 0, functional +4, semantic +3, diff +3)\n" +
+		"12:00:00 PR #3: would label review-ready" +
+		" (score 7: stack 0, functional +4, semantic +3, diff +0)\n"
+	if h.stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
+	}
+	h.assertNoWrites()
 }
 
 func sweepComparePayload(lines int, patch string) map[string]any {
@@ -2768,9 +2768,39 @@ func TestRequestCoderabbitReviewPreferenceFunctional(t *testing.T) {
 			number: 42, head: "head42",
 			files: []string{"internal/foo_test.go", "docs/guide.md"},
 		})
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
 		if score.functional != 0 {
 			t.Fatalf("functional score = %d, want 0", score.functional)
+		}
+	})
+
+	t.Run("secondary classifier failure neutralizes functional", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{
+			number: 42, head: "head42",
+			files: []string{"internal/foo_test.go", "internal/foo.go"},
+		})
+		calls := 0
+		h.classifier = func(context.Context, []string) (bool, error) {
+			calls++
+			if calls == 1 {
+				return true, nil
+			}
+			return false, errors.New("boom")
+		}
+		run := h.directRun()
+		if code := run.discoverCandidates(); code != 0 {
+			t.Fatalf("discoverCandidates code = %d; stderr: %s", code, h.stderr.String())
+		}
+		if len(run.candidates) != 1 {
+			t.Fatalf("candidates = %d, want 1", len(run.candidates))
+		}
+		eligible, code := run.evaluateCandidate(&run.candidates[0])
+		if !eligible || code != 0 {
+			t.Fatalf("evaluateCandidate = %v/%d, want true/0; stderr: %s", eligible, code, h.stderr.String())
+		}
+		if run.candidates[0].score.functional != 0 {
+			t.Fatalf("functional score = %d, want 0", run.candidates[0].score.functional)
 		}
 	})
 
@@ -2780,7 +2810,7 @@ func TestRequestCoderabbitReviewPreferenceFunctional(t *testing.T) {
 		h.addPR(sweepPRFixture{
 			number: 42, head: "head42", files: []string{"internal/foo.go"},
 		})
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
 		if score.functional != 4 {
 			t.Fatalf("functional score = %d, want 4", score.functional)
 		}
@@ -2803,7 +2833,7 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		h.setCompare("main", "old", sweepComparePayload(10, "same"))
 		h.setCompare("main", "new", sweepComparePayload(10, "same"))
 
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
 
 		if score.semantic != -3 || score.diff != 0 {
 			t.Fatalf("semantic/diff = %d/%d, want -3/0", score.semantic, score.diff)
@@ -2817,7 +2847,7 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		h.setCompare("main", "old", sweepComparePayload(10, "old"))
 		h.setCompare("main", "new", sweepComparePayload(7, "new"))
 
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
 
 		if score.semantic != 3 || score.diff != 2 {
 			t.Fatalf("semantic/diff = %d/%d, want 3/2", score.semantic, score.diff)
@@ -2829,7 +2859,7 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
 		h.setCompare("main", "new", sweepComparePayload(25, "full"))
 
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
 
 		if score.semantic != 3 || score.diff != 3 {
 			t.Fatalf("semantic/diff = %d/%d, want 3/3", score.semantic, score.diff)
@@ -2855,7 +2885,24 @@ func TestRequestCoderabbitReviewPreferenceNeutralFallback(t *testing.T) {
 			err:     errors.New("compare failed"),
 		})
 
-		score := evaluateCandidateScore(t, h, 42)
+		score := evaluateCandidateScore(t, h)
+
+		if score.semantic != 0 || score.diff != 0 {
+			t.Fatalf("semantic/diff = %d/%d, want 0/0", score.semantic, score.diff)
+		}
+	})
+
+	t.Run("historical compare failure leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
+		h.setReviews(42, review)
+		h.setCompare("main", "new", sweepComparePayload(7, "changed"))
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "compare/main...old",
+			err:     errors.New("compare failed"),
+		})
+
+		score := evaluateCandidateScore(t, h)
 
 		if score.semantic != 0 || score.diff != 0 {
 			t.Fatalf("semantic/diff = %d/%d, want 0/0", score.semantic, score.diff)

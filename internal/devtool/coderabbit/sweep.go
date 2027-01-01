@@ -25,6 +25,7 @@ const (
 	sweepInflightSeconds    = int64(3600)
 	sweepMaxChangedFiles    = 100
 	sweepReviewChurnLabel   = "review-churn"
+	sweepApprovedState      = "APPROVED"
 	sweepCodeRabbitLogin    = "coderabbitai[bot]"
 	sweepNothingNoCandidate = "nothing: no PR needs a CodeRabbit review"
 	sweepContinuousInterval = 5 * time.Minute
@@ -334,7 +335,12 @@ func (r *sweepRun) discoverCandidates() int {
 			depth:            stackDepth(pullRequest.BaseRefName, openBases),
 			lastReviewedHead: "",
 			headEpoch:        0,
-			score:            sweepScore{},
+			score: sweepScore{
+				stack:      0,
+				functional: 0,
+				semantic:   0,
+				diff:       0,
+			},
 		})
 	}
 	return 0
@@ -546,7 +552,7 @@ func reviewedAtHead(reviews []gh.Review, head string) bool {
 		if review.User.Login != sweepCodeRabbitLogin || review.CommitID != head {
 			continue
 		}
-		if strings.TrimSpace(review.Body) != "" || review.State == "APPROVED" {
+		if strings.TrimSpace(review.Body) != "" || review.State == sweepApprovedState {
 			return true
 		}
 	}
@@ -746,11 +752,7 @@ func (r *sweepRun) classification(candidate *sweepCandidate) (bool, bool, int) {
 		} else {
 			functional, classifyErr = classifier(r.ctx, nonTestPaths)
 			if classifyErr != nil {
-				return false, false, r.fail(fmt.Sprintf(
-					"could not classify PR #%d: %s",
-					candidate.number,
-					classifyErr.Error(),
-				))
+				return hasCode, false, 0
 			}
 		}
 	}
@@ -764,7 +766,7 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 		if review.Login() != sweepCodeRabbitLogin || review.CommitID == "" {
 			continue
 		}
-		if strings.TrimSpace(review.Body) == "" && review.State != "APPROVED" {
+		if strings.TrimSpace(review.Body) == "" && review.State != sweepApprovedState {
 			continue
 		}
 		at, err := parseTimestamp(review.SubmittedAt)

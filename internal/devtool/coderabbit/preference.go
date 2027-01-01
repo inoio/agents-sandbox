@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -58,13 +59,7 @@ func stackDepth(base string, openBases map[string]string) int {
 }
 
 func stackScore(depth int) int {
-	clamped := depth
-	if clamped < 0 {
-		clamped = 0
-	}
-	if clamped > sweepStackDepthCap {
-		clamped = sweepStackDepthCap
-	}
+	clamped := min(max(depth, 0), sweepStackDepthCap)
 	return -sweepStackPoints * clamped
 }
 
@@ -99,8 +94,8 @@ func diffSizeScore(lines int) int {
 
 func isTestPath(path string) bool {
 	base := path
-	if index := strings.LastIndex(path, "/"); index >= 0 {
-		base = path[index+1:]
+	if _, after, ok := strings.CutLast(path, "/"); ok {
+		base = after
 	}
 	if strings.HasSuffix(base, "_test.go") ||
 		strings.Contains(base, ".test.") ||
@@ -112,12 +107,7 @@ func isTestPath(path string) bool {
 		strings.HasPrefix(path, "testdata/") {
 		return true
 	}
-	for _, segment := range strings.Split(path, "/") {
-		if segment == "testdata" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(path, "/"), "testdata")
 }
 
 func functionalPaths(paths []string) []string {

@@ -748,7 +748,7 @@ func pullRequestReviewEvents(
 		if !prreview.IsCodeRabbitAuthor(review.Login()) {
 			continue
 		}
-		if strings.TrimSpace(review.Body) == "" && review.State != "APPROVED" {
+		if strings.TrimSpace(review.Body) == "" && review.State != sweepApprovedState {
 			continue
 		}
 		if review.CommitID != "" {
