@@ -1286,9 +1286,16 @@ func TestPiPortRefusalLeavesANonSeedReferenceToTheWriteBack(t *testing.T) {
 }
 
 // piHeaderDocument is a provider on a remote endpoint that spells the headers
-// given.
+// given, beside the apiKey value the test renders when it needs one.
 func piHeaderDocument(headers string) string {
 	return `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","headers":` + headers + `}}}`
+}
+
+// piHeaderKeyDocument renders that provider with its apiKey member too, so a
+// key and its headers stand beside each other.
+func piHeaderKeyDocument(headers, apiKey string) string {
+	return `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","apiKey":"` + apiKey +
+		`","headers":` + headers + `}}}`
 }
 
 // TestPiModelSeedKeepsTheHeadersThatCarryNoCredential pins the reviewed plain
@@ -1308,7 +1315,8 @@ func TestPiModelSeedKeepsTheHeadersThatCarryNoCredential(t *testing.T) {
 
 // TestPiModelSeedStoresACredentialHeaderForItsHostAndName pins every other
 // literal provider header: a secret limited to the endpoint host and that one
-// header, with a leading auth scheme kept beside the placeholder.
+// header under the name its own pair derives, with a leading auth scheme kept
+// beside the placeholder.
 func TestPiModelSeedStoresACredentialHeaderForItsHostAndName(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -1317,15 +1325,15 @@ func TestPiModelSeedStoresACredentialHeaderForItsHostAndName(t *testing.T) {
 		// A bang starts a command at the first character of a whole value only, so
 		// the token behind the kept scheme is template text pi sends as written.
 		"a bang behind the scheme": {
-			"Authorization", "Bearer !abc123", "CORP_AUTHORIZATION", "!abc123",
-			"Bearer ${CORP_AUTHORIZATION}",
+			"Authorization", "Bearer !abc123", "CORP_AUTHORIZATION_1DD0AEA0", "!abc123",
+			"Bearer ${CORP_AUTHORIZATION_1DD0AEA0}",
 		},
 		"a bearer token": {
-			"Authorization", "Bearer t0k3n", "CORP_AUTHORIZATION", "t0k3n",
-			"Bearer ${CORP_AUTHORIZATION}",
+			"Authorization", "Bearer t0k3n", "CORP_AUTHORIZATION_1DD0AEA0", "t0k3n",
+			"Bearer ${CORP_AUTHORIZATION_1DD0AEA0}",
 		},
-		"a key header":       {"x-api-key", "k3y", "CORP_X_API_KEY", "k3y", "${CORP_X_API_KEY}"},
-		"an escaped literal": {"X-Tenant", "$$acme", "CORP_X_TENANT", "$acme", "${CORP_X_TENANT}"},
+		"a key header":       {"x-api-key", "k3y", "CORP_X_API_KEY_9798778E", "k3y", "${CORP_X_API_KEY_9798778E}"},
+		"an escaped literal": {"X-Tenant", "$$acme", "CORP_X_TENANT_6EDCD338", "$acme", "${CORP_X_TENANT_6EDCD338}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1516,14 +1524,44 @@ func TestPiModelSeedRefusesEveryHeaderOfARefusedEndpoint(t *testing.T) {
 	}
 }
 
-// TestPiModelSeedRefusesAHeaderNamedLikeTheProvidersKey pins the one header
-// whose secret name the provider's apiKey already takes.
-func TestPiModelSeedRefusesAHeaderNamedLikeTheProvidersKey(t *testing.T) {
+// TestPiModelSeedStoresTheKeyAndItsHeadersBesideEachOther pins an entry that
+// carries both: the key's secret keeps its conventional name and the header's
+// takes the name its own pair derives, so an api-key header stores beside an
+// ordinary and an escaped key without either claiming the other's name.
+func TestPiModelSeedStoresTheKeyAndItsHeadersBesideEachOther(t *testing.T) {
 	t.Parallel()
-	result := piModelSeed(t, `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",`+
-		`"apiKey":"k","headers":{"api-key":"k"}}}}`)
+	for name, test := range map[string]struct {
+		apiKey, keyValue string
+	}{
+		"a literal key":  {apiKey: "sk-corp-host-key", keyValue: "sk-corp-host-key"},
+		"an escaped key": {apiKey: "$$OTHER", keyValue: "$OTHER"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, piHeaderKeyDocument(`{"api-key":"host-token"}`, test.apiKey))
 
-	require.Equal(t, []string{"providers.corp.headers.api-key: credential-conflict"}, piRefusalTexts(result))
+			require.Empty(t, piRefusalTexts(result))
+			require.JSONEq(t, piHeaderKeyDocument(
+				`{"api-key":"${CORP_API_KEY_7A907E5F}"}`, `${CORP_API_KEY}`), string(result.Content))
+			require.NotContains(t, string(result.Content), "$$OTHER")
+
+			// Each side stores under its own name: the key's unlimited secret
+			// holds what pi composes of its value, the header's holds its token
+			// and is limited to api-key.
+			values := map[string]string{}
+			fields := map[string][]string{}
+			for _, credential := range result.Credentials {
+				values[credential.EnvVar] = credential.Value
+				fields[credential.EnvVar] = credential.HeaderFields
+			}
+			want := map[string]string{"CORP_API_KEY": test.keyValue, "CORP_API_KEY_7A907E5F": "host-token"}
+			if diff := cmp.Diff(want, values); diff != "" {
+				t.Errorf("stored secrets (-want +got):\n%s", diff)
+			}
+			require.Nil(t, fields["CORP_API_KEY"], "pi sends its key on any header")
+			require.Equal(t, []string{"api-key"}, fields["CORP_API_KEY_7A907E5F"])
+		})
+	}
 }
 
 // TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes pins that only a
@@ -1571,86 +1609,10 @@ func TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes(t *testing.T) {
 	}
 }
 
-// TestPiModelSeedRefusesACollidingHeaderName pins the names a provider header's
-// secret may never take: a second header of one provider or of another folds
-// to the name, another provider's apiKey derives it, or it shadows a variable
-// the sandbox owns. Each collision refuses only the headers at it.
-func TestPiModelSeedRefusesACollidingHeaderName(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		document string
-		refusals []string
-	}{
-		"case-folded headers of one provider": {
-			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
-				`"headers":{"X-Token":"left","x-token":"right"}}}}`,
-			[]string{
-				"providers.corp.headers.X-Token: credential-conflict",
-				"providers.corp.headers.x-token: credential-conflict",
-			},
-		},
-		"underscores and dots fold like the case": {
-			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
-				`"headers":{"X-Token":"left","X_Token":"middle","X.Token":"right"}}}}`,
-			[]string{
-				"providers.corp.headers.X-Token: credential-conflict",
-				"providers.corp.headers.X_Token: credential-conflict",
-				// A dotted spelling is no plain name, so the refusal hides it.
-				"providers.corp.headers.<key 1>: credential-conflict",
-			},
-		},
-		"a header of another provider folds to its key": {
-			`{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
-				`"a-b":{"baseUrl":"https://b.example.net/v1","apiKey":"hidden-key"}}}`,
-			[]string{"providers.a.headers.b-api-key: credential-conflict"},
-		},
-		"a header of another provider folds to its header": {
-			`{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-x":"left-token"}},` +
-				`"a-b":{"baseUrl":"https://b.example.net/v1","headers":{"x":"right-token"}}}}`,
-			[]string{
-				"providers.a.headers.b-x: credential-conflict",
-				"providers.a-b.headers.x: credential-conflict",
-			},
-		},
-		"a variable the sandbox owns": {
-			`{"providers":{"node":{"baseUrl":"https://node.example.net/v1","headers":{"options":"x"}}}}`,
-			[]string{"providers.node.headers.options: credential-conflict"},
-		},
-		"another variable the sandbox owns": {
-			`{"providers":{"ssh-auth":{"baseUrl":"https://ssh.example.net/v1","headers":{"sock":"x"}}}}`,
-			[]string{"providers.ssh-auth.headers.sock: credential-conflict"},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := piModelSeed(t, test.document)
-
-			require.Equal(t, test.refusals, piRefusalTexts(result))
-			require.Empty(t, result.Content)
-		})
-	}
-}
-
-// TestPiModelSeedCountsOnlyTheStoringHeaders pins the owner count of the
-// derived-name check: a header that stores nothing on its own — a value that
-// is no string, a value pi runs as a command — refuses as itself and never
-// refuses the folding literal beside it as `credential-conflict`.
-func TestPiModelSeedCountsOnlyTheStoringHeaders(t *testing.T) {
-	t.Parallel()
-	result := piModelSeed(t, `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",`+
-		`"headers":{"X_Tenant":7,"X.Tenant":"!pass show","X-Tenant":"left"}}}}`)
-
-	require.Equal(t, []string{
-		"providers.corp.headers.X_Tenant: value-outside-domain",
-		"providers.corp.headers.<key 1>: value-outside-domain: " + piRunsCommandMeaning,
-	}, piRefusalTexts(result))
-	require.Empty(t, result.Content)
-}
-
-// TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference pins the owner
-// count a folding header pair reads: a header whose value references an
-// existing secret keeps the name it declares and derives none of the folding
-// name, so the literal header folding beside it stores its secret.
+// TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference pins a folding
+// header pair: one whose value references an existing secret keeps the name it
+// declares and claims none of the folding name, so the literal header folding
+// beside it stores its secret under the name its own pair derives.
 func TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference(t *testing.T) {
 	t.Parallel()
 	document := piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"left"}`)
@@ -1658,131 +1620,17 @@ func TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference(t *testing.T) {
 	result := piModelSeedDeclared(t, document, map[string][]string{"OTHER": {"llm.example.net"}})
 
 	require.Empty(t, piRefusalTexts(result))
-	require.JSONEq(t, piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"${CORP_X_TOKEN}"}`),
+	require.JSONEq(t, piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"${CORP_X_TOKEN_81A2B5D3}"}`),
 		string(result.Content))
 	require.Len(t, result.References, 1)
 	require.Equal(t, "OTHER", result.References[0].EnvVar)
 	require.Equal(t, []string{"x-token"}, result.References[0].HeaderFields)
 	literal := slices.IndexFunc(result.Credentials, func(c readback.Credential) bool {
-		return c.EnvVar == "CORP_X_TOKEN"
+		return c.EnvVar == "CORP_X_TOKEN_81A2B5D3"
 	})
 	require.NotEqual(t, -1, literal)
 	require.Equal(t, "left", result.Credentials[literal].Value)
 	require.Equal(t, []string{"x_token"}, result.Credentials[literal].HeaderFields)
-}
-
-// TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold pins the headers whose
-// names no other credential of the unit claims: the provider's conventional
-// key name stays the api-key header's when its entry carries no apiKey, and
-// another provider's key of another name claims nothing.
-func TestPiModelSeedStoresAHeaderNameTheUnitDoesNotHold(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		document string
-		envVar   string
-		fields   string
-	}{
-		"the api-key header without an apiKey": {
-			`{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
-				`"headers":{"api-key":"host-key"}}}}`,
-			"CORP_API_KEY", "api-key",
-		},
-		"a key of another provider that names another thing": {
-			`{"providers":{"c":{"baseUrl":"https://c.example.net/v1","headers":{"a-x":"v"}},` +
-				`"a":{"baseUrl":"https://a.example.net/v1","apiKey":"host-key"}}}`,
-			"C_A_X", "a-x",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := piModelSeed(t, test.document)
-
-			require.Empty(t, piRefusalTexts(result))
-			// The entry's own apiKey carries no header limit; the header named
-			// is the one the header credential stores under.
-			headerCredential := slices.IndexFunc(result.Credentials, func(c readback.Credential) bool {
-				return len(c.HeaderFields) > 0
-			})
-			require.NotEqual(t, -1, headerCredential)
-			require.Equal(t, test.envVar, result.Credentials[headerCredential].EnvVar)
-			require.Equal(t, []string{test.fields}, result.Credentials[headerCredential].HeaderFields)
-		})
-	}
-}
-
-// TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyClaims pins the two
-// header names that merely resemble another key's derived name: the provider's
-// own key of another name claims nothing, and another provider id's derived
-// name claims nothing without a key beside it.
-func TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyClaims(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct{ document, envVar, field string }{
-		"beside the providers own key of another name": {
-			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
-				`"apiKey":"host-key","headers":{"X-Token":"host-token"}}}}`,
-			envVar: "CORP_X_TOKEN", field: "x-token",
-		},
-		"beside another providers id without a key": {
-			document: `{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
-				`"a-b":{"baseUrl":"https://b.example.net/v1"}}}`,
-			envVar: "A_B_API_KEY", field: "b-api-key",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := piModelSeed(t, test.document)
-
-			require.Empty(t, piRefusalTexts(result))
-			stored := slices.IndexFunc(result.Credentials, func(credential readback.Credential) bool {
-				return credential.EnvVar == test.envVar
-			})
-			require.NotEqual(t, -1, stored, "want credential %s among %+v", test.envVar, result.Credentials)
-			if diff := cmp.Diff([]string{test.field}, result.Credentials[stored].HeaderFields); diff != "" {
-				t.Errorf("header fields (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-// TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyReferences pins that a
-// header credential stores under its derived name beside an apiKey whose value
-// references another secret: the reference keeps the name it declares and
-// claims none of the name the header derives, own or another's.
-func TestPiModelSeedStoresAHeaderWhoseDerivedNameNoOtherKeyReferences(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		document string
-		envVar   string
-		field    string
-		declared map[string][]string
-	}{
-		"beside another providers key that references another name": {
-			document: `{"providers":{"a":{"baseUrl":"https://a.example.net/v1","headers":{"b-api-key":"left"}},` +
-				`"a-b":{"baseUrl":"https://b.example.net/v1","apiKey":"$OTHER"}}}`,
-			envVar: "A_B_API_KEY", field: "b-api-key",
-			declared: map[string][]string{"OTHER": {"b.example.net"}},
-		},
-		"beside the providers own key that references another name": {
-			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1",` +
-				`"apiKey":"$OTHER","headers":{"api-key":"host-token"}}}}`,
-			envVar: "CORP_API_KEY", field: "api-key",
-			declared: map[string][]string{"OTHER": {"llm.example.net"}},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			result := piModelSeedDeclared(t, test.document, test.declared)
-
-			require.Empty(t, piRefusalTexts(result))
-			stored := slices.IndexFunc(result.Credentials, func(credential readback.Credential) bool {
-				return credential.EnvVar == test.envVar
-			})
-			require.NotEqual(t, -1, stored, "want credential %s among %+v", test.envVar, result.Credentials)
-			if diff := cmp.Diff([]string{test.field}, result.Credentials[stored].HeaderFields); diff != "" {
-				t.Errorf("header fields (-want +got):\n%s", diff)
-			}
-		})
-	}
 }
 
 // TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers pins the port

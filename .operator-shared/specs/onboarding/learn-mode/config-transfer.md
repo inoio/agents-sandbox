@@ -399,15 +399,12 @@ that is not remote `https` itself, so no later left-out walk moves the secret to
 443 it refuses a literal or a reference whose declaration does not cover that header. A literal or a whole
 `$NAME`/`${NAME}`, each optionally behind `Bearer `, `Basic `, or `Token `, is taken as for an
 [MCP header token](#opencode-2-mcp-header-tokens), the token behind the scheme lexed as template text (pi marks a command
-at the first character of a whole value only, so `Bearer !ab12` stores the token `!ab12`); the literal is stored as
-`<PROVIDER>_<HEADER>`. The header whose secret name the unit already carries another way refuses as
-`credential-conflict` — a second header of one provider or of another whose secret takes the same derived name, and
-the literal `apiKey` of a provider id folding to it, own or another's, a reference `apiKey` keeping the name it
-declares and claiming none (a header named `api-key` without an `apiKey` keeps the conventional name) — and so does
-one whose name shadows a variable the sandbox owns (`systemVariableName`:
-`NODE_OPTIONS`, `SSH_AUTH_SOCK`, ...). The count of owners reads the names actually derived: a header that references
-another secret has no derived name of its own and claims none. Refusing the one header keeps the rest of the file. A
-model or override header that is not plain refuses: secrets are stored for a whole provider.
+at the first character of a whole value only, so `Bearer !ab12` stores the token `!ab12`); the literal stores as
+`<PROVIDER>_<HEADER>_<pair tag>`, the upper-case hex of the exact (provider id, header name) pair behind it. Nothing
+else derives that name — another header of any provider, the provider's own `apiKey`, or a variable the sandbox and
+its tools own (`NODE_OPTIONS`, `SSH_AUTH_SOCK`, ...) — so the derivation needs no collision check and stores whatever
+the header holds. A reference keeps the name its declaration or offer names and claims none. A model or override
+header that is not plain refuses: secrets are stored for a whole provider.
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 

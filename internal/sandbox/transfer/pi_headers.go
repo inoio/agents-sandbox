@@ -92,7 +92,8 @@ func piModelHeaderDecision(keyPath []string, node *configdecode.TransferValue, _
 // piProviderHeaderDecision judges a provider's header: a reviewed plain header
 // travels as a model's does, and every other one holds a credential for the
 // provider's endpoint host, limited to that header. A literal is stored as a
-// secret, and one reference uses a declaration or the secret offer.
+// secret under the name its own pair derives, and one reference uses a
+// declaration or the secret offer.
 func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	provider, header := keyPath[1], keyPath[len(keyPath)-1]
 	if decision, kind := piHeaderValueOf(header, node); kind != piHeaderCredential {
@@ -134,18 +135,8 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 	}
 	// As for an apiKey, the secret holds the value pi composes from its escapes.
 	node.Scalar = prefix + credential.literal
-	binding.EnvVar = piHeaderEnvNameOf(provider, header)
-	if decision, refused := piRefusesHeaderEnvName(ctx, binding.EnvVar); refused {
-		return decision
-	}
+	binding.EnvVar = readback.DerivedPiHeaderEnvVarName(provider, header)
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
-}
-
-// piHeaderEnvNameOf derives the name the secret of provider's header holds:
-// <PROVIDER>_<HEADER>, upper-cased with every character that is no letter or
-// digit an underscore.
-func piHeaderEnvNameOf(provider, header string) string {
-	return envVarSegment(provider) + "_" + envVarSegment(header)
 }
 
 // piHeaderCredentialOf lexes the token a header's scheme split frees the way
@@ -155,100 +146,4 @@ func piHeaderEnvNameOf(provider, header string) string {
 // behind the prefix.
 func piHeaderCredentialOf(token string) piKeyCredential {
 	return piKeyCredentialOfParsed(readback.ParsePiTemplateText(token))
-}
-
-// piRefusesHeaderEnvName refuses a header credential's derived name when the
-// unit already stores a credential under it — a second header of one provider
-// or of another, or the literal apiKey of a provider id folding to the name
-// (a header named api-key without an apiKey keeps the conventional name) — or
-// when the name shadows a variable the sandbox owns (NODE_OPTIONS,
-// SSH_AUTH_SOCK, ...). Refusing the one header, with credential-conflict,
-// keeps the rest of the file.
-func piRefusesHeaderEnvName(ctx *PolicyContext, name string) (Decision, bool) {
-	if systemVariableName(name) {
-		return refuse(ReasonCredentialConflict), true
-	}
-	// The count holds the caller's own pair once, so a second owner of the
-	// name is a collision.
-	if piDerivedNameOwners(ctx, name) > 1 {
-		return refuse(ReasonCredentialConflict), true
-	}
-	// gomutants:disable-next-line RETURN_ZERO reason="no collision leaves the header to the caller's credential"
-	return Decision{}, false
-}
-
-// piDerivedNameOwners counts the credentials of the unit that store under
-// name: a provider's literal apiKey under the key name pi derives of its
-// provider, and each literal credential header under the name pi derives of
-// its header. A reference keeps the name it offers or declares and claims
-// none, key or header, so the count is of the names actually stored.
-func piDerivedNameOwners(ctx *PolicyContext, name string) int {
-	owners := 0
-	for _, id := range piProviderIDs(ctx.Document) {
-		apiKey := lookupMember(ctx.Document, piUnitProviderKey, id, keyAPIKey)
-		if piKeyStoresUnderDerivedName(apiKey) && readback.DerivedEnvVarName(id) == name {
-			owners++
-		}
-		for _, header := range piCredentialHeaderNames(ctx.Document, id) {
-			if piHeaderEnvNameOf(id, header) == name {
-				owners++
-			}
-		}
-	}
-	return owners
-}
-
-// piKeyStoresUnderDerivedName reports whether the unit stores the apiKey's
-// secret under the key name pi derives of its provider: one literal does. A
-// reference keeps the name it offers or declares, and a command, a value that
-// is no string, or one of the shapes piAPIKeyDecision refuses stores nothing
-// under it. pi takes the key value as it stands, so unlike a header's one
-// token a literal of several words stores too.
-func piKeyStoresUnderDerivedName(node *configdecode.TransferValue) bool {
-	if node == nil || node.Kind != configdecode.TransferString {
-		return false
-	}
-	credential := piKeyCredentialOf(node.Scalar)
-	return !credential.command && credential.literal != "" &&
-		credential.ref == "" && !credential.several
-}
-
-// piCredentialHeaderNames lists the header names of id's entry whose secret
-// stores under the name piHeaderEnvNameOf derives: every credential name
-// whose value is one literal token. A reference keeps the name it offers or
-// declares, and a value pi refuses or one that is no string stores nothing,
-// so the count of owners of a derived name counts the names actually derived.
-func piCredentialHeaderNames(document *configdecode.TransferDocument, id string) []string {
-	table := lookupMember(document, piUnitProviderKey, id, keyHeaders)
-	if table == nil {
-		return nil
-	}
-	var names []string
-	for _, member := range table.Members {
-		if !readback.IsPlainPiHeaderName(member.Key) &&
-			!slices.Contains(mcpNeverCopiedHeaders, strings.ToLower(member.Key)) &&
-			httpHeaderName.MatchString(member.Key) &&
-			piHeaderStoresUnderDerivedName(member.Value) {
-			names = append(names, member.Key)
-		}
-	}
-	return names
-}
-
-// piHeaderStoresUnderDerivedName reports whether a header entry's value
-// stores its secret under the name piHeaderEnvNameOf derives of the header:
-// one literal token does. A reference keeps the name it offers or declares,
-// and a command, a value that is no string, or one of the shapes
-// piProviderHeaderDecision refuses stores nothing under it.
-func piHeaderStoresUnderDerivedName(node *configdecode.TransferValue) bool {
-	if node.Kind != configdecode.TransferString {
-		return false
-	}
-	if readback.ParsePiConfigValue(node.Scalar).Command {
-		return false
-	}
-	_, token := mcpSplitScheme(node.Scalar)
-	credential := piHeaderCredentialOf(token)
-	return !credential.several && credential.ref == "" &&
-		token != "" && !strings.ContainsFunc(token, unicode.IsSpace)
 }

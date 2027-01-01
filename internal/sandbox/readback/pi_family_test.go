@@ -47,13 +47,13 @@ func TestPiModelsHeadersAreScopedToTheirEndpoint(t *testing.T) {
 	acme, eu := []string{"api.acme.example"}, []string{"eu.acme.example"}
 
 	require.ElementsMatch(t, []classified{
-		{"ACME_X_TRACE", "x-trace", harmlessHeaderToken, acme},
-		{"ACME_X_MODEL", "x-model", "model-token-123456", acme},
-		{"ACME_AUTHORIZATION", "authorization", "eu-token-123456", eu},
-		{"ACME_X_OVERRIDE", "x-override", "override-token-1", acme},
-		{"ACME_X_IMAGE", "x-image", "image-token-12345", acme},
-		{"ACME_X_CLASS", "x-class", "class-token-12345", acme},
-		{"BUILTIN_X_OTHER", "x-other", "other-token-12345", nil},
+		{"ACME_X_TRACE_CDABEAAB", "x-trace", harmlessHeaderToken, acme},
+		{"ACME_X_MODEL_15C061C3", "x-model", "model-token-123456", acme},
+		{"ACME_AUTHORIZATION_E3C26D16", "authorization", "eu-token-123456", eu},
+		{"ACME_X_OVERRIDE_71049156", "x-override", "override-token-1", acme},
+		{"ACME_X_IMAGE_20A059BB", "x-image", "image-token-12345", acme},
+		{"ACME_X_CLASS_8766D4F6", "x-class", "class-token-12345", acme},
+		{"BUILTIN_X_OTHER_FCA8AB3B", "x-other", "other-token-12345", nil},
 	}, classify(".pi/agent/models.json", document))
 }
 
@@ -140,52 +140,52 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 		"plain name with a token": {
 			"User-Agent",
 			"sk-abcdefgh12345678",
-			[]classified{{"ACME_USER_AGENT", "user-agent", "sk-abcdefgh12345678", nil}},
+			[]classified{{"ACME_USER_AGENT_D6533926", "user-agent", "sk-abcdefgh12345678", nil}},
 		},
 		"short unknown value": {"X-Mode", "fast", nil},
 		"short under a secret name": {
 			"X-Api-Key",
 			"abc123",
-			[]classified{{"ACME_X_API_KEY", "x-api-key", "abc123", nil}},
+			[]classified{{"ACME_X_API_KEY_95761174", "x-api-key", "abc123", nil}},
 		},
 		"scheme with a literal": {
 			"Authorization",
 			"Basic dXNlcjpwYXNzd29yZA==",
-			[]classified{{"ACME_AUTHORIZATION", "authorization", "dXNlcjpwYXNzd29yZA==", nil}},
+			[]classified{{"ACME_AUTHORIZATION_E3C26D16", "authorization", "dXNlcjpwYXNzd29yZA==", nil}},
 		},
 		"scheme before a tab": {
 			"Authorization", `Bearer\ttab-token-123456`,
-			[]classified{{"ACME_AUTHORIZATION", "authorization", "tab-token-123456", nil}},
+			[]classified{{"ACME_AUTHORIZATION_E3C26D16", "authorization", "tab-token-123456", nil}},
 		},
 		"unknown scheme": {
 			"Authorization", "Bot bot-token-123456",
 			[]classified{
-				{"ACME_AUTHORIZATION", "authorization", "Bot bot-token-123456", nil},
+				{"ACME_AUTHORIZATION_E3C26D16", "authorization", "Bot bot-token-123456", nil},
 				{"", "", "bot-token-123456", nil},
 			},
 		},
 		"assignments": {
 			"Cookie", "theme=dark; sid=session-id-123456",
 			[]classified{
-				{"ACME_COOKIE", "cookie", "theme=dark; sid=session-id-123456", nil},
+				{"ACME_COOKIE_44B265F7", "cookie", "theme=dark; sid=session-id-123456", nil},
 				{"", "", "session-id-123456", nil},
 			},
 		},
 		"unknown scheme with padding": {
 			"Authorization", "Bot bot-token-123456==",
 			[]classified{
-				{"ACME_AUTHORIZATION", "authorization", "Bot bot-token-123456==", nil},
+				{"ACME_AUTHORIZATION_E3C26D16", "authorization", "Bot bot-token-123456==", nil},
 				{"", "", "bot-token-123456==", nil},
 			},
 		},
 		"two words of prose": {
 			"X-Team", "Hello everybody",
-			[]classified{{"ACME_X_TEAM", "x-team", "Hello everybody", nil}},
+			[]classified{{"ACME_X_TEAM_F25C139F", "x-team", "Hello everybody", nil}},
 		},
 		"a repeated assignment": {
 			"Cookie", "a=session-id-123456;b=session-id-123456",
 			[]classified{
-				{"ACME_COOKIE", "cookie", "a=session-id-123456;b=session-id-123456", nil},
+				{"ACME_COOKIE_44B265F7", "cookie", "a=session-id-123456;b=session-id-123456", nil},
 				{"", "", "session-id-123456", nil},
 			},
 		},
@@ -194,11 +194,11 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 		"reference":              {"X-Key", "$ACME_KEY", nil},
 		"scheme and reference":   {"X-Api-Key", "ApiKey ${ACME_KEY}", nil},
 		"a scheme word alone": {
-			"X-Api-Key", "token", []classified{{"ACME_X_API_KEY", "x-api-key", "token", nil}},
+			"X-Api-Key", "token", []classified{{"ACME_X_API_KEY_95761174", "x-api-key", "token", nil}},
 		},
 		"words that are no scheme": {
 			"X-Team", "My Cool Application",
-			[]classified{{"ACME_X_TEAM", "x-team", "My Cool Application", nil}},
+			[]classified{{"ACME_X_TEAM_F25C139F", "x-team", "My Cool Application", nil}},
 		},
 	}
 	for name, tc := range cases {
@@ -246,7 +246,7 @@ func TestOhMyPiModelsHeadersKeepItsBareNameReference(t *testing.T) {
 `
 
 	require.Equal(t, []classified{
-		{"ACME_X_TRACE", "x-trace", harmlessHeaderToken, []string{"api.acme.example"}},
+		{"ACME_X_TRACE_CDABEAAB", "x-trace", harmlessHeaderToken, []string{"api.acme.example"}},
 	}, classify(".omp/agent/models.yml", document))
 }
 
@@ -447,9 +447,53 @@ func TestPiEnvCredentialDoesNotEndTheTable(t *testing.T) {
 // would print it.
 func TestPiValueEqualToItsSecretNameIsNoCredential(t *testing.T) {
 	require.Empty(t, classify(".pi/agent/models.json",
-		`{"providers": {"acme": {"apiKey": "ACME_API_KEY", "headers": {"X-Trace": "ACME_X_TRACE"}}}}`))
+		`{"providers": {"acme": {"apiKey": "ACME_API_KEY", "headers": {"X-Trace": "ACME_X_TRACE_CDABEAAB"}}}}`))
 	require.Empty(t, classify(".pi/agent/mcp.json",
 		`{"mcpServers": {"r": {"env": {"SESSION_TOKEN": "SESSION_TOKEN"}}}}`))
+}
+
+// TestDerivedPiHeaderEnvVarName pins the name a pi provider header's credential
+// stores under: the folded provider and header with the upper-case hex of the
+// exact (provider id, header name) pair, so headers folding onto one name and a
+// key folding like a header keep their own on a name that passes the variable
+// rules and no plain variable name carries.
+func TestDerivedPiHeaderEnvVarName(t *testing.T) {
+	t.Parallel()
+	pinned := map[string][2]string{
+		"CORP_X_TOKEN_8A7E5C45":           {"corp", "X-Token"},
+		"CORP_X_TOKEN_1D8EB2D3":           {"corp", "X_TOKEN"},
+		"ACME_X_TRACE_CDABEAAB":           {"acme", "X-Trace"},
+		"A_B_API_KEY_FAB00DD1":            {"a-b", "api-key"},
+		"LLM_LAB_X_TENANT_TOKEN_169BD589": {"llm-lab", "X-Tenant-Token"},
+	}
+	for want, pair := range pinned {
+		require.Equal(t, want, DerivedPiHeaderEnvVarName(pair[0], pair[1]))
+	}
+	// A key keeps its conventional name; only a header's name carries the
+	// pair's suffix.
+	require.Equal(t, "A_B_API_KEY", DerivedEnvVarName("a-b"))
+	require.Equal(t, "CORP_API_KEY", DerivedEnvVarName("corp"))
+
+	// Folding pairs and keys folding like a header each take their own name,
+	// every one of which passes the environment-variable rules and ends in the
+	// pair's suffix that no plain variable name carries.
+	seen := map[string]bool{}
+	for _, pair := range [][2]string{
+		{"corp", "X-Token"},
+		{"corp", "X_TOKEN"},
+		{"corp", "x-token"},
+		{"corp-x", "tOKEN"},
+		{"corp_x", "tOKEN"},
+		{"a-b", "api-key"},
+		{"node", "options"},
+		{"llm-lab", "X-Tenant-Token"},
+	} {
+		name := DerivedPiHeaderEnvVarName(pair[0], pair[1])
+		require.Regexp(t, `^[A-Z][A-Z0-9_]*$`, name, pair)
+		require.Regexp(t, `_[0-9A-F]{8}$`, name, pair)
+		require.False(t, seen[name], name)
+		seen[name] = true
+	}
 }
 
 func TestPiStandardHeadersAreNoCredentials(t *testing.T) {

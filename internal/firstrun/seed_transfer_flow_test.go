@@ -2284,11 +2284,11 @@ func TestSeedStoresAPiProviderHeaderForThatHeaderOnly(t *testing.T) {
 	require.Equal(t, 2, result.Secrets)
 	managed, ok := managedPi(slugDir, "models.json")
 	require.True(t, ok)
-	require.Contains(t, managed, `"X-Tenant-Token": "${LLM_LAB_X_TENANT_TOKEN}"`)
+	require.Contains(t, managed, `"X-Tenant-Token": "${LLM_LAB_X_TENANT_TOKEN_169BD589}"`)
 	require.NotContains(t, managed, "tenant-host-9881")
 	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
 	require.NoError(t, readErr)
-	require.Contains(t, string(secrets), "LLM_LAB_X_TENANT_TOKEN")
+	require.Contains(t, string(secrets), "LLM_LAB_X_TENANT_TOKEN_169BD589")
 	require.Contains(t, string(secrets), "x-tenant-token")
 }
 
