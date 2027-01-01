@@ -49,45 +49,26 @@ import (
 // stable across a moved home and is what a recorded decision compares against. A
 // walk error yields no files and an empty hash: a host config the probe cannot
 // read offers no seed rather than a partial one.
+// hostFile is one host file the probe enumerates: its home-relative path, its
+// host path, and the content the hash covers.
+type hostFile struct {
+	rel  string
+	path string
+	data []byte
+}
+
 func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, string) {
 	provisioner, ok := agent.AsProvisioner(a)
 	if !ok {
 		return nil, ""
 	}
-	agentName := a.Name()
-
-	type hostFile struct {
-		rel  string
-		path string
-		data []byte
+	selected, seen := ruleSelects(a.Name(), hostHome, strictTransfer,
+		agent.ProvisionRulesWithoutContentTrees(provisioner.ProvisionRules()))
+	for _, member := range strictUnitMembers(a.Name(), hostHome, strictTransfer, seen) {
+		seen[member.rel] = true
+		selected = append(selected, member)
 	}
-	var selected []hostFile
-	for _, rule := range agent.ProvisionRulesWithoutContentTrees(provisioner.ProvisionRules()) {
-		if rule.Dir == "" {
-			continue
-		}
-		for _, hostPath := range selectHostPaths(rule, hostHome) {
-			unitMember := transferUnitMember(agentName, hostRelativePath(hostHome, hostPath), strictTransfer)
-			if !unitMember && !seedableHostFile(agentName, hostHome, hostPath) {
-				continue
-			}
-			content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
-			if !ok && !unitMember {
-				continue
-			}
-			if !ok {
-				// The seed refuses a unit with an unreadable member, so the
-				// member stays; its content is unknown, so it hashes as a marker.
-				content = []byte(unreadableMemberMarker)
-			}
-			selected = append(selected, hostFile{
-				rel:  hostRelativePath(hostHome, hostPath),
-				path: hostPath,
-				data: content,
-			})
-		}
-	}
-	if content, ok := codexHooksFile(agentName, hostHome, strictTransfer); ok {
+	if content, ok := codexHooksFile(a.Name(), hostHome, strictTransfer); ok {
 		selected = append(selected, hostFile{
 			rel: codexHooksPath, path: filepath.Join(hostHome, codexHooksPath), data: content,
 		})
@@ -108,6 +89,53 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 		writeHashField(digest, file.data)
 	}
 	return files, hex.EncodeToString(digest.Sum(nil))
+}
+
+// ruleSelects enumerates the host files the provision rules select for a, with
+// the seedable and unit-member screens on them and their read contents.
+func ruleSelects(
+	agentName, hostHome string, strictTransfer bool, rules []agent.ProvisionRule,
+) ([]hostFile, map[string]bool) {
+	var selected []hostFile
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		if rule.Dir == "" {
+			continue
+		}
+		for _, hostPath := range selectHostPaths(rule, hostHome) {
+			rel := hostRelativePath(hostHome, hostPath)
+			if seen[rel] {
+				continue
+			}
+			if file, kept := ruleSelect(agentName, hostHome, hostPath, rel, strictTransfer); kept {
+				seen[rel] = true
+				selected = append(selected, file)
+			}
+		}
+	}
+	return selected, seen
+}
+
+// ruleSelect reads one rule-selected host file for the probe. It records it
+// when the seed would copy it or the strict unit owns it, holding only one
+// unreadable member's marker for the latter. ok is false when the probe keeps
+// none.
+func ruleSelect(agentName, hostHome, hostPath, rel string, strictTransfer bool) (hostFile, bool) {
+	if member := transferUnitMember(agentName, rel, strictTransfer); !member &&
+		!seedableHostFile(agentName, hostHome, hostPath) {
+		return hostFile{}, false
+	}
+	content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+	if !ok && transferUnitMember(agentName, rel, strictTransfer) {
+		// The seed refuses a unit with an unreadable member, so the member
+		// stays; its content is unknown, so it hashes as a marker.
+		return hostFile{rel: rel, path: hostPath, data: []byte(unreadableMemberMarker)}, true
+	}
+	if !ok {
+		return hostFile{}, false
+	}
+	// gomutants:disable-next-line UNCONDITIONAL_UPDATE reason="no other unreadable file reaches here, so the marker branches already cover the unit-member case"
+	return hostFile{rel: rel, path: hostPath, data: content}, true
 }
 
 // selectHostPaths returns the host paths under hostHome the provision rule
@@ -137,6 +165,42 @@ func selectHostPaths(rule agent.ProvisionRule, hostHome string) []string {
 		return nil
 	})
 	return paths
+}
+
+// strictUnitMembers enumerates the transfer-unit members the agent's drop-in
+// rules do not select, under the strict switch: the seed reviews them whole
+// even where the raw copy keeps them on the host, so a host that holds only
+// such a member still gets the offer. A member that does not exist is not one
+// the host holds; an unreadable or over-cap one is a unit member still, so it
+// is enumerated with the marker the seed refuses on.
+func strictUnitMembers(agentName, hostHome string, strictTransfer bool, selected map[string]bool) []hostFile {
+	if _, strict := strictTransferPolicy(agentName, strictTransfer); !strict {
+		return nil
+	}
+	profile, found := agent.Lookup(agentName)
+	if !found {
+		return nil // gomutants:disable-next-line RETURN_ZERO reason="strictTransferPolicy found a policy, so the profile exists"
+	}
+	unit, declared := agent.ConfigUnitOf(profile)
+	if !declared {
+		return nil // gomutants:disable-next-line RETURN_ZERO reason="a strict policy exists only beside a declared unit, so no enumeration reads this"
+	}
+	var members []hostFile
+	for _, rel := range unit.HomePaths() {
+		if selected[rel] {
+			continue
+		}
+		hostPath := filepath.Join(hostHome, rel)
+		if info, err := readback.LstatInHome(hostHome, rel); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+		if !ok {
+			content = []byte(unreadableMemberMarker)
+		}
+		members = append(members, hostFile{rel: rel, path: hostPath, data: content})
+	}
+	return members
 }
 
 // unreadableMemberMarker is the content an unreadable transfer-unit member

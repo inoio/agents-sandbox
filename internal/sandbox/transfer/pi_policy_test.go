@@ -11,7 +11,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
-const piSettingsPath = ".pi/agent/settings.json"
+const (
+	piSettingsPath = ".pi/agent/settings.json"
+	piModelsPath   = ".pi/agent/models.json"
+)
 
 // piSeed walks one settings document the way the host seed does.
 func piSeed(t *testing.T, document string) TransferResult {
@@ -36,6 +39,9 @@ func piRefusalTexts(result TransferResult) []string {
 	return texts
 }
 
+// TestPiPolicyIsRegisteredForItsUnit pins the pi registration: the policy reads
+// its settings file and, since the providers arrive, its models file beside it,
+// and reads no file pi keeps outside the unit.
 func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	t.Parallel()
 	policy, ok := PolicyFor(piPolicyName)
@@ -45,9 +51,11 @@ func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	require.Equal(t, "1.12.0", policy.HarnessVersion())
 	require.True(t, policy.FileSupported(piSettingsPath))
 	require.True(t, policy.UnitMember(piSettingsPath))
-	require.False(t, policy.FileSupported(".pi/agent/models.json"))
-	require.False(t, policy.UnitMember(".pi/agent/models.json"))
+	require.True(t, policy.FileSupported(piModelsPath))
+	require.True(t, policy.UnitMember(piModelsPath))
 	require.False(t, policy.UnitMember(".pi/agent/mcp.json"))
+	require.False(t, policy.UnitMember(".pi/agent/auth.json"))
+	require.False(t, policy.UnitMember(".pi/agent/keybindings.json"))
 }
 
 // TestPiBuiltinProviderAllowListIsPinnedAndSorted pins the sorted list
@@ -554,17 +562,17 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"a plain model beside a custom provider": {
 			document: `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds: corp",
 		},
 		"a model of another provider": {
 			document: `{"defaultModel":"corp/claude"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds: corp",
 		},
 		"a provider outside the allowlist": {
 			document: `{"defaultProvider":"corp"}`, keyPath: []string{"defaultProvider"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds: corp",
 		},
 		"pi's own provider selector": {
 			document: `{"defaultProvider":"openrouter"}`, keyPath: []string{"defaultProvider"},
@@ -583,7 +591,7 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"an enabled model of another provider": {
 			document: `{"enabledModels":["corp/*","stub"]}`, keyPath: []string{"enabledModels"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds: corp",
 		},
 		"pi's own indent": {
 			document: `{"markdown":{"codeBlockIndent":"  "}}`,
@@ -748,7 +756,7 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 			refuse(ReasonValueOutsideDomain),
 		},
 		"the list helper refuses an entry of the wrong kind": {
-			piEntryList(entries(wrongKind), piDefaultToolsEntry),
+			piEntryList(entries(wrongKind), nil, piDefaultToolsEntry),
 			refuse(ReasonValueOutsideDomain),
 		},
 		"a list's element decides as its entry": {
@@ -798,10 +806,14 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	).askAlways, "the legacy table asks at every import")
 
 	require.Equal(t, undecided, piProviderEffect(nil, wrongKind, nil))
-	require.Equal(t, piCustomProviderNote(), piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
-		"a custom provider among the entries asks at every import")
-	require.False(t, piAsksProviderOf(entries(wrongKind)), "a non-string entry names no provider")
-	require.False(t, piAsksProviderOf(entries()), "an empty list names no provider")
+	require.Equal(
+		t,
+		piCustomProviderNote("corp"),
+		piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
+		"a custom provider among the entries asks at every import",
+	)
+	require.False(t, piAsksProviderOf(entries(wrongKind), nil), "a non-string entry names no provider")
+	require.False(t, piAsksProviderOf(entries(), nil), "an empty list names no provider")
 
 	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
 
