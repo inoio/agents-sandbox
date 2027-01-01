@@ -124,7 +124,7 @@ func piModelThinkingEffect(
 	}
 	provider, _, qualified := piModelProviderOf(keyPath[1])
 	if qualified && !piProviderKnownInDocument(document, provider) {
-		return piCustomProviderNote(provider)
+		return piCustomProviderNote()
 	}
 	if !slices.Contains(piThinkingLevels, node.Scalar) {
 		return unknownWordEffect()
@@ -162,9 +162,11 @@ func piRemovesTool(entry string) bool {
 
 // piCustomProviderNote is the warning a provider outside the pinned allowlist
 // brings when no unit member declares it either: the import only reviews
-// providers pi builds in or its provider file declares.
-func piCustomProviderNote(id string) settingEffect {
-	return chosenEveryTime("names a provider pi does not build in and the models import never adds: " + id)
+// providers pi builds in or its provider file declares. It carries no value:
+// the provider's own spelling decides what an import may show, and the value
+// may be a token.
+func piCustomProviderNote() settingEffect {
+	return chosenEveryTime("names a provider pi does not build in and the models import never adds")
 }
 
 // piBoolOrWordRow admits a boolean or one of words, leaves any other plain
@@ -248,7 +250,7 @@ func piProviderEffect(
 	if node.Kind != configdecode.TransferString || piProviderKnownInDocument(document, node.Scalar) {
 		return undecided
 	}
-	return piCustomProviderNote(node.Scalar)
+	return piCustomProviderNote()
 }
 
 // piModelProviderOf splits a model reference into its provider prefix and the
@@ -262,12 +264,11 @@ func piModelProviderOf(reference string) (string, string, bool) {
 }
 
 // piTokenShapedModel reports whether any segment of term is a long
-// separator-free run, a raw credential rather than a model id.
+// separator-free run, a raw credential rather than a model id, whatever
+// punctuation the id carries around it.
 func piTokenShapedModel(term string) bool {
 	base, _, _ := strings.Cut(term, ":")
-	return slices.ContainsFunc(strings.Split(base, "/"), func(piece string) bool {
-		return opaqueModelName.MatchString(piece)
-	})
+	return slices.ContainsFunc(strings.Split(base, "/"), holdsOpaqueRun)
 }
 
 // piDefaultModelDecision judges a defaultModel value: the id pi reads as one
@@ -353,7 +354,7 @@ func piDefaultModelEffect(
 	if piProviderKnownInDocument(document, provider) {
 		return harmless
 	}
-	return piCustomProviderNote(provider)
+	return piCustomProviderNote()
 }
 
 // piModelTerm decides one model-reference entry of pi's lists. pi resolves the
@@ -392,8 +393,8 @@ func piEnabledModelsEffect(
 	document *configdecode.TransferDocument,
 ) settingEffect {
 	if node.Kind == configdecode.TransferArray {
-		if provider, providerElement := piUnnamedProviderOf(node, document); providerElement {
-			return piCustomProviderNote(provider)
+		if _, providerElement := piUnnamedProviderOf(node, document); providerElement {
+			return piCustomProviderNote()
 		}
 		if piAsksUnqualifiedOf(node) {
 			return piUnqualifiedModelNote()

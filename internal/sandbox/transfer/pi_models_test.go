@@ -216,6 +216,10 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 			document: `{"providers":{"corp":{"models":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}]}}}`,
 			refusals: []string{"providers.corp.models.id: value-outside-domain"},
 		},
+		"a token run behind a hyphen inside a model id": {
+			document: `{"providers":{"corp":{"models":[{"id":"llama-0123456789abcdef0123456789abcdef"}]}}}`,
+			refusals: []string{"providers.corp.models.id: value-outside-domain"},
+		},
 		"a reference in a model id": {
 			document: `{"providers":{"corp":{"models":[{"id":"${CORP}"}]}}}`,
 			refusals: []string{"providers.corp.models.id: value-outside-domain"},
@@ -238,9 +242,11 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 func TestPiModelSeedRefusesAProviderWhoseIdBonksTheGrammar(t *testing.T) {
 	t.Parallel()
 	for name, id := range map[string]string{
-		"a camel-case spelling":       "MyCorp",
-		"a dot spelling":              "my.corp",
-		"a run that reads as a token": strings.Repeat("a1", 20),
+		"a camel-case spelling":        "MyCorp",
+		"a dot spelling":               "my.corp",
+		"a run that reads as a token":  strings.Repeat("a1", 20),
+		"a token run behind a hyphen":  "sk-0123456789abcdef0123456789abcdef",
+		"a token run behind no hyphen": "corp0123456789abcdef4321abcdef",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -463,6 +469,24 @@ func TestPiKeyRowJudgesTheCredentials(t *testing.T) {
 		require.Empty(t, result.Content)
 	})
 
+	t.Run("an ordinary literal API key stores whole", func(t *testing.T) {
+		t.Parallel()
+		// A plain literal is one secret for its endpoint host, whatever token
+		// pieces its spelling carries: the token checks gate a mixed template,
+		// not the whole-value literal pi resolves.
+		const apiKey = "sk-proj-0123456789abcdef0123456789abcdef"
+		result := piModelSeed(t, piCorpProviderDocumentBase(apiKey))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "${CORP_API_KEY}")
+		require.NotContains(t, string(result.Content), apiKey)
+		credential := result.Credentials[0]
+		require.Equal(t, "CORP_API_KEY", credential.EnvVar)
+		require.Equal(t, apiKey, credential.Value)
+		require.Equal(t, []string{"llm.example.net"}, credential.Hosts)
+		require.Nil(t, credential.HeaderFields, "pi sends its key on any header, so the secret stays unlimited")
+	})
+
 	t.Run("a literal beside a reference keeps the template", func(t *testing.T) {
 		t.Parallel()
 		result := piModelSeedDeclared(t, piCorpProviderDocumentBase("Bearer ${CORP_API_KEY}"),
@@ -534,6 +558,22 @@ func TestPiKeyRowRefusesCredentialsOnLocalRoutes(t *testing.T) {
 			"get no key copied into the sandbox; declare it yourself or point the provider at an https " +
 			"endpoint"}, piRefusalTexts(result))
 		require.Empty(t, result.Content)
+	})
+
+	t.Run("a reference beside the dummy literal refuses", func(t *testing.T) {
+		t.Parallel()
+		// The dummy's exception covers the literal standing alone: the literal
+		// piece `ollama` beside a reference is a composed value on a local
+		// route, which the import refuses whatever the declaration holds.
+		for _, apiKey := range []string{"ollama${OLLAMA_KEY}", "${OLLAMA_KEY}ollama"} {
+			result := piModelSeedDeclared(t, piGatewayDocument(apiKey),
+				map[string][]string{"OLLAMA_KEY": {"host.microsandbox.internal"}})
+
+			require.Equal(t, []string{"providers.ollama-host.apiKey: value-outside-domain: " +
+				"your host services get no key copied into the sandbox; declare it yourself or point " +
+				"the provider at an https endpoint"}, piRefusalTexts(result))
+			require.Empty(t, result.Content, apiKey)
+		}
 	})
 
 	t.Run("an escape there refuses as a composed value", func(t *testing.T) {
@@ -932,7 +972,7 @@ func TestPiModelThinkingKeyEffectStatesItsDoc(t *testing.T) {
 		"a provider the import never adds": {
 			keyPath: []string{"modelThinkingLevels", "corp/model"},
 			effect:  EffectUndecided, askAlways: true,
-			reasonPart: "names a provider pi does not build in and the models import never adds: corp",
+			reasonPart: "names a provider pi does not build in and the models import never adds",
 		},
 		"a wrong kind of thinking value": {
 			keyPath: []string{"modelThinkingLevels", "corp/studio"},
@@ -940,7 +980,7 @@ func TestPiModelThinkingKeyEffectStatesItsDoc(t *testing.T) {
 	} {
 		document := modelsDocument
 		if test.keyPath[1] == "corp/model" &&
-			test.reasonPart == "names a provider pi does not build in and the models import never adds: corp" {
+			test.reasonPart == "names a provider pi does not build in and the models import never adds" {
 			document = withoutImported
 		}
 		t.Run(name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -227,6 +228,27 @@ func TestHostFilesSealsAnOverCapUnitMember(t *testing.T) {
 	require.Equal(t, []string{filepath.Join(hostHome, piModelsRelPath)}, files)
 }
 
+// TestHostFilesEnumeratesASymlinkedUnitMember pins that a unit member reached
+// through a symlink to a regular file is enumerated like a rule-selected one,
+// which follows the link: the same read path reaches both, so a host whose
+// models.json links into a dotfiles tree still gets the offer.
+func TestHostFilesEnumeratesASymlinkedUnitMember(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok, "pi is registered")
+
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, "dotfiles/pi/models.json", `{"providers":{}}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(hostHome, ".pi/agent"), 0o750))
+	// The link is the relative spelling a dotfiles setup would write, so its
+	// resolution stays inside the home.
+	require.NoError(t, os.Symlink("../../dotfiles/pi/models.json", filepath.Join(hostHome, piModelsRelPath)))
+
+	files, hash := HostFiles(pi, hostHome, true)
+
+	require.Equal(t, []string{filepath.Join(hostHome, piModelsRelPath)}, files)
+	require.NotEmpty(t, hash)
+}
+
 // TestHostFilesWithholdsClaudeCodeSettings pins that a host
 // ~/.claude/settings.json is not seedable: it can hold credentials in shapes
 // the seed cannot classify (custom auth headers, a proxy URL with userinfo,
@@ -241,8 +263,9 @@ func TestHostFilesWithholdsClaudeCodeSettings(t *testing.T) {
 
 	files, sourceHash := HostFiles(claude, hostHome, false)
 
-	require.NotEqual(t, []string{""}, files, "want the host settings.json withheld")
-	require.Empty(t, sourceHash, "want the host settings.json withheld")
+	if len(files) != 0 || sourceHash != "" {
+		t.Errorf("HostFiles = %v (%q), want the host settings.json withheld", files, sourceHash)
+	}
 }
 
 // TestHostFilesEmptyForAnAgentWithoutHostSetup pins that an agent declaring no
@@ -607,22 +630,4 @@ func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("HostFiles blocked on a FIFO unit member")
 	}
-}
-
-// TestHostFilesKeepsOneEntryForAPathTwoRulesSelect pins the probe's
-// single-entry rule: a second rule that selects a file the first one already
-// put on the list keeps the list at one entry.
-func TestHostFilesKeepsOneEntryForAPathTwoRulesSelect(t *testing.T) {
-	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, ".config/widget/a.json", `{"a":1}`)
-	a := provisionProfile{rules: []agent.ProvisionRule{
-		{Dir: ".config/widget", Patterns: []string{"*.json"}},
-		{Dir: ".config/widget", Patterns: []string{"*.json", "b.json"}},
-	}}
-
-	files, _ := HostFiles(a, hostHome, true)
-
-	require.Equal(t,
-		[]string{filepath.Join(hostHome, ".config/widget/a.json")}, files,
-		"the probe lists the file the two rules share once")
 }

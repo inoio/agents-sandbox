@@ -61,6 +61,16 @@ var piFamilyFiles = []piFamilyFile{
 	},
 }
 
+// PiFamilyFile reports whether path names a config file pi or its fork reads
+// by its own reference grammar — its provider and MCP files, which interpolate
+// `$NAME` spelled bare beside the closed `${NAME}`. The values these files
+// name a variable in, no other harness reads that form.
+func PiFamilyFile(path string) bool {
+	_, ok := piFamilyFileFor(path)
+	return ok
+}
+
+// piFamilyFileFor resolves path against the pi-family file table.
 func piFamilyFileFor(path string) (piFamilyFile, bool) {
 	segments := strings.Split(filepath.ToSlash(path), "/")
 	for _, file := range piFamilyFiles {

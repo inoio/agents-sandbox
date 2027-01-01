@@ -65,6 +65,24 @@ func (v *PiConfigValue) addPiToken(token string) {
 	}
 }
 
+// PiConfigRefs returns the env-var names of the tokens pi's own resolver
+// interpolates in text, escapes kept literal, whatever surrounds them. The
+// reference screen of a config file whose references it cannot decode names
+// the variable names of its text through here, beside its closed-form scan.
+func PiConfigRefs(text string) []string {
+	var refs []string
+	for _, token := range piReferenceToken.FindAllString(text, -1) {
+		switch {
+		case token == "$$" || token == "$!":
+		case strings.HasPrefix(token, "${"):
+			refs = append(refs, token[2:len(token)-1])
+		default:
+			refs = append(refs, token[1:])
+		}
+	}
+	return refs
+}
+
 // PiUnescape resolves pi's $$ and $! escapes in one literal.
 func PiUnescape(text string) string { return strings.NewReplacer("$$", "$", "$!", "!").Replace(text) }
 

@@ -264,7 +264,7 @@ const (
 // piProviderIDDecision judges a provider entry's id: the reviewed grammar, one
 // derived secret name per id, and an entry container. A wrong kind refuses.
 func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if !piProviderIDPattern.MatchString(keyPath[1]) || opaqueModelName.MatchString(keyPath[1]) {
+	if !piProviderIDPattern.MatchString(keyPath[1]) || holdsOpaqueRun(keyPath[1]) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	if piDerivedNameCount(ctx, readback.DerivedEnvVarName(keyPath[1])) > 1 {
@@ -613,8 +613,9 @@ type piKeyCredential struct {
 	// several is true when pi interpolates more than one variable, which no
 	// binding the import offers covers.
 	several bool
-	// tokenPiece is true when the literal pi composes holds an opaque run,
-	// which the imported copy would carry as raw credential text.
+	// tokenPiece is true when the template pi composes a reference from holds
+	// a token-shaped literal piece, which the imported copy would carry as raw
+	// credential text.
 	tokenPiece bool
 	// literal is the value pi composes from the command's escapes, escaped
 	// forms resolved and references removed: empty beside a reference.
@@ -637,7 +638,8 @@ func piKeyCredentialOf(value string) piKeyCredential {
 	if len(parsed.Refs) == 1 {
 		credential.ref = parsed.Refs[0]
 	}
-	credential.tokenPiece = len(parsed.Literals) > 0 && holdsOpaqueRun(credential.literal)
+	credential.tokenPiece = len(parsed.Refs) > 0 && len(parsed.Literals) > 0 &&
+		holdsOpaqueRun(credential.literal)
 	return credential
 }
 
@@ -686,9 +688,11 @@ func piAPIKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 	switch {
 	case endpoint.kind == piEndpointLoopback:
 		return refuseOutsideDomain(piLoopbackKey)
-	case endpoint.kind == piEndpointGateway && credential.literal == piDummyKey:
+	case endpoint.kind == piEndpointGateway && credential.ref == "" && credential.literal == piDummyKey:
 		// The host-gateway dummy stands in the copied config as plain text: no
-		// secret is stored for it and nothing else is substituted there.
+		// secret is stored for it and nothing else is substituted there. The
+		// literal `ollama` alone keeps it: a literal beside a reference is a
+		// composed value, which no local route takes over.
 		//exhaustruct:ignore // the domain holds one value, so the shape rules are exempt
 		return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 	case endpoint.kind == piEndpointGateway:

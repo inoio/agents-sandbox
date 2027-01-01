@@ -14,6 +14,10 @@ import (
 const (
 	piSettingsPath = ".pi/agent/settings.json"
 	piModelsPath   = ".pi/agent/models.json"
+
+	// piSeedTokenProviderID is a token-shaped provider value the reviewed
+	// selector and note tests must keep out of every printed warning.
+	piSeedTokenProviderID = "sk-proj-0123456789abcdef0123456789abcdef"
 )
 
 // piSeed walks one settings document the way the host seed does.
@@ -562,17 +566,17 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"a plain model beside a custom provider": {
 			document: `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in and the models import never adds: corp",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"a model of another provider": {
 			document: `{"defaultModel":"corp/claude"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in and the models import never adds: corp",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"a provider outside the allowlist": {
 			document: `{"defaultProvider":"corp"}`, keyPath: []string{"defaultProvider"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in and the models import never adds: corp",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"pi's own provider selector": {
 			document: `{"defaultProvider":"openrouter"}`, keyPath: []string{"defaultProvider"},
@@ -591,7 +595,7 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"an enabled model of another provider": {
 			document: `{"enabledModels":["corp/*","stub"]}`, keyPath: []string{"enabledModels"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in and the models import never adds: corp",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"pi's own indent": {
 			document: `{"markdown":{"codeBlockIndent":"  "}}`,
@@ -628,6 +632,34 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			require.Equal(t, test.reason, effect.reason)
 		})
 	}
+}
+
+// TestPiSelectorNotesNameNoTokenValue pins that the note a selector about a
+// provider outside the reviewed set carries repeats none of the raw value: the
+// value may be an API key, and the summary's value column already decides what
+// it may show of it.
+func TestPiSelectorNotesNameNoTokenValue(t *testing.T) {
+	t.Parallel()
+	tokenMustStayUnnamed := func(t *testing.T, document string, keyPath ...string) {
+		t.Helper()
+		effect := settingEffectAt(t, piPolicyName, document, keyPath...)
+		require.Equal(t, EffectUndecided, effect.kind, effect.reason)
+		require.True(t, effect.askAlways, effect.reason)
+		require.NotContains(t, effect.reason, piSeedTokenProviderID, effect.reason)
+	}
+	t.Run("a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"defaultProvider":"`+piSeedTokenProviderID+`"}`, "defaultProvider")
+	})
+	t.Run("a model beside a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"defaultProvider":"`+piSeedTokenProviderID+`","defaultModel":"stub"}`,
+			"defaultModel")
+	})
+	t.Run("an enabled model of a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"enabledModels":["`+piSeedTokenProviderID+`/model"]}`, "enabledModels")
+	})
 }
 
 // TestPiRowDecisionsJudgeEveryNode pins the decisions that share one row
@@ -808,7 +840,7 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	require.Equal(t, undecided, piProviderEffect(nil, wrongKind, nil))
 	require.Equal(
 		t,
-		piCustomProviderNote("corp"),
+		piCustomProviderNote(),
 		piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
 		"a custom provider among the entries asks at every import",
 	)
