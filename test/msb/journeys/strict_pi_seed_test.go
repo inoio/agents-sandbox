@@ -150,11 +150,33 @@ func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
 				stubProviderID: map[string]any{"apiKey": "ollama"},
 			},
 		})},
+		"the loopback provider's key left in": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"ollama-local": map[string]any{"apiKey": "ollama"},
+				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
+			},
+		})},
 		"the host gateway's dummy spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
 			"providers": map[string]any{
 				"ollama-host":  map[string]any{"apiKey": "ollama2"},
 				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
 				stubProviderID: map[string]any{"apiKey": "ollama"},
+			},
+		})},
+		"the acme reference spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"acme":         map[string]any{"apiKey": "wrong-key"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "ollama"},
+			},
+		})},
+		"the stub provider's key spelled otherwise": {fails: true, managed: mustJSON(map[string]any{
+			"providers": map[string]any{
+				"acme":         map[string]any{"apiKey": "${" + piSeedAccessKeyEnvVar + "}"},
+				"ollama-host":  map[string]any{"apiKey": "ollama"},
+				stubProviderID: map[string]any{"apiKey": "wrong-key"},
 			},
 		})},
 		"the schema link": {fails: true, managed: mustJSON(map[string]any{
@@ -173,5 +195,36 @@ func TestPiSeedModelsProblemPinsTheManagedProviders(t *testing.T) {
 				t.Errorf("problem = %v, want one: %v", err, test.fails)
 			}
 		})
+	}
+}
+
+// TestPiSeedModelsProblemNamesItsDecodeAndProviderFailures pins the two
+// failures the managed-providers check reports itself: a document it cannot
+// decode, with the cause wrapped, and a document without a providers table.
+func TestPiSeedModelsProblemNamesItsDecodeAndProviderFailures(t *testing.T) {
+	t.Parallel()
+	err := piSeedModelsProblem("not-json")
+	if err == nil || !strings.HasPrefix(err.Error(), "decode the managed settings") {
+		t.Errorf("decode error = %v, want the decode failure the managed models carry", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("decode error = %v, want the decoded cause underneath", err)
+	}
+	err = piSeedModelsProblem(`{}`)
+	if err == nil || !strings.Contains(err.Error(), "want the imported providers") {
+		t.Errorf("providers error = %v, want the missing providers named", err)
+	}
+}
+
+// TestFixedHostReturnsItsHost pins the context-independent host the endpoint
+// question answers with.
+func TestFixedHostReturnsItsHost(t *testing.T) {
+	t.Parallel()
+	host, err := fixedHost("llm.example.net")(nil)
+	if err != nil {
+		t.Fatalf("fixedHost error = %v", err)
+	}
+	if host != "llm.example.net" {
+		t.Errorf("fixedHost host = %q, want llm.example.net", host)
 	}
 }

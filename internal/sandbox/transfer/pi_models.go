@@ -1,13 +1,13 @@
 package transfer
 
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|undecided)$ RETURN_ZERO reason="allow() is the zero Decision and undecided the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+// gomutants:disable-regexp ^\s*return\s(nil,\spiEndpointRemote,\sfalse|piEndpointRemote)$ RETURN_ZERO reason="piEndpointRemote is the zero piEndpointKind, so RETURN_ZERO compiles to the identical value"
 
 import (
 	"net"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -127,7 +127,7 @@ func piEndpointKindOf(host string) piEndpointKind {
 	if strings.EqualFold(host, opencode2HostGateway) {
 		return piEndpointGateway
 	}
-	if strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback() {
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
 		return piEndpointLoopback
 	}
 	return piEndpointRemote
@@ -152,7 +152,7 @@ func piBuiltinAPIHostOf(id string) (string, bool) {
 // the host, or a remote endpoint.
 func piBaseURLEndpoint(raw string) (*url.URL, piEndpointKind, bool) {
 	endpoint, err := url.Parse(raw)
-	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil ||
+	if err != nil || endpoint.User != nil ||
 		endpoint.RawQuery != "" || endpoint.ForceQuery || strings.Contains(raw, "#") {
 		return nil, piEndpointRemote, false
 	}
@@ -164,7 +164,7 @@ func piBaseURLEndpoint(raw string) (*url.URL, piEndpointKind, bool) {
 		return nil, piEndpointRemote, false
 	}
 	kind := piEndpointKindOf(host)
-	return endpoint, kind, kind == piEndpointRemote || kind == piEndpointLoopback || kind == piEndpointGateway
+	return endpoint, kind, true
 }
 
 // piReviewedURLPath reports whether a URL path is one the reviewed endpoints
@@ -177,7 +177,7 @@ func piReviewedURLPath(path string) bool {
 		return true
 	}
 	for segment := range strings.SplitSeq(strings.TrimPrefix(trimmed, "/"), "/") {
-		if segment == "" || !piAPIPathSegment.MatchString(segment) || mayHoldToken(segment) {
+		if !piAPIPathSegment.MatchString(segment) || mayHoldToken(segment) {
 			return false
 		}
 	}
@@ -187,8 +187,7 @@ func piReviewedURLPath(path string) bool {
 // piProviderIDs are the ids the document's provider table declares.
 func piProviderIDs(document *configdecode.TransferDocument) []string {
 	var ids []string
-	if providers := lookupMember(document, piUnitProviderKey); providers != nil &&
-		providers.Kind == configdecode.TransferObject {
+	if providers := lookupMember(document, piUnitProviderKey); providers != nil {
 		for _, member := range providers.Members {
 			ids = append(ids, member.Key)
 		}
@@ -276,7 +275,7 @@ func piProviderIDDecision(keyPath []string, node *configdecode.TransferValue, ct
 // piNameDecision judges a provider's display name: a printable name of at most
 // 64 runes, not empty, since pi reads model names beside it.
 func piNameDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && node.Scalar == "" {
+	if node.Scalar == "" {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return displayNameAllowed(nil, node, nil)
@@ -308,7 +307,7 @@ func piBaseURLDecision(keyPath []string, node *configdecode.TransferValue, _ *Po
 	if endpoint.Scheme != schemeHTTPS && kind != piEndpointGateway {
 		return refuseOutsideDomain(piPlaintext)
 	}
-	if kind == piEndpointGateway && endpoint.Scheme == schemeHTTP && endpoint.Port() == "" {
+	if endpoint.Scheme == schemeHTTP && endpoint.Port() == "" {
 		return refuseOutsideDomain(piUnreadableEndpoint)
 	}
 	if !piReviewedURLPath(endpoint.EscapedPath()) {
@@ -363,11 +362,7 @@ func piBaseURLEffect(
 // builtinHostOf is the built-in default host of id when pi-ai 1.12.0 pins one,
 // else "" which no endpoint's host equal spells.
 func builtinHostOf(id string) string {
-	host, ok := piBuiltinAPIHostOf(id)
-	if !ok {
-		// gomutants:disable-next-line RETURN_ZERO reason="an unpinned built-in id names no endpoint pi's own release does, which no reviewed host equals"
-		return ""
-	}
+	host, _ := piBuiltinAPIHostOf(id)
 	return host
 }
 
@@ -379,14 +374,10 @@ func refuseOutsideDomain(meaning string) Decision {
 	return decision
 }
 
-// piPositiveNumberRow admits a number above zero, the smallest value pi's own
-// schema bounds count to.
-var piPositiveNumberRow = valueRow(func(node *configdecode.TransferValue) Decision {
+// piNumberTypeRow admits any number: pi's chat-model metadata carries no
+// reviewed range beyond its kind.
+var piNumberTypeRow = valueRow(func(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferNumber {
-		return refuse(ReasonValueOutsideDomain)
-	}
-	number, err := strconv.ParseFloat(node.Scalar, 64)
-	if err != nil || number <= 0 || number > maxPiJSONInt {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return allow()
@@ -432,10 +423,8 @@ func piModelEntry(node *configdecode.TransferValue) Decision {
 		decision.Meaning = piModelWithoutID
 		return decision
 	}
-	if kind := lookupChild(node, "type"); kind != nil && kind.Kind == configdecode.TransferString {
+	if kind := lookupChild(node, "type"); kind != nil {
 		switch kind.Scalar {
-		case "chat":
-			return allow()
 		case piModalityImage, "classifier":
 			return refuseOutsideDomain(piModelTypes)
 		}
@@ -493,7 +482,7 @@ func piModelInputField(
 // piModelTypeRow admits the chat spelling of a models entry's type; the
 // element's own decision handles the image and classifier kinds.
 func piModelTypeRow(node *configdecode.TransferValue) Decision {
-	return wordIn(node, node.Kind == configdecode.TransferString && node.Scalar == "chat")
+	return wordIn(node, node.Scalar == "chat")
 }
 
 // piLevelValueDecision judges a thinking level's provider value: pi sends a
@@ -565,26 +554,26 @@ var piModelRows = func() []policyRow {
 		row(valueRow(piChatAPIRow), providers, id, models, named("api")).havingWordList(piChatApis, harmless),
 		row(pathRow(piModelInputsDecision), providers, id, models, named("input")).having(harmless),
 		row(valueRow(boolOnly), providers, id, models, named("reasoning")).having(harmless),
-		row(piPositiveNumberRow, providers, id, models, providerNumbers).having(harmless),
+		row(piNumberTypeRow, providers, id, models, providerNumbers).having(harmless),
 		row(objectRow, providers, id, models, named("cost")).having(harmless),
-		row(numberRow(0, maxPiJSONInt, false), providers, id, models, named("cost"), prices).having(harmless),
+		row(piNumberTypeRow, providers, id, models, named("cost"), prices).having(harmless),
 		row(objectRow, providers, id, models, named("thinkingLevelMap")).having(harmless),
 		row(valueRow(piLevelValueDecision), providers, id, models, named("thinkingLevelMap"),
 			matching(piModelThinkingLevel)).having(harmless),
 		row(objectRow, providers, id, models, named("promptCache")).having(harmless),
-		row(piPositiveNumberRow, providers, id, models, named("promptCache"), named("short", "long")).
+		row(piNumberTypeRow, providers, id, models, named("promptCache"), named("short", "long")).
 			having(harmless),
 		row(objectRow, providers, id, models, named("inputLimits")).having(harmless),
-		row(numberRow(1, maxPiJSONInt, true), providers, id, models, named("inputLimits"),
+		row(piNumberTypeRow, providers, id, models, named("inputLimits"),
 			named("maxRequestBytes")).having(harmless),
 		row(objectRow, providers, id, models, named("inputLimits"), named("images")).having(harmless),
-		row(numberRow(1, maxPiJSONInt, true), providers, id, models, named("inputLimits"), named("images"),
+		row(piNumberTypeRow, providers, id, models, named("inputLimits"), named("images"),
 			counts).having(harmless),
 		row(objectRow, providers, id, models, named("inputLimits"), named("images"), named("resize")).
 			having(harmless),
-		row(numberRow(1, maxPiJSONInt, true), providers, id, models,
+		row(piNumberTypeRow, providers, id, models,
 			named("inputLimits"), named("images"), named("resize"), sizes).having(harmless),
-		row(numberRow(1, 100, true), providers, id, models,
+		row(piNumberTypeRow, providers, id, models,
 			named("inputLimits"), named("images"), named("resize"), named("jpegQuality")).having(harmless),
 
 		// Anything pi composes or routes around stays out of the copy.
@@ -650,8 +639,7 @@ func piKeyCredentialOf(value string) piKeyCredential {
 	if len(parsed.Refs) == 1 {
 		credential.ref = parsed.Refs[0]
 	}
-	credential.tokenPiece = len(parsed.Refs) > 0 && len(parsed.Literals) > 0 &&
-		holdsOpaqueRun(credential.literal)
+	credential.tokenPiece = len(parsed.Refs) > 0 && holdsOpaqueRun(credential.literal)
 	return credential
 }
 
@@ -791,12 +779,12 @@ func piBuiltinRerouteKey(provider string, builtin bool, raw string) (Decision, b
 	if !builtin {
 		return Decision{}, false
 	}
-	pinned, known := piBuiltinAPIHostOf(provider)
+	pinned, _ := piBuiltinAPIHostOf(provider)
 	endpoint, kind, ok := piBaseURLEndpoint(raw)
 	if !ok || kind != piEndpointRemote {
 		return Decision{}, false
 	}
-	if !known || !strings.EqualFold(endpoint.Hostname(), pinned) {
+	if !strings.EqualFold(endpoint.Hostname(), pinned) {
 		return refuseOutsideDomain(piReroutedBuiltin), true
 	}
 	return Decision{}, false

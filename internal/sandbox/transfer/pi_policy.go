@@ -107,7 +107,7 @@ func piModelThinkingDecision(keyPath []string, node *configdecode.TransferValue,
 	if qualified && !piProviderReviewed(ctx, provider) {
 		return unreviewed()
 	}
-	return wordIn(node, node.Kind == configdecode.TransferString && slices.Contains(piThinkingLevels, node.Scalar))
+	return wordIn(node, slices.Contains(piThinkingLevels, node.Scalar))
 }
 
 // piModelThinkingEffect names what an unreviewed per-model key does: which
@@ -261,11 +261,9 @@ func piModelProviderOf(reference string) (string, string, bool) {
 
 // piTokenShapedModel reports whether any segment of term is a long
 // separator-free run, a raw credential rather than a model id, whatever
-// punctuation the id carries around it. The selector grammar splits an id on
-// "/" and ":", so every part between them is checked.
+// punctuation the id carries around it; "/" and ":" already end such a run.
 func piTokenShapedModel(term string) bool {
-	parts := strings.FieldsFunc(term, func(r rune) bool { return r == '/' || r == ':' })
-	return slices.ContainsFunc(parts, holdsOpaqueRun)
+	return holdsOpaqueRun(term)
 }
 
 // piDefaultModelDecision judges a defaultModel value: the id pi reads as one

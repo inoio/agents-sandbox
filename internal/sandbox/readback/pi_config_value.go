@@ -39,6 +39,7 @@ func ParsePiConfigValue(value string) PiConfigValue {
 	}
 	parsed := PiConfigValue{Command: false, Refs: nil, Literals: nil}
 	position := 0
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp FindAllStringIndex treats any negative limit as every match"
 	for _, match := range piReferenceToken.FindAllStringIndex(value, -1) {
 		if match[0] > position {
 			parsed.Literals = append(parsed.Literals, value[position:match[0]])
@@ -71,6 +72,7 @@ func (v *PiConfigValue) addPiToken(token string) {
 // the variable names of its text through here, beside its closed-form scan.
 func PiConfigRefs(text string) []string {
 	var refs []string
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp FindAllString treats any negative limit as every match"
 	for _, token := range piReferenceToken.FindAllString(text, -1) {
 		switch {
 		case token == "$$" || token == "$!":

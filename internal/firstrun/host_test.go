@@ -610,6 +610,41 @@ func TestHostFilesOffersNoPiSeedForAMcpOnlyHost(t *testing.T) {
 	require.Empty(t, digest)
 }
 
+// TestHostFilesSkipsADirectoryAtAStrictUnitMemberPath pins that a strict-only
+// unit member which is no regular file is not offered.
+func TestHostFilesSkipsADirectoryAtAStrictUnitMemberPath(t *testing.T) {
+	hostHome := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(hostHome, piModelsRelPath), 0o750))
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok)
+
+	files, digest := HostFiles(pi, hostHome, true)
+
+	require.Nil(t, files)
+	require.Empty(t, digest)
+}
+
+// TestHostFilesHashesAnUnreadableUnitMemberAsMarker pins the strict member's
+// content hash: a readable member hashes by its content, and an unreadable one
+// hashes as the marker, distinct from an empty file.
+func TestHostFilesHashesAnUnreadableUnitMemberAsMarker(t *testing.T) {
+	pi, ok := agent.Lookup("pi")
+	require.True(t, ok)
+	emptyHome := t.TempDir()
+	writeHostFile(t, emptyHome, piModelsRelPath, "")
+	_, emptyHash := HostFiles(pi, emptyHome, true)
+	readableHome := t.TempDir()
+	writeHostFile(t, readableHome, piModelsRelPath, `{"providers":{}}`)
+	_, readableHash := HostFiles(pi, readableHome, true)
+	overCapHome := t.TempDir()
+	writeHostFile(t, overCapHome, piModelsRelPath, strings.Repeat("x", int(readback.MaxHashedBytes)+1))
+	_, overCapHash := HostFiles(pi, overCapHome, true)
+
+	require.NotEqual(t, emptyHash, overCapHash, "an unreadable member hashes as its marker, not as empty")
+	require.NotEqual(t, readableHash, overCapHash, "a readable member hashes by its content, not as unreadable")
+	require.NotEqual(t, emptyHash, readableHash, "an empty file hashes as empty, not as the marker")
+}
+
 func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)

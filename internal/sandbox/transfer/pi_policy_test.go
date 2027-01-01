@@ -875,6 +875,9 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	provider, names = piUnnamedProviderOf(entries(stringAt("corp/model")), nil)
 	require.True(t, names, "the first provider an element names outside the allowlist decides")
 	require.Equal(t, "corp", provider)
+	provider, names = piUnnamedProviderOf(entries(wrongKind, stringAt("corp/model")), nil)
+	require.True(t, names, "a wrong-kind entry is skipped, not the end of the scan")
+	require.Equal(t, "corp", provider)
 
 	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
 
