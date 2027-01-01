@@ -242,7 +242,7 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 		return nil, current.record(current.fatal)
 	}
 	lexicalPath := lexical(path)
-	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath, path) {
 		return nil, current.record(
 			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 		)
@@ -342,7 +342,7 @@ func (g *guard) escaped(lexicalPath, absolutePath string) bool {
 // file or directory cannot borrow another approved group's approval. Every
 // covering root is checked: an unchanged enclosing root cannot hide a changed
 // inner one when the path was approved for another scope.
-func (g *guard) relocated(lexicalPath string) bool {
+func (g *guard) relocated(lexicalPath, path string) bool {
 	for index, root := range g.roots {
 		if !covers(root, lexicalPath) {
 			continue
@@ -358,7 +358,7 @@ func (g *guard) relocated(lexicalPath string) bool {
 	}
 	if index := slices.Index(g.exactRoots, lexicalPath); index >= 0 {
 		want := g.exactLocations[index]
-		if want.known && locationOf(lexicalPath) != want {
+		if want.known && locationOf(path) != want {
 			return true
 		}
 	}
@@ -379,9 +379,10 @@ func locationOf(root string) rootLocation {
 	if err != nil {
 		return rootLocation{}
 	}
-	dir := filepath.Dir(root)
-	if info.IsDir() {
-		dir = root
+	dir := root
+	if !info.IsDir() {
+		parent, _ := splitTrailingComponent(root)
+		dir = parent
 	}
 	identity, ok := identityOf(dir)
 	return rootLocation{known: ok, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
@@ -403,16 +404,52 @@ func (g *guard) approvalFor(absolutePath string) (Approval, bool) {
 // that directory's physical path. Without a readable working directory it is
 // empty, which matches no approved path and lies under no root.
 func absolute(path string) string {
-	absolutePath, _ := filepath.Abs(path)
-	if absolutePath == "" {
+	absolutePath, ok := absoluteSpelled(path)
+	if !ok {
 		return ""
 	}
-	dir, name := filepath.Split(absolutePath)
-	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(dir))
-	if err != nil {
-		return absolutePath
+	parent, name := splitTrailingComponent(absolutePath)
+	if parent == "" {
+		return filepath.Clean(absolutePath)
 	}
-	return filepath.Join(resolvedDir, name)
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return filepath.Clean(absolutePath)
+	}
+	return filepath.Join(resolvedParent, name)
+}
+
+// absoluteSpelled makes path absolute without cleaning its components, so a
+// parent component after a symlink keeps following that symlink when resolved.
+func absoluteSpelled(path string) (string, bool) {
+	if filepath.IsAbs(path) {
+		return path, true
+	}
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", false
+	}
+	if path == "" {
+		return workingDir, true
+	}
+	return strings.TrimSuffix(workingDir, string(filepath.Separator)) + string(filepath.Separator) + path, true
+}
+
+// splitTrailingComponent splits path into its parent and final component
+// without lexically collapsing a parent component that follows a symlink.
+func splitTrailingComponent(path string) (string, string) {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return "", ""
+	}
+	parent, name, found := strings.CutLast(trimmed, string(filepath.Separator))
+	if !found {
+		return ".", trimmed
+	}
+	if parent == "" {
+		parent = string(filepath.Separator)
+	}
+	return parent, name
 }
 
 // lexical returns path made absolute and cleaned without resolving symlinks,
@@ -469,7 +506,7 @@ func exactFileRootForms(root string) []string {
 		return nil
 	}
 	forms := []string{spelled}
-	if parentResolved := absolute(spelled); parentResolved != spelled {
+	if parentResolved := absolute(root); parentResolved != spelled {
 		forms = append(forms, parentResolved)
 	}
 	return forms
@@ -498,7 +535,7 @@ func Missing(paths ...string) error {
 	}
 	for _, path := range paths {
 		lexicalPath := lexical(path)
-		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
+		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath, path) {
 			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
 		}
 		absolutePath := absolute(path)

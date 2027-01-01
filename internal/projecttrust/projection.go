@@ -264,7 +264,7 @@ var errChangedWhileReading = errors.New("changed while the project config was re
 // recordRead records what the projection read from path. A path read twice
 // must have read the same bytes.
 func (c inputCollector) recordRead(path string, approval projectguard.Approval) error {
-	key := filepath.Clean(path)
+	key := path
 	if previous, seen := c.reads[key]; seen && previous != approval {
 		return fmt.Errorf("read project input %s: %w", path, errChangedWhileReading)
 	}
@@ -556,24 +556,26 @@ func guestWritable(path string, roots ...string) bool {
 func visitedResolutionPaths(path string) []string {
 	visited := []string{path}
 	walkPath := path
-	if absolutePath, err := filepath.Abs(path); err == nil {
+	if absolutePath, err := absoluteSpelledPath(path); err == nil {
 		walkPath = absolutePath
 		if absolutePath != path {
 			visited = append(visited, absolutePath)
 		}
 	}
-	_, _ = resolveVisitedPath(filepath.Clean(walkPath), 0, &visited)
+	_, _ = resolveVisitedPath(walkPath, 0, &visited)
 	return visited
 }
 
 // resolveVisitedPath resolves one path component at a time, appending every
-// visited candidate and symlink target to visited, and returns the resolution.
+// visited candidate to visited, and returns the resolution. Parent components
+// apply to the resolved path walked so far, and symlink targets keep their own
+// components unresolved until walked, matching how the kernel opens the file.
 func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool) {
 	if depth > maxSymlinkDepth {
 		return "", false
 	}
 	volume := filepath.VolumeName(path)
-	rest := strings.TrimPrefix(filepath.Clean(path), volume)
+	rest := strings.TrimPrefix(path, volume)
 	current := volume
 	if strings.HasPrefix(rest, string(filepath.Separator)) {
 		current += string(filepath.Separator)
@@ -592,8 +594,7 @@ func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool
 		*visited = append(*visited, candidate)
 		info, err := lstatPath(candidate)
 		if err != nil {
-			remaining := append([]string{candidate}, components[index+1:]...)
-			final := filepath.Clean(filepath.Join(remaining...))
+			final := applyRemainingComponents(candidate, components[index+1:])
 			*visited = append(*visited, final)
 			return final, true
 		}
@@ -606,10 +607,8 @@ func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool
 			return "", false
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(candidate), target)
+			target = joinSpelledPath(filepath.Dir(candidate), target)
 		}
-		target = filepath.Clean(target)
-		*visited = append(*visited, target)
 		resolvedTarget, ok := resolveVisitedPath(target, depth+1, visited)
 		if !ok {
 			return "", false
@@ -617,6 +616,44 @@ func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool
 		current = resolvedTarget
 	}
 	return current, true
+}
+
+// applyRemainingComponents applies the components after a missing one,
+// walking parent components against the path so far instead of collapsing them
+// lexically.
+func applyRemainingComponents(path string, remaining []string) string {
+	current := path
+	for _, component := range remaining {
+		switch component {
+		case "", ".":
+		case "..":
+			current = filepath.Dir(current)
+		default:
+			current = filepath.Join(current, component)
+		}
+	}
+	return current
+}
+
+// absoluteSpelledPath makes path absolute without cleaning its components, so
+// a parent component following a symlink stays behind that symlink.
+func absoluteSpelledPath(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		return workingDir, nil
+	}
+	return joinSpelledPath(workingDir, path), nil
+}
+
+// joinSpelledPath appends rest to base without cleaning the result.
+func joinSpelledPath(base, rest string) string {
+	return strings.TrimSuffix(base, string(filepath.Separator)) + string(filepath.Separator) + rest
 }
 
 // withResolved returns path and, when it resolves, its symlink-free form. A
@@ -648,8 +685,8 @@ func resolveSymlinks(path string, depth int) (string, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	dir, name := filepath.Dir(path), filepath.Base(path)
-	if dir == path {
+	dir, name := splitTrailingComponent(path)
+	if dir == path || dir == "" {
 		return "", err
 	}
 	resolvedDir, dirErr := resolveSymlinks(dir, depth)
@@ -678,9 +715,26 @@ func followSymlink(link string, depth int) (string, error) {
 		return "", err
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(link), target)
+		target = joinSpelledPath(filepath.Dir(link), target)
 	}
 	return resolveSymlinks(target, depth+1)
+}
+
+// splitTrailingComponent splits path into its parent and final component
+// without lexically collapsing parent components before resolving symlinks.
+func splitTrailingComponent(path string) (string, string) {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if trimmed == "" {
+		return path, ""
+	}
+	parent, name, found := strings.CutLast(trimmed, string(filepath.Separator))
+	if !found {
+		return ".", trimmed
+	}
+	if parent == "" {
+		parent = string(filepath.Separator)
+	}
+	return parent, name
 }
 
 // resolvedPath returns path with symlinks resolved, or path as it is when it
