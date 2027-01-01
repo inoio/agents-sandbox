@@ -28,6 +28,10 @@ import (
 // env, or network settings (specs/vm/reconfig-decision.md).
 const unreadableVMConfigChangeLabel = "unreadable VM config"
 
+// pendingHomeSyncChangeLabel names the forced recreate when a recorded home
+// volume still has a pending keep sync against the current image.
+const pendingHomeSyncChangeLabel = "pending home volume sync"
+
 // reconfigDecision is the resolved reconfiguration plan for a project VM. Named
 // fields replace the former positional (recreate, restart, homeVol,
 // serveHostPort) return, so a caller reads which decision it is holding.
@@ -245,6 +249,16 @@ func resolveReconfigDecision(
 	if imageChanged {
 		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}
+	// A pending home sync mutates the mounted volume, so an existing VM must
+	// recreate under the same safety checks as an image change even when its
+	// image already matches.
+	if hs.PendingHomeSync && live.handle != nil && !plan.Recreate {
+		plan.Recreate = true
+		plan.Changes = append(
+			[]reconfig.Change{{Label: pendingHomeSyncChangeLabel}},
+			plan.Changes...,
+		)
+	}
 
 	otherClients := state.CountActiveClients(k)
 	actions, err := reconfig.ResolveReconfig(ctx, ui, plan, otherClients, plan.Changes)
@@ -286,7 +300,7 @@ func resolveReconfigDecision(
 	// VM, an existing home volume is still switched to the new image by the VM
 	// created this run, so it takes the same home action.
 	creatingOverExistingHome := live.handle == nil && homeVol != ""
-	if imageChanged && (decision.Recreate || creatingOverExistingHome) {
+	if (imageChanged || hs.PendingHomeSync) && (decision.Recreate || creatingOverExistingHome) {
 		action := volumes.ResolveHomeAction(ui, hs.ImageDigest, imageInfo.Digest, homePolicy)
 		decision.HomeAction = &action
 	}

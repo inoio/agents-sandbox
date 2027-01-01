@@ -19,6 +19,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 		key := state.Key{Slug: "myproj", Agent: "opencode"}
 		prior := priorHomeStateWithFingerprints("old-vol")
 		prior.HomeManifest = "sha256:old-manifest"
+		prior.PendingHomeSync = true
 		seedHomeState(key, prior)
 
 		if err := commitNewHomeVolume(
@@ -30,6 +31,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 			originUnknown,
 			nil,
 			"sha256:new-manifest",
+			false,
 		); err != nil {
 			t.Fatalf("commitNewHomeVolume: %v", err)
 		}
@@ -38,6 +40,7 @@ func TestCommitNewHomeVolumePreservesUnrelatedFields(t *testing.T) {
 		want.HomeVolume = "new-vol"
 		want.ImageDigest = "sha256:new"
 		want.HomeManifest = "sha256:new-manifest"
+		want.PendingHomeSync = false
 		if clearRecoveredMarker {
 			want.RecoveredHomeVolume = ""
 		}
@@ -53,7 +56,7 @@ func TestCommitNewHomeVolumeAbortsWhenHomeVolumeChanged(t *testing.T) {
 	prior := priorHomeStateWithFingerprints("other-vol")
 	seedHomeState(key, prior)
 
-	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true, originUnknown, nil, "manifest")
+	err := commitNewHomeVolume(key, "old-vol", "new-vol", "sha256:new", true, originUnknown, nil, "manifest", false)
 	if err == nil || !strings.Contains(err.Error(), "home volume changed concurrently") {
 		t.Fatalf("err = %v, want concurrent-change error", err)
 	}
@@ -94,7 +97,7 @@ func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
 		RetainedHomeVolumeManifests: map[string]string{"other-retained": "manifest-other", "new": "manifest-new"},
 	}))
 
-	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, ""))
+	require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, "", false))
 
 	persisted, err := state.ReadState(key)
 	require.NoError(t, err)
@@ -117,12 +120,30 @@ func TestCommitNewHomeVolumeKeepsOnlyAReviewOfTheNewVolume(t *testing.T) {
 			HomeVolume: "old", Learn: &state.LearnSession{HomeVolume: reviewHome},
 		}))
 
-		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, "manifest"))
+		require.NoError(
+			t,
+			commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, "manifest", false),
+		)
 
 		persisted, err := state.ReadState(key)
 		require.NoError(t, err)
 		require.Equal(t, reviewHome == "new", persisted.Learn != nil, "review of %q", reviewHome)
 	}
+}
+
+func TestCommitNewHomeVolumeRecordsPendingHomeSync(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "pending", Agent: "opencode"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "old"}))
+
+	require.NoError(
+		t,
+		commitNewHomeVolume(key, "old", "new", "sha256:new", false, originUnknown, nil, "manifest", true),
+	)
+
+	st, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.True(t, st.PendingHomeSync)
 }
 
 func TestCommitNewHomeVolumeCarriesTheHostCopyAnswerByOrigin(t *testing.T) {
@@ -145,7 +166,10 @@ func TestCommitNewHomeVolumeCarriesTheHostCopyAnswerByOrigin(t *testing.T) {
 				seedHomeState(key, state.HomeState{HomeVolume: "old", HostCopySettledVolume: tc.settled}),
 			)
 
-			require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false, tc.origin, nil, "manifest"))
+			require.NoError(
+				t,
+				commitNewHomeVolume(key, "old", "new", "sha256:new", false, tc.origin, nil, "manifest", false),
+			)
 
 			st, err := state.ReadState(key)
 			require.NoError(t, err)

@@ -177,6 +177,7 @@ func TestSyncHomeManifestOnKeep_EqualManifestRecordsDigestSilently(t *testing.T)
 		HomeVolume:            mergeTestOldVolume,
 		ImageDigest:           mergeTestOldDigest,
 		HomeManifest:          encoded,
+		PendingHomeSync:       true,
 		HostCopySettledVolume: mergeTestOldVolume,
 		AgentVersion:          "1.2.3",
 	}))
@@ -198,6 +199,7 @@ func TestSyncHomeManifestOnKeep_EqualManifestRecordsDigestSilently(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, mergeTestNewDigest, st.ImageDigest)
 	require.Equal(t, encoded, st.HomeManifest)
+	require.False(t, st.PendingHomeSync)
 	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
 	require.Equal(t, mergeTestOldVolume, st.HostCopySettledVolume)
 	require.Equal(t, "1.2.3", st.AgentVersion)
@@ -288,9 +290,10 @@ func TestSyncHomeManifestOnKeep_MergeFailureLeavesStateAndVolumeUnchanged(t *tes
 			baseEncoded := encodedMergeManifest(t, base)
 			theirsEncoded := encodedMergeManifest(t, theirs)
 			require.NoError(t, seedHomeState(k, state.HomeState{
-				HomeVolume:   mergeTestOldVolume,
-				ImageDigest:  mergeTestOldDigest,
-				HomeManifest: baseEncoded,
+				HomeVolume:      mergeTestOldVolume,
+				ImageDigest:     mergeTestOldDigest,
+				HomeManifest:    baseEncoded,
+				PendingHomeSync: true,
 			}))
 			useDockerManifest(t, []byte(theirsEncoded), nil)
 			sandbox := newMergeSandbox()
@@ -318,6 +321,7 @@ func TestSyncHomeManifestOnKeep_MergeFailureLeavesStateAndVolumeUnchanged(t *tes
 			require.NoError(t, err)
 			require.Equal(t, mergeTestOldDigest, st.ImageDigest)
 			require.Equal(t, baseEncoded, st.HomeManifest)
+			require.True(t, st.PendingHomeSync)
 			require.Equal(t, mergeTestOldVolume, st.HomeVolume)
 		})
 	}
@@ -328,9 +332,10 @@ func TestSyncHomeManifestOnKeep_MissingImageManifestRecordsDigestWithoutMerge(t 
 	k := mergeTestKey()
 	baseEncoded := encodedMergeManifest(t, mergeManifest(t, "a"))
 	require.NoError(t, seedHomeState(k, state.HomeState{
-		HomeVolume:   mergeTestOldVolume,
-		ImageDigest:  mergeTestOldDigest,
-		HomeManifest: baseEncoded,
+		HomeVolume:      mergeTestOldVolume,
+		ImageDigest:     mergeTestOldDigest,
+		HomeManifest:    baseEncoded,
+		PendingHomeSync: true,
 	}))
 	useDockerManifest(t, nil, cerrdefs.ErrNotFound.WithMessage("no home manifest"))
 	mock := newMergeMock(nil)
@@ -348,6 +353,7 @@ func TestSyncHomeManifestOnKeep_MissingImageManifestRecordsDigestWithoutMerge(t 
 	require.NoError(t, err)
 	require.Equal(t, mergeTestNewDigest, st.ImageDigest)
 	require.Equal(t, baseEncoded, st.HomeManifest)
+	require.False(t, st.PendingHomeSync)
 	require.Equal(t, mergeTestOldVolume, st.HomeVolume)
 }
 

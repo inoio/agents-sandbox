@@ -1121,9 +1121,10 @@ add `--force`), or re-run `agents-sandbox volume edit` to reuse the retained rep
 that still exists, with stale records naming gone volumes cleared on the real edit with a warning. A reused retained
 replacement is never prefilled or chowned over, so the files already in it stay byte for byte unchanged, and the edit
 tells you so; its next successful commit records it as the home and clears only that record. It keeps the home
-manifest of the image it was originally built from, so a later keep merge still treats files added only by a newer
-image as new; when that seed baseline is unknown, the recorded manifest is left empty instead of marking the newer
-image's files as already synced. A retained volume is
+manifest of the image it was originally built from, so the next launch still merges changes from a newer image even
+when its digest already matches the recorded one; the pending sync clears only after that merge succeeds. When that
+seed baseline is unknown, the recorded manifest is left empty instead of marking the newer image's files as already
+synced. A retained volume is
 never reused when it is the edit's source or the recorded home: that edit creates a fresh replacement. Only
 `volume edit` reuses a retained replacement; `volume migrate` and `volume reset` always create a fresh replacement and
 leave the retained records protecting their volumes. `--rm` removes the selected source (releasing its retained record)

@@ -131,7 +131,7 @@ func (vm *Manager) ApplyHomeAction(
 	// runs, so a marker present now was set concurrently and must be kept.
 	homeManifest := vm.imageManifestForRecord(ctx, info, ui)
 	if err := commitNewHomeVolume(
-		k, oldVolume, newName, info.Digest, false, originOf(action), nil, homeManifest,
+		k, oldVolume, newName, info.Digest, false, originOf(action), nil, homeManifest, false,
 	); err != nil {
 		vm.cleanupUncommittedVolume(ctx, client, newName, err, ui)
 		return "", err

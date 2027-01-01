@@ -2381,8 +2381,12 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 	if got.HomeManifest != "" {
 		t.Errorf("HomeManifest = %q, want cleared for a different recovered volume", got.HomeManifest)
 	}
+	if got.PendingHomeSync {
+		t.Error("PendingHomeSync = true, want cleared for a different recovered volume")
+	}
 	ownedFields := map[string]bool{
-		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true, "HomeManifest": true,
+		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true,
+		"HomeManifest": true, "PendingHomeSync": true,
 	}
 	homeType := reflect.TypeFor[state.HomeState]()
 	beforeValue := reflect.ValueOf(before)
@@ -2418,14 +2422,18 @@ func TestRecoverHomeStateClearsAManifestOfADifferentVolume(t *testing.T) {
 
 func TestRecoverHomeStateKeepsAManifestOfTheRecoveredVolume(t *testing.T) {
 	prior := state.HomeState{
-		HomeVolume:   "same-home",
-		HomeManifest: "same-volume-manifest",
+		HomeVolume:      "same-home",
+		HomeManifest:    "same-volume-manifest",
+		PendingHomeSync: true,
 	}
 
 	got := applyRecoveredHomeState(&prior, "same-home", "sha256:new", false, state.Fingerprints{})
 
 	if got.HomeManifest != "same-volume-manifest" {
 		t.Errorf("HomeManifest = %q, want preserved for the same recovered volume", got.HomeManifest)
+	}
+	if !got.PendingHomeSync {
+		t.Error("PendingHomeSync = false, want preserved for the same recovered volume")
 	}
 }
 

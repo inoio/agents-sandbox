@@ -361,6 +361,7 @@ func applyRecoveredHomeState(
 	} else {
 		if cur.HomeVolume != recoveredVolume {
 			cur.HomeManifest = ""
+			cur.PendingHomeSync = false
 		}
 		cur.HomeVolume = recoveredVolume
 		cur.ImageDigest = digest
@@ -534,6 +535,7 @@ func (vm *Manager) RecordHomeImage(k state.Key, currentDigest string, ui termio.
 			return false, nil
 		}
 		cur.ImageDigest = currentDigest
+		cur.PendingHomeSync = false
 		return true, nil
 	}); err != nil {
 		ui.Warnf("failed to update state file: %v", err)

@@ -133,8 +133,12 @@ from. Recovery clears `HomeManifest` when it adopts a different home volume than
 recorded baseline belongs to the old volume; an unchanged recovered volume keeps it. A retained replacement keeps the seed manifest of the image it was originally prefilled from in
 `HomeState.RetainedHomeVolumeManifests`; when a retried `volume edit` reuses it, the commit records that seed manifest
 (not the current image's manifest), and when the seed baseline is unknown it records an empty manifest. A rebuilt
-image's files are therefore not marked synchronized, and a later keep merge compares against the seed baseline (or
-takes the pre-manifest rule when empty) and copies the new image's files.
+image's files are therefore not marked synchronized, and the commit sets `HomeState.PendingHomeSync` so the next normal
+launch resolves the keep action even when the recorded image digest already matches: its keep merge compares against
+the seed baseline (or takes the pre-manifest rule when empty), copies the new image's files, and clears the pending flag
+only when a merge, equal-manifest fast path, or missing-manifest record succeeds. The pending sync forces a recreate of
+an existing project VM with the same safety checks as an image change, so the mounted home can be merged under the
+project-VM lock. A failed merge leaves the pending flag and seed manifest untouched for the next launch to retry.
 
 ## Documentation contract
 

@@ -247,6 +247,79 @@ func TestResolveReconfigDecisionNoVMDoesNotResolveHomeActionWithoutHome(t *testi
 	}
 }
 
+// TestResolveReconfigDecisionNoVMResolvesPendingHomeSync pins that a pending
+// home sync resolves the keep action even when the recorded image digest
+// already matches the current image.
+func TestResolveReconfigDecisionNoVMResolvesPendingHomeSync(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	mock := &msbtest.MockMsbClient{}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "no VM"}
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	volumes := volume.NewManager(docker.Get())
+	cfs := loadOpencodeConfigFiles(t, &ui)
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		mock,
+		volumes,
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "keep"},
+		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
+		"vol",
+		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same", PendingHomeSync: true},
+		cfs,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if decision.Recreate {
+		t.Error("expected no recreate when no VM exists")
+	}
+	if decision.HomeAction == nil || *decision.HomeAction != volume.ActionKeep {
+		t.Fatalf("HomeAction = %v, want keep for the pending home sync", decision.HomeAction)
+	}
+}
+
+// TestResolveReconfigDecisionPendingHomeSyncForcesRecreate pins that a pending
+// home sync on an existing VM marked the same image still recreates the VM so
+// the mounted home volume can be merged safely.
+func TestResolveReconfigDecisionPendingHomeSyncForcesRecreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	opts := options.RunOptions{Agent: "opencode2", TmpSize: "2G", WorkspaceQuota: "16G"}
+	f := newReconfigFixture(t, launcherLiveMounts(2048, 16384, "vol"), nil)
+	hs := matchingHomeState(opts.Network)
+	hs.PendingHomeSync = true
+
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		f.client,
+		f.volumes,
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		opts,
+		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: hs.ImageDigest},
+		f.homeVol,
+		hs,
+		f.cfs,
+		f.ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !decision.Recreate {
+		t.Fatal("expected a recreate for the pending home sync")
+	}
+	if decision.HomeAction == nil || *decision.HomeAction != volume.ActionKeep {
+		t.Fatalf("HomeAction = %v, want keep for the pending home sync", decision.HomeAction)
+	}
+	assertRebuildReason(t, f.ui, pendingHomeSyncChangeLabel)
+}
+
 // TestResolveReconfigDecisionNeedsNoVMAccess pins the split of #341: planning
 // works from the facts read up front, so it runs without an msb client at all.
 func TestResolveReconfigDecisionNeedsNoVMAccess(t *testing.T) {

@@ -120,7 +120,13 @@ type HomeState struct {
 	ImageDigest string `yaml:"image_digest"`
 	// HomeManifest is the canonical manifest JSON of the image's /home/dev
 	// contents the volume was last synced with; empty for a pre-manifest state.
-	HomeManifest    string       `yaml:"home_manifest,omitempty"`
+	HomeManifest string `yaml:"home_manifest,omitempty"`
+	// PendingHomeSync reports that the volume carries HomeManifest as a seed
+	// baseline that may still be behind ImageDigest, so the next launch must
+	// run the keep merge/sync before recording the image as synced. It is set
+	// when a reused retained replacement seeded from an earlier image becomes
+	// the recorded home volume.
+	PendingHomeSync bool         `yaml:"pending_home_sync,omitempty"`
 	AgentVersion    string       `yaml:"agent_version,omitempty"`
 	AgentSource     string       `yaml:"agent_source,omitempty"`
 	DockerSource    string       `yaml:"docker_source,omitempty"`

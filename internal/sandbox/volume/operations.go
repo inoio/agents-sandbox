@@ -375,6 +375,7 @@ func volumeOp(
 		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
 		cbs.guard,
 		homeManifest,
+		reused,
 	); err != nil {
 		return handleCommitFailure(
 			ctx, client, vm, k, newVolumeName, seedManifest, err, cbs.preserveReplacementOnCommitFailure, ui,

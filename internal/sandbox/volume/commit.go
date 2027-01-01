@@ -39,7 +39,7 @@ const (
 // the next home resolution recover the old volume and undo the operation.
 func commitNewHomeVolume(
 	k state.Key, expectedVolume, newVolume, digest string, clearRecoveredMarker bool, origin volumeOrigin,
-	guard func(*state.HomeState) error, homeManifest string,
+	guard func(*state.HomeState) error, homeManifest string, homeSyncPending bool,
 ) error {
 	return state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
 		if guard != nil {
@@ -64,6 +64,7 @@ func commitNewHomeVolume(
 		cur.HomeVolume = newVolume
 		cur.ImageDigest = digest
 		cur.HomeManifest = homeManifest
+		cur.PendingHomeSync = homeSyncPending
 		if cur.Learn != nil && cur.Learn.HomeVolume != newVolume {
 			cur.Learn = nil
 		}

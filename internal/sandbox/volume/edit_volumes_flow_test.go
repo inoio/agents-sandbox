@@ -423,6 +423,9 @@ func TestCmdEditReusedRetainedReplacementPreservesSeedManifest(t *testing.T) {
 			if st.ImageDigest != mergeTestNewDigest {
 				t.Errorf("ImageDigest = %q, want %q", st.ImageDigest, mergeTestNewDigest)
 			}
+			if !st.PendingHomeSync {
+				t.Error("PendingHomeSync = false, want true until the current image's home is merged")
+			}
 			if len(st.RetainedHomeVolumes) != 0 || len(st.RetainedHomeVolumeManifests) != 0 {
 				t.Errorf(
 					"retained state = (%v, %v), want both cleared",

@@ -3,6 +3,7 @@ package prepare
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -5982,7 +5983,8 @@ func TestPrepareSandboxNoVMKeepMergeAppliesHomeActionBeforeCreate(t *testing.T) 
 			withMockAgentLatestVersion(t, "1.5.0")
 
 			key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
-			baseEncoded, err := (homemanifest.Manifest{Version: homemanifest.Version}).Encode()
+			base := homemanifest.Manifest{Version: homemanifest.Version}
+			baseEncoded, err := base.Encode()
 			require.NoError(t, err)
 			theirs := homemanifest.Manifest{
 				Version: homemanifest.Version,
@@ -6095,6 +6097,176 @@ func TestPrepareSandboxNoVMKeepMergeAppliesHomeActionBeforeCreate(t *testing.T) 
 			require.Equal(t, string(theirsEncoded), st.HomeManifest)
 			require.Equal(t, "home-vol", st.HomeVolume)
 			require.False(t, lockHeld)
+		})
+	}
+}
+
+// TestPrepareSandboxMergesPendingSyncFromReusedRetainedReplacement pins the
+// normal-launch recovery of a retained replacement seeded from image A and then
+// reused while image B is current: the reuse records A's seed manifest beside
+// B's digest with PendingHomeSync set, and the next PrepareSandbox run merges
+// B's home changes against that seed and clears the pending record only after
+// the merge succeeds.
+func TestPrepareSandboxMergesPendingSyncFromReusedRetainedReplacement(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		mergeResult msb.ShellResult
+		wantErr     string
+	}{
+		{
+			name:        "next launch merges and converges",
+			mergeResult: msbtest.NewTestResult(true, 0, `{"conflicts":[],"kept":0}`, "", nil),
+		},
+		{
+			name:        "failed merge keeps pending sync",
+			mergeResult: msbtest.NewTestResult(false, 1, "", "merge boom", nil),
+			wantErr:     "home merge failed (exit 1): merge boom",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			t.Chdir(testutil.InitRepo(t))
+			withMockAgentLatestVersion(t, "1.5.0")
+
+			key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+			base := homemanifest.Manifest{Version: homemanifest.Version}
+			baseEncoded, err := base.Encode()
+			require.NoError(t, err)
+			theirs := homemanifest.Manifest{
+				Version: homemanifest.Version,
+				Entries: []homemanifest.Entry{{
+					Path: "new.txt", Kind: homemanifest.KindFile, Mode: 0o644,
+					Size: 1, MtimeUnixNano: 1, Digest: strings.Repeat("a", 64),
+				}},
+			}
+			theirsEncoded, err := theirs.Encode()
+			require.NoError(t, err)
+			const retained = "retained-replacement"
+			require.NoError(t, seedHomeState(key, state.HomeState{
+				HomeVolume:                  "recorded-vol",
+				ImageDigest:                 "sha256:old",
+				RetainedHomeVolumes:         []string{retained},
+				RetainedHomeVolumeManifests: map[string]string{retained: string(baseEncoded)},
+				AgentVersion:                "1.5.0",
+				AgentSource:                 state.AgentSourceTool,
+			}))
+
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+					return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+				},
+				ImageInspectFn: func(
+					_ context.Context, _ string, _ ...client.ImageInspectOption,
+				) (client.ImageInspectResult, error) {
+					return client.ImageInspectResult{
+						ID:     "sha256:abc123",
+						Config: opencodeImageConfig("PATH=/usr/bin"),
+					}, nil
+				},
+				ReadImageFileFn: func(_ context.Context, _, path string) ([]byte, error) {
+					if path != image.HomeManifestPath {
+						t.Errorf("ReadImageFile path = %q, want %q", path, image.HomeManifestPath)
+					}
+					return theirsEncoded, nil
+				},
+			})
+
+			lockHeld := false
+			mergeRuns := 0
+			mergeRanUnderLock := false
+			var mergeStdin []byte
+			mergeSandbox := &flowHomeMergeSandbox{
+				MockSandbox: &msbtest.MockSandbox{Name_: "merge"},
+				onMerge: func(req msb.ExecRequest) msb.ShellResult {
+					mergeRuns++
+					mergeRanUnderLock = lockHeld
+					mergeStdin = append([]byte(nil), req.StdinBytes...)
+					return testCase.mergeResult
+				},
+			}
+			createdSandbox := &msbtest.MockSandbox{
+				Name_:    vm.ProjectVMName(key),
+				FSValue_: newPrepareTestFS(nil),
+				ShellOut: map[string]msb.ShellResult{
+					dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+				},
+			}
+			mock := preparedImageMsbMock()
+			mock.Volumes = []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: retained}}
+			mock.CreateSandboxFn = func(
+				_ context.Context, _ string, spec msb.SandboxSpec,
+			) (msb.Sandbox, error) {
+				if _, ok := spec.Mounts["/mnt/home"]; ok {
+					return mergeSandbox, nil
+				}
+				if _, ok := spec.Mounts[mounts.VMHomeDir]; ok {
+					return createdSandbox, nil
+				}
+				return &msbtest.MockSandbox{}, nil
+			}
+			msbtest.WithMsbMock(t, mock)
+
+			editUI := termiotest.NewTestMock(t)
+			editUI.HasTerminalResult = true
+			editUI.IsInteractiveResult = true
+			editUI.ConfirmResult = true
+			info := image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc123"}
+			require.NoError(t, volume.CmdEdit(
+				context.Background(), docker.Get(), key, "", info, false, false, &editUI,
+			))
+			reusedState, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, retained, reusedState.HomeVolume)
+			require.Equal(t, "sha256:abc123", reusedState.ImageDigest)
+			require.Equal(t, string(baseEncoded), reusedState.HomeManifest)
+			require.True(t, reusedState.PendingHomeSync)
+
+			opts := sandboxRunOptions(t, options.RunOptions{
+				Agent:                   "opencode2",
+				HomeVolumeOnImageChange: "keep",
+			})
+			opts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+				lockHeld = true
+				return func() { lockHeld = false }, nil
+			}
+			ui := termiotest.NewTestMock(t)
+			sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, testCase.wantErr)
+				require.Nil(t, sess)
+				require.Equal(t, 1, mergeRuns)
+				require.True(t, mergeRanUnderLock)
+				var request homemanifest.MergeRequest
+				require.NoError(t, json.Unmarshal(mergeStdin, &request))
+				require.NotNil(t, request.Base)
+				require.Equal(t, base, *request.Base)
+				require.Equal(t, theirs, request.Theirs)
+				require.Empty(t, createdProjectVMNames(mock))
+				st, readErr := state.ReadState(key)
+				require.NoError(t, readErr)
+				require.Equal(t, retained, st.HomeVolume)
+				require.Equal(t, "sha256:abc123", st.ImageDigest)
+				require.Equal(t, string(baseEncoded), st.HomeManifest)
+				require.True(t, st.PendingHomeSync)
+				return
+			}
+
+			require.NoError(t, err)
+			defer sess.Cleanup()
+			require.Equal(t, 1, mergeRuns)
+			require.True(t, mergeRanUnderLock)
+			var request homemanifest.MergeRequest
+			require.NoError(t, json.Unmarshal(mergeStdin, &request))
+			require.NotNil(t, request.Base)
+			require.Equal(t, base, *request.Base)
+			require.Equal(t, theirs, request.Theirs)
+			require.Equal(t, []string{vm.ProjectVMName(key)}, createdProjectVMNames(mock))
+			st, readErr := state.ReadState(key)
+			require.NoError(t, readErr)
+			require.Equal(t, retained, st.HomeVolume)
+			require.Equal(t, "sha256:abc123", st.ImageDigest)
+			require.Equal(t, string(theirsEncoded), st.HomeManifest)
+			require.False(t, st.PendingHomeSync)
 		})
 	}
 }

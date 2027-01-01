@@ -191,6 +191,7 @@ func (vm *Manager) recordHomeImageAndManifest(
 		}
 		cur.ImageDigest = digest
 		cur.HomeManifest = manifest
+		cur.PendingHomeSync = false
 		return true, nil
 	}); err != nil {
 		return err
