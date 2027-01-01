@@ -28,6 +28,7 @@ require (
 	github.com/titanous/json5 v1.0.0
 	github.com/tonistiigi/fsutil v0.0.0-20261211084129-5fbfb202d4e0
 	github.com/tonistiigi/go-csvvalue v0.0.0-20240814133006-030d3b2625d0
+	github.com/tonistiigi/vt100 v0.0.0-20240514184818-90bafcd6abab
 	github.com/yuin/goldmark v1.8.8
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/net v0.65.0
@@ -102,7 +103,6 @@ require (
 	github.com/subosito/gotenv v1.6.0 // indirect
 	github.com/superradcompany/microsandbox/sdk/go/core v0.8.7 // indirect
 	github.com/tonistiigi/units v0.0.0-20180711220420-6950e57a87ea // indirect
-	github.com/tonistiigi/vt100 v0.0.0-20240514184818-90bafcd6abab // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0 // indirect

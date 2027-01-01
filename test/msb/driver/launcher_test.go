@@ -421,6 +421,39 @@ func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
 	}
 }
 
+// TestQuitUntilMarkerTimeoutReportsTheLastScreen pins the timeout diagnostic:
+// the error carries the rendered screen, so a TUI that ignored the quit keys is
+// visible as the screen showed it rather than only as a raw pty tail.
+func TestQuitUntilMarkerTimeoutReportsTheLastScreen(t *testing.T) {
+	t.Parallel()
+	ses := startRawSession(t,
+		`printf READY; stty raw -echo; `+
+			`printf '\033[?1049h\033[2J\033[1;1Hhello\033[2;1Hstub default \302\267 /workspace'`+
+			`'\033[3;1Htab to queue message\033[?25l'; sleep 30`)
+	if err := ses.WaitForMarker("tab to queue message", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	err := QuitUntilMarker(ses, []byte{CtrlD}, "SAVE_PROMPT", 300*time.Millisecond)
+	if err == nil {
+		t.Fatal("QuitUntilMarker = nil error, want a timeout")
+	}
+	message := err.Error()
+	for _, want := range []string{
+		"last screen:",
+		"hello",
+		"stub default \xc2\xb7 /workspace",
+		"tab to queue message",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("QuitUntilMarker error = %q, want %q", message, want)
+		}
+	}
+	if strings.Contains(message, "\x1b") {
+		t.Errorf("QuitUntilMarker error = %q, want no escape sequences in the rendered screen", message)
+	}
+}
+
 // TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds pins that the
 // prebuild pays the one-time image-cache refresh once every image loaded, so the
 // first harness start does not run the multi-GB refresh inside its readiness

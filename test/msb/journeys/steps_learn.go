@@ -14,6 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -249,8 +250,40 @@ func StepQuit() Step {
 			return errors.New("the harness has no quit key")
 		}
 		budget := c.scaled(driver.QuitTimeout)
-		return driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		err = driver.QuitUntilMarker(ses, c.Spec.QuitKey, learnExitPromptMarker, budget)
+		if err != nil && !ses.HasExited() {
+			logQuitDiagnostics(c)
+		}
+		return err
 	}}
+}
+
+// logQuitDiagnostics logs the VM's process list and whether the harness binary
+// still runs when the learn exit prompt never appears. The active launcher
+// session is kept; the command runs in a shell beside it.
+func logQuitDiagnostics(c *Context) {
+	active, clients := c.Session, c.Clients
+	defer func() { c.Session, c.Clients = active, clients }()
+	code, ses, err := runInShell(c, quitDiagnosticsCommand(harnessBinaryName(c.Agent)))
+	c.TB.Logf("quit diagnostics (exit %d, %v):\n%s", code, err, driver.StripANSI(ses.Output()))
+}
+
+// quitDiagnosticsCommand renders the shell diagnostics for a quit timeout:
+// the VM's process list and whether binary's process still runs.
+func quitDiagnosticsCommand(binary string) string {
+	return "echo '== processes'; ps -eo pid,ppid,stat,wchan:20,comm,args 2>&1; " +
+		"echo '== " + binary + " process'; pgrep -a -x " + shellQuote(binary) +
+		" 2>&1 || echo " + shellQuote("no "+binary+" process")
+}
+
+// harnessBinaryName returns the executable name of agentName's profile, or
+// agentName itself when no profile declares one.
+func harnessBinaryName(agentName string) string {
+	profile, ok := agent.Lookup(agentName)
+	if !ok {
+		return agentName
+	}
+	return profile.ImageSpec().BinaryName
 }
 
 // exitChoiceLabel names a learn exit prompt key as the prompt shows it.

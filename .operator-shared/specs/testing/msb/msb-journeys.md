@@ -483,3 +483,6 @@ suite's root lock both serialize the spine's invocation against any other run. T
   before the exit, and a drain-less exit report turns a printed marker into `the session exited
   before …` — the home-volume-offer settle wait's CI flake. The driver's marker waits drain
   identically.
+- A learn quit timeout reports the last rendered screen in the step error and logs the VM's
+  process list plus whether the harness binary still runs, so a swallowed quit key is
+  distinguishable from a dead TUI or a launcher waiting after the harness left.
