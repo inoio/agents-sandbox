@@ -18,7 +18,7 @@ Read: #1461 and linked #1356, #1458, #1459, #1227, #1405, #249, #1499;
 [secret offer](../specs/onboarding/learn-mode/secret-offer.md), [onboarding](../specs/onboarding/onboarding.md),
 [per-setting selection](2026-12-26-per-setting-selection.md), and the transfer/analyser code on `main`.
 #1356 header classification landed (#1463, #1469); read-back already classifies pi's `models.json`/`mcp.json` headers.
-The transfer-side tokenizer and thin header rules remain PR 2/3, using the tokenizer but not read-back's credential
+The transfer-side tokenizer and thin header rules use the tokenizer but not read-back's credential
 heuristics.
 
 pi claims below were checked against the published npm packages
@@ -46,7 +46,9 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   (`schemas/models.schema.json`). Provider fields include `baseUrl`, `api`, `apiKey`, `headers`, `authHeader`,
   `compat`, `models`, and the three override maps; chat models have `id`, `name`, `input`, `cost`, `contextWindow`,
   `maxTokens`, `reasoning`, `samplingParams*`, `compat`; image and classifier models exist too
-  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`).
+  (`docs/models-configuration.md`, added in 1.11.0 per `CHANGELOG.md`). A `modelOverrides` entry carries the metadata
+  names and `compat` of a chat model alone — no `baseUrl` and no `api` (read from `schemas/models.schema.json`), so an
+  override moves no endpoint and `baseUrl` under one fixes out.
 - **`mcp.json`** is strict JSON with optional `$schema` and `autoEnableCodemode`, plus `mcpServers` (`docs/mcp.md`,
   `dist/core/mcp-config-schema.js`). Servers are stdio (`command`, `args`, `env`, `cwd`) or HTTP (`url`, `headers`,
   `oauth`, `auth`, `type` http/streamable-http), with `enabled`, `exposure`, `toolExposure`, `description`, `timeout`,
@@ -359,9 +361,8 @@ PR 1 tests and journey:
   a selector naming a provider nobody declares asks about it at every import, with a warning that names no raw value; a
   provider whose entry survives its file's left-outs, even as a bare entry, keeps its selectors: pi then treats an
   unresolvable selector as no startup model, exactly as it does on the host.
-- Fixed out with reasons, so the file still imports without them: provider `headers` (PR 3 reviews literal headers),
-  provider `compat`, provider `oauth` (`radius`), `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides`
-  (per-model `headers` and `compat` with them), chat-model `headers` and `baseUrl`, `samplingParams`/
+- Fixed out with reasons, so the file still imports without them: provider `compat`, provider `oauth` (`radius`),
+  `imageModelOverrides`/`classifierModelOverrides`, per-model `compat`, chat-model `baseUrl`, `samplingParams`/
   `samplingParamsByThinkingLevel`, image and classifier `models` entries, and `cost.tiers`. Image/classifier entries
   refuse the whole `models` part, since an entry cannot be left out of an array by path.
 - Tests: tokenizer grammar for every literal/reference/escape/command form; provider and model reroute cases with and
@@ -370,15 +371,17 @@ PR 1 tests and journey:
   and raw provisioning does not copy it; extend `strict-pi-seed` with imported models, a `${VAR}` reference and secret
   offer, raw-value absence, Ollama-style dummy key, and left-out cases.
 
-### PR 3 — `models.json` headers and plain overrides
+### PR 3 — `models.json` headers and plain overrides (built)
 
-- Provider/model/override `headers`: only explicitly reviewed plain headers pass; every other literal header is a
-  header-scoped credential binding for a known `https` host on port 443 (otherwise refused); no read-back short-value
-  heuristic. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host` are never copied.
-- `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides` admit only reviewed plain metadata; keep `compat`,
-  nested routing objects (`openRouterRouting`, `vercelGatewayRouting`, `chatTemplateKwargs`, `chatTemplateArgs`),
-  `samplingParams*`, image/classifier model definitions, per-model `baseUrl`, and `oauth: "radius"` unreviewed/refused.
-- Tests: header host/port/name cases, each override map, unknown fields, `oauth: "radius"` leave-out. Safety review.
+Header rules are in the [config transfer spec](../specs/onboarding/learn-mode/config-transfer.md#pi-provider-headers).
+`modelOverrides` admits the chat model's metadata (`name`, `reasoning`, `input`, `cost`, `contextWindow`, `maxTokens`,
+`thinkingLevelMap`, `promptCache`, `inputLimits`, plain `headers`).
+
+Left out: credential headers on a single model or override (a `models` array element has no path a secret can be written
+back to, and two levels would derive one secret name), `imageModelOverrides`/`classifierModelOverrides` (the models they
+change are not reviewed), `compat` with its routing objects, `samplingParams*`, image/classifier model definitions,
+per-model `baseUrl` (of a `models` entry and of a `modelOverrides` entry alike; pi 1.12.0's override schema carries no
+`api` to fix out beside it), and `oauth: "radius"`.
 
 ### PR 4 — `mcp.json` remote HTTP
 
