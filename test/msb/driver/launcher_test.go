@@ -2,12 +2,14 @@ package driver
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -602,6 +604,63 @@ func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T)
 	if got := strings.Count(string(invocations), "agent\n"); got != len(pairs) {
 		t.Errorf("%d builds ran, want %d; log:\n%s", got, len(pairs), invocations)
 	}
+}
+
+// TestBuildHarnessImagesLogsThePrebuildTimingOnlyOnSuccess pins that the
+// prebuild timing line names only a built image: the journeys report parses
+// `prebuilt ... in ...` as the image's build duration, so a failed build must
+// not log it — a failure logged as a timing would render as build time the
+// image never spent.
+func TestBuildHarnessImagesLogsThePrebuildTimingOnlyOnSuccess(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-build")
+	source := "#!/bin/sh\n" +
+		"if [ \"$3\" = broken ]; then printf 'boom\\n' >&2; exit 1; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
+		t.Fatalf("write fake build: %v", err)
+	}
+
+	previousBinary := smokeBinary
+	smokeBinary = script
+	t.Cleanup(func() { smokeBinary = previousBinary })
+
+	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
+
+	recorder := &syncRecordingTB{TB: t}
+	err := BuildHarnessImages(recorder, t.TempDir(), []ProjectAgent{
+		{Project: "good", Agent: "good"},
+		{Project: "broken", Agent: "broken"},
+	})
+	if err == nil {
+		t.Fatal("BuildHarnessImages = nil, want the broken image's build error")
+	}
+	var prebuilt []string
+	for _, logged := range recorder.logs {
+		if strings.HasPrefix(logged, "prebuilt ") {
+			prebuilt = append(prebuilt, logged)
+		}
+	}
+	if len(prebuilt) != 1 {
+		t.Fatalf("prebuild timing lines = %q, want exactly one, for the successful image", prebuilt)
+	}
+	if !strings.HasPrefix(prebuilt[0], "prebuilt good image for project good in ") {
+		t.Errorf("prebuild timing line = %q, want the successful image's", prebuilt[0])
+	}
+}
+
+// syncRecordingTB captures Logf calls from BuildHarnessImages' build goroutines;
+// the prebuild logs from those goroutines, so recording must be mutex-guarded.
+type syncRecordingTB struct {
+	testing.TB
+
+	mutex sync.Mutex
+	logs  []string
+}
+
+func (r *syncRecordingTB) Logf(format string, args ...any) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
 }
 
 // TestSweepSandboxesReportsAFailedStartListing pins the sweep's first gate: a

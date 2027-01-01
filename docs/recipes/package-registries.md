@@ -73,9 +73,9 @@ than pi's `22.19.0` minimum, and the runner only **appends** `/opt/agents-sandbo
 would win over the managed one. A project `ENV PATH=/opt/agents-sandbox/bin:${PATH}` does not change that: the reset
 discards it and the merge only appends. With pi, omit the package and the managed npm and Node 24 are used.
 
-Any other agent's image has no managed Node, so Debian's `nodejs npm` is the smallest way to get an npm build running
-there. It caps the build at Node `20.x`; a build that needs a newer Node has to install one, or run under pi. See
-[Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image) for the opencode2 case.
+Any other agent's image has no managed Node. Do not use Debian's `nodejs npm` there either: it is Node `20.x`, too old
+for many current packages. [Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image)
+has the Dockerfile lines that install the same Node 24 as pi's image.
 
 ### Trust the interception CA in the JDK
 

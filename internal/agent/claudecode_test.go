@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 func TestClaudeCodeLookup(t *testing.T) {
@@ -144,6 +145,42 @@ func TestClaudeCodePreAcceptsTheWorkspaceTrust(t *testing.T) {
 	workspace, _ := projects["/workspace"].(map[string]any)
 	if workspace["hasTrustDialogAccepted"] != true {
 		t.Errorf("Keys = %v, want projects./workspace.hasTrustDialogAccepted true", defaults[0].Keys)
+	}
+}
+
+// TestClaudeCodePreApprovesTheEnvKeyPlaceholder: claude-code asks once whether
+// to use an API key from its environment and remembers the answer by the key's
+// last 20 characters, so the recorded form for the injected placeholder is the
+// placeholder itself, which is exactly 20 characters. The placeholder is the
+// only value ANTHROPIC_API_KEY takes in the VM and no real key can match it, so
+// the launcher pre-approves it unconditionally: every run's defaults carry the
+// approval beside the trust.
+func TestClaudeCodePreApprovesTheEnvKeyPlaceholder(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	defaulter, ok := agent.AsStateDefaulter(a)
+	if !ok {
+		t.Fatal("claude-code should implement StateDefaulter")
+	}
+	defaults := defaulter.StateDefaults()
+	if len(defaults) != 1 || defaults[0].Path != ".claude.json" {
+		t.Fatalf("StateDefaults = %+v, want one default for .claude.json", defaults)
+	}
+	responses, ok := defaults[0].Keys["customApiKeyResponses"].(agent.IfAbsent)
+	if !ok {
+		t.Fatalf("Keys = %v, want the env-key approval beside the trust", defaults[0].Keys)
+	}
+	approved, _ := map[string]any(responses)["approved"].([]string)
+	// claude-code records the last 20 characters: of the reference form, and of
+	// the default placeholder a secret without its own gets.
+	for _, injected := range []string{"${ANTHROPIC_API_KEY}", envsecret.DefaultPlaceholderPrefix + "ANTHROPIC_API_KEY"} {
+		if record := injected[len(injected)-20:]; !slices.Contains(approved, record) {
+			t.Errorf("approved = %q, want the record %q of %q", approved, record, injected)
+		}
+	}
+	projects, _ := defaults[0].Keys["projects"].(map[string]any)
+	workspace, _ := projects["/workspace"].(map[string]any)
+	if workspace["hasTrustDialogAccepted"] != true {
+		t.Errorf("Keys = %v, want the workspace trust beside the env key approval", defaults[0].Keys)
 	}
 }
 

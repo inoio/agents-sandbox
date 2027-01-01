@@ -237,5 +237,5 @@ func containsLine(lines []string, wanted string) bool {
 
 func isRegularFile(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
