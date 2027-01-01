@@ -192,6 +192,8 @@ func buildReconfigPlan(
 		opts,
 		reconfig.ChangeFlags{
 			Image:             imageChanged,
+			ImageDigestOld:    hs.ImageDigest,
+			ImageDigestNew:    imageInfo.Digest,
 			Env:               settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
 			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
 			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),

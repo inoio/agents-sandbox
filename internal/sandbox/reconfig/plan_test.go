@@ -872,6 +872,45 @@ func TestPlanReconfigRecreateOnImageDigestChange(t *testing.T) {
 	}
 }
 
+// TestPlanReconfigNamesTheChangedImageDigest pins that a digest-only image
+// recreate shows the old and new digest, not just the image label.
+func TestPlanReconfigNamesTheChangedImageDigest(t *testing.T) {
+	cfg := &msb.SandboxConfig{Image: planImage().Ref()}
+
+	d := PlanReconfig(cfg, planImage(), options.RunOptions{}, ChangeFlags{
+		Image: true, ImageDigestOld: "sha256:old", ImageDigestNew: "sha256:new",
+	}, "")
+
+	if diff := cmp.Diff([]Change{
+		{Label: changeLabelImage, Old: "sha256:old", New: "sha256:new"},
+	}, d.Changes); diff != "" {
+		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+}
+
+// TestPlanReconfigNamesTheChangedMemory pins that a memory recreate above the
+// boot maximum shows the old and new memory values in the change list.
+func TestPlanReconfigNamesTheChangedMemory(t *testing.T) {
+	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
+
+	d := PlanReconfig(cfg, planImage(), options.RunOptions{Memory: "16G"},
+		ChangeFlags{BootMaxMemoryGrew: true}, "")
+
+	found := false
+	for _, change := range d.Changes {
+		if change.Label != changeLabelMemoryAboveBootMax {
+			continue
+		}
+		found = true
+		if change.Old != "4096M" || change.New != "16G" {
+			t.Errorf("memory change = %+v, want old 4096M and new 16G", change)
+		}
+	}
+	if !found {
+		t.Errorf("changes = %+v, want a %q change", d.Changes, changeLabelMemoryAboveBootMax)
+	}
+}
+
 func TestPlanReconfigNoActionsWhenUnchanged(t *testing.T) {
 	cfg := &msb.SandboxConfig{CPUs: 4, MemoryMiB: 4096}
 	d := PlanReconfig(cfg, planImage(), options.RunOptions{CPUs: 4, Memory: "4G"},

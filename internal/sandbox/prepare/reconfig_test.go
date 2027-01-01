@@ -414,6 +414,44 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 	assertRebuildReason(t, f.ui, imageChangeLabel)
 }
 
+// TestResolveReconfigDecisionNamesTheChangedImageDigest pins that a later run
+// which only changed the runner-image digest under the same reference names
+// the old and new digest in the rebuild warning.
+func TestResolveReconfigDecisionNamesTheChangedImageDigest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const slug = "testproj"
+	ref := naming.RunnerImageRef(slug, "opencode2")
+	f := newReconfigFixtureForImage(t, ref, launcherLiveMounts(1024, 16384, "vol"), nil)
+	persisted := matchingHomeState(network.Policy{})
+	persisted.ImageDigest = "sha256:old"
+	info := image.ImageInfo{
+		Ref:      ref,
+		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode2"},
+		Digest:   "sha256:new",
+	}
+
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		f.client,
+		f.volumes,
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
+		info,
+		f.homeVol,
+		persisted,
+		f.cfs,
+		f.ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !decision.Recreate {
+		t.Fatal("expected a recreate when the image digest changes")
+	}
+	assertRebuildReason(t, f.ui, "image: sha256:old → sha256:new")
+}
+
 // TestResolveReconfigDecisionReusesVMOnSameContentIdentity pins the tolerance
 // side: a live VM persisted under the name spelling of the desired identity is
 // reused, so the content-addressing change alone never recreates an existing VM.

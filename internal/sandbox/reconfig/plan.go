@@ -183,11 +183,15 @@ func warnAloneChange(ui termio.Logger, action string, changes []Change) {
 // these settings when reading an existing VM back. Each flag is computed by
 // comparing a persisted fingerprint against the desired state.
 type ChangeFlags struct {
-	Image   bool
-	Env     SettingDiff
-	Secrets SettingDiff
-	Network SettingDiff
-	Mounts  SettingDiff
+	Image bool
+	// ImageDigestOld and ImageDigestNew show what changed when the persisted
+	// image reference is unchanged and only its digest changed.
+	ImageDigestOld string
+	ImageDigestNew string
+	Env            SettingDiff
+	Secrets        SettingDiff
+	Network        SettingDiff
+	Mounts         SettingDiff
 	// AgentConfig lists the guest paths of agent config files that differ from
 	// the running VM; empty means unchanged.
 	AgentConfig []string
@@ -220,7 +224,7 @@ func PlanReconfig(
 
 	// Recreation triggers (cannot be changed live).
 	if imageRecreate(cfg, image, flags.Image) {
-		d.addRecreate(imageChange(cfg, image))
+		d.addRecreate(imageChange(cfg, image, flags))
 	}
 	if change, ok := tmpSizeChange(cfg, opts); ok {
 		d.addRecreate(change)
@@ -246,7 +250,7 @@ func PlanReconfig(
 	// is clamped live, since a recreate would hit the same maximum and repeat on
 	// every launch.
 	if flags.BootMaxMemoryGrew && memoryAboveBootMax(cfg, opts) {
-		d.addRecreate(Change{Label: changeLabelMemoryAboveBootMax})
+		d.addRecreate(memoryAboveBootMaxChange(cfg, opts))
 	}
 
 	// Port publish state (serve-only) must match; a mismatch requires recreate
@@ -336,14 +340,29 @@ func (d *Plan) applySecretRecreate(flags ChangeFlags) {
 }
 
 // imageChange describes an image recreate with the VM's persisted reference and
-// the one this run wants, when they differ; a recreate driven only by the image
-// digest keeps the bare label, as does a side that is empty when displayed.
-func imageChange(cfg *msb.SandboxConfig, image naming.ImageIdentity) Change {
+// the one this run wants, when they differ, or the old and new digest when only
+// the digest changed under the same reference; a change without either keeps
+// the bare label.
+func imageChange(cfg *msb.SandboxConfig, image naming.ImageIdentity, flags ChangeFlags) Change {
 	want := image.Ref()
-	if cfg.Image == want {
-		return Change{Label: changeLabelImage}
+	if cfg.Image != want {
+		return Change{Label: changeLabelImage, Old: cfg.Image, New: want}
 	}
-	return Change{Label: changeLabelImage, Old: cfg.Image, New: want}
+	if flags.ImageDigestOld != "" && flags.ImageDigestOld != flags.ImageDigestNew {
+		return Change{Label: changeLabelImage, Old: flags.ImageDigestOld, New: flags.ImageDigestNew}
+	}
+	return Change{Label: changeLabelImage}
+}
+
+// memoryAboveBootMaxChange describes the memory raise that needs a recreate.
+func memoryAboveBootMaxChange(cfg *msb.SandboxConfig, opts options.RunOptions) Change {
+	return SizeChange(
+		changeLabelMemoryAboveBootMax,
+		cfg.MemoryMiB,
+		options.ParseMemory(opts.Memory),
+		"",
+		opts.Memory,
+	)
 }
 
 // imageRecreate reports whether the runner image differs from the configured one.
