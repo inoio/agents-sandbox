@@ -160,7 +160,7 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	) (learn.SetupReservation, error)](runSetupMenu)
 	assertAssignable[func(
 		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, options.RunOptions,
-	)](seedSetupFromHost)
+	) string](seedSetupFromHost)
 	assertAssignable[func(*cobra.Command, interactiveUI, string) error](validateExplicitSetup)
 	assertAssignable[func(
 		context.Context, loggerPrompterUI, *options.RunOptions, options.Mode,

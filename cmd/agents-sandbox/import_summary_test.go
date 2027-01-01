@@ -686,6 +686,44 @@ func TestImportSummaryRefusesWhenADeclinedCollisionCoversNoSetting(t *testing.T)
 	require.NotContains(t, answer.Refusal, "plainvalue42")
 }
 
+func TestImportSummaryKeepsWhyASettingWasForcedOutAfterAnotherChange(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "c", "a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"openrouter\"\n"+
+			"[model_providers.openrouter]\nbase_url = \"https://openrouter.ai\"\n")
+	ui.inputs = []string{"3", "1"}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, "cannot stay without `model_providers.openrouter`", reasonsByName(offer, answer)["model_provider"])
+}
+
+func reasonsByName(offer firstrun.SummaryOffer, answer firstrun.SummaryAnswer) map[string]string {
+	settings := offer.Review(nil, nil).Settings
+	reasons := map[string]string{}
+	for index, reason := range answer.Reasons {
+		reasons[settings[index].Name] = reason
+	}
+	return reasons
+}
+
+func TestImportSummarySaysWhereAMissingSecretGoesAndWhatToDo(t *testing.T) {
+	t.Parallel()
+	offer := claudeOffer(t, `{"model":"opus"}`)
+	review := offer.Review
+	offer.Review = func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+		result := review(leftOut, approvals)
+		result.Settings[0].Missing = []transfer.MissingSecret{{EnvVar: "ACME_KEY", Host: "api.acme.example"}}
+		return result
+	}
+
+	answer := chooseImportSettings(scripted("a"), offer)
+
+	require.Equal(t, "cannot be taken over: needs the secret ACME_KEY for api.acme.example, which is not declared; "+
+		"declare it in `env.secret.yaml`", reasonsByName(offer, answer)["model"])
+}
+
 func TestImportSummaryLeavesOutDependantsAfterACollisionNo(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a", "a")
@@ -1069,7 +1107,7 @@ func TestImportSummaryKeepsAnAnsweredSettingWhenItsAdviceChanges(t *testing.T) {
 
 	answer := chooseImportSettings(ui, offer)
 
-	require.Equal(t, firstrun.SummaryAnswer{LeftOut: []int{1}}, answer)
+	require.Equal(t, firstrun.SummaryAnswer{LeftOut: []int{1}, Reasons: map[int]string{1: "you left it out"}}, answer)
 }
 
 func TestImportSummaryAddsNoNoteForASettingItsAdviceLeavesOut(t *testing.T) {

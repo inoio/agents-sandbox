@@ -239,6 +239,28 @@ repeated in the summary. Your host files are never edited.
 A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
 entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
 
+### What was not imported
+
+When the import finishes, one list shows the host-config parts that stay on your host, each with its reason; after your
+session ends, it is shown again, because the session scrolled the setup away. It covers settings you left out or that
+cannot be taken over (MCP servers and plugins among them), hooks, and skills:
+
+```text
+first-run setup: not imported from your host config. To add one, edit the file it is listed under (a skill or local plugin line names a directory to copy into).
+  Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
+  /home/you/.config/agents-sandbox/<repo-slug>/claude/settings.json
+    apiKeyHelper: cannot be taken over: it holds a credential
+    statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
+    Stop hook `say done`: say drives the host desktop
+```
+
+Each file is the managed copy in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). `<repo-slug>` is this checkout's repo
+slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
+copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is
+listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
+into. A long list is cut off per file. The list is not saved to a file.
+
 ### Settings that run a program
 
 A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch

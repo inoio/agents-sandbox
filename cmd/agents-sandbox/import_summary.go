@@ -22,6 +22,9 @@ const (
 	settingLeave      = "l"
 )
 
+// collisionReason is why a setting declined as plain text is left out.
+const collisionReason = "its value is also a credential"
+
 const (
 	// maxAskedOneByOne is the most undecided settings asked about without first
 	// offering to leave all of them out.
@@ -67,8 +70,17 @@ type importSummary struct {
 	// declinedPlainText is true when the user left out a setting whose value
 	// collides with a credential.
 	declinedPlainText bool
+	// forced says why a setting the user did not switch off is left out.
+	forced map[int]forcedOut
 	// notes are shown once above the next summary.
 	notes []string
+}
+
+// forcedOut is why the dialog left a setting out, and the settings it cannot
+// stay without, if that is why.
+type forcedOut struct {
+	reason string
+	needs  []int
 }
 
 // importSummaryUI is what the dialog needs: questions, and lines that repeat
@@ -148,7 +160,7 @@ func (s *importSummary) accept(ui importSummaryUI) (firstrun.SummaryAnswer, bool
 	}
 	s.repeatChoices(ui)
 	return firstrun.SummaryAnswer{
-		LeftOut: s.leftOut(), ImportNothing: false, Refusal: "",
+		LeftOut: s.leftOut(), Reasons: s.leftOutReasons(), ImportNothing: false, Refusal: "",
 		PlainTextApprovals: s.approvals, DeclinedPlainText: s.declinedPlainText,
 	}, false, nil
 }
@@ -159,8 +171,16 @@ func tooLongToRead(listed string) bool {
 
 func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 	summary := &importSummary{
-		offer: offer, review: offer.Review(nil, nil), advised: map[int]transfer.ImportAdvice{},
-		selection: nil, fixed: nil, extraLeftOut: nil, approvals: nil, declinedPlainText: false, notes: nil,
+		offer:             offer,
+		review:            offer.Review(nil, nil),
+		advised:           map[int]transfer.ImportAdvice{},
+		selection:         nil,
+		fixed:             nil,
+		extraLeftOut:      nil,
+		approvals:         nil,
+		declinedPlainText: false,
+		notes:             nil,
+		forced:            map[int]forcedOut{},
 	}
 	// The numbers follow the order in which the first summary lists the settings.
 	var taken, byName, left, undecided []int
@@ -244,6 +264,7 @@ func (s *importSummary) settle() bool {
 				continue
 			}
 			s.selection.LeaveOut(index)
+			s.forced[index] = forcedOut{reason: s.dependsReason(setting), needs: setting.Needs}
 			s.notes = append(s.notes, s.dependsNote(setting))
 			changed, again = true, true
 		}
@@ -260,12 +281,78 @@ func (s *importSummary) dependsNote(setting transfer.ImportSetting) string {
 	if len(setting.Needs) == 0 {
 		return fmt.Sprintf("`%s` is left out too: %s.", setting.Name, setting.Invalid.Explanation())
 	}
-	names := make([]string, 0, len(setting.Needs))
-	for _, index := range setting.Needs {
+	return fmt.Sprintf("`%s` cannot stay without %s, so it is left out too.",
+		setting.Name, s.quotedNames(setting.Needs))
+}
+
+// dependsReason is why dependsNote's setting is left out, without its name.
+func (s *importSummary) dependsReason(setting transfer.ImportSetting) string {
+	if len(setting.Needs) == 0 {
+		return setting.Invalid.Explanation()
+	}
+	return "cannot stay without " + s.quotedNames(setting.Needs)
+}
+
+func (s *importSummary) quotedNames(indexes []int) string {
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
 		names = append(names, "`"+s.review.Settings[index].Name+"`")
 	}
-	return fmt.Sprintf("`%s` cannot stay without %s, so it is left out too.",
-		setting.Name, strings.Join(names, " and "))
+	return strings.Join(names, " and ")
+}
+
+// leftOutReasons says why each of leftOut is not imported.
+func (s *importSummary) leftOutReasons() map[int]string {
+	leftOut := s.leftOut()
+	if len(leftOut) == 0 {
+		return nil
+	}
+	reasons := map[int]string{}
+	for _, index := range leftOut {
+		setting := s.review.Settings[index]
+		switch {
+		case slices.Contains(s.fixed, index):
+			reasons[index] = fixedReason(setting)
+			if setting.Refusal == nil {
+				reasons[index] += "; declare it in `env.secret.yaml`"
+			}
+		case slices.Contains(s.extraLeftOut, index):
+			reasons[index] = collisionReason
+		case s.stillForced(index, leftOut):
+			reasons[index] = s.forced[index].reason
+		default:
+			reasons[index] = notSelected(setting)
+		}
+	}
+	return reasons
+}
+
+// stillForced reports whether the dialog's reason to leave the setting out
+// still holds: what it could not stay without is not back.
+func (s *importSummary) stillForced(index int, leftOut []int) bool {
+	forced, ok := s.forced[index]
+	return ok && (len(forced.needs) == 0 || slices.ContainsFunc(forced.needs, func(needed int) bool {
+		return slices.Contains(leftOut, needed)
+	}))
+}
+
+// notSelected is the reason of a setting the user left out, with what the
+// summary said about it.
+func notSelected(setting transfer.ImportSetting) string {
+	unreviewed := ""
+	if len(setting.Consent) > 0 && !strings.Contains(setting.Reason, "not reviewed") {
+		unreviewed = "agents-sandbox has not reviewed it"
+	}
+	var details []string
+	for _, detail := range []string{setting.Reason, unreviewed, setting.LeftOutWarning} {
+		if detail != "" {
+			details = append(details, detail)
+		}
+	}
+	if len(details) == 0 {
+		return "you left it out"
+	}
+	return "you left it out (" + strings.Join(details, "; ") + ")"
 }
 
 func (s *importSummary) files() string {
@@ -450,7 +537,11 @@ func fixedReason(setting transfer.ImportSetting) string {
 	if setting.Refusal != nil {
 		reason = "cannot be taken over: " + setting.Refusal.Explanation()
 	} else {
-		reason = "cannot be taken over: needs the secret " + setting.Missing[0].EnvVar + ", which is not declared"
+		host := ""
+		if setting.Missing[0].Host != "" {
+			host = " for " + termio.EscapeControl(setting.Missing[0].Host)
+		}
+		reason = "cannot be taken over: needs the secret " + setting.Missing[0].EnvVar + host + ", which is not declared"
 	}
 	if slices.Equal(setting.Paths[0], []string{"formatter"}) {
 		reason += "; your formatters do not run in the sandbox"
@@ -483,9 +574,19 @@ func (s *importSummary) choices() []termio.Choice {
 // switchSettings flips the settings the numbers name, such as "1 5-7". An
 // undecided setting is switched to being taken over.
 func (s *importSummary) switchSettings(numbers string) {
+	before := map[int]settingState{}
+	for _, index := range s.selection.Numbered() {
+		before[index] = s.selection.State(index)
+	}
 	if !s.selection.Switch(numbers) {
 		s.notes = append(s.notes, fmt.Sprintf("Nothing was switched: enter numbers from 1 to %d, such as `1 5-7`.",
 			len(s.selection.Numbered())))
+	}
+	// What the user switched is their own choice now.
+	for index, state := range before {
+		if s.selection.State(index) != state {
+			delete(s.forced, index)
+		}
 	}
 }
 
@@ -582,6 +683,7 @@ func (s *importSummary) askPlainTextCollisions(ui termio.Confirmer) (bool, strin
 
 func (s *importSummary) leaveOutCollision(index int) {
 	if slices.Contains(s.selection.Numbered(), index) {
+		s.forced[index] = forcedOut{reason: collisionReason, needs: nil}
 		s.selection.Choose(index, stateLeave)
 		return
 	}

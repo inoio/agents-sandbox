@@ -1,0 +1,71 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/termio"
+)
+
+const (
+	// maxReportedPerFile bounds the parts listed per file, and
+	// maxReportedLineRunes the length of each, as both come from the host.
+	maxReportedPerFile   = 20
+	maxReportedLineRunes = 200
+	truncationMark       = "..."
+)
+
+func notImportedHeader(agentName string) []string {
+	return []string{
+		"first-run setup: not imported from your host config. To add one, edit the file it is listed under " +
+			"(a skill or local plugin line names a directory to copy into).",
+		"  Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
+			"then run `agents-sandbox run --agent " + agentName + " --setup`.",
+	}
+}
+
+// notImportedReport lists what stays on the host under the managed file each
+// part can be added to, empty when nothing does.
+func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
+	parts := slices.Clone(seeded.NotImported)
+	for _, skill := range seeded.DeclinedSkills {
+		parts = append(parts, firstrun.NotImported{
+			Item: "skill `" + skill + "`", Reason: "you left it out",
+			File: filepath.Join(seeded.InstructionDir, skill),
+		})
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	var files []string
+	perFile := map[string][]string{}
+	for _, part := range parts {
+		if !slices.Contains(files, part.File) {
+			files = append(files, part.File)
+		}
+		perFile[part.File] = append(perFile[part.File],
+			reportLine(termio.EscapeControl(part.Item)+": "+termio.EscapeControl(part.Reason)))
+	}
+	lines := notImportedHeader(agentName)
+	for _, file := range files {
+		lines = append(lines, "  "+termio.EscapeControl(file))
+		listed := perFile[file]
+		if hidden := len(listed) - maxReportedPerFile; hidden > 0 {
+			listed = append(listed[:maxReportedPerFile:maxReportedPerFile], fmt.Sprintf("    and %d more", hidden))
+		}
+		lines = append(lines, listed...)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// reportLine indents one part and cuts it off at maxReportedLineRunes.
+func reportLine(text string) string {
+	line := []rune("    " + text)
+	if len(line) <= maxReportedLineRunes {
+		return string(line)
+	}
+	return string(line[:maxReportedLineRunes-len(truncationMark)]) + truncationMark
+}

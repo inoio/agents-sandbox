@@ -89,6 +89,7 @@ func (run seedRun) offerMemberHooks(
 	// Only an admitted unit names its credentials, so the scripts are judged again.
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
+	review = review.Withholding(run.holdsCredential)
 	// The dry run proved the secret files parse, so the load error hookNeeds
 	// reports for an invalid file cannot occur here.
 	needs, groupOnly, _ := run.hookNeeds(base.result.Original, review.Runnable)
@@ -116,23 +117,46 @@ func (run seedRun) offerMemberHooks(
 		collected.hooks[member.hostPath] = selectionOf(review, nil)
 		collected.leftOutNames = append(collected.leftOutNames, keyHooks)
 		collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
+		collected.reportHooks(selected.report, member.hostPath)
 		return
 	}
 	collected.hooks[member.hostPath] = selectionOf(review, selected.chosen)
 	collected.nodeHooks = selected.nodeHooks
 	collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
+	collected.reportHooks(selected.report, member.hostPath)
 	collected.scripts = append(collected.scripts, selected.scripts...)
 	collected.authorize(hookAuthorization(selected.chosen)...)
+}
+
+func (collected *declarations) reportHooks(hooks []transfer.Hook, hostPath string) {
+	collected.leftOutHookParts = append(collected.leftOutHookParts, notImportedHooks(hooks, hostPath)...)
 }
 
 // selectedHooks is the user's answer to a hook offer: the hooks to import, the
 // scripts they call, those among them that need node, and the hooks that stay
 // out because they cannot run.
 type selectedHooks struct {
-	chosen    []transfer.Hook
-	leftOut   []transfer.Hook
+	chosen  []transfer.Hook
+	leftOut []transfer.Hook
+	// report is every hook that stays on the host, also one the user did not
+	// choose, each with its reason.
+	report    []transfer.Hook
 	scripts   []string
 	nodeHooks []transfer.Hook
+}
+
+// unchosenHooks are the runnable hooks the user did not choose, apart from
+// those whose script copy they declined.
+func unchosenHooks(offer HookOffer, chosen []transfer.Hook, accepted bool) []transfer.Hook {
+	var unchosen []transfer.Hook
+	for _, hook := range offer.Runnable {
+		if accepted && slices.Contains(chosen, hook) || offer.DeclinedUnsure[hook] {
+			continue
+		}
+		hook.Reason = notSelectedReason
+		unchosen = append(unchosen, hook)
+	}
+	return unchosen
 }
 
 // selectHooks asks which hooks of the offer to import and, for those that need
@@ -164,8 +188,10 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		hook.Reason = declinedSecretRefusal(secret.Line)
 		declined = append(declined, hook)
 	}
+	unchosen := unchosenHooks(offer, chosen, accepted)
 	if !accepted {
-		return selectedHooks{chosen: nil, leftOut: declined, scripts: nil, nodeHooks: nil}, false
+		report := slices.Concat(offer.Blocked, declined, unchosen)
+		return selectedHooks{chosen: nil, report: report, leftOut: declined, scripts: nil, nodeHooks: nil}, false
 	}
 	leftOut := append(slices.Clone(offer.Blocked), declined...)
 	nodeHooks := run.hookScripts.needingNode(chosen)
@@ -179,7 +205,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 	}
 	if len(chosen) == 0 && len(offer.Runnable) > 0 {
 		// Nothing remains to import: the hooks that stay out are still reported.
-		return selectedHooks{chosen: nil, leftOut: leftOut, scripts: nil, nodeHooks: nil}, false
+		report := slices.Concat(leftOut, unchosen)
+		return selectedHooks{chosen: nil, report: report, leftOut: leftOut, scripts: nil, nodeHooks: nil}, false
 	}
 	var scripts []string
 	for _, hook := range chosen {
@@ -187,7 +214,8 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 			scripts = append(scripts, hook.Script)
 		}
 	}
-	return selectedHooks{chosen: chosen, leftOut: leftOut, scripts: scripts, nodeHooks: nodeHooks}, true
+	report := slices.Concat(leftOut, unchosen)
+	return selectedHooks{chosen: chosen, report: report, leftOut: leftOut, scripts: scripts, nodeHooks: nodeHooks}, true
 }
 
 // hookSelection is what the user agreed to import of one hooks table.

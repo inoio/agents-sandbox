@@ -710,6 +710,20 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
+### Not-imported list
+
+The first-run report ends with one list (`SeedResult.NotImported`, plus the declined skills) of what of the config files
+stays on the host: settings the summary left out, MCP server commands, hooks and plugins, each once, with its reason,
+under the managed file it can be added to by hand (a local plugin or skill: the directory to copy it into). It is
+repeated after the session, which scrolls the setup away, and is not persisted. A setting's reason is the summary's
+(`SummaryAnswer.Reasons`). No value is shown: a hook or command holding a config credential is withheld. Host strings
+are escaped, and both the lines per file and their length are bounded.
+
+The config's parts are listed only when the unit imported, also when nothing of it remained to install, never after
+"Import nothing" or a refusal. Codex's hooks are apart from the unit: a refused install lists them, screened again,
+while a case that keeps them from being reviewed at all (a managed `hooks.json`, unreadable configs or secret files)
+reports only its problem line. State the agent recorded about itself keeps its own line and is not listed.
+
 ### Removed credentials
 
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` reports when a possible
