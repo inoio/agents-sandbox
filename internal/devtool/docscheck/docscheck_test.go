@@ -44,6 +44,25 @@ func TestCheckViolations(t *testing.T) {
 			want: "docs link '/docs/install.md' must be a rendered html link (https://inoio.github.io/agents-sandbox/...)",
 		},
 		{
+			name: "root external link before broken link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "README.md"),
+					"\n[External](https://example.com) [Gone](MISSING.md)\n",
+				)
+			},
+			want: "link target 'MISSING.md' does not exist",
+		},
+		{
+			name: "root site index dead fragment",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, fixturePath(root, "docs/index.md"), "# Home\n\n## Start\n")
+				appendFixtureFile(t, fixturePath(root, "README.md"), "\n[Missing]("+siteURL("#nope")+")\n")
+			},
+			want: "fragment 'nope' matches no heading in docs/index.md",
+		},
+		{
 			name: "root broken html link",
 			mutate: func(t *testing.T, root string) {
 				appendFixtureFile(
@@ -163,6 +182,17 @@ func TestCheckViolations(t *testing.T) {
 			want: "fragment 'no-such-heading' matches no heading in docs/install.md",
 		},
 		{
+			name: "docs rendered html directory index dead fragment",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Rendered]("+siteURL("configuration/#nope")+")\n",
+				)
+			},
+			want: "fragment 'nope' matches no heading in docs/configuration/index.md",
+		},
+		{
 			name: "docs rendered html missing directory index",
 			mutate: func(t *testing.T, root string) {
 				appendFixtureFile(
@@ -265,6 +295,27 @@ func TestCheckResolvesLinks(t *testing.T) {
 					t,
 					fixturePath(root, "docs/introduction.md"),
 					"\n![diagram]({% link diagrams/arch.svg %})\n",
+				)
+			},
+		},
+		{
+			name: "docs diagram puml link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n![diagram]({% link diagrams/arch.puml %})\n",
+				)
+			},
+		},
+		{
+			name: "docs non-diagram svg link",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, fixturePath(root, "docs/images/logo.svg"), "<svg/>\n")
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n![logo]({% link images/logo.svg %})\n",
 				)
 			},
 		},
@@ -453,6 +504,121 @@ func TestCheckReportsWalkErrors(t *testing.T) {
 			t.Fatalf("Check() error = %v, want %v", err, sentinel)
 		}
 	})
+}
+
+func TestCheckPropagatesDocsStatError(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, fixturePath(root, "README.md"), "# Root\n")
+	if err := os.Symlink("docs", fixturePath(root, "docs")); err != nil {
+		t.Fatalf("symlink docs: %v", err)
+	}
+	if _, err := Check(root); err == nil {
+		t.Fatal("Check() error = nil, want docs stat error")
+	}
+}
+
+func TestCheckerPageCaches(t *testing.T) {
+	root := checkFixture(t)
+	checker := &checker{
+		root:    root,
+		docsDir: filepath.Join(root, "docs"),
+		pages:   map[string]parsedMarkdown{},
+	}
+	reads := 0
+	previous := readFile
+	t.Cleanup(func() { readFile = previous })
+	readFile = func(path string) ([]byte, error) {
+		reads++
+		if reads > 1 {
+			return nil, errors.New("unexpected reread")
+		}
+		return previous(path)
+	}
+	first, err := checker.page("docs/install.md")
+	if err != nil {
+		t.Fatalf("page() error = %v", err)
+	}
+	if _, ok := first.Anchors["install"]; !ok {
+		t.Fatalf("first page anchors = %v, want install", first.Anchors)
+	}
+	if _, err := checker.page("docs/install.md"); err != nil {
+		t.Fatalf("second page() error = %v", err)
+	}
+	if reads != 1 {
+		t.Fatalf("readFile calls = %d, want 1", reads)
+	}
+}
+
+func TestRootMarkdownFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, fixturePath(root, "README.md"), "# Readme\n")
+	writeFixtureFile(t, fixturePath(root, "B.md"), "# B\n")
+	writeFixtureFile(t, fixturePath(root, "notes.txt"), "notes\n")
+	if err := os.MkdirAll(fixturePath(root, "folder.md"), 0o755); err != nil {
+		t.Fatalf("mkdir folder.md: %v", err)
+	}
+	files, err := rootMarkdownFiles(root)
+	if err != nil {
+		t.Fatalf("rootMarkdownFiles() error = %v", err)
+	}
+	want := []string{"B.md", "README.md"}
+	if !slices.Equal(files, want) {
+		t.Fatalf("rootMarkdownFiles() = %+v, want %+v", files, want)
+	}
+}
+
+func TestDocsMarkdownFiles(t *testing.T) {
+	t.Run("filters and sorts markdown files", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureFile(t, fixturePath(root, "docs/page.md"), "# Page\n")
+		writeFixtureFile(t, fixturePath(root, "docs/note.txt"), "note\n")
+		writeFixtureFile(t, fixturePath(root, "docs/a.md"), "# A\n")
+		writeFixtureFile(t, fixturePath(root, "docs/a/nested.md"), "# Nested\n")
+		if err := os.Symlink("page.md", fixturePath(root, "docs/link.md")); err != nil {
+			t.Fatalf("symlink link.md: %v", err)
+		}
+		files, err := docsMarkdownFiles(root)
+		if err != nil {
+			t.Fatalf("docsMarkdownFiles() error = %v", err)
+		}
+		want := []string{"docs/a.md", "docs/a/nested.md", "docs/page.md"}
+		if !slices.Equal(files, want) {
+			t.Fatalf("docsMarkdownFiles() = %+v, want %+v", files, want)
+		}
+	})
+
+	t.Run("propagates walk errors", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixtureFile(t, fixturePath(root, "docs/page.md"), "# Page\n")
+		sentinel := errors.New("walk failed")
+		previous := walkDirectory
+		t.Cleanup(func() { walkDirectory = previous })
+		walkDirectory = func(path string, walk fs.WalkDirFunc) error {
+			return walk(path, nil, sentinel)
+		}
+		files, err := docsMarkdownFiles(root)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("docsMarkdownFiles() error = %v, want %v", err, sentinel)
+		}
+		if files != nil {
+			t.Fatalf("docsMarkdownFiles() = %+v, want nil", files)
+		}
+	})
+}
+
+func TestIsRegularFile(t *testing.T) {
+	root := t.TempDir()
+	file := fixturePath(root, "file.md")
+	writeFixtureFile(t, file, "x\n")
+	if !isRegularFile(file) {
+		t.Fatal("isRegularFile(file) = false, want true")
+	}
+	if isRegularFile(root) {
+		t.Fatal("isRegularFile(directory) = true, want false")
+	}
+	if isRegularFile(fixturePath(root, "missing.md")) {
+		t.Fatal("isRegularFile(missing) = true, want false")
+	}
 }
 
 func TestDocsMarkdownFilesPropagatesStatError(t *testing.T) {

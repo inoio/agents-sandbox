@@ -30,7 +30,7 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/mutation.yml", "Formula/**", false)
-		ciGuardsExpect(t, f.root, 1, "mutation.yml")
+		assertCIGuardsContains(t, f.root, "mutation.yml", "    - Formula/**")
 	})
 
 	t.Run("mutation.yml dropping .agents-sandbox", func(t *testing.T) {
@@ -305,6 +305,18 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "--no-renames")
 	})
 
+	t.Run("changelog git diff dropping --no-renames", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"git diff --no-renames --name-status",
+			"git diff --name-status",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changelog' git diff is missing --no-renames")
+	})
+
 	t.Run("a code consumer gating on code == 'true'", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -364,7 +376,42 @@ func TestCIGuards(t *testing.T) {
 			"      - run: make coverage-junit\n"+
 				"        if: ${{ needs.changes.outputs.code != 'false' }}\n",
 		)
-		ciGuardsExpect(t, f.root, 1, "missing merge_group")
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'test' body-step if: is missing merge_group on 1 of 3 gated step(s)",
+		)
+	})
+
+	t.Run("a non-gate step line mentioning the code output is ignored", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"      - run: make docs-linkcheck\n",
+			"      - run: echo needs.changes.outputs.code != 'false'\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("a job with no gate does not stop checking later jobs", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"        if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.code != 'false' }}\n",
+			"",
+			false,
+		)
+		f.replaceInJob("test", "github.event_name == 'merge_group' || ", "", true)
+		assertCIGuardsContains(
+			t,
+			f.root,
+			"ci.yml: 'lint' body-step if: is missing needs.changes.outputs.code != 'false'",
+			"ci.yml: 'test' body-step if: is missing merge_group",
+		)
 	})
 
 	t.Run("job missing timeout-minutes", func(t *testing.T) {
@@ -622,6 +669,30 @@ func TestCIGuards(t *testing.T) {
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "does not run for a pull_request")
+	})
+
+	t.Run("changelog not gated to a merge group", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'\n",
+			"    if: github.event_name == 'pull_request'\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "does not run for a merge_group")
+	})
+
+	t.Run("a named step before the shape step does not hide it", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"      - name: Check fragment shape\n",
+			"      - name: Checkout\n      - name: Check fragment shape\n",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 0, "")
 	})
 
 	t.Run("changelog merge-group step running presence", func(t *testing.T) {
