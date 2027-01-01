@@ -99,7 +99,9 @@ writable `volume edit` session serialize on a per-volume advisory lock keyed by 
 for the whole operation, including its interactive `/src` session, and the keep merge holds it from state read through
 the final manifest record. A keep merge that finds the lock held waits (announcing the wait) rather than racing saves
 in the edit session; cancellation or a failed acquire returns an actionable error naming the volume and the edit
-session. Dry runs and `--dry-run-vm` take no lock. Merged and partially
+session. After acquiring the lock, a volume operation re-reads state and re-runs its source/replacement plan; if the
+current home changed while it waited, it releases the stale lock, reacquires the lock for the new source, and re-plans
+before opening any session. Dry runs and `--dry-run-vm` take no lock. Merged and partially
 merged entries are handed back to the `dev` user through a recursive chown after the merge command; the success path
 uses the run context, while a failed merge or chown failure (including cancellation after the merge succeeded) chowns
 under a bounded non-cancelled context so partial writes are not left root-owned. A chown failure surfaces, joined with

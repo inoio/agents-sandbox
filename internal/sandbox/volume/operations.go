@@ -294,19 +294,29 @@ func volumeOp(
 ) error {
 	client := msb.Get()
 
-	st, err := state.ReadState(k)
-	if err != nil {
-		if errors.Is(err, state.ErrStateNotFound) {
-			return fmt.Errorf("no state file found for project %q", k.Slug)
+	readState := func() (*state.HomeState, error) {
+		st, err := state.ReadState(k)
+		if err != nil {
+			if errors.Is(err, state.ErrStateNotFound) {
+				return nil, fmt.Errorf("no state file found for project %q", k.Slug)
+			}
+			return nil, fmt.Errorf("read state: %w", err)
 		}
-		return fmt.Errorf("read state: %w", err)
+		return st, nil
+	}
+	st, err := readState()
+	if err != nil {
+		return err
 	}
 
 	// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
 	// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
 	// empty until home resolution runs. Use the pending volume as the source so
 	// a first volume op works instead of failing.
-	oldVolume := cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
+	resolveSource := func(st *state.HomeState) string {
+		return cmp.Or(volumeName, st.HomeVolume, st.RecoveredHomeVolume)
+	}
+	oldVolume := resolveSource(st)
 	if oldVolume == "" {
 		return errors.New("no volume to operate on: state has no home_volume set")
 	}
@@ -329,11 +339,41 @@ func volumeOp(
 		return nil
 	}
 	if cbs.lockSourceVolume {
-		release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
-		if err != nil {
-			return err
+		for {
+			release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
+			if err != nil {
+				return err
+			}
+			refreshed, readErr := readState()
+			if readErr != nil {
+				release()
+				return readErr
+			}
+			refreshedSource := resolveSource(refreshed)
+			if refreshedSource == "" {
+				release()
+				return errors.New("no volume to operate on: state has no home_volume set")
+			}
+			if refreshedSource != oldVolume {
+				// A queued operation committed a new home while this one waited;
+				// re-check under the lock of the now-current source volume before
+				// any session opens against a stale plan.
+				release()
+				st = refreshed
+				oldVolume = refreshedSource
+				continue
+			}
+			st = refreshed
+			newVolumeName, reused, staleRetained, err = planReplacement(
+				ctx, client, k, st, oldVolume, cbs.reuseRetainedReplacement, ui,
+			)
+			if err != nil {
+				release()
+				return err
+			}
+			defer release()
+			break
 		}
-		defer release()
 	}
 	for _, name := range staleRetained {
 		clearRetainedRecord(k, name, ui)
