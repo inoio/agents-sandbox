@@ -121,6 +121,7 @@ func TestLineDiffKeepsOrderAndRepeats(t *testing.T) {
 		{"prepended over a greedy delete", []string{"A", "B"}, []string{"B", "A", "B"}, []string{"+ B"}},
 		{"longer common tail", []string{"X", "A", "B", "C"}, []string{"A", "B", "C", "X"}, []string{"- X", "+ X"}},
 		{"common line after inserts", []string{"A"}, []string{"B", "B", "A"}, []string{"+ B", "+ B"}},
+		{"row step skips a match", []string{"C", "C", "B", "C", "B", "C"}, []string{"B", "C", "C"}, []string{"- C", "- C", "- B"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := lineDiff(tc.before, tc.after); !slices.Equal(got, tc.want) {

@@ -1007,6 +1007,11 @@ func TestParseGroupLayerSettingsRejectsCaseCollidingKeys(t *testing.T) {
 			data:      "entries:\n  - Name: a\n    name: b\n",
 			wantParts: []string{"config.yaml", `"Name"`, `"name"`, "at entries", `normalize to "name"`},
 		},
+		{
+			name:      "deeply nested",
+			data:      "outer:\n  inner:\n    Key: a\n    key: b\n",
+			wantParts: []string{"config.yaml", `"Key"`, `"key"`, "at outer.inner", `normalize to "key"`},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseGroupLayerSettings("config.yaml", []byte(tc.data))
@@ -1046,6 +1051,40 @@ func TestRejectCaseCollidingKeysStringifiesNonStringKeys(t *testing.T) {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("err = %v; want it to contain %q", err, part)
 		}
+	}
+}
+
+// TestRejectCaseCollidingKeysNamesTheSortedPair pins that a collision error is
+// deterministic across map iteration: the colliding keys are sorted by their
+// original spelling before the message names the pair.
+func TestRejectCaseCollidingKeysNamesTheSortedPair(t *testing.T) {
+	const want = `parse group launcher config config.yaml: keys "BETA" and "beta" both normalize to "beta"`
+	for call := range 100 {
+		err := rejectCaseCollidingKeys("config.yaml", map[string]any{"beta": 1, "BETA": 2})
+		if err == nil {
+			t.Fatal("rejectCaseCollidingKeys accepted colliding keys")
+		}
+		if err.Error() != want {
+			t.Fatalf("call %d: err = %q, want %q", call, err.Error(), want)
+		}
+	}
+}
+
+// TestSortedUniqueStringsSortsAndCompacts pins the helper's contract: an empty
+// input yields nil, and a sorted unique result is returned regardless of input
+// order.
+func TestSortedUniqueStringsSortsAndCompacts(t *testing.T) {
+	if got := sortedUniqueStrings([]string{}); got != nil {
+		t.Errorf("sortedUniqueStrings(empty) = %#v, want nil", got)
+	}
+	want := []string{"a", "b"}
+	if diff := cmp.Diff(want, sortedUniqueStrings([]string{"b", "a", "b"})); diff != "" {
+		t.Errorf(
+			"sortedUniqueStrings = %v, want %v (-want +got):\n%s",
+			sortedUniqueStrings([]string{"b", "a", "b"}),
+			want,
+			diff,
+		)
 	}
 }
 

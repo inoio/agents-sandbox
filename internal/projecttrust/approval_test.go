@@ -284,6 +284,30 @@ func TestApproveSettingWriteKeepsInertLiteralNull(t *testing.T) {
 	}
 }
 
+// TestApproveSettingWriteRemovesLiteralNullWhenWriteDropsIt pins that a write
+// that replaces the literal dotted null keeps the approval in step: the null
+// entry must be dropped from the recorded entries, not left stale.
+func TestApproveSettingWriteRemovesLiteralNullWhenWriteDropsIt(t *testing.T) {
+	f := newProjectFixture(t)
+	f.write(t, "config.yaml", "network.profile: null\nnetwork:\n  profile: public\n")
+	if err := RecordApproval("checkout-a", f.compute(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The literal writer replaces the dotted entry in place, leaving no null.
+	f.write(t, "config.yaml", "network.profile: none\nnetwork:\n  profile: public\n")
+	if _, err := ApproveSettingWrite("checkout-a", "network.profile", "none", false); err != nil {
+		t.Fatalf("ApproveSettingWrite: %v", err)
+	}
+	approval, found, err := LoadApproval("checkout-a")
+	if err != nil || !found {
+		t.Fatalf("LoadApproval = %v, %v", found, err)
+	}
+	if got := Evaluate(f.compute(t), approval); !got.Approved {
+		t.Fatalf("after the launcher's literal write: %+v, want approved", got)
+	}
+}
+
 func TestApproveSettingWriteWithoutAnApprovalRecordsNothing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	restore, err := ApproveSettingWrite("checkout-a", "memory", "8G", false)

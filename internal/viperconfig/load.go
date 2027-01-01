@@ -370,12 +370,10 @@ func rawMappingEntries(value any) ([]rawMappingEntry, bool) {
 	var entries []rawMappingEntry
 	switch typed := value.(type) {
 	case map[string]any:
-		entries = make([]rawMappingEntry, 0, len(typed))
 		for key, nested := range typed {
 			entries = append(entries, rawMappingEntry{key: key, value: nested})
 		}
 	case map[any]any:
-		entries = make([]rawMappingEntry, 0, len(typed))
 		for key, nested := range typed {
 			entries = append(entries, rawMappingEntry{key: fmt.Sprint(key), value: nested})
 		}
@@ -401,10 +399,7 @@ func rejectCaseCollidingKeysIn(path, prefix string, value any) error {
 		}
 		return nil
 	}
-	entries, isMapping := rawMappingEntries(value)
-	if !isMapping {
-		return nil
-	}
+	entries, _ := rawMappingEntries(value)
 	slices.SortFunc(entries, func(a, b rawMappingEntry) int { return strings.Compare(a.key, b.key) })
 	seen := make(map[string]string, len(entries))
 	for _, entry := range entries {

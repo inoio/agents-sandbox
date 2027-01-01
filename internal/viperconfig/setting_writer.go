@@ -115,6 +115,7 @@ func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerS
 		setting, literal, ok = resolveSourcedSetting(merged, path, true)
 	}
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="*new(layerSetting) is the same zero value as the explicit literal"
 		return layerSetting{dir: "", file: "", values: nil}, nil, false, false
 	}
 	return layers[setting.layer], setting.value, true, literal
@@ -328,7 +329,7 @@ func prepareSettingForTarget(
 	keyPath := strings.Split(key, ".")
 	mode := configKeyMatch
 	switch {
-	case ok && literal && owner != dir:
+	case literal && owner != dir:
 		keyPath = []string{key}
 	case ok && !literal:
 		mode = nestedConfigKeyMatch
@@ -374,7 +375,7 @@ var parseSettingProbe = ParseLayerSettings
 func rejectGroupConfigWriteTarget(paths configpaths.ConfigPaths, slug, target string) error {
 	targetForms := pathAliasForms(target)
 	for _, layer := range ConfigLayers(configpaths.WithProjectLayer(paths), slug) {
-		if layer.Name != LayerNameGroupConfig || layer.Path == "" {
+		if layer.Name != LayerNameGroupConfig {
 			continue
 		}
 		for _, candidate := range configpaths.ConfigFileCandidates(layer.Path) {

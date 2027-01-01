@@ -2465,6 +2465,26 @@ func TestApplyRestoresTheApprovalWhenTheProjectWriteFails(t *testing.T) {
 	}
 }
 
+// TestExecuteProjectSettingReturnsTheProbeErrorBeforeApproval pins that a
+// pending-write probe failure is returned before the approval is extended: the
+// probe must fail before the corrupt approval state is ever read.
+func TestExecuteProjectSettingReturnsTheProbeErrorBeforeApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "network.profile")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.json5", "{}\n")
+	stateDir := cp.UserStateDir()
+	require.NoError(t, os.MkdirAll(stateDir, 0o700))
+	testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupt: [\n")
+
+	err := executeProjectSetting(
+		cp.ProjectConfigDir(),
+		&analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"},
+		ApplyOptions{Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug},
+	)
+	require.ErrorIs(t, err, viperconfig.ErrUnsupportedConfigFormat)
+}
+
 // TestApplyNonStringProjectWriteKeepsTheApproval pins the trust round-trip for a
 // non-string project value: the recorded approval entry must equal the
 // projection's own rendering, or the next run gates the launcher's own change.

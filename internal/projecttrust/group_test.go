@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
@@ -175,7 +176,7 @@ func TestComputeGroupProjectsMalformedAgentConfigAsContent(t *testing.T) {
 // TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree pins that a
 // directory symlink inside a group agent config tree is skipped like the
 // provisioning readers skip it, while a regular-file symlink stays approved by
-// its target's content.
+// its target's content and a dangling symlink is ignored as absent.
 func TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	agentDir := filepath.Join(groupDir, "opencode2")
@@ -185,12 +186,15 @@ func TestComputeGroupSkipsDirectorySymlinksInAgentConfigTree(t *testing.T) {
 	require.NoError(t, os.Symlink(shared, filepath.Join(agentDir, "skills")))
 	link := filepath.Join(agentDir, "model-link.json")
 	require.NoError(t, os.Symlink(filepath.Join(agentDir, "opencode-model.json"), link))
+	dangling := filepath.Join(agentDir, "dangling.json")
+	require.NoError(t, os.Symlink(filepath.Join(agentDir, "missing.json"), dangling))
 
 	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
 	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills")))
 	require.False(t, hasInput(projection, filepath.Join(agentDir, "skills", "skill.md")))
 	require.True(t, hasInput(projection, filepath.Join(agentDir, "opencode-model.json")))
+	require.False(t, hasInput(projection, dangling))
 	linked := inputAt(t, projection, link, KindFile)
 	require.Equal(t, []string{`{"model":"x"}`}, linked.Entries)
 }
@@ -277,6 +281,17 @@ func TestComputeGroupTreatsWorkspaceSecretHomeSourcesAsDigestOnly(t *testing.T) 
 			require.NotContains(t, strings.Join(rendered, "\n"), secretValue)
 		})
 	}
+}
+
+// TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues pins that the raw-key
+// entries and the resolved entries share one sorted list.
+func TestGroupSettingEntriesSortsRawKeysAheadOfResolvedValues(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, "config.yaml", "zzz: 1\n")
+
+	projection, err := ComputeGroup(groupDir, "")
+	require.NoError(t, err)
+	require.Equal(t, []string{`raw-key ["zzz"]: 1`, "zzz: 1"}, launcherConfigEntries(projection))
 }
 
 func TestComputeGroupRejectsMalformedLauncherConfig(t *testing.T) {
@@ -707,16 +722,43 @@ func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
 }
 
 // TestGroupGuardLayerEmptyGroupDirHasNoRoots pins that an empty group dir
-// yields the projection without relative roots that would resolve against the
-// process working directory.
+// yields the supplied projection without relative roots that would resolve
+// against the process working directory.
 func TestGroupGuardLayerEmptyGroupDirHasNoRoots(t *testing.T) {
-	projection, err := ComputeGroup("", "")
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir, "")
 	require.NoError(t, err)
+	require.NotEmpty(t, projection.Inputs)
+
 	layer := GroupGuardLayer("", projection)
 	require.Equal(t, projection, layer.Projection)
 	require.Empty(t, layer.Roots)
 	require.Empty(t, layer.ExactFileRoots)
 	require.Empty(t, layer.GroupLocations)
+}
+
+// TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots pins that the
+// guard layer exact-file scopes every group input beside the config candidates
+// and roots every registered agent config dir under the spelled group dir.
+func TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
+	want := append(
+		configpaths.ConfigFileCandidates(groupDir),
+		scope.EnvFile(),
+		scope.EnvSecretFile(),
+		scope.EnvSecretYAMLFile(),
+	)
+	var wantRoots []string
+	for _, name := range agent.RegisteredConfigDirNames() {
+		wantRoots = append(wantRoots, scope.AgentConfigDir(name))
+	}
+
+	layer := GroupGuardLayer(groupDir, Projection{})
+	require.Equal(t, want, layer.ExactFileRoots)
+	require.Equal(t, wantRoots, layer.Roots)
 }
 
 // TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the

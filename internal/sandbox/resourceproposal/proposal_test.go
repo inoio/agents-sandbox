@@ -1004,6 +1004,28 @@ func TestPersistSettingRestoresTheApprovalWhenTheWriteFails(t *testing.T) {
 	}
 }
 
+// TestWriteApprovedProjectSettingReturnsTheProbeErrorBeforeApproval pins that a
+// pending-write probe failure is returned before the approval is extended: the
+// probe must fail before the corrupt approval state is ever read.
+func TestWriteApprovedProjectSettingReturnsTheProbeErrorBeforeApproval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.json5", "{}\n")
+	stateDir := cp.UserStateDir()
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupt: [\n")
+
+	err := writeApprovedProjectSetting(
+		cp, testSlug, cp.ProjectConfigDir(), testCheckoutSlug, memoryKey, "6144M",
+	)
+	if !errors.Is(err, viperconfig.ErrUnsupportedConfigFormat) {
+		t.Fatalf("writeApprovedProjectSetting error = %v, want ErrUnsupportedConfigFormat", err)
+	}
+}
+
 // TestPersistSettingSurfacesWriteFailure pins that a writer refusal (here a
 // non-YAML config file the writer cannot edit format-preservingly) is surfaced
 // rather than swallowed.

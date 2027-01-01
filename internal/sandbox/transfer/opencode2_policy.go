@@ -642,7 +642,7 @@ func modelEffect(
 	}
 	return settingEffect{
 		kind:           EffectHarmless,
-		reason:         "a model the built-in catalogue does not list",
+		reason:         "a model not listed for this provider",
 		ownChoice:      false,
 		without:        "",
 		askAlways:      false,
