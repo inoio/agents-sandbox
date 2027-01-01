@@ -928,6 +928,9 @@ func TestPiModelThinkingKeyEffectStatesItsDoc(t *testing.T) {
 			effect:  EffectUndecided, askAlways: true,
 			reasonPart: "names a provider pi does not build in and the models import never adds: corp",
 		},
+		"a wrong kind of thinking value": {
+			keyPath: []string{"modelThinkingLevels", "corp/studio"},
+		},
 	} {
 		document := modelsDocument
 		if test.keyPath[1] == "corp/model" &&
