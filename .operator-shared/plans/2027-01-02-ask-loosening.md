@@ -100,3 +100,11 @@ changes.
 2. codex: a changed or added `profiles` table stays refused and only switching `profile` is asked (proposed).
 3. #1829 refuses an unknown claude mode word beside a saved one. Claude reads it as its default, which loosens. Keep
    it refused as a value nobody can judge (proposed), or ask.
+
+## Decisions (2027-01-02)
+
+- opencode2: one question for any change of `permissions`, tightening included.
+- codex: a changed or new `profiles` table is asked too, not only a `profile` switch; programs, literal credentials and a
+  changed endpoint or key of an existing provider stay refused within it. This widens step 3.
+- claude-code: an unknown `defaultMode` word stays an asked line and gains the effect that claude-code reads it as its
+  default mode.
