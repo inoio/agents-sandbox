@@ -57,22 +57,119 @@ func ComputeGroup(groupDir, workspaceRoot string) (Projection, error) {
 		}
 	}
 	var groupHomeSources []string
+	var groupWorkspaceSources []string
+	groupHomeLocations := make(map[string]projectguard.ExactFileRoot)
 	for _, target := range slices.Sorted(maps.Keys(manifest)) {
 		source := homeconfig.ResolveManifestSource(target, manifest[target].Source, scope.Dir)
-		if !guestWritable(source, scope.Dir, workspaceRoot) {
+		inGroup := guestWritable(source, scope.Dir)
+		inWorkspace := guestWritable(source, workspaceRoot)
+		if !inGroup && !inWorkspace {
 			continue
+		}
+		if _, captured := groupHomeLocations[source]; !captured {
+			groupHomeLocations[source] = projectguard.CaptureExactFileRoot(source)
 		}
 		if err := collector.addHomeSource(source, isSecretHomeSource(source, secretFiles...)); err != nil {
 			return Projection{}, err
 		}
 		groupHomeSources = append(groupHomeSources, source)
+		if !inGroup && inWorkspace {
+			groupWorkspaceSources = append(groupWorkspaceSources, source)
+		}
 	}
 	slices.Sort(groupHomeSources)
 	groupHomeSources = slices.Compact(groupHomeSources)
+	slices.Sort(groupWorkspaceSources)
+	groupWorkspaceSources = slices.Compact(groupWorkspaceSources)
 	projection := collector.projection()
 	projection.groupDirIdentity = &identity
 	projection.groupHomeSources = groupHomeSources
+	projection.groupWorkspaceSources = groupWorkspaceSources
+	projection.groupHomeLocations = groupHomeLocations
 	return projection, nil
+}
+
+// SplitGroup separates the group projection into the shared part keyed by the
+// canonical group config dir and the workspace-only part keyed by both the
+// group dir and the current workspace root. Workspace-only inputs are the home:
+// sources guest-writable through the workspace root but not the group config
+// dir, so approving one project does not overwrite another's approval.
+func (p Projection) SplitGroup() (Projection, Projection) {
+	workspacePaths := make(map[string]bool, len(p.groupWorkspaceSources))
+	for _, source := range p.groupWorkspaceSources {
+		workspacePaths[filepath.Clean(source)] = true
+	}
+	shared := emptyProjection()
+	workspace := emptyProjection()
+	shared.groupDirIdentity = p.groupDirIdentity
+	shared.Inputs, workspace.Inputs = splitByWorkspace(p.Inputs, workspacePaths, func(input Input) string {
+		return input.Path
+	})
+	shared.reads, workspace.reads = splitReadsByWorkspace(p.reads, workspacePaths)
+	shared.groupHomeSources, workspace.groupHomeSources = splitByWorkspace(
+		p.groupHomeSources, workspacePaths, func(source string) string { return source },
+	)
+	shared.groupHomeLocations, workspace.groupHomeLocations = splitLocationsByWorkspace(
+		p.groupHomeLocations, workspacePaths,
+	)
+	workspace.groupWorkspaceSources = slices.Clone(p.groupWorkspaceSources)
+	return shared, workspace
+}
+
+func emptyProjection() Projection {
+	return Projection{
+		Inputs: nil, reads: map[string]projectguard.Approval{}, groupDirIdentity: nil,
+		groupHomeSources: nil, groupWorkspaceSources: nil, groupHomeLocations: nil,
+	}
+}
+
+func splitByWorkspace[T any](
+	items []T, workspacePaths map[string]bool, path func(T) string,
+) ([]T, []T) {
+	var shared, workspace []T
+	for _, item := range items {
+		if workspacePaths[filepath.Clean(path(item))] {
+			workspace = append(workspace, item)
+		} else {
+			shared = append(shared, item)
+		}
+	}
+	return shared, workspace
+}
+
+func splitReadsByWorkspace(
+	reads map[string]projectguard.Approval, workspacePaths map[string]bool,
+) (map[string]projectguard.Approval, map[string]projectguard.Approval) {
+	shared := make(map[string]projectguard.Approval)
+	workspace := make(map[string]projectguard.Approval)
+	for path, approval := range reads {
+		if workspacePaths[filepath.Clean(path)] {
+			workspace[path] = approval
+		} else {
+			shared[path] = approval
+		}
+	}
+	return shared, workspace
+}
+
+func splitLocationsByWorkspace(
+	locations map[string]projectguard.ExactFileRoot, workspacePaths map[string]bool,
+) (map[string]projectguard.ExactFileRoot, map[string]projectguard.ExactFileRoot) {
+	var shared, workspace map[string]projectguard.ExactFileRoot
+	for source, location := range locations {
+		if workspacePaths[filepath.Clean(source)] {
+			if workspace == nil {
+				workspace = make(map[string]projectguard.ExactFileRoot)
+			}
+			workspace[source] = location
+		} else {
+			if shared == nil {
+				shared = make(map[string]projectguard.ExactFileRoot)
+			}
+			shared[source] = location
+		}
+	}
+	return shared, workspace
 }
 
 // addGroupLauncherConfigFile adds the keys of the group's first existing
@@ -109,11 +206,12 @@ func groupSettingEntries(settings viperconfig.LayerSettings) []string {
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	if groupDir == "" {
 		return GuardLayer{
-			Projection:     projection,
-			Roots:          nil,
-			ExactFileRoots: nil,
-			GroupDirs:      nil,
-			GroupLocations: nil,
+			Projection:         projection,
+			Roots:              nil,
+			ExactFileRoots:     nil,
+			GroupDirs:          nil,
+			GroupLocations:     nil,
+			ExactFileLocations: nil,
 		}
 	}
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
@@ -133,11 +231,20 @@ func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	exactFileRoots := configpaths.ConfigFileCandidates(scope.Dir)
 	exactFileRoots = append(exactFileRoots, scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile())
 	exactFileRoots = append(exactFileRoots, projection.groupHomeSources...)
+	var exactFileLocations []projectguard.ExactFileRoot
+	for _, source := range projection.groupHomeSources {
+		if captured, ok := projection.groupHomeLocations[source]; ok {
+			exactFileLocations = append(exactFileLocations, captured)
+		} else {
+			exactFileLocations = append(exactFileLocations, projectguard.CaptureExactFileRoot(source))
+		}
+	}
 	return GuardLayer{
-		Projection:     projection,
-		Roots:          roots,
-		ExactFileRoots: exactFileRoots,
-		GroupDirs:      nil,
-		GroupLocations: groupLocations,
+		Projection:         projection,
+		Roots:              roots,
+		ExactFileRoots:     exactFileRoots,
+		GroupDirs:          nil,
+		GroupLocations:     groupLocations,
+		ExactFileLocations: exactFileLocations,
 	}
 }

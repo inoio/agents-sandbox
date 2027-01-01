@@ -118,11 +118,17 @@ Group rules:
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
 - Group scopes are approved by content per group directory, separately from project-config approval. The first
   applying command under a group lists its shared inputs and asks you to approve them; a change to a value in an approved
-  group's launcher config file, its `home:` manifest entries, a guest-writable `home:` source it copies (inside the
-  group config directory (`<group>/.agents-sandbox/`) or the workspace directory, including a hook script's content), its `env` values, or its secret
-  names, hosts, header fields, or dangerous flag asks again, while a secret `value` change does not, as with project
-  secrets (see [launcher.md]({% link configuration/launcher.md %})). Edits that leave these recorded entries unchanged
-  do not ask again, and the approved inputs are read only as approved. A group with no projected entries is approved
+  group's launcher config file, its `home:` manifest entries, a guest-writable `home:` source it copies (a source
+  whose spelled path, resolved path, or any intermediate path it resolves through is inside the group config
+  directory (`<group>/.agents-sandbox/`) or the workspace directory, including a hook script's content), its `env`
+  values, or its secret names, hosts, header fields, or dangerous flag asks again, while a secret `value` change
+  does not, as with project secrets (see [launcher.md]({% link configuration/launcher.md %})) — unless that secret
+  file is itself copied by a group `home:` entry: such a source is approved by its file digest, so changing a value
+  changes the approved digest and asks again (and a non-interactive applying command then refuses). Shared group
+  inputs are approved per canonical group directory; a home source that is guest-writable only through the current
+  workspace directory is approved per group directory and workspace, so approving one project does not clear another
+  project's approval. Edits that leave these recorded entries unchanged do not ask again, and the approved inputs
+  are read only as approved. A group with no projected entries is approved
   automatically on first run, so its first run does not prompt, and removing a group's last approved entry also does
   not prompt because the empty projection is approved again. Without a terminal an applying command refuses,
   `--dry-run` reports the change and leaves the group out, and other commands warn and ignore it. An unapproved

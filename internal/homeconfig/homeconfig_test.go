@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 	"github.com/titanous/json5"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1339,6 +1340,52 @@ func TestBuildHomeFilesCollapsesSpellingsOfOneVM(t *testing.T) {
 	if got := string(files["/home/dev/.codex/auth.json"].Data); got != `{"KEY":"${KEY}"}` {
 		t.Errorf("the later raw-sorted spelling did not overwrite the earlier one: %s", got)
 	}
+}
+
+// TestHomeTargetPrecedenceNormalizesSpellings pins that a group target "b" and
+// a project target "./b" are one VM target before precedence is applied:
+// provisioning uses the project bytes and one hook, and config home lists one
+// mapping instead of two.
+func TestHomeTargetPrecedenceNormalizesSpellings(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	group := t.TempDir()
+	project := t.TempDir()
+	testutil.WriteFile(t, group, "group.txt", "group-old\n")
+	testutil.WriteFile(t, group, "group.sh", "#!/bin/sh\necho group\n")
+	testutil.WriteFile(t, project, "project.txt", "project-new\n")
+	testutil.WriteFile(t, project, "project.sh", "#!/bin/sh\necho project\n")
+	writeHomeConfig(t, group, ""+
+		"b: group.txt\n"+
+		"hook.sh:\n  source: group.sh\n  hook: startup\n")
+	writeHomeConfig(t, project, ""+
+		"./b: project.txt\n"+
+		"./hook.sh:\n  source: project.sh\n  hook: startup\n")
+
+	files, _, _, err := BuildHomeFilesWithModes([]string{group, project}, vmHome, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	if got, want := string(files["/home/dev/b"].Data), "project-new\n"; got != want {
+		t.Errorf("b content = %q, want project %q", got, want)
+	}
+	if got, want := files["/home/dev/b"].Key, "./b"; got != want {
+		t.Errorf("b key = %q, want %q", got, want)
+	}
+
+	hooks, err := BuildHooks([]string{group, project}, vmHome, nil)
+	require.NoError(t, err)
+	require.Len(t, hooks, 1)
+	require.Equal(t, "/home/dev/hook.sh", hooks[0].Target)
+	require.Equal(t, filepath.Join(project, "project.sh"), hooks[0].Source)
+
+	layers, _, err := LoadLayers([]string{group, project})
+	require.NoError(t, err)
+	pairs, err := DescribeLayers(layers, vmHome, nil)
+	require.NoError(t, err)
+	wantPairs := [][2]string{
+		{"/home/dev/b", filepath.Join(project, "project.txt")},
+		{"/home/dev/hook.sh", filepath.Join(project, "project.sh")},
+	}
+	require.Equal(t, wantPairs, pairs)
 }
 
 func TestDescribeLayersProjectWinsOnOverlap(t *testing.T) {

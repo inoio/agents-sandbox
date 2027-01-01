@@ -47,7 +47,10 @@ type guard struct {
 	// directories with no input yet, so replacing an empty group with a link
 	// to another approved group is refused before a later read can borrow the
 	// outer approval at inner-group precedence.
-	groups    []GroupDir
+	groups []GroupDir
+	// fatal refuses every read when installation itself found a conflict, such
+	// as two approvals normalizing to the same path.
+	fatal     error
 	violation error
 }
 
@@ -68,11 +71,34 @@ func CaptureGroupDir(dir string) GroupDir {
 	return GroupDir{dir: lexical(dir), location: locationOf(dir)}
 }
 
+// ExactFileRoot is an approved exact-file root paired with its identity
+// captured when the source's projection was computed, so a root whose parent
+// is relinked between projection and installation is refused against the
+// captured identity rather than trusting the relinked location.
+type ExactFileRoot struct {
+	path     string
+	location rootLocation
+}
+
+// CaptureExactFileRoot records path's identity now, for
+// InstallWithGroupDirs. Capture it while computing the source's projection,
+// before approval can be followed by a replacement.
+func CaptureExactFileRoot(path string) ExactFileRoot {
+	return ExactFileRoot{path: lexical(path), location: locationOf(path)}
+}
+
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
 	current = &guard{
-		roots: nil, exactRoots: nil, reads: nil, locations: nil, exactLocations: nil, groups: nil, violation: nil,
+		roots:          nil,
+		exactRoots:     nil,
+		reads:          nil,
+		locations:      nil,
+		exactLocations: nil,
+		groups:         nil,
+		fatal:          nil,
+		violation:      nil,
 	}
 )
 
@@ -100,27 +126,56 @@ func InstallWithGroups(
 			groups = append(groups, CaptureGroupDir(dir))
 		}
 	}
-	return InstallWithGroupDirs(roots, exactFileRoots, groups, reads)
+	return InstallWithGroupDirs(roots, exactFileRoots, groups, nil, reads)
 }
 
-// InstallWithGroupDirs is InstallWithGroups with group directory identities
-// captured earlier by CaptureGroupDir. A group replaced between its projection
-// and this installation is refused against the captured identity rather than
-// accepted with the replacement's identity.
+// InstallWithGroupDirs is InstallWithGroups with group directory identities and
+// exact-file root identities captured earlier by CaptureGroupDir and
+// CaptureExactFileRoot. A root replaced between its projection and this
+// installation is refused against the captured identity rather than accepted
+// with the replacement's identity. Installation also refuses every read when
+// two approved reads normalize to the same path with different approvals, so
+// map order cannot decide which bytes are trusted.
 func InstallWithGroupDirs(
-	roots, exactFileRoots []string, groupDirs []GroupDir, reads map[string]Approval,
+	roots, exactFileRoots []string,
+	groupDirs []GroupDir,
+	exactFileLocations []ExactFileRoot,
+	reads map[string]Approval,
 ) func() {
 	normalized := make(map[string]Approval, len(reads))
-	for path, approval := range reads {
-		normalized[absolute(path)] = approval
+	var conflict error
+	for _, path := range slices.Sorted(maps.Keys(reads)) {
+		approval := reads[path]
+		normalizedPath := absolute(path)
+		if previous, seen := normalized[normalizedPath]; seen && previous != approval {
+			conflict = fmt.Errorf("%w: conflicting approvals for %s", ErrNotApproved, path)
+			break
+		}
+		normalized[normalizedPath] = approval
 	}
 	var expanded []string
 	for _, root := range roots {
 		expanded = append(expanded, rootForms(root)...)
 	}
+	capturedExact := make(map[string]rootLocation, len(exactFileLocations))
+	for _, root := range exactFileLocations {
+		if root.path != "" {
+			capturedExact[lexical(root.path)] = root.location
+		}
+	}
 	var expandedExact []string
+	var exactLocations []rootLocation
 	for _, root := range exactFileRoots {
-		expandedExact = append(expandedExact, exactFileRootForms(root)...)
+		forms := exactFileRootForms(root)
+		captured, hasCaptured := capturedExact[lexical(root)]
+		for _, form := range forms {
+			expandedExact = append(expandedExact, form)
+			if hasCaptured {
+				exactLocations = append(exactLocations, captured)
+			} else {
+				exactLocations = append(exactLocations, locationOf(form))
+			}
+		}
 	}
 	groups := make([]GroupDir, 0, len(groupDirs))
 	for _, group := range groupDirs {
@@ -139,13 +194,10 @@ func InstallWithGroupDirs(
 		// no identity and keeps the guard's existing behaviour.
 		locations[index] = locationOf(root)
 	}
-	exactLocations := make([]rootLocation, len(expandedExact))
-	for index, root := range expandedExact {
-		exactLocations[index] = locationOf(root)
-	}
 	current = &guard{
 		roots: expanded, exactRoots: expandedExact, reads: normalized,
-		locations: locations, exactLocations: exactLocations, groups: groups, violation: nil,
+		locations: locations, exactLocations: exactLocations, groups: groups,
+		fatal: conflict, violation: conflict,
 	}
 	return func() {
 		mutex.Lock()
@@ -186,6 +238,9 @@ func Violation() error {
 func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return nil, current.record(current.fatal)
+	}
 	lexicalPath := lexical(path)
 	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
 		return nil, current.record(
@@ -438,6 +493,9 @@ func ApprovalOf(data []byte) Approval {
 func Missing(paths ...string) error {
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return current.record(current.fatal)
+	}
 	for _, path := range paths {
 		lexicalPath := lexical(path)
 		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
@@ -472,6 +530,9 @@ func CheckListing(root string, listed []string, relevant func(rel string) bool) 
 	absoluteRoot := absolute(root)
 	mutex.Lock()
 	defer mutex.Unlock()
+	if current.fatal != nil {
+		return current.record(current.fatal)
+	}
 	for _, path := range slices.Sorted(maps.Keys(current.reads)) {
 		rel, _ := filepath.Rel(absoluteRoot, path)
 		if current.reads[path].Absent || found[path] || !inside(rel) || !relevant(rel) {

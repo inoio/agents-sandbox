@@ -940,6 +940,77 @@ func TestComputeGroupDanglingSymlinkIntoWorkspaceIsApprovedAbsent(t *testing.T) 
 	require.NoError(t, projectguard.Missing(link))
 }
 
+// TestComputeGroupGuardsHomeSourceThroughIntermediateWorkspaceLink pins that a
+// source spelled outside both roots but resolving through a workspace symlink
+// is projected and guarded, so retargeting the intermediate workspace link
+// requires approval and the guard refuses the changed source.
+func TestComputeGroupGuardsHomeSourceThroughIntermediateWorkspaceLink(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	workspaceRoot := filepath.Join(base, "workspace")
+	hostA := filepath.Join(base, "hostA")
+	hostB := filepath.Join(base, "hostB")
+	for _, dir := range []string{workspaceRoot, hostA, hostB} {
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+	}
+	writeFile(t, filepath.Join(hostA, "payload"), "v1\n")
+	writeFile(t, filepath.Join(hostB, "payload"), "v2\n")
+	workspaceLink := filepath.Join(workspaceRoot, "link")
+	require.NoError(t, os.Symlink(hostA, workspaceLink))
+	outside := filepath.Join(base, "outside")
+	require.NoError(t, os.Symlink(workspaceLink, outside))
+	source := filepath.Join(outside, "payload")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .payload: {source: %q}\n", source))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	input := inputAt(t, projection, source, KindFile)
+	require.Equal(t, []string{"v1"}, input.Entries)
+	require.Contains(t, projection.groupHomeSources, source)
+	approval := toApproval(projection)
+
+	require.NoError(t, os.Remove(workspaceLink))
+	require.NoError(t, os.Symlink(hostB, workspaceLink))
+	retargeted, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.False(t, Evaluate(retargeted, approval).Approved)
+
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+	_, err = projectguard.ReadFile(source, os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+// TestComputeGroupCapturesHomeSourceLocationBeforeGuardInstall pins that a home
+// source's parent relinked between its projection and guard installation is
+// refused against the location captured at projection, not accepted as the new
+// trusted baseline.
+func TestComputeGroupCapturesHomeSourceLocationBeforeGuardInstall(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	workspaceRoot := filepath.Join(base, "workspace")
+	require.NoError(t, os.MkdirAll(workspaceRoot, 0o750))
+	source := filepath.Join(workspaceRoot, "rc")
+	writeFile(t, source, "same\n")
+	writeGroupFile(t, groupDir, "config.yaml", fmt.Sprintf("home:\n  .rc: {source: %q}\n", source))
+
+	projection, err := ComputeGroup(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.Contains(t, projection.groupHomeSources, source)
+
+	renamed := filepath.Join(base, "workspace-old")
+	require.NoError(t, os.Rename(workspaceRoot, renamed))
+	require.NoError(t, os.MkdirAll(workspaceRoot, 0o750))
+	writeFile(t, source, "same\n")
+
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+	_, err = projectguard.ReadFile(source, os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+	require.Contains(t, err.Error(), "changed location")
+}
+
 func TestComputeGroupHomeManifestChangesRequireApproval(t *testing.T) {
 	type fixture struct {
 		groupDir, workspaceRoot, workspaceFile, outsideFile string

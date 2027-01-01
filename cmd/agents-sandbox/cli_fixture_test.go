@@ -168,7 +168,11 @@ func approveGroupConfigs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compute group config %s: %v", scope.Dir, err)
 		}
-		if err := projecttrust.RecordGroupApproval(scope.Dir, projection); err != nil {
+		if err := projecttrust.RecordGroupApprovals(
+			scope.Dir,
+			configpaths.Get().WorkspaceRoot(),
+			projection,
+		); err != nil {
 			t.Fatalf("record group approval %s: %v", scope.Dir, err)
 		}
 	}

@@ -44,8 +44,11 @@ host-side gate on the project layer.
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
 - Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
-  recorded in `RootState.group_trust` keyed by canonical group config dir, and never in
-  `RootState.project_trust`. The projection binds the group's first existing launcher config file
+  recorded in `RootState.group_trust` and never in `RootState.project_trust`. Shared group inputs are keyed by the
+  canonical group config dir; workspace-only `home:` source inputs (guest-writable through the current workspace
+  root but not the group config dir) are keyed by both the canonical group config dir and the workspace root, so
+  approving one project does not overwrite another project's workspace-dependent approval. The projection binds the
+  group's first existing launcher config file
   (`config.{yaml,yml,json,jsonc,json5}`, read once as both a `KindLauncherConfig` input and a
   `KindHomeManifest` input), the three consumed group env/secret files (structure only, never secret values),
   every file under each registered agent config dir tree (`agent.RegisteredConfigDirNames`, primary plus aliases
@@ -56,19 +59,23 @@ host-side gate on the project layer.
     section fails `ComputeGroup`: applying commands refuse, while non-applying commands warn and ignore the group
     under the existing policy.
   - **Workspace-root source gating:** each source is resolved by `homeconfig.ResolveManifestSource` against the
-    group's own config dir. A source whose spelled or symlink-resolved location lies inside the group config dir
-    **or inside the current workspace root** is guest-writable and contributes a `KindFile` content input —
-    including a hook script's source bytes, whose shebang read is gated with the content. A source outside both is
-    trusted host config: its path and effect are bound by the manifest entry, but its content is not part of group
-    approval.
+    group's own config dir. A source whose spelled path, resolved path, or any intermediate path visited while
+    resolving its symlinks lies inside the group config dir **or inside the current workspace root** is
+    guest-writable and contributes a `KindFile` content input — including a hook script's source bytes, whose
+    shebang read is gated with the content. A source whose resolution visits neither root is trusted host config:
+    its path and effect are bound by the manifest entry, but its content is not part of group approval.
   - **Guest-writable source edge cases:** a missing or unreadable guest-writable source is approved as absent and
     adds no content input, so provisioning skips it and it cannot appear later in the same command. A source that
-    is one of the group's or the workspace project layer's secret files is represented digest-only, never by value lines.
+    is one of the group's or the workspace project layer's secret files is represented digest-only, never by value
+    lines; changing a copied secret's value therefore changes the approved digest and asks again.
 
   The guard covers every launcher config candidate, the three env/secret files, and each guest-writable home
   source as exact file roots (matching only the named path, not children, even for a skipped directory), plus one exact subtree root per `<group>/<agent-config-dir>` — not the whole group
   directory — so an added, removed, or replaced file under a consumed agent-config tree or a guest-writable home
-  source is refused while unrelated files in a shared group directory stay readable. Approved group reads verify
+  source is refused while unrelated files in a shared group directory stay readable. The guard captures each
+  group directory's and each guest-writable home source's location identity at projection, before approval, and
+  refuses installation when two approvals normalize to one path with different digests, so a relink between
+  projection and installation cannot become the trusted baseline. Approved group reads verify
   only those consumed inputs through `projectguard`.
   Malformed agent config content is projected as content and keeps the existing read, parse-skip, and warning
   behavior; an unreadable agent config file fails `ComputeGroup`, so applying commands error while non-applying
@@ -86,15 +93,19 @@ The **whole project config layer** is gated — every input the launcher consume
   into the agent's VM config and the files mirrored verbatim (plugins, sub-configs, …).
 - the project Dockerfile.
 - the files the project layer's `home:` entries copy from a guest-writable location — a source whose
-  **resolved** path lies inside the project config directory or inside the checkout bound as `/workspace`,
-  however the entry spells it (relative, absolute, or `~/…`), startup hook scripts included. Their content
-  is gated, not only the entry: the guest can rewrite such a file, and a hook script runs in the VM. A source
-  outside both is a host path the guest cannot write; the entry value naming it is gated as launcher config.
+  **spelled, resolved, or any intermediate symlink-visited path** lies inside the project config directory or
+  inside the checkout bound as `/workspace`, however the entry spells it (relative, absolute, or `~/…`), startup
+  hook scripts included. Their content is gated, not only the entry: the guest can rewrite such a file, and a
+  hook script runs in the VM. A source whose resolution visits neither is a host path the guest cannot write; the
+  entry value naming it is gated as launcher config.
 
 Project-group `home:` entries and guest-writable sources follow the group rules in Trust model: the manifest
 entry, hook fields, and hook script source content are gated per group in `RootState.group_trust`, with a
-guest-writable source resolved inside the group config dir or the current workspace root; a source outside both
-is not content-gated. The launcher never writes a group config or home-source file automatically; group home files and hooks are provisioned and run only in the VM.
+guest-writable source whose spelled, resolved, or intermediate symlink-visited path lies inside the group config
+dir or the current workspace root; a source outside both is not content-gated. The launcher never writes a group
+config or home-source file automatically. Group home files and hooks are provisioned and run only in the VM,
+except that the explicit `config provision --target` command also writes the approved group home files and hook
+scripts into a host directory; it does not run the hooks there.
 
 Rationale: the directory sits in the guest-writable checkout, so the agent can rewrite any of it; config
 keys reach host state, and agent snippets configure the agent and its plugins, which run in the VM but can
@@ -245,7 +256,7 @@ config file once, parsed by `viperconfig.ParseLayerSettings` (as a merged layer 
 `homeconfig.ParseHomeConfig` from the same bytes, the env and secret files through the project scope's file
 joins and the `envsecret` data parsers, every agent config dir any
 registered agent reads (primary names and aliases, `agent.ConfigDirNames`), the Dockerfile, and the `home:`
-manifest through `homeconfig`, resolving each source and following symlinks before the guest-writable test.
+manifest through `homeconfig`, resolving each source and checking every visited path while following symlinks before the guest-writable test.
 Provenance is used only to build the projection; the projection and its digest are persisted (State), nothing
 else.
 

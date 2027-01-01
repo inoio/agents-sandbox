@@ -1110,13 +1110,64 @@ func TestInstallWithGroupDirsRejectsAGroupReplacedAfterCapture(t *testing.T) {
 	}
 	require.NoError(t, os.RemoveAll(innerDir))
 	require.NoError(t, os.Symlink(outerDir, innerDir))
-	t.Cleanup(InstallWithGroupDirs(nil, nil, []GroupDir{{}, captured}, reads))
+	t.Cleanup(InstallWithGroupDirs(nil, nil, []GroupDir{{}, captured}, nil, reads))
 
 	if _, err := ReadFile(filepath.Join(outerDir, "env"), os.ReadFile); err != nil {
 		t.Errorf("ReadFile(outer) = %v, want approved bytes", err)
 	}
 	_, err := ReadFile(filepath.Join(innerDir, "env"), os.ReadFile)
 	require.ErrorIs(t, err, ErrNotApproved)
+}
+
+// TestInstallWithGroupDirsRejectsConflictingApprovalsForOneNormalizedPath pins
+// that two reads entries normalizing to one path with different approvals
+// refuse installation instead of letting map order choose the trusted digest.
+func TestInstallWithGroupDirsRejectsConflictingApprovalsForOneNormalizedPath(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	linkDir := filepath.Join(base, "link")
+	write(t, filepath.Join(realDir, "env"), "GROUP=1\n")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+	t.Cleanup(InstallWithGroupDirs(nil, nil, nil, nil, nil))
+	t.Cleanup(InstallWithGroupDirs(nil, nil, nil, nil, map[string]Approval{
+		filepath.Join(realDir, "env"): ApprovalOf([]byte("GROUP=1\n")),
+		filepath.Join(linkDir, "env"): ApprovalOf([]byte("GROUP=2\n")),
+	}))
+
+	if !errors.Is(Violation(), ErrNotApproved) {
+		t.Fatalf("Violation() = %v, want ErrNotApproved", Violation())
+	}
+	if _, err := ReadFile(filepath.Join(realDir, "env"), os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile = %v, want ErrNotApproved", err)
+	}
+	if err := Missing(filepath.Join(linkDir, "env")); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("Missing = %v, want ErrNotApproved", err)
+	}
+	if err := CheckListing(realDir, nil, func(string) bool { return true }); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("CheckListing = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestInstallWithGroupDirsUsesCapturedExactFileLocation pins that an exact-file
+// root relinked between capture and installation is refused against the
+// captured identity instead of accepting the relinked location.
+func TestInstallWithGroupDirsUsesCapturedExactFileLocation(t *testing.T) {
+	base := t.TempDir()
+	oldDir := filepath.Join(base, "old")
+	newDir := filepath.Join(base, "new")
+	oldFile := filepath.Join(oldDir, "env")
+	newFile := filepath.Join(newDir, "env")
+	write(t, oldFile, "GROUP=same\n")
+	write(t, newFile, "GROUP=same\n")
+	captured := CaptureExactFileRoot(oldFile)
+	reads := map[string]Approval{oldFile: ApprovalOf([]byte("GROUP=same\n"))}
+	require.NoError(t, os.RemoveAll(oldDir))
+	require.NoError(t, os.Symlink(newDir, oldDir))
+	t.Cleanup(InstallWithGroupDirs(nil, []string{oldFile}, nil, []ExactFileRoot{captured}, reads))
+
+	_, err := ReadFile(oldFile, os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+	require.Contains(t, err.Error(), "changed location")
 }
 
 // TestInstallWithGroupsExactFileRootDoesNotCoverChildren pins that an

@@ -849,6 +849,45 @@ func TestGuestWritableComparesSpelledAndResolvedPaths(t *testing.T) {
 	}
 }
 
+// TestGuestWritableChecksEveryIntermediateSymlinkHop pins that a source spelled
+// outside the roots but resolving through a workspace symlink into a host
+// directory is guest-writable: the intermediate workspace path is checked, not
+// only the spelled and final resolved paths.
+func TestGuestWritableChecksEveryIntermediateSymlinkHop(t *testing.T) {
+	base := t.TempDir()
+	workspaceRoot := filepath.Join(base, "workspace")
+	hostDir := filepath.Join(base, "host")
+	require.NoError(t, os.MkdirAll(workspaceRoot, 0o750))
+	require.NoError(t, os.MkdirAll(hostDir, 0o750))
+	writeFile(t, filepath.Join(hostDir, "payload"), "host\n")
+	workspaceLink := filepath.Join(workspaceRoot, "link")
+	require.NoError(t, os.Symlink(hostDir, workspaceLink))
+	outsideLink := filepath.Join(base, "outside")
+	require.NoError(t, os.Symlink(workspaceLink, outsideLink))
+
+	spelled := filepath.Join(outsideLink, "payload")
+	resolved := filepath.Join(hostDir, "payload")
+	require.False(t, within(workspaceRoot, spelled))
+	require.False(t, within(workspaceRoot, resolved))
+	require.True(t, guestWritable(spelled, workspaceRoot))
+}
+
+// TestGuestWritableCountsHopsBeforeASymlinkLoop pins that a source resolution
+// that visits a root before hitting a symlink cycle is still guest-writable.
+func TestGuestWritableCountsHopsBeforeASymlinkLoop(t *testing.T) {
+	base := t.TempDir()
+	workspaceRoot := filepath.Join(base, "workspace")
+	require.NoError(t, os.MkdirAll(workspaceRoot, 0o750))
+	first := filepath.Join(workspaceRoot, "first")
+	second := filepath.Join(workspaceRoot, "second")
+	require.NoError(t, os.Symlink(second, first))
+	require.NoError(t, os.Symlink(first, second))
+	outside := filepath.Join(base, "outside")
+	require.NoError(t, os.Symlink(first, outside))
+
+	require.True(t, guestWritable(filepath.Join(outside, "payload"), workspaceRoot))
+}
+
 // TestWithResolvedStopsOnASymlinkLoop pins that a symlink cycle degrades to
 // the spelled path instead of recursing forever.
 func TestWithResolvedStopsOnASymlinkLoop(t *testing.T) {

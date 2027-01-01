@@ -668,6 +668,56 @@ func TestLoadConfigFilesMergesGroupHomeAndHooksInPrecedenceOrder(t *testing.T) {
 	}
 }
 
+// TestLoadConfigFilesNormalizesGroupAndProjectHomeTargetSpellings pins that a
+// group target "b" and a project target "./b" resolve to one VM target before
+// precedence, so the project bytes and hook win and only one hook is emitted.
+func TestLoadConfigFilesNormalizesGroupAndProjectHomeTargetSpellings(t *testing.T) {
+	outerConfigDir, _, projectRoot := withNestedGroupAgentConfigs(t)
+	projectConfigDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	a, _ := agent.Lookup("opencode2")
+	testutil.WriteFile(t, outerConfigDir, "group.txt", "group\n")
+	testutil.WriteFile(t, outerConfigDir, "group-hook.sh", "#!/bin/sh\necho group\n")
+	testutil.WriteFile(t, projectConfigDir, "project.txt", "project\n")
+	testutil.WriteFile(t, projectConfigDir, "project-hook.sh", "#!/bin/sh\necho project\n")
+	testutil.WriteFile(t, outerConfigDir, "config.yaml",
+		"home:\n"+
+			"  b: group.txt\n"+
+			"  hook.sh:\n"+
+			"    source: group-hook.sh\n"+
+			"    hook: startup\n")
+	testutil.WriteFile(t, projectConfigDir, "config.yaml",
+		"home:\n"+
+			"  ./b: project.txt\n"+
+			"  ./hook.sh:\n"+
+			"    source: project-hook.sh\n"+
+			"    hook: startup\n")
+
+	ui := termiotest.NewTestMock(t)
+	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", t.TempDir(), VMHomeDir, &ui, true)
+	if err != nil {
+		t.Fatalf("LoadConfigFilesForHost: %v", err)
+	}
+	target := filepath.Join(VMHomeDir, "b")
+	if got, want := string(cf.HomeFiles[target]), "project\n"; got != want {
+		t.Errorf("HomeFiles[%s] = %q, want %q", target, got, want)
+	}
+	if got, want := cf.HomeDeclarations[target].ConfigFile, filepath.Join(
+		configpaths.ProjectConfigDir,
+		"config.yaml",
+	); got != want {
+		t.Errorf("HomeDeclarations[%s].ConfigFile = %q, want %q", target, got, want)
+	}
+	if len(cf.Hooks) != 1 {
+		t.Fatalf("Hooks = %+v, want one hook", cf.Hooks)
+	}
+	if got, want := cf.Hooks[0].Target, filepath.Join(VMHomeDir, "hook.sh"); got != want {
+		t.Errorf("Hooks[0].Target = %q, want %q", got, want)
+	}
+	if got, want := cf.Hooks[0].Source, filepath.Join(configpaths.ProjectConfigDir, "project-hook.sh"); got != want {
+		t.Errorf("Hooks[0].Source = %q, want %q", got, want)
+	}
+}
+
 // TestLoadConfigFilesReportsMissingGroupHomeSource pins that a missing relative
 // source declared by a group config warns with the existing missing-source
 // text and omits the VM target.

@@ -104,6 +104,14 @@ type Projection struct {
 	// groupHomeSources are the guest-writable home: sources ComputeGroup
 	// projected, guarded as exact files so unrelated files stay readable.
 	groupHomeSources []string
+	// groupWorkspaceSources are the group home sources that are guest-writable
+	// only through the current workspace root, not the group config dir; their
+	// approval is keyed by both the group dir and the workspace root.
+	groupWorkspaceSources []string
+	// groupHomeLocations record each group home source's identity captured when
+	// ComputeGroup projected it, so the guard verifies later reads against it
+	// instead of sampling the source location at installation.
+	groupHomeLocations map[string]projectguard.ExactFileRoot
 }
 
 // Empty reports whether the project layer contributes nothing the launcher
@@ -221,7 +229,10 @@ func (c inputCollector) projection() Projection {
 	for _, key := range slices.Sorted(maps.Keys(c.byKey)) {
 		inputs = append(inputs, c.byKey[key])
 	}
-	return Projection{Inputs: inputs, reads: c.reads, groupDirIdentity: nil, groupHomeSources: nil}
+	return Projection{
+		Inputs: inputs, reads: c.reads, groupDirIdentity: nil, groupHomeSources: nil,
+		groupWorkspaceSources: nil, groupHomeLocations: nil,
+	}
 }
 
 // readParsedFile reads a file the projection parses, once, and records the
@@ -477,6 +488,10 @@ type GuardLayer struct {
 	// captured when their projections were computed. GuardLayers verifies later
 	// reads against that identity instead of sampling it at installation.
 	GroupLocations []projectguard.GroupDir
+	// ExactFileLocations are approved exact-file roots paired with the identity
+	// captured when their projections were computed, so relinking a home
+	// source's parent between projection and installation is refused.
+	ExactFileLocations []projectguard.ExactFileRoot
 }
 
 // GuardLayers makes the run verify every later read of the approved layers
@@ -489,6 +504,7 @@ func GuardLayers(layers ...GuardLayer) {
 	var roots []string
 	var exactFileRoots []string
 	var groupLocations []projectguard.GroupDir
+	var exactFileLocations []projectguard.ExactFileRoot
 	reads := map[string]projectguard.Approval{}
 	for _, layer := range layers {
 		for _, root := range layer.Roots {
@@ -507,17 +523,23 @@ func GuardLayers(layers ...GuardLayer) {
 			}
 		}
 		groupLocations = append(groupLocations, layer.GroupLocations...)
+		exactFileLocations = append(exactFileLocations, layer.ExactFileLocations...)
 		maps.Copy(reads, layer.Projection.reads)
 	}
-	projectguard.InstallWithGroupDirs(roots, exactFileRoots, groupLocations, reads)
+	projectguard.InstallWithGroupDirs(roots, exactFileRoots, groupLocations, exactFileLocations, reads)
 }
 
 // guestWritable reports whether path lies inside one of the guest-writable
-// roots, comparing each as spelled and with symlinks resolved.
+// roots, comparing each root as spelled and with symlinks resolved, and the
+// source at every path visited while resolving it — including each intermediate
+// symlink hop — so a source that passes through a workspace link into a host
+// directory is still guest-writable. A symlink loop counts the paths visited
+// before the loop was detected.
 func guestWritable(path string, roots ...string) bool {
+	pathForms := visitedResolutionPaths(path)
 	for _, root := range roots {
 		for _, rootForm := range withResolved(root) {
-			for _, pathForm := range withResolved(path) {
+			for _, pathForm := range pathForms {
 				if within(rootForm, pathForm) {
 					return true
 				}
@@ -525,6 +547,76 @@ func guestWritable(path string, roots ...string) bool {
 		}
 	}
 	return false
+}
+
+// visitedResolutionPaths returns every path visited while resolving path, one
+// symlink hop at a time: the spelled path, its absolute spelling, each resolved
+// prefix and intermediate symlink target, and the final resolved path. A
+// resolution error or symlink loop keeps the paths visited up to that point.
+func visitedResolutionPaths(path string) []string {
+	visited := []string{path}
+	walkPath := path
+	if absolutePath, err := filepath.Abs(path); err == nil {
+		walkPath = absolutePath
+		if absolutePath != path {
+			visited = append(visited, absolutePath)
+		}
+	}
+	_, _ = resolveVisitedPath(filepath.Clean(walkPath), 0, &visited)
+	return visited
+}
+
+// resolveVisitedPath resolves one path component at a time, appending every
+// visited candidate and symlink target to visited, and returns the resolution.
+func resolveVisitedPath(path string, depth int, visited *[]string) (string, bool) {
+	if depth > maxSymlinkDepth {
+		return "", false
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(filepath.Clean(path), volume)
+	current := volume
+	if strings.HasPrefix(rest, string(filepath.Separator)) {
+		current += string(filepath.Separator)
+		rest = strings.TrimPrefix(rest, string(filepath.Separator))
+	}
+	components := strings.Split(rest, string(filepath.Separator))
+	for index, component := range components {
+		if component == "" || component == "." {
+			continue
+		}
+		if component == ".." {
+			current = filepath.Dir(current)
+			continue
+		}
+		candidate := filepath.Join(current, component)
+		*visited = append(*visited, candidate)
+		info, err := lstatPath(candidate)
+		if err != nil {
+			remaining := append([]string{candidate}, components[index+1:]...)
+			final := filepath.Clean(filepath.Join(remaining...))
+			*visited = append(*visited, final)
+			return final, true
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			current = candidate
+			continue
+		}
+		target, err := readlinkPath(candidate)
+		if err != nil {
+			return "", false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(candidate), target)
+		}
+		target = filepath.Clean(target)
+		*visited = append(*visited, target)
+		resolvedTarget, ok := resolveVisitedPath(target, depth+1, visited)
+		if !ok {
+			return "", false
+		}
+		current = resolvedTarget
+	}
+	return current, true
 }
 
 // withResolved returns path and, when it resolves, its symlink-free form. A

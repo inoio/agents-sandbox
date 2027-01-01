@@ -700,7 +700,7 @@ func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
 		)
 	}
 	firstProjection := mustGroupProjection(t, groupConfig)
-	firstApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	firstApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot)
 	if err != nil || !found {
 		t.Fatalf("load group approval: found %v, err %v", found, err)
 	}
@@ -740,7 +740,7 @@ func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
 	if err := f.gate(t, cmdRun); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
 		t.Fatalf("gate after home change without terminal = %v, want ErrGroupApprovalRequired", err)
 	}
-	if approval, _, err := projecttrust.LoadGroupApproval(groupConfig); err != nil {
+	if approval, _, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot); err != nil {
 		t.Fatal(err)
 	} else if diff := cmp.Diff(firstApproval, approval); diff != "" {
 		t.Errorf("a refused change altered the recorded approval (-want +got):\n%s", diff)
@@ -761,7 +761,7 @@ func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
 	if !prompted {
 		t.Error("re-approval did not prompt")
 	}
-	newApproval, found, err := projecttrust.LoadGroupApproval(groupConfig)
+	newApproval, found, err := projecttrust.LoadGroupApprovals(groupConfig, workspaceRoot)
 	if err != nil || !found {
 		t.Fatalf("load new group approval: found %v, err %v", found, err)
 	}
@@ -771,6 +771,87 @@ func TestGateApprovesGroupHomeManifestAndReapprovesOnChange(t *testing.T) {
 	requireGroupFileUnchanged(t, groupConfigPath, "re-approval gate group config", finalConfigBytes)
 	requireGroupFileUnchanged(t, groupSource, "re-approval gate group source", finalGroupSourceBytes)
 	requireGroupFileUnchanged(t, workspaceSource, "re-approval gate workspace source", finalWorkspaceSourceBytes)
+}
+
+// TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace pins that approving
+// a group's workspace-only home source in one workspace does not overwrite the
+// approval recorded for another workspace: approving from project A, then
+// project B, then running from project A again needs no prompt.
+func TestGateKeepsWorkspaceOnlyGroupHomeApprovalsPerWorkspace(t *testing.T) {
+	homeDir := t.TempDir()
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	t.Setenv("HOME", homeDir)
+	home, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectA := filepath.Join(groupRoot, "projA")
+	projectB := filepath.Join(groupRoot, "projB")
+	for _, dir := range []string{groupConfig, projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceA := filepath.Join(projectA, "a.txt")
+	sourceB := filepath.Join(projectB, "b.txt")
+	testutil.WriteFile(t, projectA, "a.txt", "a-v1\n")
+	testutil.WriteFile(t, projectB, "b.txt", "b-v1\n")
+	testutil.WriteYAML(t, groupConfig, "config.yaml", map[string]any{
+		"home": map[string]any{
+			".a-home": sourceA,
+			".b-home": sourceB,
+		},
+	})
+	configpathstest.WithRealConfigPaths(t)
+	currentProject := ""
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return currentProject, true })
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	var prompts []string
+	ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, message)
+		return "a", nil
+	}
+	f := gateFixture{root: buildRootCmd(ui), ui: ui}
+	t.Cleanup(projectguard.Install(nil, nil))
+
+	runFrom := func(project string) {
+		t.Helper()
+		currentProject = project
+		t.Chdir(project)
+	}
+	runFrom(projectA)
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate in project A: %v", err)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "a-v1") {
+		t.Fatalf("project A prompts = %d %q, want one naming a-v1", len(prompts), prompts)
+	}
+
+	runFrom(projectB)
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate in project B: %v", err)
+	}
+	if len(prompts) != 2 || !strings.Contains(prompts[1], "b-v1") {
+		t.Fatalf("project B prompts = %d %q, want one naming b-v1", len(prompts), prompts)
+	}
+
+	runFrom(projectA)
+	ui.IsInteractiveResult = false
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("prompted for an already approved workspace")
+		return "", nil
+	}
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("second gate in project A: %v", err)
+	}
+	if !slices.Contains(groupDirsInEffect(), groupConfig) {
+		t.Errorf("approved group not in effect in project A: %v", groupDirsInEffect())
+	}
 }
 
 // TestGateDryRunLeavesUnapprovedGroupHomeOut pins that a dry run reports an

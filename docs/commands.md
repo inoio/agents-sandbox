@@ -575,10 +575,10 @@ Each host file is listed as `merged` (its VM path is the main config path, recon
 
 Materialize the agent's provisioned config into a host directory instead of a VM. It writes exactly the files the
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
-copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
-a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
-If the target reaches your own home, the command still writes into it but does not delete your agent config files
-there.
+copy, and the `home:` files and hook scripts — under the target directory, mapping each VM path to the same relative
+path. It does not run the hook scripts there. Used to seed a machine that runs the agent directly, or another
+host-side tool that needs the provisioned config without a VM. If the target reaches your own home, the command
+still writes into it but does not delete your agent config files there.
 
 ```console
 agents-sandbox config provision --target /home/dev

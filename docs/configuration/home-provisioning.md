@@ -28,7 +28,9 @@ resolved as follows:
 - **otherwise** — relative to the config file that declares it (for a project group, its `.agents-sandbox/` directory)
 
 Layering: the project config overrides the per-slug user config, which overrides the project-group configs (outer
-to inner), which override the generic user config, **per target**.
+to inner), which override the generic user config, **per target**. Targets are normalized before precedence is
+applied, so equivalent spellings such as `b` and `./b` name one mapping and the later scope wins for both bytes and
+hooks.
 Targets must stay within the VM home
 (`..` traversal, absolute paths, and `~`-prefixed targets are rejected — targets are already relative to the home
 directory, so `~/fdsa` should be written as `fdsa`), and the active agent's merged-config path is reserved (for
@@ -259,11 +261,13 @@ was already missing), so the next run retries the boot hooks and setup even on t
 interrupted `ready` hook. Run `agents-sandbox stop` and start it again to rerun them explicitly.
 
 Project-group `home:` entries and hooks follow the same rules, with their relative sources resolved against the
-declaring group directory. The group's `home:` manifest and the guest-writable sources it copies (a source inside
-the group config dir or the workspace directory) are approved per group under [Shared project groups]({% link configuration/launcher.md %}#shared-project-groups):
+declaring group directory. The group's `home:` manifest and the guest-writable sources it copies (a source whose
+spelled path, resolved path, or any intermediate path it resolves through is inside the group config dir or the
+workspace directory) are approved per group under [Shared project groups]({% link configuration/launcher.md %}#shared-project-groups):
 an unapproved group's home mappings and hooks are omitted (previews and non-applying commands warn about the group,
 applying commands ask or refuse without a terminal). The launcher never writes a project group's config or
-home-source files automatically.
+home-source files automatically; `config provision --target` explicitly materializes the approved home files and
+hook scripts into a host directory without running the hooks.
 
 Run `agents-sandbox config home` to list the resolved VM target → host source mappings, including project-group
 mappings; an unapproved group is warned about and omitted.

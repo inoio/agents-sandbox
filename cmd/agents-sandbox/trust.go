@@ -77,11 +77,12 @@ func gateProjectConfig(
 	var guardLayers []projecttrust.GuardLayer
 	if projectApproved {
 		guardLayers = append(guardLayers, projecttrust.GuardLayer{
-			Projection:     decision.Current,
-			Roots:          []string{withProject().ProjectConfigDirAbs()},
-			ExactFileRoots: nil,
-			GroupDirs:      nil,
-			GroupLocations: nil,
+			Projection:         decision.Current,
+			Roots:              []string{withProject().ProjectConfigDirAbs()},
+			ExactFileRoots:     nil,
+			GroupDirs:          nil,
+			GroupLocations:     nil,
+			ExactFileLocations: nil,
 		})
 	}
 	for _, layer := range groupLayers {
@@ -139,7 +140,7 @@ func resolveGroupLayer(
 		))
 		return approvedGroupLayer{}, false, nil
 	}
-	approval, _, _ := projecttrust.LoadGroupApproval(groupDir)
+	approval, _, _ := projecttrust.LoadGroupApprovals(groupDir, workspaceRoot)
 	decision := projecttrust.Evaluate(projection, approval)
 	if decision.Approved {
 		return approvedGroupLayer{Dir: groupDir, Projection: decision.Current}, true, nil
@@ -151,7 +152,7 @@ func resolveGroupLayer(
 		ui.Warn(projecttrust.RenderGroupChanges(decision, groupDir) +
 			"\nIt needs your approval before a run uses it; this preview leaves it out.")
 	default:
-		if err := projecttrust.ApproveGroup(ui, groupDir, decision); err != nil {
+		if err := projecttrust.ApproveGroupForWorkspace(ui, groupDir, workspaceRoot, decision); err != nil {
 			return approvedGroupLayer{}, false, err
 		}
 		return approvedGroupLayer{Dir: groupDir, Projection: decision.Current}, true, nil
