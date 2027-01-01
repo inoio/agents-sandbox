@@ -2042,6 +2042,28 @@ func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *test
 	}
 }
 
+// defaultRecorder keeps the default answer each Confirm offers.
+type defaultRecorder struct {
+	*termiotest.Mock
+
+	defaults []bool
+}
+
+func (r *defaultRecorder) Confirm(prompt string, defaultYes bool) (bool, error) {
+	r.defaults = append(r.defaults, defaultYes)
+	return r.Mock.Confirm(prompt, defaultYes)
+}
+
+func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
+	ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: nil})
+
+	if !slices.Equal(ui.defaults, []bool{true}) {
+		t.Errorf("defaults = %v, want the offer to default to yes", ui.defaults)
+	}
+}
+
 func TestCreateReferencedSecretsDeclinesWhenThePromptFails(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
 
