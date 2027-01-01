@@ -71,18 +71,17 @@ func TestChoosePluginAsksToImportOrLeaveOutNamingTheLostCheck(t *testing.T) {
 	}
 }
 
+// The question about an entry that cannot be imported names its cause and the
+// cost of leaving it out, and nothing else: how to use it anyway stays with the
+// left-out report and the docs.
 func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
-	const learnRefuses = "learn mode then refuses to save changes to that file"
 	for _, refused := range []struct {
 		kind  transfer.PluginKind
-		wants []string
+		cause string
 	}{
-		{transfer.PluginLocalPath, []string{"it is a local path", "copy the plugin file or directory into `/s/opencode2/plugins/`"}},
-		{transfer.PluginWithOptions, []string{"it carries options", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses}},
-		{transfer.PluginOtherSource, []string{
-			"an exact version", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses,
-			"a plain package name needs `plugins.**` in `learn.safe-key-patterns`",
-		}},
+		{transfer.PluginLocalPath, "it is a local path"},
+		{transfer.PluginWithOptions, "it carries options"},
+		{transfer.PluginOtherSource, "an exact version"},
 	} {
 		offer := firstrun.PluginOffer{
 			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
@@ -94,9 +93,38 @@ func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
 			if got := choosePlugin(ui, offer); got != want {
 				t.Errorf("kind %v answer %v decided %v, want %v", refused.kind, answer, got, want)
 			}
-			requireInPrompt(t, ui.ConfirmCalls[0], append(refused.wants,
+			requireInPrompt(t, ui.ConfirmCalls[0], append([]string{refused.cause},
 				"the plugin `p` cannot be imported", "Import the rest without it?",
 				"such as before a tool call, is then missing")...)
+			for _, gone := range []string{
+				"To use it, ", "learn mode then refuses to save", "learn.safe-key-patterns",
+			} {
+				if strings.Contains(ui.ConfirmCalls[0], gone) {
+					t.Errorf("kind %v prompt = %q, want no %q", refused.kind, ui.ConfirmCalls[0], gone)
+				}
+			}
+		}
+	}
+}
+
+// An entry that cannot be imported defaults to going on without it: Enter keeps
+// the rest of the import, and only an explicit no, like a prompt that fails,
+// ends it. The importable entry keeps its no default, since accepting it runs
+// unreviewed code.
+func TestChoosePluginDefaultsToKeepingTheRestWhenTheEntryCannotBeImported(t *testing.T) {
+	for _, kind := range []transfer.PluginKind{
+		transfer.PluginLocalPath, transfer.PluginWithOptions, transfer.PluginOtherSource,
+	} {
+		ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
+
+		if got := choosePlugin(ui, firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: kind},
+		}); got != firstrun.PluginLeaveOut {
+			t.Errorf("kind %v decided %v, want leave out", kind, got)
+		}
+		if !slices.Equal(ui.defaults, []bool{true}) {
+			t.Errorf("kind %v defaults = %v, want the rest question to default to yes", kind, ui.defaults)
 		}
 	}
 }
@@ -2073,8 +2101,9 @@ func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
 	}
 }
 
-// Only the secret offer defaults to yes: each of these lets the host's code or
-// an unreviewed file into the sandbox.
+// Only the secret offer defaults to yes: the plugin offer does for an entry it
+// cannot import, which keeps the rest without running it. Each question below
+// lets the host's code or an unreviewed file into the sandbox.
 func TestImportQuestionsAboutCodeDefaultToNo(t *testing.T) {
 	var commands firstrun.CommandOffer
 	var hooks firstrun.HookOffer
