@@ -402,7 +402,7 @@ exhausts at the largest runner image or spends the RAM — while `/opt` is disk-
 socket budget. The `msb-reuse-root` target creates it as the current user where the parent allows it and otherwise
 prints the `sudo install -d` command. The root may not sit under a
 group- or other-writable ancestor: microsandbox refuses such a storage root as vulnerable to path substitution, so the
-hosted `msb` workflow overrides the default with `$HOME/asb-reuse` (the runner image's `/opt` is group-writable) and
+hosted `msb` workflow overrides the default with `$HOME/asb` (the runner image's `/opt` is group-writable, and `$HOME/asb-reuse/smoke` left no room for the 52-byte suffix under the 104-byte `sun_path` limit) and
 runs under `umask 022`. The default (unset) is a fresh
 root removed after the run; the reused directory is left in place. A reused root is held under an exclusive lock beside it for
 the run's lifetime, so a second run that shares the root waits rather than racing: the run that finishes first
