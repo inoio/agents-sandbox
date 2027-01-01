@@ -812,8 +812,15 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 		piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
 		"a custom provider among the entries asks at every import",
 	)
-	require.False(t, piAsksProviderOf(entries(wrongKind), nil), "a non-string entry names no provider")
-	require.False(t, piAsksProviderOf(entries(), nil), "an empty list names no provider")
+	provider, names := piUnnamedProviderOf(entries(wrongKind), nil)
+	require.False(t, names, "a non-string entry names no provider")
+	require.Empty(t, provider)
+	provider, names = piUnnamedProviderOf(entries(), nil)
+	require.False(t, names, "an empty list names no provider")
+	require.Empty(t, provider)
+	provider, names = piUnnamedProviderOf(entries(stringAt("corp/model")), nil)
+	require.True(t, names, "the first provider an element names outside the allowlist decides")
+	require.Equal(t, "corp", provider)
 
 	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
 

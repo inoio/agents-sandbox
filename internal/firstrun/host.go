@@ -177,14 +177,8 @@ func strictUnitMembers(agentName, hostHome string, strictTransfer bool, selected
 	if _, strict := strictTransferPolicy(agentName, strictTransfer); !strict {
 		return nil
 	}
-	profile, found := agent.Lookup(agentName)
-	if !found {
-		return nil // gomutants:disable-next-line RETURN_ZERO reason="strictTransferPolicy found a policy, so the profile exists"
-	}
-	unit, declared := agent.ConfigUnitOf(profile)
-	if !declared {
-		return nil // gomutants:disable-next-line RETURN_ZERO reason="a strict policy exists only beside a declared unit, so no enumeration reads this"
-	}
+	profile, _ := agent.Lookup(agentName)
+	unit, _ := agent.ConfigUnitOf(profile)
 	var members []hostFile
 	for _, rel := range unit.HomePaths() {
 		if selected[rel] {

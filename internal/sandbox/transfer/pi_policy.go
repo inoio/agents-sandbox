@@ -426,18 +426,6 @@ func piUnqualifiedModelNote() settingEffect {
 	)
 }
 
-// piAsksProviderOf reports whether any element of the array names a provider
-// pi does not build in and the document does not declare.
-func piAsksProviderOf(node *configdecode.TransferValue, document *configdecode.TransferDocument) bool {
-	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
-		if element.Kind != configdecode.TransferString {
-			return false
-		}
-		provider, _, qualified := piModelProviderOf(element.Scalar)
-		return qualified && !piProviderKnownInDocument(document, provider)
-	})
-}
-
 // piAsksUnqualifiedOf reports whether any element of the list names no
 // provider, which pi matches against every provider it has.
 func piAsksUnqualifiedOf(node *configdecode.TransferValue) bool {

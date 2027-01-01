@@ -347,7 +347,7 @@ func piBaseURLEffect(
 		return effect
 	case piEndpointLoopback:
 		return undecided
-	case piEndpointRemote:
+	default:
 	}
 	reviewedHost := strings.EqualFold(strings.ToLower(endpoint.Hostname()),
 		strings.ToLower(builtinHostOf(keyPath[1])))
@@ -467,7 +467,10 @@ func piModelInputsDecision(_ []string, node *configdecode.TransferValue, _ *Poli
 	case configdecode.TransferArray:
 		return allow()
 	case configdecode.TransferString:
-		return wordIn(node, slices.Contains(piModalities, node.Scalar))
+		if !slices.Contains(piModalities, node.Scalar) {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		return allow()
 	default:
 		return refuse(ReasonValueOutsideDomain)
 	}
@@ -480,12 +483,13 @@ func piModelTypeRow(node *configdecode.TransferValue) Decision {
 }
 
 // piLevelValueDecision judges a thinking level's provider value: pi sends a
-// string to the provider and hides the level on null, so either kind travels.
+// plain string to the provider and hides the level on null, so either kind
+// travels; an opaque run is no level spelling pi reads anywhere.
 func piLevelValueDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferNull {
 		return allow()
 	}
-	if node.Kind == configdecode.TransferString {
+	if node.Kind == configdecode.TransferString && !holdsOpaqueRun(node.Scalar) {
 		return allow()
 	}
 	return refuse(ReasonValueOutsideDomain)
@@ -663,6 +667,9 @@ func piAPIKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 	if !hasEndpoint {
 		if slices.Contains(piBuiltinProviders, provider) {
 			return refuseOutsideDomain(piUnpinnedBuiltin)
+		}
+		if baseURL := lookupMember(ctx.Document, piUnitProviderKey, provider, piModelsEndpointKey); baseURL != nil {
+			return refuseOutsideDomain(piUnreadableEndpoint)
 		}
 		decision := refuse(ReasonCredentialUnclassified)
 		decision.Meaning = piHostlessKey
