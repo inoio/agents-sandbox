@@ -36,6 +36,7 @@ only the one-time opt-in copy in [legacy-runtime-migration.md](legacy-runtime-mi
   Volumes are persistent user data, not
   cache, so the data dir is the right scope (not the cache dir; the state dir is
   semantically for state).
+- The switch to the short home moves nothing: an earlier runtime home at the standard path stays on disk, untouched.
 - agents-sandbox sets `MSB_HOME` to this directory at CLI startup, before any
   SDK call, so the FFI cache, runtime database, VM records, volumes, and images
   all live there. The SDK-pinned runtime is provisioned into it via the existing

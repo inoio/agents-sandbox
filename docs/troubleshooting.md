@@ -251,15 +251,8 @@ The image is local, so there is nothing to pull. A cache entry written by the pr
 To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
 
 ```console
-runtime_home="$HOME/.local/share/agents-sandbox/msb"
-if [ -n "${XDG_DATA_HOME:-}" ] && [ "${XDG_DATA_HOME#/}" != "$XDG_DATA_HOME" ]; then
-  runtime_home="$XDG_DATA_HOME/agents-sandbox/msb"
-elif [ -z "${XDG_DATA_HOME:-}" ]; then
-  max_home=23
-  if [ "$(uname -s)" = Darwin ]; then max_home=19; fi
-  if [ "${#HOME}" -gt "$max_home" ]; then runtime_home="$HOME/.asb/msb"; fi
-fi
-rm "$runtime_home/.agents-sandbox/image-cache.version"
+# Use the runtime home that `agents-sandbox doctor` names.
+rm ~/.local/share/agents-sandbox/msb/.agents-sandbox/image-cache.version
 agents-sandbox run
 ```
 
