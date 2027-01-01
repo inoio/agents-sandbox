@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -274,6 +276,72 @@ func PullRequestHead(ctx context.Context, runner Runner, pr int) (string, error)
 		return "", err
 	}
 	return view.HeadRefOid, nil
+}
+
+// PullRequestRef is the PR head commit and base branch GitHub reports.
+type PullRequestRef struct {
+	HeadSHA string
+	BaseRef string
+}
+
+// PullRequestHeadAndBase returns the head commit and base branch GitHub reports for pr.
+func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullRequestRef, error) {
+	var view struct {
+		HeadRefOid  string `json:"headRefOid"`
+		BaseRefName string `json:"baseRefName"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"headRefOid,baseRefName",
+	); err != nil {
+		return PullRequestRef{}, err
+	}
+	return PullRequestRef{HeadSHA: view.HeadRefOid, BaseRef: view.BaseRefName}, nil
+}
+
+// BranchRequiredCheckContexts returns the required status check contexts from
+// the effective rulesets of branch.
+func BranchRequiredCheckContexts(ctx context.Context, runner Runner, branch string) ([]string, error) {
+	path := fmt.Sprintf("repos/{owner}/{repo}/rules/branches/%s", url.PathEscape(branch))
+	var rules []struct {
+		Type       string `json:"type"`
+		Parameters struct {
+			RequiredStatusChecks []struct {
+				Context string `json:"context"`
+			} `json:"required_status_checks"`
+		} `json:"parameters"`
+	}
+	if err := RunJSON(ctx, runner, &rules, apiCommand, path); err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		return nil, errors.New("unrecognized rules payload")
+	}
+	seen := make(map[string]struct{})
+	contexts := make([]string, 0)
+	for _, rule := range rules {
+		if rule.Type != "required_status_checks" {
+			continue
+		}
+		for _, check := range rule.Parameters.RequiredStatusChecks {
+			if check.Context == "" {
+				return nil, errors.New("required status check context is empty")
+			}
+			if _, ok := seen[check.Context]; ok {
+				continue
+			}
+			seen[check.Context] = struct{}{}
+			contexts = append(contexts, check.Context)
+		}
+	}
+	slices.Sort(contexts)
+	return contexts, nil
 }
 
 // IssueComments reads every issue comment on pr.

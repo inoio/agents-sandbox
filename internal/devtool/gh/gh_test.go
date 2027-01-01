@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -578,6 +579,107 @@ func TestTypeQueriesPropagateErrors(t *testing.T) {
 	if _, err := PullRequestHead(context.Background(), failing, 7); !errors.Is(err, wantErr) {
 		t.Fatalf("PullRequestHead error = %v, want %v", err, wantErr)
 	}
+}
+
+func TestPullRequestHeadAndBase(t *testing.T) {
+	t.Run("decodes head and base", func(t *testing.T) {
+		var gotArgs string
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			gotArgs = fmt.Sprint(args)
+			return `{"headRefOid":"abc123","baseRefName":"main"}`, nil
+		})
+		ref, err := PullRequestHeadAndBase(context.Background(), runner, 7)
+		if err != nil {
+			t.Fatalf("PullRequestHeadAndBase: %v", err)
+		}
+		if ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
+			t.Fatalf("PullRequestRef = %+v", ref)
+		}
+		if gotArgs != "[pr view 7 --json headRefOid,baseRefName]" {
+			t.Fatalf("args = %s", gotArgs)
+		}
+	})
+
+	t.Run("propagates errors", func(t *testing.T) {
+		wantErr := errors.New("gh failed")
+		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "", wantErr
+		})
+		if _, err := PullRequestHeadAndBase(context.Background(), runner, 7); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestBranchRequiredCheckContexts(t *testing.T) {
+	t.Run("unions sorts dedupes and filters rule types", func(t *testing.T) {
+		var gotArgs string
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			gotArgs = fmt.Sprint(args)
+			return `[
+				{"type":"deletion"},
+				{"type":"required_status_checks","parameters":{"required_status_checks":[
+					{"context":"test","integration_id":15368},
+					{"context":"lint","integration_id":15368},
+					{"context":"test","integration_id":15368}
+				]}},
+				{"type":"required_status_checks","parameters":{"required_status_checks":[
+					{"context":"hermetic"},
+					{"context":"integration (docker build)"}
+				]}}
+			]`, nil
+		})
+		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "release/1.2")
+		if err != nil {
+			t.Fatalf("BranchRequiredCheckContexts: %v", err)
+		}
+		want := []string{"hermetic", "integration (docker build)", "lint", "test"}
+		if !slices.Equal(contexts, want) {
+			t.Fatalf("contexts = %v, want %v", contexts, want)
+		}
+		if gotArgs != "[api repos/{owner}/{repo}/rules/branches/release%2F1.2]" {
+			t.Fatalf("args = %s", gotArgs)
+		}
+	})
+
+	t.Run("no matching rules returns empty", func(t *testing.T) {
+		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+			return `[{"type":"deletion"}]`, nil
+		})
+		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "main")
+		if err != nil || len(contexts) != 0 {
+			t.Fatalf("contexts = %v, %v; want empty, nil", contexts, err)
+		}
+	})
+
+	t.Run("rejects null malformed and empty context", func(t *testing.T) {
+		cases := map[string]string{
+			"null":          `null`,
+			"malformed":     `{`,
+			"empty context": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":""}]}}]`,
+			"number":        `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":5}]}}]`,
+		}
+		for name, body := range cases {
+			t.Run(name, func(t *testing.T) {
+				runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+					return body, nil
+				})
+				if _, err := BranchRequiredCheckContexts(context.Background(), runner, "main"); err == nil {
+					t.Fatalf("BranchRequiredCheckContexts accepted %s", body)
+				}
+			})
+		}
+	})
+
+	t.Run("propagates API errors", func(t *testing.T) {
+		wantErr := errors.New("gh failed")
+		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "", wantErr
+		})
+		if _, err := BranchRequiredCheckContexts(context.Background(), runner, "main"); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
 }
 
 func TestCollaboratorPermission(t *testing.T) {
