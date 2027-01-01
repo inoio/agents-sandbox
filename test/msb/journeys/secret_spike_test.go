@@ -3,6 +3,7 @@ package journeys
 import "testing"
 
 func TestSecretSpikeHasSetupForEveryHarnessAndOptsInBeforeItsOwnProject(t *testing.T) {
+	t.Parallel()
 	if secretSpikeJourney.Steps[0].Name != StepRequireOptIn(secretSpikeEnv, secretSpikeReason).Name {
 		t.Fatal("the secret spike may create its own project before the opt-in check")
 	}

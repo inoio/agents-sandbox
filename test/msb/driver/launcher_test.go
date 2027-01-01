@@ -152,6 +152,21 @@ func TestBuildProjectImagePassesItsDockerSetting(t *testing.T) {
 	}
 }
 
+func TestBuildProjectImageReportsBuildFailure(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "agents-sandbox")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 'build failed' >&2\nexit 23\n"), 0o700); err != nil {
+		t.Fatalf("write fake launcher: %v", err)
+	}
+	project := ProjectDir(root, "project")
+
+	_, err := BuildProjectImage(root, binary, project, "opencode2", false)
+	if err == nil || !strings.Contains(err.Error(), "build opencode2 image") ||
+		!strings.Contains(err.Error(), "build failed") {
+		t.Fatalf("BuildProjectImage error = %v, want the build failure with output", err)
+	}
+}
+
 func TestBuildProjectImageDoesNotFollowASymlinkedProject(t *testing.T) {
 	root := t.TempDir()
 	projects := filepath.Join(root, projectsDirName)
@@ -504,7 +519,7 @@ func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "fake-build")
 	source := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
-		"if [ \"$3\" = slow ]; then sleep 1; fi\n" +
+		"if [ \"$3\" = slow ]; then exec sleep 30; fi\n" +
 		"exit 0\n"
 	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
 		t.Fatalf("write fake build: %v", err)
@@ -517,7 +532,7 @@ func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
 	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
 
 	previousTimeout := prebuildImageTimeout
-	prebuildImageTimeout = 100 * time.Millisecond
+	prebuildImageTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
 
 	err := BuildHarnessImages(t, t.TempDir(), []ProjectAgent{
@@ -547,15 +562,16 @@ func TestBuildHarnessImagesPerImageDeadline(t *testing.T) {
 
 // TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline pins that a
 // build waiting for a concurrency slot is bounded by its own deadline, not by
-// the run's makespan. Eight builds at two at a time outlast one 350ms budget
-// together, so a deadline shared across the prebuild would expire on the last
-// wave; each image's own 350ms covers its 100ms build with room to spare.
+// the run's makespan. Eight builds at two at a time make four 200ms waves, an
+// ~800ms makespan that outlasts one 600ms budget, so a deadline shared across
+// the prebuild would expire on the last wave; each image's own 600ms covers its
+// 200ms build with room to spare.
 func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "invocation log")
 	script := filepath.Join(t.TempDir(), "fake-build")
 	source := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$3\" >> " + shellQuote(logPath) + "\n" +
-		"sleep 0.1\n" +
+		"sleep 0.2\n" +
 		"exit 0\n"
 	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
 		t.Fatalf("write fake build: %v", err)
@@ -568,7 +584,7 @@ func TestBuildHarnessImagesKeepsQueuedBuildsWithinTheirOwnDeadline(t *testing.T)
 	t.Cleanup(swapPrimeSuiteImageCache(func(TB, string) error { return nil }))
 
 	previousTimeout := prebuildImageTimeout
-	prebuildImageTimeout = 350 * time.Millisecond
+	prebuildImageTimeout = 600 * time.Millisecond
 	t.Cleanup(func() { prebuildImageTimeout = previousTimeout })
 
 	pairs := make([]ProjectAgent, 8)

@@ -67,6 +67,7 @@ func startTestStub(t *testing.T) StubProvider {
 }
 
 func TestStubAnswersAChatCompletionWithTheReply(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	response := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"hello"}]}`)
@@ -90,6 +91,7 @@ func TestStubAnswersAChatCompletionWithTheReply(t *testing.T) {
 // opencode's AI SDK provider streams: the stub answers a stream request with
 // server-sent chunks carrying the reply, a stop chunk, and the [DONE] sentinel.
 func TestStubStreamsAChatCompletionWhenAsked(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	response := postChat(
@@ -151,6 +153,7 @@ func TestStubStreamsAChatCompletionWhenAsked(t *testing.T) {
 }
 
 func TestStubRecordsTheRequestsItServed(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	if requests := provider.Requests(); len(requests) != 0 {
 		t.Fatalf("Requests() before any request = %v, want none", requests)
@@ -170,6 +173,7 @@ func TestStubRecordsTheRequestsItServed(t *testing.T) {
 }
 
 func TestStubServedTurnCountsOnlyMainModelCompletions(t *testing.T) {
+	t.Parallel()
 	models := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
 	title := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubTitleModel, Side: true}
 	turn := StubRequest{Method: http.MethodPost, Path: "/v1/chat/completions", Model: stubProviderModel}
@@ -185,6 +189,7 @@ func TestStubServedTurnCountsOnlyMainModelCompletions(t *testing.T) {
 // sends it whether or not it received the prompt, so it must not satisfy
 // confirmSubmit's wait. A completion request — a turn or a side request — is.
 func TestPromptEvidenceCountsCompletionRequestsNotModelProbes(t *testing.T) {
+	t.Parallel()
 	models := StubRequest{Method: http.MethodGet, Path: "/v1/models"}
 	if got := promptEvidence([]StubRequest{models}); got != 0 {
 		t.Errorf("promptEvidence = %d with only a model probe, want 0", got)
@@ -199,6 +204,7 @@ func TestPromptEvidenceCountsCompletionRequestsNotModelProbes(t *testing.T) {
 // opencode asks its small model for the session title without tools; that
 // answer must not read as the turn's reply.
 func TestStubAnswersTheTitleModelWithADifferentReply(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 
 	response := postChat(t, provider, `{"model":"`+stubTitleModel+`","stream":true,"messages":[]}`)
@@ -257,6 +263,7 @@ type toolCallCompletion struct {
 var writeCall = ToolCall{Name: "write", Arguments: `{"filePath":"/workspace/x.txt","content":"hi"}`}
 
 func TestStubAnswersTheNextTurnWithTheScriptedToolCallOnce(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(writeCall)
 
@@ -285,6 +292,7 @@ func TestStubAnswersTheNextTurnWithTheScriptedToolCallOnce(t *testing.T) {
 }
 
 func TestStubStreamsTheScriptedToolCall(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(writeCall)
 
@@ -327,6 +335,7 @@ func TestStubStreamsTheScriptedToolCall(t *testing.T) {
 // small-model request carrying tools must still keep the scripted call for the
 // turn.
 func TestStubKeepsTheScriptedToolCallFromTheTitleModel(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(writeCall)
 
@@ -344,6 +353,7 @@ func TestStubKeepsTheScriptedToolCallFromTheTitleModel(t *testing.T) {
 }
 
 func TestStubNumbersItsRepliesAndRecordsThem(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	for range 2 {
 		_, _ = io.Copy(io.Discard, postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[]}`).Body)
@@ -356,12 +366,14 @@ func TestStubNumbersItsRepliesAndRecordsThem(t *testing.T) {
 }
 
 func TestStubServedTurnCountsAnthropicMessages(t *testing.T) {
+	t.Parallel()
 	if !servedTurn([]StubRequest{{Method: http.MethodPost, Path: "/v1/messages", Model: "stub"}}) {
 		t.Error("servedTurn = false for a Messages turn")
 	}
 }
 
 func TestStubServedTurnCountsResponses(t *testing.T) {
+	t.Parallel()
 	if !servedTurn([]StubRequest{{Method: http.MethodPost, Path: "/v1/responses", Model: "stub"}}) {
 		t.Error("servedTurn = false for a Responses turn")
 	}
@@ -370,6 +382,7 @@ func TestStubServedTurnCountsResponses(t *testing.T) {
 // codex asks its main model for the session title without tools; that side
 // request must not take the armed call or a numbered reply.
 func TestStubTreatsAToolLessRequestAsASideRequest(t *testing.T) {
+	t.Parallel()
 	provider := startTestStub(t)
 	provider.ScriptToolCall(writeCall)
 
@@ -396,6 +409,7 @@ func TestStubTreatsAToolLessRequestAsASideRequest(t *testing.T) {
 // breaks the rule and must be configured around it (as oh-my-pi's and
 // grok-build's adapters are) before the rule changes.
 func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
+	t.Parallel()
 	const (
 		turn = `{"model":"stub","stream":true,"tools":[{"type":"function"}]}`
 		// grok defaults its session summary to the main model; the adapter

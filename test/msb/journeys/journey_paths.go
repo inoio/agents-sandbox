@@ -3,10 +3,10 @@ package journeys
 import (
 	"fmt"
 	"path/filepath"
-	"sync"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // The isolated XDG tree driver.IsolatedEnv roots under a journey's home base:
@@ -22,8 +22,8 @@ const (
 )
 
 // journeyStatePaths is the isolated config-path resolver the seeding steps use:
-// the real resolver with only the user-state dir redirected under the journey's
-// home. learn.RecordSession and channel.Save resolve through
+// the current resolver with only the user-state dir redirected under the
+// journey's home. learn.RecordSession and channel.Save resolve through
 // configpaths.Get(), which a test build installs as a fail-fast double and which
 // would otherwise write the developer's real XDG state; the redirect keeps the
 // production state and artefact formats while confining every write to the
@@ -37,22 +37,16 @@ type journeyStatePaths struct {
 // UserStateDir returns the journey's isolated state root.
 func (p journeyStatePaths) UserStateDir() string { return p.stateDir }
 
-// journeyStatePathsLock serializes the steps that swap the process-global
-// resolver (withJourneyStatePaths): a journey's harnesses run in parallel.
-var journeyStatePathsLock sync.Mutex
-
 // withJourneyStatePaths installs the isolated resolver rooted at home and
-// returns the restore. A step that calls it holds journeyStatePathsLock for
-// the swap's lifetime; nothing else in the suite resolves state in-process.
+// returns the restore. The swap holds the driver's shared config-path lock for
+// its lifetime, so cells cannot replace or restore each other's resolver.
 func withJourneyStatePaths(home string) func() {
-	previous := configpaths.Get
-	configpaths.Get = func() configpaths.ConfigPaths {
+	return driver.UseConfigPaths(func(previous func() configpaths.ConfigPaths) configpaths.ConfigPaths {
 		return journeyStatePaths{
-			ConfigPaths: configpaths.NewRealConfigPaths(),
+			ConfigPaths: previous(),
 			stateDir:    filepath.Join(home, isolatedStateDir, launcherConfigDirName),
 		}
-	}
-	return func() { configpaths.Get = previous }
+	})
 }
 
 // journeyIdentity resolves the checkout identity of the journey's project

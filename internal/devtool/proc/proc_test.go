@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +112,11 @@ func TestProcHelper(t *testing.T) {
 		//testenv:allow the helper kills itself to exercise signaled-child reporting
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		os.Exit(1)
+	case "pgid":
+		if _, err := fmt.Fprintln(os.Stdout, syscall.Getpgrp()); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
 	case "ignore-term":
 		signal.Ignore(syscall.SIGTERM)
 		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
@@ -176,14 +182,10 @@ func TestProcHelper(t *testing.T) {
 			os.Exit(4)
 		}
 		os.Exit(0)
+	case "spawn-wait-term":
+		runSpawnWaitTermHelper()
 	case "spawn-stdin-holder":
-		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
-		child.Env = helperEnv("hold-stdin")
-		child.Stdin = os.Stdin
-		if err := child.Start(); err != nil {
-			os.Exit(3)
-		}
-		os.Exit(0)
+		runSpawnStdinHolderHelper()
 	case "hold-stdin":
 		//testenv:allow the helper intentionally outlives the parent with stdin open
 		time.Sleep(24 * time.Hour)
@@ -191,6 +193,54 @@ func TestProcHelper(t *testing.T) {
 	default:
 		os.Exit(5)
 	}
+}
+
+func runSpawnStdinHolderHelper() {
+	child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
+	child.Env = helperEnv("hold-stdin")
+	child.Stdin = os.Stdin
+	if err := child.Start(); err != nil {
+		os.Exit(3)
+	}
+	os.Exit(0)
+}
+
+func runSpawnWaitTermHelper() {
+	child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	child.Env = withEnv(os.Environ(),
+		"PROC_HELPER_MODE=term-marker",
+		"PROC_HELPER_DONE="+os.Getenv("PROC_HELPER_DONE"), //testenv:allow forwards the helper path the test set
+	)
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		os.Exit(3)
+	}
+	if err := child.Start(); err != nil {
+		os.Exit(3)
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || line != "ready\n" {
+		os.Exit(4)
+	}
+	childPIDPath := os.Getenv("PROC_HELPER_CHILD_PID") //testenv:allow writes the child pid for the test to clean up
+	if err := os.WriteFile(childPIDPath, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+		os.Exit(6)
+	}
+	fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
+	file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		os.Exit(2)
+	}
+	if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+		os.Exit(2)
+	}
+	if err := file.Close(); err != nil {
+		os.Exit(2)
+	}
+	//testenv:allow the helper blocks until the parent cancels its process tree
+	time.Sleep(24 * time.Hour)
+	os.Exit(0)
 }
 
 func runTermExitHelper(mode string) {
@@ -739,6 +789,11 @@ func TestParseProcStatStartTime(t *testing.T) {
 		},
 		{name: "missing closing paren", line: "1234 comm S 1", wanted: false},
 		{name: "too few fields", line: "1234 (comm) S 1 2", wanted: false},
+		{
+			name:   "non-numeric parent",
+			line:   "1234 (comm) S nope 1234 1234 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 98765 0",
+			wanted: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token, ok := parseProcStatStartTime([]byte(tc.line))
@@ -746,6 +801,57 @@ func TestParseProcStatStartTime(t *testing.T) {
 				t.Fatalf("parseProcStatStartTime = (%q, %t), want (%q, %t)", token, ok, tc.token, tc.wanted)
 			}
 		})
+	}
+}
+
+func TestDescendantProcesses(t *testing.T) {
+	previous := loadProcessChildren
+	loadProcessChildren = func() map[int][]processIdentity {
+		return map[int][]processIdentity{
+			1: {{pid: 2, token: "a"}, {pid: 3, token: "b"}},
+			2: {{pid: 4, token: "c"}, {pid: 1, token: "root"}},
+		}
+	}
+	t.Cleanup(func() { loadProcessChildren = previous })
+	got := descendantProcesses(1)
+	want := []processIdentity{{pid: 2, token: "a"}, {pid: 3, token: "b"}, {pid: 4, token: "c"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("descendantProcesses = %v, want %v", got, want)
+	}
+}
+
+func TestMergeProcesses(t *testing.T) {
+	tracked := []processIdentity{{pid: 1, token: "a"}, {pid: 2, token: "b"}}
+	merged := mergeProcesses(tracked, []processIdentity{{pid: 2, token: "b"}, {pid: 3, token: "c"}})
+	want := []processIdentity{{pid: 1, token: "a"}, {pid: 2, token: "b"}, {pid: 3, token: "c"}}
+	if !slices.Equal(merged, want) {
+		t.Fatalf("mergeProcesses = %v, want %v", merged, want)
+	}
+}
+
+func TestFinishProcesses(t *testing.T) {
+	clock := newFakeClock()
+	stubProcClock(t, clock)
+	start := clock.Now()
+	token, ok := processToken(os.Getpid())
+	if !ok {
+		t.Fatal("processToken current process unavailable")
+	}
+	type killCall struct {
+		pid    int
+		signal syscall.Signal
+	}
+	var calls []killCall
+	stubKill(t, func(pid int, signal syscall.Signal) error {
+		calls = append(calls, killCall{pid: pid, signal: signal})
+		return nil
+	})
+	finishProcesses([]processIdentity{{pid: os.Getpid(), token: token}}, start, time.Second)
+	if len(calls) != 1 || calls[0].pid != os.Getpid() || calls[0].signal != syscall.SIGKILL {
+		t.Fatalf("kill calls = %+v, want one SIGKILL to the live process", calls)
+	}
+	if sleeps := clock.sleepsSnapshot(); len(sleeps) == 0 {
+		t.Fatal("finishProcesses did not wait for the killed process to exit")
 	}
 }
 
@@ -859,6 +965,208 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 			t.Fatalf("term-ignoring child %d still exists after cancellation: %v", pid, err)
 		}
 	})
+}
+
+func TestRunProcessGroupPlacement(t *testing.T) {
+	parentGroup := syscall.Getpgrp()
+	runPGID := func(t *testing.T, interactive bool) int {
+		t.Helper()
+		output, err := Run(context.Background(), helperCommand(t), Options{
+			Env:         helperEnv("pgid"),
+			Interactive: interactive,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		pgid, parseErr := strconv.Atoi(strings.TrimSpace(output.Stdout))
+		if parseErr != nil {
+			t.Fatalf("parse helper pgid %q: %v", output.Stdout, parseErr)
+		}
+		return pgid
+	}
+
+	if got := runPGID(t, true); got != parentGroup {
+		t.Fatalf("interactive child pgid = %d, want caller group %d", got, parentGroup)
+	}
+	if got := runPGID(t, false); got == parentGroup {
+		t.Fatalf("non-interactive child pgid = %d, want a separate group", got)
+	}
+}
+
+func TestRunInteractiveSkipsGroupCleanupOnNormalExit(t *testing.T) {
+	stubKill(t, func(pid int, signal syscall.Signal) error {
+		t.Errorf("unexpected signal %d to pid %d", signal, pid)
+		return nil
+	})
+	if _, err := Run(
+		context.Background(), []string{"/bin/true"}, Options{Interactive: true},
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestRunInteractiveCancelTerminatesAndReapsChild(t *testing.T) {
+	type result struct {
+		output Output
+		err    error
+	}
+	t.Run("child exits on SIGTERM", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "ready.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan result, 1)
+		go func() {
+			output, err := Run(ctx, helperCommand(t), Options{
+				Env:         helperEnv("term-exit", "PROC_HELPER_READY_FIFO="+fifo),
+				Grace:       time.Second,
+				Interactive: true,
+			})
+			results <- result{output: output, err: err}
+		}()
+		pid := readReadyFIFO(t, fifo)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+		cancel()
+		select {
+		case got := <-results:
+			var commandErr *Error
+			if !errors.As(got.err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+			}
+			if commandErr.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after the child exited on SIGTERM")
+		}
+		//testenv:allow probes whether the canceled helper still exists
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("canceled child %d still exists: %v", pid, err)
+		}
+	})
+
+	t.Run("child ignoring SIGTERM is killed after grace", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		fifo := filepath.Join(t.TempDir(), "ready.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		results := make(chan result, 1)
+		const grace = 37 * time.Millisecond
+		go func() {
+			output, err := Run(ctx, helperCommand(t), Options{
+				Env:         helperEnv("ignore-term", "PROC_HELPER_READY_FIFO="+fifo),
+				Grace:       grace,
+				Interactive: true,
+			})
+			results <- result{output: output, err: err}
+		}()
+		pid := readReadyFIFO(t, fifo)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+		cancel()
+		select {
+		case gotGrace := <-clock.afterRequested:
+			if gotGrace != grace {
+				t.Fatalf("grace wait = %s, want %s", gotGrace, grace)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not wait for the grace period")
+		}
+		clock.afterRelease <- time.Unix(1, 0)
+		select {
+		case got := <-results:
+			var commandErr *Error
+			if !errors.As(got.err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+			}
+			if commandErr.ExitCode != 1 {
+				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after the grace period expired")
+		}
+		//testenv:allow probes whether the canceled helper still exists
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("term-ignoring child %d still exists: %v", pid, err)
+		}
+	})
+}
+
+func TestRunInteractiveCancelTerminatesDescendants(t *testing.T) {
+	done := filepath.Join(t.TempDir(), "done")
+	childPIDPath := filepath.Join(t.TempDir(), "child.pid")
+	fifo := filepath.Join(t.TempDir(), "ready.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		output Output
+		err    error
+	}
+	results := make(chan result, 1)
+	go func() {
+		output, err := Run(ctx, helperCommand(t), Options{
+			Env: helperEnv(
+				"spawn-wait-term",
+				"PROC_HELPER_DONE="+done,
+				"PROC_HELPER_CHILD_PID="+childPIDPath,
+				"PROC_HELPER_READY_FIFO="+fifo,
+			),
+			Grace:       time.Second,
+			Interactive: true,
+		})
+		results <- result{output: output, err: err}
+	}()
+	pid := readReadyFIFO(t, fifo)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+	childPIDBytes, err := os.ReadFile(childPIDPath)
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	childPID, err := strconv.Atoi(string(childPIDBytes))
+	if err != nil {
+		t.Fatalf("parse child pid %q: %v", childPIDBytes, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) }) //testenv:allow cleans up the real test descendant
+	cancel()
+	select {
+	case got := <-results:
+		var commandErr *Error
+		if !errors.As(got.err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+		}
+		if commandErr.ExitCode != 1 {
+			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+	data, err := os.ReadFile(done)
+	if err != nil {
+		t.Fatalf("descendant did not receive SIGTERM: %v", err)
+	}
+	if string(data) != "term" {
+		t.Fatalf("descendant marker = %q, want term", data)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		//testenv:allow probes whether the canceled helper descendant still exists
+		err := syscall.Kill(childPID, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descendant %d still exists after cancellation: %v", childPID, err)
+		}
+		time.Sleep(10 * time.Millisecond) //testenv:allow polls until the canceled helper descendant is reaped
+	}
 }
 
 func TestRealClockTimerAndEarlyTermination(t *testing.T) {
@@ -1538,5 +1846,161 @@ func TestRunKillsTermIgnoringDescendantAfterGrace(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("Run took %s, want termination after grace", elapsed)
+	}
+}
+
+func TestHelpers(t *testing.T) {
+	signaled := &Error{Stderr: "boom", ExitCode: 128, Signaled: true}
+	//testenv:allow the command produces a real *exec.ExitError with stderr for the helper tests
+	command := exec.Command("/bin/sh", "-c", "printf 'raw stderr' >&2; exit 7")
+	_, exitErr := command.Output()
+	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
+		t.Fatalf("command error = %v (%T), want *exec.ExitError", exitErr, exitErr)
+	}
+	//testenv:allow the command produces a real zero-exit ProcessState for the helper tests
+	zeroCommand := exec.Command("/bin/true")
+	if err := zeroCommand.Run(); err != nil {
+		t.Fatalf("run true: %v", err)
+	}
+	zeroExitErr := &exec.ExitError{ProcessState: zeroCommand.ProcessState}
+
+	tests := []struct {
+		name         string
+		err          error
+		wantStderr   string
+		wantExitCode int
+		wantSignaled bool
+	}{
+		{
+			name:         "signaled proc error",
+			err:          signaled,
+			wantStderr:   "boom",
+			wantExitCode: 128,
+			wantSignaled: true,
+		},
+		{
+			name:         "wrapped signaled proc error",
+			err:          fmt.Errorf("wrap: %w", signaled),
+			wantStderr:   "boom",
+			wantExitCode: 128,
+			wantSignaled: true,
+		},
+		{
+			name:         "proc error not signaled",
+			err:          &Error{Stderr: "failed", ExitCode: 3},
+			wantStderr:   "failed",
+			wantExitCode: 3,
+			wantSignaled: false,
+		},
+		{
+			name:         "wrapped proc error",
+			err:          fmt.Errorf("wrap: %w", &Error{Stderr: "inner", ExitCode: 4}),
+			wantStderr:   "inner",
+			wantExitCode: 4,
+			wantSignaled: false,
+		},
+		{
+			name:         "zero exit code clamps to one",
+			err:          &Error{Stderr: "zero", ExitCode: 0},
+			wantStderr:   "zero",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "negative exit code clamps to one",
+			err:          &Error{Stderr: "negative", ExitCode: -1},
+			wantStderr:   "negative",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "plain error",
+			err:          errors.New("plain"),
+			wantStderr:   "",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+		{
+			name:         "exec exit error",
+			err:          exitErr,
+			wantStderr:   "raw stderr",
+			wantExitCode: 7,
+			wantSignaled: false,
+		},
+		{
+			name:         "zero exit exec exit error clamps to one",
+			err:          zeroExitErr,
+			wantStderr:   "",
+			wantExitCode: 1,
+			wantSignaled: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Stderr(tt.err); got != tt.wantStderr {
+				t.Errorf("Stderr(%v) = %q, want %q", tt.err, got, tt.wantStderr)
+			}
+			if got := ExitStatus(tt.err); got != tt.wantExitCode {
+				t.Errorf("ExitStatus(%v) = %d, want %d", tt.err, got, tt.wantExitCode)
+			}
+			if got := Signaled(tt.err); got != tt.wantSignaled {
+				t.Errorf("Signaled(%v) = %t, want %t", tt.err, got, tt.wantSignaled)
+			}
+		})
+	}
+
+	if got := (&Error{ExitCode: 3}).Error(); got != "command exited with status 3" {
+		t.Fatalf("Error() = %q, want command fallback", got)
+	}
+	if got := (&Error{Name: "git", ExitCode: 128}).Error(); got != "git exited with status 128" {
+		t.Fatalf("Error() = %q, want git fallback", got)
+	}
+	if got := (&Error{Name: "gh", ExitCode: 4}).Error(); got != "gh exited with status 4" {
+		t.Fatalf("Error() = %q, want gh fallback", got)
+	}
+}
+
+func TestRunnerFuncAndDefault(t *testing.T) {
+	type contextKey struct{}
+	ctx := context.WithValue(context.Background(), contextKey{}, "marker")
+	wantOutput := Output{Stdout: "out", Stderr: "err"}
+	wantErr := errors.New("boom")
+	argv := []string{"echo", "hi"}
+	opts := Options{
+		Dir:   "/dir",
+		Env:   []string{"A=B"},
+		Stdin: []byte("in"),
+		Grace: time.Second,
+	}
+	var sameContext bool
+	var gotArgv []string
+	var gotOpts Options
+	runner := RunnerFunc(func(passed context.Context, argv []string, opts Options) (Output, error) {
+		sameContext = passed == ctx
+		gotArgv, gotOpts = argv, opts
+		return wantOutput, wantErr
+	})
+
+	output, err := runner.Run(ctx, argv, opts)
+	if output != wantOutput || !errors.Is(err, wantErr) {
+		t.Fatalf("RunnerFunc.Run = (%+v, %v), want (%+v, %v)", output, err, wantOutput, wantErr)
+	}
+	if !sameContext {
+		t.Fatal("RunnerFunc did not forward the context")
+	}
+	if !slices.Equal(gotArgv, argv) {
+		t.Fatalf("argv = %v, want %v", gotArgv, argv)
+	}
+	if gotOpts.Dir != opts.Dir || !slices.Equal(gotOpts.Env, opts.Env) ||
+		string(gotOpts.Stdin) != string(opts.Stdin) || gotOpts.Grace != opts.Grace {
+		t.Fatalf("options = %+v, want %+v", gotOpts, opts)
+	}
+
+	output, err = Default().Run(context.Background(), []string{"printf", "x"}, Options{})
+	if err != nil {
+		t.Fatalf("Default().Run: %v", err)
+	}
+	if output != (Output{Stdout: "x"}) {
+		t.Fatalf("Default().Run output = %+v, want stdout x", output)
 	}
 }

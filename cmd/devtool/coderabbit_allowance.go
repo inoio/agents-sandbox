@@ -48,7 +48,12 @@ Exit status: 0 when a slot is free, 3 when both are spent, 1 when a read
 fails, 2 on a usage error.
 `
 
-func runCoderabbitAllowance(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runCoderabbitAllowance(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	pullRequest := 0
 	for _, argument := range args {
 		switch {
@@ -68,17 +73,19 @@ func runCoderabbitAllowance(ctx context.Context, args []string, stdout, stderr i
 			pullRequest = number
 		}
 	}
+	deps := coderabbit.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
 	if pullRequest > 0 {
 		_, status := coderabbitAllowanceForPullRequest(
 			ctx,
 			pullRequest,
-			coderabbit.DefaultDeps(),
+			deps,
 			stdout,
 			stderr,
 		)
 		return status
 	}
-	_, status := coderabbitAllowance(ctx, coderabbit.DefaultDeps(), stdout, stderr)
+	_, status := coderabbitAllowance(ctx, deps, stdout, stderr)
 	return status
 }
 

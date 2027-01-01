@@ -673,9 +673,10 @@ func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T
 		strict bool
 		want   bool
 	}{
-		"strict with a policy":   {agent: "opencode2", strict: true, want: true},
-		"strict off":             {agent: "opencode2", strict: false, want: false},
-		"agent without a policy": {agent: "claude", strict: true, want: false},
+		"strict with a policy":        {agent: "opencode2", strict: true, want: true},
+		"strict off":                  {agent: "opencode2", strict: false, want: false},
+		"agent without a policy":      {agent: "claude", strict: true, want: false},
+		"a seed-only reviewed policy": {agent: "pi", strict: true, want: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)

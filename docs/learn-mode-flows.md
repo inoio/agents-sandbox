@@ -141,7 +141,8 @@ sequenceDiagram
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
-For Claude Code and Codex, a new provider is saved with its key, endpoint and model. For Codex, secrets, network rules,
+For Claude Code and Codex, a new provider is saved with its key, endpoint and model. For opencode2, a model moved to
+another provider is asked about before it is saved. For Codex, secrets, network rules,
 plain settings such as the model, and the reviewed sandbox, approval and web search settings are saved today.
 
 ### What a session saves
@@ -152,15 +153,11 @@ This is for opencode2, Claude Code, and Codex. You choose in a numbered list.
 flowchart TD
     A["A change from the session"] --> B{"What kind?"}
     B -- "model, display and<br/>other harmless settings" --> S["Preselected"]
-    B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
-    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
+    B -- "widens what the agent may do,<br/>a new provider with its key,<br/>or a model moved to another provider" --> Q["You are asked"]
+    B -- "not reviewed" --> U["Offered one by one,<br/>off by default, value on request"]
     B -- "runs a program" --> P["Add it by hand"]
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
-
-Not built yet, part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
-
-- Settings that are not reviewed, offered one by one
 
 opencode2's reviewed MCP
 servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in

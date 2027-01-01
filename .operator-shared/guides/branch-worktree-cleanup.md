@@ -1,6 +1,6 @@
 # Branch and worktree cleanup
 
-`scripts/cleanup-merged-branches.sh` (run as `make cleanup-branches ARGS=...`) removes
+`devtool cleanup-merged-branches` (run directly or as `make cleanup-branches ARGS=...`) removes
 merged worktrees and local/origin branches, then reports everything left, fresh entries in
 green and stale ones in yellow. It is repo-maintenance tooling, not part of `make check`; its
 fixture test is.
@@ -33,7 +33,7 @@ discard them.
 The bare-checkout recipe (`docs/recipes/bare-worktrees.md`) keeps project config in a sparse
 `config/` worktree of the `agents-sandbox-config` branch, which mirrors `main` and takes no
 commits of its own. Once `main` moves past it, it is an ancestor of `main` — it always looks
-merged — so a naive sweep would remove the worktree and delete the branch. The script protects
+merged — so a naive sweep would remove the worktree and delete the branch. The command protects
 it two ways:
 
 - structurally: it reads the bare root's `.agents-sandbox/` symlinks and resolves each to the
@@ -83,5 +83,5 @@ prefixes `detached;`.
   remote-tracking refs untouched; the plan may therefore be stale.
 - Origin branches are deleted with `--force-with-lease` pinned to the tip seen at plan time,
   so a push that lands in between fails the deletion instead of discarding it.
-- Run in a host session with no agents active. The script only protects its own working
+- Run in a host session with no agents active. The command only protects its own working
   directory, so it cannot see a worktree another host or agent is using.

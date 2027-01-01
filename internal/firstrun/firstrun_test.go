@@ -161,7 +161,7 @@ func TestBuildFactsManagedConfigFromAgentConfigDir(t *testing.T) {
 }
 
 // TestBuildFactsManagedConfigFromEnvSecret pins that a per-slug env.secret.yaml
-// alone also counts as managed config.
+// alone counts as managed config for an agent that keeps the heuristic transfer.
 func TestBuildFactsManagedConfigFromEnvSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	slug := "widget-abc"
@@ -171,7 +171,7 @@ func TestBuildFactsManagedConfigFromEnvSecret(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "env.secret.yaml", "TOKEN: secret\n")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
+	f, err := BuildFacts("goose", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -345,7 +345,7 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvSecretFile()), "OPENAI_API_KEY=sk-user@api.openai.com\n")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
+	f, err := BuildFacts("goose", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}

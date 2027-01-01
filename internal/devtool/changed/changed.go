@@ -7,12 +7,12 @@ import (
 	"go/build"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 )
 
 // ErrUnresolvableBase means branch mode could not resolve the base ref.
@@ -35,7 +35,7 @@ type Options struct {
 }
 
 // Files returns the paths a diff touched, optionally status-prefixed.
-func Files(opts Options) ([]string, error) {
+func Files(ctx context.Context, runner git.Runner, opts Options) ([]string, error) {
 	diffFlag := "--name-only"
 	if opts.WithStatus {
 		diffFlag = "--name-status"
@@ -44,20 +44,21 @@ func Files(opts Options) ([]string, error) {
 	var diffOutput string
 	switch opts.Mode {
 	case Branch:
-		// Run returns an empty string on any git error, so an empty merge base
-		// covers both a failing git invocation and an empty result.
-		mergeBase, _ := git.MergeBase(opts.Repo, opts.Base)
-		if mergeBase == "" {
+		mergeBase, err := runner.Run(ctx, opts.Repo, "merge-base", opts.Base, "HEAD")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil || mergeBase == "" {
 			return nil, ErrUnresolvableBase
 		}
-		output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
+		output, err := runner.Run(ctx, opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
 		if err != nil {
 			return nil, err
 		}
 		diffOutput = output
 	case Local:
-		if git.HeadExists(opts.Repo) {
-			output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, "HEAD")
+		if git.HeadExistsContext(ctx, runner, opts.Repo) {
+			output, err := runner.Run(ctx, opts.Repo, "diff", "--no-renames", diffFlag, "HEAD")
 			if err != nil {
 				return nil, err
 			}
@@ -67,7 +68,7 @@ func Files(opts Options) ([]string, error) {
 		return nil, fmt.Errorf("unknown mode: %s", opts.Mode)
 	}
 
-	untrackedOutput, err := git.Run(opts.Repo, "ls-files", "--others", "--exclude-standard")
+	untrackedOutput, err := runner.Run(ctx, opts.Repo, "ls-files", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +86,14 @@ func Files(opts Options) ([]string, error) {
 // skips directories whose Go files are all disabled by those build
 // constraints, matching how Go expands ./... instead of failing an explicit
 // package that has no enabled files.
-func Packages(repo, base string, mode Mode, tags ...string) ([]string, error) {
-	files, err := Files(Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
+func Packages(
+	ctx context.Context,
+	runner git.Runner,
+	repo, base string,
+	mode Mode,
+	tags ...string,
+) ([]string, error) {
+	files, err := Files(ctx, runner, Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
 	if errors.Is(err, ErrUnresolvableBase) {
 		return []string{"./..."}, nil
 	}
@@ -151,31 +158,8 @@ func hasGoFile(directory string, tags []string) bool {
 	return false
 }
 
-type processCommand interface {
-	Output() ([]byte, error)
-}
-
-var (
-	runMakeCommand     = defaultRunMake
-	newMakeExecCommand = defaultNewMakeExecCommand
-)
-
-func defaultNewMakeExecCommand(name string, args, env []string) processCommand {
-	command := exec.CommandContext(context.Background(), name, args...)
-	command.Env = env
-	return command
-}
-
-func defaultRunMake(name string, args, env []string) (string, error) {
-	output, err := newMakeExecCommand(name, args, env).Output()
-	if err != nil {
-		return "", err
-	}
-	return string(output), nil
-}
-
 // FullTargets reads the full `make check` target set from the Makefile.
-func FullTargets(repoRoot, makeCommand string) ([]string, error) {
+func FullTargets(ctx context.Context, runner proc.Runner, repoRoot, makeCommand string) ([]string, error) {
 	if makeCommand == "" {
 		makeCommand = "make"
 	}
@@ -184,11 +168,12 @@ func FullTargets(repoRoot, makeCommand string) ([]string, error) {
 	})
 	env = append(env, "MAKEFLAGS=")
 	args := []string{"-s", "--no-print-directory", "-C", repoRoot, "print-check-targets"}
-	output, err := runMakeCommand(makeCommand, args, env)
+	argv := append([]string{makeCommand}, args...)
+	output, err := runner.Run(ctx, argv, proc.Options{Dir: "", Env: env, Stdin: nil, Grace: 0, Interactive: false})
 	if err != nil {
 		return nil, err
 	}
-	line := strings.TrimSpace(output)
+	line := strings.TrimSpace(output.Stdout)
 	if line == "" {
 		return nil, errors.New("empty target list")
 	}
@@ -215,6 +200,8 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
+	docsLinkcheck            = "docs-linkcheck"
+	docsLinkcheckTest        = "docs-linkcheck-test"
 	withRunLockTest          = "with-run-lock-test"
 	ciGuardsCheck            = "ci-guards-check"
 	prReviewGateTest         = "pr-review-gate-test"
@@ -232,8 +219,9 @@ const (
 )
 
 var exactTargetGroups = map[string][]string{
-	"ci/check-docs.sh":                              {"docs-linkcheck", "docs-linkcheck-test"},
-	"test/scripts/check_docs_test.go":               {"docs-linkcheck", "docs-linkcheck-test"},
+	"ci/check-docs.sh":                              {docsLinkcheck, docsLinkcheckTest},
+	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
+	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
 	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
 	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
 	"ci/check-ci-guards.sh":                         {ciGuardsCheck, "ci-guards-check-test"},
@@ -254,7 +242,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/check_test.go":                    {"check-test"},
 	"scripts/quiet-run.sh":                          {"quiet-run-test"},
 	"test/scripts/quiet_run_test.go":                {"quiet-run-test"},
-	"scripts/cleanup-merged-branches.sh":            {"cleanup-branches-test"},
 	"test/scripts/cleanup_merged_branches_test.go":  {"cleanup-branches-test"},
 	"scripts/surface-sweep.sh":                      {"surface-sweep-test"},
 	"test/scripts/surface_sweep_test.go":            {"surface-sweep-test"},
@@ -331,12 +318,18 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")
 		return true
+	case shellMatch("internal/devtool/cleanup/*", path),
+		path == "cmd/devtool/cleanup_merged_branches.go",
+		path == "cmd/devtool/cleanup_merged_branches_test.go":
+		add("cleanup-branches-test")
+		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
 			"backport-audit-test",
 			"changed-files-test",
 			"changed-packages-test",
 			"changed-targets-test",
+			docsLinkcheckTest,
 			"open-backport-pr-test",
 			prReviewGateTest,
 			prReviewStateTest,
@@ -355,6 +348,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	case shellMatch("internal/coveragepatch/*", path):
 		add(coveragePatchTest)
+		return true
+	case shellMatch("internal/docsexamples/*.go", path):
+		add(docsLinkcheck, docsLinkcheckTest)
 		return true
 	default:
 		return false
@@ -394,14 +390,14 @@ func addFilePathTargets(path string, add func(...string)) bool {
 		known = true
 	}
 	if shellMatch("cmd/*.go", path) || shellMatch("internal/*.go", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 	}
 	if shellMatch("docs/*", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 		known = true
 	}
 	if !strings.Contains(path, "/") && shellMatch("*.md", path) {
-		add("docs-linkcheck")
+		add(docsLinkcheck)
 		known = true
 	}
 	if shellMatch("changelog.d/*", path) {

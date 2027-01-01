@@ -11,6 +11,7 @@ import (
 )
 
 func TestGrokCoreSessionSelectsTheStubModel(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["grok-build"]
 	if !ok || !slices.Contains(coreSessionJourney.Harnesses, "grok-build") {
 		t.Fatal("grok-build has no adapter or core-session coverage")
@@ -76,6 +77,7 @@ func TestGrokCoreSessionSelectsTheStubModel(t *testing.T) {
 }
 
 func TestGrokWriteToolSchema(t *testing.T) {
+	t.Parallel()
 	harness, ok := Harnesses["grok-build"]
 	if !ok {
 		t.Fatal("grok-build has no adapter")

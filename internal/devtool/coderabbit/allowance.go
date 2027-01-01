@@ -51,7 +51,7 @@ func DefaultDeps() Deps {
 		GH:         gh.Default(),
 		Clock:      poll.Real{},
 		Sleeper:    poll.Real{},
-		RepoRoot:   os.Getenv("DEVTOOL_REPO_ROOT"),
+		RepoRoot:   "",
 		Classifier: nil,
 	}
 }
@@ -65,9 +65,6 @@ func (deps Deps) withDefaults() Deps {
 	}
 	if deps.Sleeper == nil {
 		deps.Sleeper = poll.Real{}
-	}
-	if deps.RepoRoot == "" {
-		deps.RepoRoot = os.Getenv("DEVTOOL_REPO_ROOT")
 	}
 	return deps
 }

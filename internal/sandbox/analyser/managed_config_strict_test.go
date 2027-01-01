@@ -1311,6 +1311,33 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
 }
 
+func TestOfferedValueDigestMarksAMissingValueAbsent(t *testing.T) {
+	require.Equal(t, "absent", offeredValueDigest(nil))
+}
+
+func TestStrictWriteBackKeysAnUnreviewedDeclineByTheOfferedValue(t *testing.T) {
+	digestOf := func(candidate string) (string, string, transfer.ImportSetting) {
+		facts, _ := strictFacts(t, `{}`, candidate)
+		findings := managedConfigFindings(t, facts)
+		require.Len(t, findings, 1)
+		settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+		require.Len(t, settings, 1)
+		return findings[0].Evidence.Digest, findings[0].EvidenceHash, settings[0]
+	}
+
+	firstDigest, firstHash, first := digestOf(`{"fooPolicy":{"a":1}}`)
+	changedDigest, changedHash, changed := digestOf(`{"fooPolicy":{"a":2}}`)
+	sameDigest, sameHash, _ := digestOf(`{"fooPolicy":{"a":1}}`)
+
+	require.Equal(t, first.Name, changed.Name)
+	require.Equal(t, first.Shown, changed.Shown)
+	require.Equal(t, first.Paths, changed.Paths)
+	require.NotEqual(t, firstDigest, changedDigest)
+	require.NotEqual(t, firstHash, changedHash)
+	require.Equal(t, firstDigest, sameDigest)
+	require.Equal(t, firstHash, sameHash)
+}
+
 func TestStrictWriteBackDeclineHashIgnoresSettingOrder(t *testing.T) {
 	const baseline = `{"snapshot":false,"compaction":{"auto":false}}`
 	findingOf := func(candidate string) Finding {
@@ -1718,7 +1745,8 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(
 		t,
 		"the provider custom reaching proxy.example, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
-			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
+			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools), "+
+			"moving the model from openai to anthropic; prompts and code then go to anthropic",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
 			{
@@ -1728,8 +1756,46 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 				EnvVar:   "ANTHROPIC_API_KEY",
 			},
 			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
+			{Kind: transfer.ConsentModelMove, Provider: "anthropic", Integration: "openai"},
 		}),
 	)
+}
+
+func TestStrictWriteBackAsksBeforeMovingAModelToAnExistingProvider(t *testing.T) {
+	const baseline = `{"provider":{"openai":{},"anthropic":{}},"model":"openai/gpt-4o"}`
+	facts, _ := strictFacts(t, baseline,
+		`{"provider":{"openai":{},"anthropic":{}},"model":"anthropic/claude-fable-5"}`)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	setting := managed.SelectionSettings[0]
+	require.Equal(t, "model", setting.Name)
+	require.True(t, setting.Asked)
+	require.Contains(t, setting.ConsentDescription, "moving the model from openai to anthropic")
+	require.Contains(t, setting.ConsentDescription, "prompts and code then go to anthropic")
+	require.Contains(t, findings[0].Evidence.Summary, setting.ConsentDescription)
+}
+
+func TestStrictWriteBackNeedsNoAskForAModelChangeWithinAnExistingProvider(t *testing.T) {
+	const baseline = `{"provider":{"openai":{}},"model":"openai/gpt-4o"}`
+	facts, _ := strictFacts(t, baseline, `{"provider":{"openai":{}},"model":"openai/gpt-4o-mini"}`)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.False(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.False(t, managed.SelectionSettings[0].Asked)
+	require.JSONEq(t, `{"provider":{"openai":{}},"model":"openai/gpt-4o-mini"}`, string(managed.Content))
 }
 
 func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
@@ -1740,7 +1806,8 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it includes the provider anthropic\n"+
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it includes moving the model from "+
+		"openai to anthropic; prompts and code then go to anthropic\n"+
 		"Changed settings:\n  model: anthropic/claude-fable-5", findings[0].Evidence.Summary)
 }
 
@@ -1760,7 +1827,8 @@ func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T
 	endpoint := transfer.LookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
 	require.NotNil(t, endpoint)
 	require.Equal(t, "https://proxy.example/api/v1", endpoint.Scalar)
-	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
+	require.Contains(t, findings[0].Evidence.Summary, "moving the model from openai to openrouter")
+	require.Contains(t, findings[0].Evidence.Summary, "prompts and code then go to openrouter")
 	require.NotContains(t, findings[0].Evidence.Summary, "openrouter.ai")
 	require.NotContains(t, findings[0].Evidence.Summary, "proxy.example")
 }
@@ -2233,8 +2301,48 @@ func TestStrictWriteBackSaysNothingAboutAMissingMemberWhenNoProvisionedSettingCh
 
 func TestIsIntegrationConsentNamesOnlyMCPAndPlugins(t *testing.T) {
 	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentMCP}))
+	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentMCPCommand}))
 	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentPlugin}))
 	require.False(t, isIntegrationConsent(transfer.Consent{}))
+}
+
+func TestDescribeConsentsNamesALocalMCPCommandWithinBounds(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "the local MCP server command npx -y pkg",
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: "npx -y pkg"}}))
+	exact := strings.Repeat("a", 200)
+	require.Equal(t, "the local MCP server command "+exact,
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: exact}}))
+	long := describeConsents([]transfer.Consent{{
+		Kind: transfer.ConsentMCPCommand, Integration: strings.Repeat("a", 300),
+	}})
+	require.Equal(t, "the local MCP server command "+strings.Repeat("a", 199)+"…", long)
+	require.Len(t, []rune(strings.TrimPrefix(long, "the local MCP server command ")), 200)
+	control := describeConsents([]transfer.Consent{{
+		Kind: transfer.ConsentMCPCommand, Integration: "echo \x1b[31m",
+	}})
+	require.NotContains(t, control, "\x1b")
+	require.Contains(t, control, `\x1b`)
+}
+
+func TestStrictWriteBackAsksForALocalMCPCommandWithItsCommand(t *testing.T) {
+	const baseline = `{}`
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["npx","-y","@modelcontextprotocol/server-everything"]}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.NotEmpty(t, managed.IntegrationProvisioning)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.True(t, managed.SelectionSettings[0].Asked)
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription,
+		"the local MCP server command npx -y @modelcontextprotocol/server-everything")
 }
 
 func TestOwnsSettingIgnoresAnEmptyMCPContainer(t *testing.T) {
@@ -2927,4 +3035,120 @@ env_key = "OTHER_KEY"
 	require.NotNil(t, managed)
 	require.ElementsMatch(t, []string{"CORP_KEY", "OTHER_KEY"}, managed.RequiresEnvVars)
 	require.Len(t, managed.References, 2)
+}
+
+func TestStrictWriteBackOffersSelectionLinesWhenSnippetWriteKeepsNoChange(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true},"fooPolicy":{"a":1}}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"auto":false}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.True(t, settings[0].Unreviewed)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "no longer holds")
+}
+
+func TestStrictWriteBackDoesNotOfferAnUnreviewedSettingWithALiteralCredential(t *testing.T) {
+	const secret = "sk-ant-api03-hidden-unselectable-123456"
+	facts, _ := strictFacts(t, `{}`, `{"fooPolicy":{"apiKey":"`+secret+`"}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+}
+
+func TestStrictWriteBackStillOffersAnUnreviewedLineWhenAProviderChangeIsRefused(t *testing.T) {
+	const sibling = ".config/opencode/opencode.json"
+	facts, ui := strictFacts(t, `{}`, `{"model":"openai/gpt-4o","fooPolicy":{"a":1}}`)
+	facts.BaselineMembers = []string{sibling}
+	writeManagedConfig(t, facts.Home, sibling, `{}`)
+	facts.ReadBack.Changed = append(facts.ReadBack.Changed, sibling)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "`"+sibling+"`")
+}
+
+func TestStrictWriteBackKeepsTheConsentOfAReviewedLineAfterAnUnreviewedLine(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"fooPolicy":{"a":1},"model":"anthropic/claude-fable-5"}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"fooPolicy"}}},
+		{Paths: [][]string{{"model"}}},
+	}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	settings := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 2)
+	require.Equal(t, "fooPolicy", settings[0].Name)
+	require.True(t, settings[0].Asked)
+	require.Equal(t, "model", settings[1].Name)
+	require.True(t, settings[1].Asked)
+	require.Contains(t, settings[1].ConsentDescription, "anthropic")
+}
+
+func TestDescribeConsentsNamesALocalMCPCwdAndEnvironment(t *testing.T) {
+	t.Parallel()
+	const integration = "npx -y pkg (cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})"
+	require.Equal(t, "the local MCP server command "+integration,
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: integration}}))
+}
+
+func TestStrictWriteBackAsksForALocalMCPCwdAndEnvironment(t *testing.T) {
+	const baseline = `{}`
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["npx","-y","@modelcontextprotocol/server-everything"],` +
+		`"cwd":".","environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	const detail = "(cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})"
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription, detail)
+	require.Contains(t, findings[0].Evidence.Summary, detail)
+}
+
+func TestStrictWriteBackLocalMCPEnvironmentReferenceNeedsNoSecretDeclaration(t *testing.T) {
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["echo"],"cwd":".",` +
+		`"environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`
+	facts, _ := strictFacts(t, `{}`, candidate)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.NotContains(t, managed.RequiresEnvVars, "MCP_API_KEY")
+	require.NotContains(t, managed.RequiresEnvVars, "LOG_LEVEL")
+}
+
+func TestReferencedNamesKeepsEveryReferenceExceptASandboxEnvironmentOne(t *testing.T) {
+	t.Parallel()
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	changes := [][]string{
+		{"mcp", "servers", "tool", "environment", "MCP_API_KEY"},
+		{"provider", "p", "options", "apiKey"},
+	}
+	written := []*configdecode.TransferValue{
+		{Kind: configdecode.TransferString, Scalar: "{env:MCP_API_KEY}"},
+		{Kind: configdecode.TransferString, Scalar: "${OTHER_KEY}"},
+	}
+
+	require.Equal(t, []string{"OTHER_KEY"}, referencedNames(policy, changes, written))
 }

@@ -18,6 +18,7 @@ func TestCommandRunsInTheSandbox(t *testing.T) {
 		`f=$(jq -r '.tool_input.file_path'); if [ "$f" = .env ]; then echo blocked >&2; exit 2; fi`,
 		`jq -r .prompt | grep -q secret && exit 2 || true`,
 		`date > /tmp/last-stop`,
+		`cd /workspace && : ok`,
 	} {
 		require.Empty(t, hookcheck.Command(command), command)
 	}

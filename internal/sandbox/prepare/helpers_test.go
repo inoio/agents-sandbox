@@ -134,6 +134,21 @@ func unresolvableIdentityDir(t testing.TB) string {
 	return dir
 }
 
+// outsideWorktreeDir builds a linked worktree checkout on disk without a git
+// binary: checkout/.git holds its worktree registration, and worktree/.git
+// points at it. It returns the checkout root and the worktree root.
+func outsideWorktreeDir(t testing.TB) (string, string) {
+	t.Helper()
+	checkout := t.TempDir()
+	gitDir := filepath.Join(checkout, ".git", "worktrees", "wt")
+	require.NoError(t, os.MkdirAll(gitDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o644))
+	worktree := filepath.Join(t.TempDir(), "wt")
+	require.NoError(t, os.MkdirAll(worktree, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644))
+	return checkout, worktree
+}
+
 // exhaustedPortMappings claims every host port in the serve-only probe range,
 // so a serve-only resolution finds no free port to publish the agent on.
 func exhaustedPortMappings() []ports.PortMapping {
@@ -290,8 +305,6 @@ func withMockAgentLatestVersion(t *testing.T, v string) {
 
 // planReconfigForTest assesses the reconfiguration facts and resolves the final
 // plan, as the plan-reconfig stage does.
-//
-//nolint:unparam // preserves the stage signature for tests that pass an empty image
 func planReconfigForTest(
 	t *testing.T,
 	ctx context.Context,

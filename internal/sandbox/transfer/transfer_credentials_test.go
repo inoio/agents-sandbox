@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -62,6 +63,65 @@ func TestTransferRefusesAnEqualValueElsewhere(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
 	require.Empty(t, result.Content)
 	require.Empty(t, result.Credentials)
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransferReportsCollisionsOnTheResultWhenCollecting(t *testing.T) {
+	t.Parallel()
+	const literal = "plainkey42"
+	document := `{"provider":{"x":{"name":"` + literal + `","options":{"baseURL":"https://api.x.example/v1",` +
+		`"apiKey":"` + literal + `"}}}}`
+
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed,
+		UserPatterns: nil, DeclaredEnvVars: map[string][]string{}, Content: []byte(document),
+		collectPlainTextCollisions: true,
+	})
+
+	require.Empty(t, result.Refusals)
+	require.NotEmpty(t, result.Content)
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransferStillRefusesPastAnApprovedOccurrence(t *testing.T) {
+	t.Parallel()
+	const literal = "plainvalue42"
+	document := `{"provider":{"x":{"name":"` + literal + `","options":{"baseURL":"https://api.x.example/v1",` +
+		`"apiKey":"` + literal + `"}},"y":{"name":"` + literal + `"}}}`
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed,
+		UserPatterns: nil, DeclaredEnvVars: map[string][]string{}, Content: []byte(document),
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: literal,
+		}},
+	})
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	wantCollisions := []PlainTextCollision{{
+		Occurrence: PlainTextOccurrence{
+			File: opencode2ConfigPath, Path: []string{"provider", "y", "name"}, Member: false, Value: literal,
+		},
+		SourceFile: opencode2ConfigPath, SourcePath: []string{"provider", "x", "options", "apiKey"}, Value: literal,
+	}}
+	if diff := cmp.Diff(wantCollisions, result.PlainTextCollisions); diff != "" {
+		t.Errorf("collisions (-want +got):\n%s", diff)
+	}
 }
 
 func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {
@@ -224,18 +284,18 @@ func TestTransferRefusesALiteralThePolicyBindsToNoSecret(t *testing.T) {
 	require.Empty(t, result.Credentials)
 }
 
-func TestTransferTreeContainsSearchesKeysAndElements(t *testing.T) {
+func TestDocumentContainsSearchesKeysAndElements(t *testing.T) {
 	t.Parallel()
-	parse := func(document string) *configdecode.TransferValue {
+	parse := func(document string) *configdecode.TransferDocument {
 		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
-		return parsed.Root
+		return parsed
 	}
 
-	require.True(t, transferTreeContains(parse(`{"a-secret-b":1}`), "secret"))
-	require.True(t, transferTreeContains(parse(`{"a":[1,["x-secret"]]}`), "secret"))
-	require.True(t, transferTreeContains(parse(`{"a":{"b":"secret"}}`), "secret"))
-	require.False(t, transferTreeContains(parse(`{"a":[1,true,null,"x"]}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a-secret-b":1}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a":[1,["x-secret"]]}`), "secret"))
+	require.True(t, DocumentContains(parse(`{"a":{"b":"secret"}}`), "secret"))
+	require.False(t, DocumentContains(parse(`{"a":[1,true,null,"x"]}`), "secret"))
 }
 
 func TestCloneTransferDocumentCopiesEveryLevel(t *testing.T) {
@@ -312,4 +372,332 @@ func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
 	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
 	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
 	require.False(t, hostScopeCovers("*.example.com", "example.com"))
+}
+
+// A same-document occurrence of a credential's literal refuses the file and
+// names both the colliding setting and where the credential comes from, without
+// printing the value.
+func TestStaticCredentialCollisionNamesBothSettingsAndTheKindOfMatch(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result     TransferResult
+		file       string
+		kind       string
+		targetPath string
+		sourcePath string
+		value      string
+	}{
+		"opencode2 provider key equals another setting": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+					`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`),
+			file: opencode2ConfigPath, kind: "value", targetPath: "provider.lm-studio.name",
+			sourcePath: "provider.lm-studio.options.apiKey", value: "plainvalue42",
+		},
+		"codex provider token equals another setting": {
+			result: codexSeed(t,
+				"[model_providers.corp]\nname = \"plainvalue42\"\nbase_url = \"https://llm.corp.example/v1\"\n"+
+					"experimental_bearer_token = \"plainvalue42\"\n"),
+			file: codexConfigPath, kind: "value", targetPath: "model_providers.corp.name",
+			sourcePath: "model_providers.corp.experimental_bearer_token", value: "plainvalue42",
+		},
+		"claude-code second env entry equals its key": {
+			result: Transfer(TransferRequest{
+				Path: claudeSettingsPath, Policy: claudeCodeTransferPolicy(), Direction: TransferSeed,
+				UserPatterns:    patterns(t, "env.OTHER"),
+				DeclaredEnvVars: map[string][]string{},
+				Content:         []byte(`{"env":{"ANTHROPIC_API_KEY":"plainvalue42","OTHER":"plainvalue42"}}`),
+			}),
+			file: claudeSettingsPath, kind: "value", targetPath: "env.OTHER",
+			sourcePath: "env.ANTHROPIC_API_KEY", value: "plainvalue42",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(test.result.Refusals))
+
+			text := Render(test.file, "test-agent", TransferSeed, test.result.Refusals)
+
+			require.Contains(t, text, "the "+test.kind+" at `"+test.targetPath+"`")
+			require.Contains(t, text, "the credential at `"+test.sourcePath+"` in `"+test.file+"`")
+			require.NotContains(t, text, test.value)
+		})
+	}
+}
+
+// A credential whose literal equals its provider's name is not a collision: the
+// credential location becomes a placeholder and the value stays in the config
+// elsewhere as plain text.
+func TestTransferAcceptsAProviderNameKeyAsPlainTextElsewhere(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		result      TransferResult
+		provider    string
+		placeholder string
+		plain       string
+	}{
+		"opencode2 provider id equals its key": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"lm-studio"`,
+		},
+		"codex provider id equals its token": {
+			result: codexSeed(t,
+				"[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n"+
+					"experimental_bearer_token = \"corp\"\n"),
+			provider: "corp", placeholder: `env_key = 'CORP_API_KEY'`,
+			plain: `[model_providers.corp]`,
+		},
+		"opencode2 second setting holds the same value": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"name":"lm-studio",`+
+					`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}}}`),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"name": "lm-studio"`,
+		},
+		"opencode2 another member name holds the same value": {
+			result: opencode2Seed(t,
+				`{"provider":{"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}}},`+
+					`"lm-studio":"x"}`,
+				"lm-studio"),
+			provider: "lm-studio", placeholder: `"apiKey": "${LM_STUDIO_API_KEY}"`,
+			plain: `"lm-studio": "x"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Empty(t, test.result.Refusals)
+			require.NotEmpty(t, test.result.Content)
+			require.Equal(t, []string{test.provider}, test.result.PlainTextProviders)
+			content := string(test.result.Content)
+			require.Contains(t, content, test.placeholder)
+			require.Contains(t, content, test.plain)
+		})
+	}
+}
+
+func TestTransferComparesAShortCredentialByItsWholeValueOnly(t *testing.T) {
+	t.Parallel()
+	seed := func(name string) TransferResult {
+		return opencode2Seed(t,
+			`{"provider":{"lm-studio":{"name":"`+name+`",`+
+				`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"abc"}}}}`)
+	}
+
+	require.Empty(t, seed("xabcx").Refusals, "a substring match of a short value is no collision")
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(seed("abc").Refusals))
+}
+
+func TestTransferCopiesOnlyAnApprovedOccurrenceAsPlainText(t *testing.T) {
+	t.Parallel()
+	content := `{"provider":{"lm-studio":{"name":"plainvalue42",` +
+		`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`
+	request := TransferRequest{
+		Path: opencode2ConfigPath, Content: []byte(content), Policy: opencode2TransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: false,
+			Value: "plainvalue42",
+		}},
+	}
+
+	result := Transfer(request)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.PlainTextCollisions)
+	require.Contains(t, string(result.Content), `"name": "plainvalue42"`)
+	require.Contains(t, string(result.Content), `"apiKey": "${LM_STUDIO_API_KEY}"`)
+
+	request.PlainTextApprovals = []PlainTextOccurrence{{
+		File: opencode2ConfigPath, Path: []string{"provider", "lm-studio", "name"}, Member: true,
+		Value: "plainvalue42",
+	}}
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(Transfer(request).Refusals),
+		"an approval names the exact kind of occurrence")
+}
+
+// An approval names the colliding value too: two values at one path need
+// separate approvals, and a changed value is not approved.
+func TestTransferApprovesAPlainTextOccurrenceOnlyForItsValue(t *testing.T) {
+	t.Parallel()
+	const content = `{"provider":{` +
+		`"x":{"name":"plainvalue42-othervalue99",` +
+		`"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}},` +
+		`"y":{"options":{"baseURL":"https://api.y.example/v1","apiKey":"othervalue99"}}}}`
+	request := TransferRequest{
+		Path: opencode2ConfigPath, Content: []byte(content), Policy: opencode2TransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
+		PlainTextApprovals: []PlainTextOccurrence{{
+			File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "plainvalue42",
+		}},
+	}
+	refusals := func() []TransferReason {
+		return reasons(Transfer(request).Refusals)
+	}
+
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for one approved value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals[0].Value = "changedvalue99"
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for a changed value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals[0].Value = "othervalue99"
+	if diff := cmp.Diff([]TransferReason{ReasonExcludedPath}, refusals()); diff != "" {
+		t.Errorf("refusals for the other value (-want +got):\n%s", diff)
+	}
+	request.PlainTextApprovals = []PlainTextOccurrence{
+		{File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "plainvalue42"},
+		{File: opencode2ConfigPath, Path: []string{"provider", "x", "name"}, Member: false, Value: "othervalue99"},
+	}
+	if diff := cmp.Diff([]TransferReason{}, refusals()); diff != "" {
+		t.Errorf("refusals for both approved values (-want +got):\n%s", diff)
+	}
+}
+
+func TestTransferStillRefusesADifferentValueElsewhere(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t,
+		`{"provider":{"lm-studio":{"name":"plainvalue42",`+
+			`"options":{"baseURL":"http://localhost:1234/v1","apiKey":"plainvalue42"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	require.Empty(t, result.PlainTextProviders)
+}
+
+func TestTransferChecksEveryStaticPastAProviderNameValue(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t,
+		`{"provider":{`+
+			`"lm-studio":{"options":{"baseURL":"http://localhost:1234/v1","apiKey":"lm-studio"}},`+
+			`"x":{"name":"plainvalue42","options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+}
+
+func TestProviderNameHelpersRequireANamedProviderAndReportItOnce(t *testing.T) {
+	t.Parallel()
+	statics := []staticLocation{
+		{value: "", binding: CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "lm-studio", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "lm-studio", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "other-value", binding: CredentialBinding{Provider: "lm-studio", EnvVar: "", Hosts: nil, Host: ""}},
+		{value: "orphan-value", binding: CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}},
+	}
+
+	values := providerNameValues(statics)
+	if diff := cmp.Diff(map[string]bool{"lm-studio": true}, values); diff != "" {
+		t.Errorf("provider name values (-want +got):\n%s", diff)
+	}
+	providers := plainTextProviders(statics)
+	if diff := cmp.Diff([]string{"lm-studio"}, providers); diff != "" {
+		t.Errorf("plain text providers (-want +got):\n%s", diff)
+	}
+}
+
+// A member-level collision refusal hides a name holding another member's
+// credential, not only this file's credentials.
+func TestStaticCredentialCollisionHidesAnotherMembersCredentialName(t *testing.T) {
+	t.Parallel()
+	const otherSecret = "another-wordy-value"
+	other, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(
+		`{"provider":{"y":{"options":{"baseURL":"https://api.y.example/v1","apiKey":"`+otherSecret+`"}}}}`),
+		readback.MaxHashedBytes)
+	require.NoError(t, err)
+
+	result := Transfer(TransferRequest{
+		Path:            opencode2ConfigPath,
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
+		UserPatterns:    patterns(t, otherSecret),
+		DeclaredEnvVars: map[string][]string{},
+		UnitDocuments:   []*configdecode.TransferDocument{other},
+		Content: []byte(
+			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}},` +
+				`"` + otherSecret + `":"plainvalue42"}`,
+		),
+	})
+
+	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
+	require.Equal(t, []string{"<key 1>"}, result.Refusals[0].Location)
+	text := Render(opencode2ConfigPath, "test-agent", TransferSeed, result.Refusals)
+	require.NotContains(t, text, otherSecret)
+}
+
+// Residue names the colliding setting's file and path and the credential's
+// source file and path, without printing the value.
+func TestWalkUnitResidueNamesBothSettingsAndTheKindOfMatch(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		files      []UnitFile
+		leftOut    map[string][][]string
+		targetFile string
+		kind       string
+		targetPath string
+		sourceFile string
+		sourcePath string
+		value      string
+	}{
+		"a value in another member": {
+			files: []UnitFile{
+				{Path: unitJSON, Content: []byte(
+					`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+				{Path: unitJSONC, Content: []byte(`{"provider":{"y":{"name":"plainvalue42"}}}`)},
+			},
+			targetFile: unitJSONC, kind: "value", targetPath: "provider.y.name",
+			sourceFile: unitJSON, sourcePath: "provider.x.options.apiKey", value: "plainvalue42",
+		},
+		"a member name in another member": {
+			files: []UnitFile{
+				{Path: unitJSON, Content: []byte(
+					`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainvalue42"}}}}`)},
+				{Path: unitJSONC, Content: []byte(`{"provider":{"plainvalue42":{"name":"y"}}}`)},
+			},
+			targetFile: unitJSONC, kind: "member name", targetPath: "provider.<key 1>",
+			sourceFile: unitJSON, sourcePath: "provider.x.options.apiKey", value: "plainvalue42",
+		},
+		"a left-out setting's credential": {
+			files: []UnitFile{{Path: unitJSON, Content: []byte(
+				`{"provider":{"acme":{"options":{"baseURL":"https://llm.example.com/v1","apiKey":"plainvalue42"}}},` +
+					`"note":"plainvalue42"}`)}},
+			leftOut:    map[string][][]string{unitJSON: {{"provider", "acme"}}},
+			targetFile: unitJSON, kind: "value", targetPath: "note",
+			sourceFile: unitJSON, sourcePath: "provider.acme.options.apiKey", value: "plainvalue42",
+		},
+		"a checked-only member's credential": {
+			files: []UnitFile{
+				{Path: unitConfig, Content: []byte(`{"apiKey":"rosebudpass"}`)},
+				{Path: unitJSON, Content: []byte(`{"note":"rosebudpass"}`)},
+			},
+			targetFile: unitJSON, kind: "value", targetPath: "note",
+			sourceFile: unitConfig, sourcePath: "apiKey", value: "rosebudpass",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shared := seedShared()
+			shared.UserPatterns = patterns(t, "note")
+			walk := WalkUnit(UnitWalkRequest{
+				Policy: opencode2TransferPolicy(), Direction: TransferSeed, Files: test.files,
+				Shared: shared, Adjust: nil, LeftOut: test.leftOut,
+			})
+			for _, member := range walk.Copied() {
+				require.Empty(t, member.Result.Refusals)
+			}
+
+			refusal := walk.Residue()
+			require.NotNil(t, refusal)
+			require.Equal(t, test.targetFile, refusal.File)
+			require.Equal(t, ReasonExcludedPath, refusal.Refusal.Reason)
+
+			text := Render(refusal.File, "test-agent", TransferSeed, []TransferRefusal{refusal.Refusal})
+
+			require.Contains(t, text, "the "+test.kind+" at `"+test.targetPath+"`")
+			require.Contains(t, text, "the credential at `"+test.sourcePath+"` in `"+test.sourceFile+"`")
+			require.NotContains(t, text, test.value)
+		})
+	}
 }

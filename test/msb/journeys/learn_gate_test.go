@@ -15,6 +15,7 @@ import (
 // — that preservation is pinned by the driver's
 // TestSeedLauncherConfigPreservesTheLearnGate.
 func TestLearnJourneysEnableTheExperimentalGate(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		if !journeyNeedsTheLearnGate(journey) {
 			continue
@@ -41,6 +42,7 @@ func TestLearnJourneysEnableTheExperimentalGate(t *testing.T) {
 // ready wait. A tour of later launches a per-slug write already turned the copy
 // off for, so one answer step covers the journey's launches.
 func TestLearnLaunchesAnswerTheCopyGate(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		launchesLearn := slices.ContainsFunc(journey.Steps, func(step Step) bool {
 			return strings.Contains(step.Name, "run --learn")
@@ -63,6 +65,7 @@ func TestLearnLaunchesAnswerTheCopyGate(t *testing.T) {
 // launcher offers and a launch without the answering step hangs at the ready
 // wait.
 func TestCopyGateAnswersMeetTheHomeVolumeOffer(t *testing.T) {
+	t.Parallel()
 	for _, journey := range Journeys {
 		gate := stepIndex(journey, StepAcceptHostCopyGate().Name)
 		if gate < 0 {
@@ -95,6 +98,7 @@ func stepIndexAfter(journey Journey, from int, name string) int {
 // `run --learn` must show the launcher asking again through the decline step's
 // own wait.
 func TestDeclinedCopyGateJourneyCoversTheRefusal(t *testing.T) {
+	t.Parallel()
 	var declines []int
 	for index, step := range learningGateDeclinedJourney.Steps {
 		if step.Name == StepDeclineHostCopyGate().Name {

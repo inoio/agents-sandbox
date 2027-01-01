@@ -31,6 +31,9 @@ type lineTexts struct {
 	// secrets are the values that may be credentials, of every setting of the
 	// unit, so that one is hidden also where its own setting is left out.
 	secrets []string
+	// shortSecrets are possible credentials below minSecretLength, hidden only
+	// where they stand as a whole scalar or member name.
+	shortSecrets []string
 	// stored are the paths, per file, whose value becomes a secret.
 	stored map[string][]HeaderSecret
 	// unnamed counts the path segments too unsafe to print.
@@ -43,10 +46,11 @@ func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
 
 func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk) *lineTexts {
 	texts := &lineTexts{
-		files:   map[string][]byte{},
-		secrets: nil,
-		stored:  map[string][]HeaderSecret{},
-		unnamed: 0,
+		files:        map[string][]byte{},
+		secrets:      nil,
+		shortSecrets: nil,
+		stored:       map[string][]HeaderSecret{},
+		unnamed:      0,
 	}
 	for _, file := range files {
 		texts.files[file.Path] = file.Content
@@ -58,16 +62,27 @@ func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk) *line
 		documents[setting.file] = setting.document
 	}
 	for file, document := range documents {
-		texts.secrets = append(texts.secrets, credentialsAt(document, paths[file])...)
+		texts.addLocated(locatedCredentialsAt(document, paths[file]))
 	}
-	texts.secrets = append(texts.secrets, walk.checkedOnlyCredentials()...)
+	texts.addLocated(walk.checkedOnlyLocatedCredentials())
 	for _, member := range walk.Copied() {
 		texts.stored[member.File.Path] = member.Result.stored
 		// An empty value would hide every text.
 		texts.secrets = append(texts.secrets, slices.DeleteFunc(
 			slices.Clone(member.Result.storedValues), func(value string) bool { return value == "" })...)
+		texts.addLocated(member.Result.removedCredentials)
 	}
 	return texts
+}
+
+func (t *lineTexts) addLocated(found []locatedCredential) {
+	for _, credential := range found {
+		if credential.short {
+			t.shortSecrets = append(t.shortSecrets, credential.value)
+			continue
+		}
+		t.secrets = append(t.secrets, credential.value)
+	}
 }
 
 func writeBackSettingLines(
@@ -103,6 +118,12 @@ func writeBackSettingLines(
 		}
 		texts.describeWriteBack(&line, narrowedSetting)
 		line.Effect = narrowed.effect.kind
+		if narrowed.unreviewed {
+			line.Unreviewed = true
+			line.Asked = true
+			line.ConsentDescription = "the agent wrote it; agents-sandbox has not reviewed it"
+			line.Shown = settingTypeText(narrowedSetting)
+		}
 		settings = append(settings, line)
 	}
 	return settings
@@ -122,6 +143,7 @@ func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
 		narrowed.effects = append(narrowed.effects, part.effects[index])
 	}
 	narrowed.effect = strongestEffect(narrowed.effects)
+	narrowed.unreviewed = part.unreviewed
 	return narrowed
 }
 
@@ -312,6 +334,10 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 			continue
 		case setting.part.effect.kind == EffectRunsProgram:
 			text, whole, _ = t.command(node, setting.part.effect.shellCommand)
+			if detail := localMCPServerDisplayDetail(node); whole && detail != "" {
+				text += " (" + detail + ")"
+				whole = t.showable(text)
+			}
 		case reviewed:
 			text, whole = t.plain(node)
 		}
@@ -331,9 +357,10 @@ func (t *lineTexts) isStored(file string, path []string) bool {
 
 // hides reports whether text is, or holds, what may be a credential.
 func (t *lineTexts) hides(text string) bool {
-	return secretshape.LooksLikeSecretValue(text) || slices.ContainsFunc(t.secrets, func(secret string) bool {
-		return strings.Contains(text, secret)
-	})
+	return secretshape.LooksLikeSecretValue(text) || slices.Contains(t.shortSecrets, text) ||
+		slices.ContainsFunc(t.secrets, func(secret string) bool {
+			return strings.Contains(text, secret)
+		})
 }
 
 // reason is what effect says of its setting, with the config text it names
@@ -458,6 +485,16 @@ func wordsOf(node *configdecode.TransferValue) []*configdecode.TransferValue {
 		return node.Elements
 	}
 	return []*configdecode.TransferValue{node}
+}
+
+// settingTypeText names the type of each value of a setting without showing
+// any of it.
+func settingTypeText(setting unitSetting) string {
+	texts := make([]string, 0, len(setting.part.nodes))
+	for _, node := range setting.part.nodes {
+		texts = append(texts, describeType(node))
+	}
+	return strings.Join(texts, ", ")
 }
 
 // describeType says what kind of value node is, without any of it.

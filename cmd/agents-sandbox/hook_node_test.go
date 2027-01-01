@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -345,6 +346,133 @@ func TestNodeAdditionPromptAndAnswer(t *testing.T) {
 
 			if got := options.ImportNodeHooks(nodeHook); got != test.accepted || len(test.ui.ConfirmCalls) != 1 {
 				t.Errorf("accepted = %v, asked %d times", got, len(test.ui.ConfirmCalls))
+			}
+		})
+	}
+}
+
+func TestSeedOptionsNodeNeedWordingFollowsWhetherTheLauncherCanCreateTheDockerfile(t *testing.T) {
+	const asked = "needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
+		".agents-sandbox/Dockerfile"
+	const userAdds = "needs node, which the default sandbox image lacks – make sure your .agents-sandbox/Dockerfile " +
+		"installs it"
+	for name, existing := range map[string]string{
+		"asks next":        "",
+		"an existing file": "FROM alpine\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectDockerfile(t, existing)
+			want := userAdds
+			if existing == "" {
+				want = asked
+			}
+			var prompts []string
+			capture := func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return importNoCommands, nil
+			}
+			ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: capture}
+			options := seedOptions(ui, configpaths.Get(), "slug", "opencode2", newNodeAddition(configpaths.Get()))
+			command := transfer.Command{
+				Slot: "mcp.servers.x", Shown: "npx -y pkg", Program: "npx", NeedsNode: true,
+			}
+			options.SelectCommands(firstrun.CommandOffer{
+				Agent: "opencode2", HostPath: "/h/opencode.json", Runnable: []transfer.Command{command},
+			})
+			hook := transfer.Hook{Event: "Stop", Shown: "node check.js"}
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return importNoHooks, nil
+			}
+			options.SelectHooks(firstrun.HookOffer{
+				Agent: "claude-code", HostPath: "/h/settings.json",
+				Runnable: []transfer.Hook{hook}, NeedsNode: []transfer.Hook{hook},
+			})
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return summaryNothing, nil
+			}
+			//exhaustruct:ignore // only the reviewed setting and its node need matter
+			options.ChooseSettings(firstrun.SummaryOffer{
+				Agent: "claude-code", HostPaths: []string{"/h/settings.json"},
+				Review: func([]int, []transfer.PlainTextOccurrence) transfer.ImportReview {
+					return transfer.ImportReview{Settings: []transfer.ImportSetting{{
+						Name: "statusLine", Shown: "node s.js", File: "/h/settings.json",
+						Effect: transfer.EffectRunsProgram,
+					}}}
+				},
+				Programs: map[int]firstrun.ProgramCheck{0: {NeedsNode: true}},
+			})
+			if len(prompts) != 3 {
+				t.Fatalf("prompts = %q, want one per offer", prompts)
+			}
+			for index, prompt := range prompts {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt %d = %q, want %q", index, prompt, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSeedOptionsNodeNeedWordingFollowsTheAnswerToTheNodeQuestion(t *testing.T) {
+	const (
+		askedNext = "needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
+			".agents-sandbox/Dockerfile"
+		agreedLine = "needs node, which the default sandbox image lacks – agents-sandbox adds it to " +
+			".agents-sandbox/Dockerfile"
+		declinedLine = "needs node, which the default sandbox image lacks – left out, you declined adding it"
+	)
+	for name, test := range map[string]struct {
+		accept bool
+		want   string
+	}{
+		"agreed":   {accept: true, want: agreedLine},
+		"declined": {accept: false, want: declinedLine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectDockerfile(t, "")
+			var prompts []string
+			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: test.accept}
+			options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
+			hook := transfer.Hook{Event: "Stop", Shown: "node check.js"}
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return importAllHooks, nil
+			}
+			optionHooks, accepted := options.SelectHooks(firstrun.HookOffer{
+				Agent: "claude-code", HostPath: "/h/settings.json",
+				Runnable: []transfer.Hook{hook}, NeedsNode: []transfer.Hook{hook},
+			})
+			if !accepted || len(optionHooks) == 0 {
+				t.Fatalf("selected hooks = %v, accepted = %v", optionHooks, accepted)
+			}
+			if got := options.ImportNodeHooks([]transfer.Hook{hook}); got != test.accept {
+				t.Fatalf("node answer = %v, want %v", got, test.accept)
+			}
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				prompts = append(prompts, prompt)
+				return summaryNothing, nil
+			}
+			//exhaustruct:ignore // only the reviewed setting and its node need matter
+			options.ChooseSettings(firstrun.SummaryOffer{
+				Agent: "claude-code", HostPaths: []string{"/h/settings.json"},
+				Review: func([]int, []transfer.PlainTextOccurrence) transfer.ImportReview {
+					return transfer.ImportReview{Settings: []transfer.ImportSetting{{
+						Name: "statusLine", Shown: "node s.js", File: "/h/settings.json",
+						Effect: transfer.EffectRunsProgram,
+					}}}
+				},
+				Programs: map[int]firstrun.ProgramCheck{0: {NeedsNode: true}},
+			})
+			if len(prompts) != 2 {
+				t.Fatalf("prompts = %q, want the hook and summary prompts", prompts)
+			}
+			if !strings.Contains(prompts[0], askedNext) {
+				t.Errorf("hook prompt = %q, want %q", prompts[0], askedNext)
+			}
+			if !strings.Contains(prompts[1], test.want) || strings.Contains(prompts[1], askedNext) {
+				t.Errorf("summary prompt = %q, want %q", prompts[1], test.want)
 			}
 		})
 	}

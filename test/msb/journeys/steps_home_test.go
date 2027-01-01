@@ -12,6 +12,7 @@ import (
 )
 
 func TestStepSeedHomeManifestWritesFilesAndMarksTheHook(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	const plain = ".journeys/plain.txt"
 	const hook = ".journeys/hook.sh"
@@ -44,6 +45,7 @@ func TestStepSeedHomeManifestWritesFilesAndMarksTheHook(t *testing.T) {
 }
 
 func TestStepSeedHomeManifestRequiresTheHookedTargetToBeProvisioned(t *testing.T) {
+	t.Parallel()
 	err := StepSeedHomeManifest(
 		map[string]string{".journeys/plain.txt": "x"},
 		".journeys/absent.sh",
@@ -54,6 +56,7 @@ func TestStepSeedHomeManifestRequiresTheHookedTargetToBeProvisioned(t *testing.T
 }
 
 func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testing.T) {
+	t.Parallel()
 	const launcher = "config/agents-sandbox/config.json"
 	cases := map[string]struct {
 		config   string
@@ -66,6 +69,7 @@ func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testin
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			path := filepath.Join(home, launcher)
 			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -94,6 +98,7 @@ func TestMarkHomeManifestHooksReportsAMissingMalformedOrUnusableConfig(t *testin
 }
 
 func TestStepSeedHomeManifestReportsAHomeItCannotSeed(t *testing.T) {
+	t.Parallel()
 	notADirectory := filepath.Join(t.TempDir(), "home")
 	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -125,11 +130,13 @@ func launcherConfigManifest(t *testing.T, home string) map[string]any {
 // The hook writes the harness's config into the VM home once: a config already
 // there, from a host seed, stays.
 func TestProviderHookWritesTheConfigOnlyWhenTheHomeHasNone(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ existing, want string }{
 		"no config":       {"", "seeded"},
 		"a host's config": {"the user's", "the user's"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			target := filepath.Join(home, codexConfigPath)
 			writeTestFile(t, filepath.Join(home, providerStagingDir, codexConfigPath), "seeded")
@@ -156,6 +163,7 @@ func TestProviderHookWritesTheConfigOnlyWhenTheHomeHasNone(t *testing.T) {
 // Only a harness whose config the home: key refuses needs the hook, and its
 // stub seeds stay provisioned beside it.
 func TestStepSeedProviderInVMProvisionsTheHookBesideTheStubSeeds(t *testing.T) {
+	t.Parallel()
 	for agentName, wantHook := range map[string]bool{codexAgentName: true, opencode2AgentName: false} {
 		home := t.TempDir()
 		c := &Context{TB: t, Agent: agentName, Home: home, Harness: Harnesses[agentName], Stub: fakeStubProvider{}}
@@ -186,6 +194,7 @@ func TestStepSeedProviderInVMProvisionsTheHookBesideTheStubSeeds(t *testing.T) {
 
 // The step needs the harness's facts and the started stub.
 func TestStepSeedProviderInVMFailsWithoutFactsOrStub(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		context *Context
 		want    string

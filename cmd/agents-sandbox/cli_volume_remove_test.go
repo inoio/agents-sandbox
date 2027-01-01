@@ -139,3 +139,36 @@ func TestVolumeRemove(t *testing.T) {
 		}
 	})
 }
+
+// TestVolumeRemoveReleasesRetainedRecord pins the retained-replacement release
+// contract (#1043): naming the volume a state retained from a failed edit
+// removes it without --force (that record is the launcher's own pending keep,
+// not a project dependency) and clears the record, while the project's
+// recorded home stays untouched.
+func TestVolumeRemoveReleasesRetainedRecord(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "volume", "remove", "--yes", removeTestVolume)
+	m := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, m)
+	if err := seedHomeState(
+		state.Key{Slug: "proj-aBc1234D", Agent: "opencode"},
+		state.HomeState{HomeVolume: "recorded-vol", RetainedHomeVolumes: []string{removeTestVolume}},
+	); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("volume remove of the retained replacement: %v", err)
+	}
+	if len(m.RemovedVolumes) != 1 || m.RemovedVolumes[0] != removeTestVolume {
+		t.Errorf("RemovedVolumes = %v, want [%q]", m.RemovedVolumes, removeTestVolume)
+	}
+	after, err := state.ReadState(state.Key{Slug: "proj-aBc1234D", Agent: "opencode"})
+	if err != nil {
+		t.Fatalf("read state after the removal: %v", err)
+	}
+	if after.HomeVolume != "recorded-vol" {
+		t.Errorf("HomeVolume = %q, want the recorded home unchanged", after.HomeVolume)
+	}
+	if len(after.RetainedHomeVolumes) != 0 {
+		t.Errorf("RetainedHomeVolumes = %v, want the record released by the removal", after.RetainedHomeVolumes)
+	}
+}

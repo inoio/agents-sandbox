@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // FileRefusal refuses a whole file for reason: it names no location and no
@@ -194,7 +195,23 @@ func Render(file, agentName string, direction Direction, refusals []TransferRefu
 }
 
 func refusalDetail(refusal TransferRefusal) string {
+	if refusal.Collision != nil && refusal.Reason == ReasonExcludedPath {
+		return collisionClause(refusal)
+	}
 	return refusal.Explanation() + locationClause(refusal.Location)
+}
+
+// collisionClause names the colliding setting's occurrence and the credential
+// it matches, without printing the value.
+func collisionClause(refusal TransferRefusal) string {
+	collision := refusal.Collision
+	occurrence := "value"
+	if collision.Member {
+		occurrence = "member name"
+	}
+	return "the " + occurrence + " at `" + strings.Join(refusal.Location, ".") +
+		"` has the same value as the credential at `" + strings.Join(collision.SourcePath, ".") +
+		"` in `" + termio.EscapeControl(collision.SourceFile) + "`"
 }
 
 func renderPrimaryRefusal(
@@ -222,6 +239,11 @@ func renderPrimaryRefusal(
 		if refusal.Reason == ReasonExcludedPath {
 			next = "Remove the setting from the config, then import again; a secret reference in its place is " +
 				"not taken either."
+		}
+		if refusal.Reason == ReasonExcludedPath && refusal.Collision != nil {
+			return "Did not copy `" + termio.EscapeControl(file) + "`: " + collisionClause(refusal) +
+				". Credentials reach the VM only as secrets (`env.secret.yaml`), and no path pattern can admit it. " +
+				next + unchanged
 		}
 		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
 			"secrets (`env.secret.yaml`), and no path pattern can admit it. " + next + unchanged
@@ -289,6 +311,10 @@ func howToAllow(refusals []TransferRefusal) string {
 // renderWriteBack states why the managed file was not updated and how to
 // unblock it. It never suggests a path pattern: the tier is a seed-time offer.
 func renderWriteBack(file, agentName string, refusal TransferRefusal) string {
+	if refusal.Reason == ReasonExcludedPath && refusal.Collision != nil {
+		return "Did not update the managed `" + termio.EscapeControl(file) + "`: " + collisionClause(refusal) +
+			". It stays as it was. To unblock it, " + reasonFix(refusal.Reason, agentName) + "."
+	}
 	if refusal.Reason == ReasonMCPHeaderUnsupported {
 		return "Did not update the managed `" + file + "`: an MCP header" + locationClause(refusal.Location) +
 			" no longer holds the declared secret reference, or is a header the transfer cannot take. Restore " +

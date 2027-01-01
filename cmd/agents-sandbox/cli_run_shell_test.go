@@ -20,6 +20,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -510,6 +511,32 @@ func TestRunShellPreflightFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runRunShellErrorScenario(t, tc)
+		})
+	}
+}
+
+// TestRunShellRefuseOutsideWorktreeBeforeStartup pins that run and shell refuse
+// an outside worktree before doctor/upgrade/startup work, naming both roots and
+// pointing at the bare-worktree layout recipe.
+func TestRunShellRefuseOutsideWorktreeBeforeStartup(t *testing.T) {
+	for _, command := range []string{cmdRun, cmdShell} {
+		t.Run(command, func(t *testing.T) {
+			checkout, worktree := outsideWorktreeDir(t)
+			t.Chdir(worktree)
+
+			mock := &msbtest.MockMsbClient{}
+			root, _ := setupRunMocks(t, mock, &msbtest.MockSandbox{}, command)
+			doctortest.MockedCheckAll(t, false)
+
+			err := root.Execute()
+			if err == nil {
+				t.Fatal("command succeeded in an outside worktree, want a refusal")
+			}
+			for _, want := range []string{"outside its checkout", worktree, checkout, docslink.PageURL("recipes/bare-worktrees")} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to name %q", err, want)
+				}
+			}
 		})
 	}
 }

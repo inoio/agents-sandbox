@@ -211,7 +211,7 @@ func TestRefuseOwnedVolumesContinuesAndFormatsLabels(t *testing.T) {
 	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
 	ownership := NewVolumeOwnership(map[string][]state.Key{
 		"vol-owned": {key},
-	}, nil)
+	}, nil, nil)
 
 	err := refuseOwnedVolumes([]string{"vol-free", "vol-owned"}, ownership)
 	if err == nil {
@@ -222,6 +222,48 @@ func TestRefuseOwnedVolumesContinuesAndFormatsLabels(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "vol-free") {
 		t.Errorf("error %q names a volume that has no owner", err.Error())
+	}
+}
+
+func TestRefuseOwnedVolumesContinuesPastRetainedOnlyVolume(t *testing.T) {
+	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	ownership := NewVolumeOwnership(
+		map[string][]state.Key{"vol-owned": {key}},
+		map[string][]state.Key{"vol-retained": {key}},
+		nil,
+	)
+
+	err := refuseOwnedVolumes([]string{"vol-retained", "vol-owned"}, ownership)
+	if err == nil {
+		t.Fatal("refuseOwnedVolumes() = nil, want a refusal for the owned volume after the retained one")
+	}
+	if want := "vol-owned (owned by proj-aBc1234D/opencode)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), "vol-retained") {
+		t.Errorf("error %q must not refuse the retained-replacement-only volume", err.Error())
+	}
+}
+
+func TestAllRetainedReplacementRequiresEveryOwnerAndAtLeastOne(t *testing.T) {
+	retained := Owner{Kind: OwnerRetainedReplacement, Key: state.Key{Slug: "proj", Agent: "opencode"}}
+	stateOwner := Owner{Kind: OwnerState, Key: state.Key{Slug: "proj", Agent: "opencode"}}
+	cases := []struct {
+		name   string
+		owners []Owner
+		want   bool
+	}{
+		{name: "nil owners", owners: nil, want: false},
+		{name: "empty owners", owners: []Owner{}, want: false},
+		{name: "all retained", owners: []Owner{retained, retained}, want: true},
+		{name: "mixed owners", owners: []Owner{retained, stateOwner}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allRetainedReplacement(tc.owners); got != tc.want {
+				t.Errorf("allRetainedReplacement() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -296,5 +338,43 @@ func TestRemoveVolumesRefusesMalformedClaim(t *testing.T) {
 	}
 	if len(client.RemovedVolumes) != 0 {
 		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)
+	}
+}
+
+// TestRemoveVolumesReleasesRetainedReplacement pins the retained-replacement
+// release contract (#1043): a volume a state retained as a failed edit's
+// replacement is removable without --force (that record is the launcher's own
+// pending keep, not a dependency), the removal clears the record, and the
+// project's recorded home stays untouched.
+func TestRemoveVolumesReleasesRetainedReplacement(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	retained := "agents-sandbox-home-proj-aBc1234D-opencode-20260812T123456"
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:          "recorded-vol",
+		RetainedHomeVolumes: []string{retained},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+
+	ui := &termiotest.Mock{}
+	ui.SetAssumeYes(true)
+	if err := RemoveVolumes(context.Background(), []string{retained}, false, ui); err != nil {
+		t.Fatalf("RemoveVolumes(retained replacement): %v", err)
+	}
+	if len(client.RemovedVolumes) != 1 || client.RemovedVolumes[0] != retained {
+		t.Fatalf("RemovedVolumes = %v, want [%q]", client.RemovedVolumes, retained)
+	}
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if st.HomeVolume != "recorded-vol" || len(st.RetainedHomeVolumes) != 0 {
+		t.Errorf(
+			"state = (home %q, retained %v), want (\"recorded-vol\", [])",
+			st.HomeVolume, st.RetainedHomeVolumes,
+		)
 	}
 }

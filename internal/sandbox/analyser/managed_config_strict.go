@@ -54,7 +54,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if layers == nil {
 		return nil, nil
 	}
-	existing, _, ok, err := f.perSlugConfig(layers.perSlugFile)
+	existing, existingReplaces, ok, err := f.perSlugConfig(layers.perSlugFile)
 	if !ok {
 		return nil, err
 	}
@@ -85,15 +85,24 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	}
 	f.warnLeftOut(result)
 	others := otherMembers(policy, files)
+	missing := missingMembers(f.BaselineMembers, files)
+	result = f.withoutDroppedUnreviewedSettings(
+		policy, layers, existing, managedName, others, missing, result, policy.SpellingPairs(),
+	)
 	changes, unselectable := selectableWriteBackChanges(result.Settings, result.Changes)
 	f.warnUnselectableSettings(unselectable)
 	changes = withoutLayerOwned(f, layers.project, changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
-	missing := missingMembers(f.BaselineMembers, files)
 	changes = withoutMissingMemberSettings(f, missing, changes)
-	if len(changes) == 0 || !layers.snippets && f.refusesFirstSnippet(policy, layers.perSlugFile) ||
-		f.refusesRestoredProvider(policy, result, missing, changes) {
+	hasUnknown := hasSelectableUnreviewedLines(result)
+	if len(changes) == 0 && !hasUnknown {
 		return nil, nil
+	}
+	if !layers.snippets && f.refusesFirstSnippet(policy, layers.perSlugFile) {
+		return nil, nil
+	}
+	if f.refusesRestoredProvider(policy, result, missing, changes) {
+		return f.selectionOnlyFinding(policy, layers, string(encodedExisting), existingReplaces, result), nil
 	}
 	write, err := f.snippetWrite(policy, layers, result, changes, policy.SpellingPairs())
 	if err != nil {
@@ -104,9 +113,37 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		return nil, err
 	}
 	if write == nil {
-		return nil, nil
+		return f.selectionOnlyFinding(policy, layers, string(encodedExisting), existingReplaces, result), nil
 	}
 	return f.strictConfigFinding(policy, layers, write, result, provisioning), nil
+}
+
+func hasSelectableUnreviewedLines(result transfer.WriteBackResult) bool {
+	return slices.ContainsFunc(result.Settings, func(setting transfer.ImportSetting) bool {
+		return setting.Unreviewed && setting.Selectable
+	})
+}
+
+// selectionOnlyFinding offers selectable unreviewed settings when the session
+// changed nothing else the write-back proposes, or reports nothing when there
+// are none.
+func (f ManagedConfigFacts) selectionOnlyFinding(
+	policy transfer.WriteBackPolicy, layers *snippetLayers, existingContent, replaces string,
+	result transfer.WriteBackResult,
+) []Finding {
+	if !hasSelectableUnreviewedLines(result) {
+		return nil
+	}
+	//exhaustruct:ignore // a proposal that writes nothing until a line is chosen
+	write := &strictWrite{
+		content:     existingContent,
+		replaces:    replaces,
+		changes:     nil,
+		written:     nil,
+		credentials: nil,
+		references:  nil,
+	}
+	return f.strictConfigFinding(policy, layers, write, result, "")
 }
 
 func (f ManagedConfigFacts) strictConfigFinding(
@@ -117,7 +154,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	if !ok {
 		return nil
 	}
-	requires := referencedNames(write.written)
+	requires := referencedNames(policy, write.changes, write.written)
 	for _, credential := range write.credentials {
 		requires = append(requires, credential.EnvVar)
 	}
@@ -131,16 +168,27 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
-	// memory is keyed by the content it writes, which holds only placeholders.
-	finding.Evidence.Digest = managedConfigProposalDigest(write.content, secrets)
+	// memory is keyed by the content it writes, which holds only placeholders,
+	// and the hashes of the values it offers.
 	finding.Writes[0].ManagedConfig().IntegrationProvisioning = provisioning
 	consents := result.ConsentsFor(write.changes)
 	if len(consents) > 0 {
 		finding.Evidence.Summary += "; it includes " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
-	selectionSettings := result.SettingsFor(write.changes)
+	selectionSettings := result.SelectionSettingsFor(write.changes)
+	finding.Evidence.Digest = managedConfigProposalDigest(
+		write.content, secrets, offeredValueHashes(result, selectionSettings)...,
+	)
+	if slices.ContainsFunc(selectionSettings, func(setting transfer.ImportSetting) bool {
+		return setting.Unreviewed
+	}) {
+		finding.AlwaysAsk = true
+	}
 	for index := range selectionSettings {
+		if selectionSettings[index].Unreviewed {
+			continue
+		}
 		consents := result.ConsentsFor(selectionSettings[index].Paths)
 		selectionSettings[index].Asked = len(consents) > 0
 		selectionSettings[index].ConsentDescription = describeConsents(consents)
@@ -215,7 +263,37 @@ type managedConfigSecretBinding struct {
 	HeaderFields []string `json:"headerFields"`
 }
 
-func managedConfigProposalDigest(content string, writes []Write) string {
+type managedConfigOfferedValue struct {
+	Path      []string `json:"path"`
+	ValueHash string   `json:"valueHash"`
+}
+
+func offeredValueHashes(
+	result transfer.WriteBackResult, settings []transfer.ImportSetting,
+) []managedConfigOfferedValue {
+	var offered []managedConfigOfferedValue
+	for _, setting := range settings {
+		for _, keyPath := range setting.Paths {
+			offered = append(offered, managedConfigOfferedValue{
+				Path: slices.Clone(keyPath), ValueHash: offeredValueDigest(result.SettingValue(keyPath)),
+			})
+		}
+	}
+	return offered
+}
+
+func offeredValueDigest(value *configdecode.TransferValue) string {
+	if value == nil {
+		return "absent"
+	}
+	encoded, _ := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: value})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+func managedConfigProposalDigest(
+	content string, writes []Write, offered ...managedConfigOfferedValue,
+) string {
 	bindings := make([]managedConfigSecretBinding, 0, len(writes))
 	for _, write := range writes {
 		secret := write.Secret()
@@ -239,10 +317,15 @@ func managedConfigProposalDigest(content string, writes []Write) string {
 		}
 		return slices.Compare(first.HeaderFields, second.HeaderFields)
 	})
+	offeredValues := slices.Clone(offered)
+	slices.SortFunc(offeredValues, func(first, second managedConfigOfferedValue) int {
+		return slices.CompareFunc(first.Path, second.Path, strings.Compare)
+	})
 	proposal, _ := json.Marshal(struct {
 		Content string                       `json:"content"`
 		Secrets []managedConfigSecretBinding `json:"secrets"`
-	}{Content: content, Secrets: bindings})
+		Offered []managedConfigOfferedValue  `json:"offered,omitempty"`
+	}{Content: content, Secrets: bindings, Offered: offeredValues})
 	digest := sha256.Sum256(proposal)
 	return hex.EncodeToString(digest[:])
 }
@@ -305,7 +388,8 @@ func withoutIntegrations(result transfer.WriteBackResult, changes [][]string) []
 }
 
 func isIntegrationConsent(consent transfer.Consent) bool {
-	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentPlugin
+	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentMCPCommand ||
+		consent.Kind == transfer.ConsentPlugin
 }
 
 // strictWrite is the per-slug managed config a strict write-back proposes, with
@@ -347,7 +431,9 @@ func (f ManagedConfigFacts) snippetWrite(
 		return nil, nil
 	}
 	changes = f.withoutSettingsChangedSinceBaseline(policy, layers, existing, changes, spellingPairs)
-	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
+	changes = f.withoutReplacedSettings(layers, existing, func(change []string) *configdecode.TransferValue {
+		return transfer.LookupTransferPath(result.Effect, change)
+	}, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: transfer.CloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
 	if !ok {
@@ -408,11 +494,14 @@ func effectAt(effect *configdecode.TransferDocument, changes [][]string) []*conf
 }
 
 // referencedNames returns the env-var names the written values reference, so
-// the apply step checks again that a secret declares each.
-func referencedNames(written []*configdecode.TransferValue) []string {
+// the apply step checks again that a secret declares each. A sandbox
+// environment entry is not such a dependency.
+func referencedNames(
+	policy transfer.WriteBackPolicy, changes [][]string, written []*configdecode.TransferValue,
+) []string {
 	var names []string
-	for _, value := range written {
-		names = append(names, transfer.ReferenceNames(value)...)
+	for index, value := range written {
+		names = append(names, transfer.ReferenceNamesExcept(policy, changes[index], value)...)
 	}
 	return names
 }
@@ -1028,7 +1117,7 @@ func (f ManagedConfigFacts) patchPerSlugConfig(
 			current != nil && len(current.Members) > 0 {
 			continue
 		}
-		setTransferPath(existing.Root, change, value)
+		transfer.SetTransferPath(existing.Root, change, value)
 		written = append(written, change)
 	}
 	if len(written) == 0 {
@@ -1135,6 +1224,8 @@ func describeConsents(consents []transfer.Consent) string {
 			what = "the provider " + consent.Provider
 		case transfer.ConsentMCP:
 			what = "the remote MCP server at " + consent.Integration
+		case transfer.ConsentMCPCommand:
+			what = "the local MCP server command " + boundedConsentCommand(consent.Integration)
 		case transfer.ConsentPlugin:
 			what = "the executable plugin " + consent.Integration + " (provides session-history tools)"
 		case transfer.ConsentPermission:
@@ -1145,6 +1236,9 @@ func describeConsents(consents []transfer.Consent) string {
 			) + ")"
 		case transfer.ConsentSecurity:
 			what = "the security setting " + consent.Integration
+		case transfer.ConsentModelMove:
+			what = "moving the model from " + consent.Integration + " to " + consent.Provider +
+				"; prompts and code then go to " + consent.Provider
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {
@@ -1157,6 +1251,19 @@ func describeConsents(consents []transfer.Consent) string {
 		described = append(described, what)
 	}
 	return strings.Join(described, ", ")
+}
+
+// maxConsentCommandRunes bounds the command a consent line prints.
+const maxConsentCommandRunes = 200
+
+// boundedConsentCommand escapes control characters and bounds the command to
+// the display limit.
+func boundedConsentCommand(text string) string {
+	escaped := []rune(termio.EscapeControl(text))
+	if len(escaped) <= maxConsentCommandRunes {
+		return string(escaped)
+	}
+	return string(escaped[:maxConsentCommandRunes-1]) + "…"
 }
 
 // permissionModeMeaning says what the agent does without asking in a mode.
@@ -1177,33 +1284,5 @@ func newTransferObject() *configdecode.TransferValue {
 	return &configdecode.TransferValue{
 		// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="a built object is encoded, never located, so its offset is never read"
 		Kind: configdecode.TransferObject, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: -1,
-	}
-}
-
-// setTransferPath sets keyPath under root to value, replacing a member in
-// place and creating, or replacing a non-object with, each missing object.
-func setTransferPath(root *configdecode.TransferValue, keyPath []string, value *configdecode.TransferValue) {
-	node := root
-	for depth, name := range keyPath {
-		index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == name
-		})
-		last := depth == len(keyPath)-1
-		if index < 0 {
-			child := value
-			if !last {
-				child = newTransferObject()
-			}
-			// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="a built member is encoded, never located, so its key offset is never read"
-			node.Members = append(node.Members, configdecode.TransferMember{Key: name, KeyOffset: -1, Value: child})
-			index = len(node.Members) - 1
-		}
-		switch {
-		case last:
-			node.Members[index].Value = value
-		case node.Members[index].Value.Kind != configdecode.TransferObject:
-			node.Members[index].Value = newTransferObject()
-		}
-		node = node.Members[index].Value
 	}
 }

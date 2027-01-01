@@ -606,9 +606,9 @@ run:
 # Local repository maintenance: remove merged worktrees and branches, then report the rest.
 # Forward flags with ARGS, e.g. `make cleanup-branches ARGS=--dry-run`.
 cleanup-branches:
-	./scripts/cleanup-merged-branches.sh $(ARGS)
+	./scripts/devtool.sh cleanup-merged-branches $(ARGS)
 
-# Test the branch/worktree cleanup script itself (fixtures only: never touches this repo).
+# Test the branch/worktree cleanup command itself (fixtures only: never touches this repo).
 cleanup-branches-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CleanupMergedBranches
 
@@ -866,9 +866,9 @@ install-bash-completion:
 docs-diagrams:
 	cd docs/diagrams && for f in *.puml; do case "$$f" in C4*) ;; *) $(PLANTUML) -DRELATIVE_INCLUDE -tsvg -o . "$$f" || exit 1;; esac; done
 
-# Validate documentation links and linking style (run by `make check` and CI).
+# Validate documentation links, linking style, and YAML examples (run by `make check` and CI).
 docs-linkcheck:
-	ci/check-docs.sh
+	@status=0; ci/check-docs.sh || status=1; ./scripts/devtool.sh docs-examples || status=1; exit $$status
 
 # Validate that the CI gate's non-code path lists agree across ci.yml,
 # mutation.yml, codeql.yml, and ci/check-changelog.sh, and that the two
@@ -886,9 +886,9 @@ ci-guards-check-test:
 shell-portability-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckShellPortability
 
-# Test the documentation link checker itself.
+# Test the documentation link and YAML-example checkers.
 docs-linkcheck-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckDocs
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run 'CheckDocs|DocsExamples'
 
 # Validate the changelog fragment convention (shape). See specs/ci/ci-pipeline.md.
 changelog-check:

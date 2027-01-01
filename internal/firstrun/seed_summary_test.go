@@ -18,7 +18,12 @@ func TestConsentPatternSpellsTheExactKeys(t *testing.T) {
 }
 
 func reviewOffer(review func(leftOut []int) transfer.ImportReview) SummaryOffer {
-	return SummaryOffer{Agent: "opencode2", HostPaths: nil, Review: review, Hidden: nil}
+	return SummaryOffer{
+		Agent: "opencode2", HostPaths: nil, Hidden: nil,
+		Review: func(leftOut []int, _ []transfer.PlainTextOccurrence) transfer.ImportReview {
+			return review(leftOut)
+		},
+	}
 }
 
 func TestTakeEverySettingFollowsDependentsOfDependents(t *testing.T) {
@@ -57,6 +62,27 @@ func TestCoveredSettingsHidesOnlyWhatAQuestionDecidedOrNeedsNone(t *testing.T) {
 	collected.askedPlugins = map[string][]string{"asked": {keyPlugins}}
 
 	require.Equal(t, map[int]bool{0: true, 1: true}, coveredSettings(review, collected))
+}
+
+func TestCoveredSettingsHidesOnlyTheExactPathsTheCommandQuestionDecided(t *testing.T) {
+	t.Parallel()
+	setting := func(path []string) transfer.ImportSetting {
+		return transfer.ImportSetting{File: "f", Paths: [][]string{path}}
+	}
+	review := transfer.ImportReview{
+		Settings: []transfer.ImportSetting{
+			setting([]string{"mcp", "servers", "everything"}),
+			setting([]string{"mcp", "servers", "context7"}),
+			setting([]string{"mcp", "servers", "other"}),
+		},
+		LeftOutPaths: nil, Refusals: nil,
+	}
+	var collected declarations
+	collected.askedCommands = map[string][][]string{
+		"f": {{"mcp", "servers", "everything"}},
+	}
+
+	require.Equal(t, map[int]bool{0: true}, coveredSettings(review, collected))
 }
 
 func TestRecordTakesNothingFromASettingItDidNotList(t *testing.T) {

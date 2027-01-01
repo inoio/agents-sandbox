@@ -21,7 +21,7 @@ func leaveOutSettings(offers *[]SummaryOffer, names ...string) func(SummaryOffer
 	return func(offer SummaryOffer) SummaryAnswer {
 		*offers = append(*offers, offer)
 		answer := takeEverySetting(offer)
-		for index, setting := range offer.Review(nil).Settings {
+		for index, setting := range offer.Review(nil, nil).Settings {
 			if slices.Contains(names, setting.Name) && !slices.Contains(answer.LeftOut, index) {
 				answer.LeftOut = append(answer.LeftOut, index)
 			}
@@ -33,7 +33,7 @@ func leaveOutSettings(offers *[]SummaryOffer, names ...string) func(SummaryOffer
 // offeredSettings names the settings a summary lists.
 func offeredSettings(offer SummaryOffer) []string {
 	var names []string
-	for index, setting := range offer.Review(nil).Settings {
+	for index, setting := range offer.Review(nil, nil).Settings {
 		if !offer.Hidden[index] {
 			names = append(names, setting.Name)
 		}
@@ -205,6 +205,35 @@ func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
 		saved = append(saved, pattern.String())
 	}
 	require.Equal(t, []string{"mcpServers.docs.**"}, saved)
+}
+
+// TestPiSeedSummaryAsksAboutTheSettingsNobodyReviewed lists the legacy keys of
+// pi's settings as its questions and the host-paths entries as refused, in the
+// order of the host file.
+func TestPiSeedSummaryAsksAboutTheSettingsNobodyReviewed(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, result, err := piSeedFiles(t, map[string]string{"settings.json": `{
+		"theme": "dark",
+		"defaultTools": ["read", "bash", "-powershell"],
+		"queueMode": "one-at-a-time",
+		"showCacheMissNotices": false,
+		"packages": ["npm:@example/pi-tools@1.0.0"],
+		"lastChangelogVersion": "1.12.0"
+	}`}, SeedOptions{ChooseSettings: leaveOutSettings(&offers, "showCacheMissNotices")})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, []string{
+		"theme", "defaultTools", "queueMode", "showCacheMissNotices", "packages",
+	}, offeredSettings(offers[0]))
+	require.Equal(t, []string{"showCacheMissNotices", "packages"}, result.LeftOutSettings)
+	require.Equal(t, []string{"lastChangelogVersion"}, result.DroppedState)
+	managed, ok := managedPi(slugDir, "settings.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"queueMode": "one-at-a-time"`, managed)
+	require.NotContains(t, managed, "showCacheMissNotices", managed)
+	require.NotContains(t, managed, "packages", managed)
 }
 
 func TestSeedShowsNoSummaryWhileAMemberCannotBeRead(t *testing.T) {

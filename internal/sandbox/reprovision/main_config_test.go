@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -117,7 +118,7 @@ func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
 		codexBase:       []byte(base),
 	})
 	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
-	cf.BindMountTargets = []string{filepath.Dir(codexMainConfig)}
+	cf.BindMounts = mounts.Mounts{filepath.Dir(codexMainConfig): {}}
 
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &execCalls}
@@ -157,7 +158,7 @@ func TestProvisionLeavesMainConfigAloneWhenItsBaseIsInBindMount(t *testing.T) {
 		codexBase:       []byte(base),
 	})
 	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
-	cf.BindMountTargets = []string{filepath.Dir(codexBase)}
+	cf.BindMounts = mounts.Mounts{filepath.Dir(codexBase): {}}
 
 	provisionInto(t, fs, cf)
 
@@ -466,7 +467,7 @@ func TestMaterializeKeepsTheBasePrivateAndTheMainConfigDefault(t *testing.T) {
 }
 
 func TestReconcileMainConfigWithoutAMainConfigDoesNothing(t *testing.T) {
-	if reconciled, err := reconcileMainConfig(hostConfigStore{}, &ConfigFiles{}); err != nil || !reconciled {
+	if reconciled, err := reconcileMainConfig(hostConfigStore{}, &ConfigFiles{}, nil); err != nil || !reconciled {
 		t.Errorf("reconcileMainConfig = %v, %v; want nothing to reconcile, done", reconciled, err)
 	}
 }
@@ -525,7 +526,7 @@ func TestReconcileMainConfigKeylessLauncherIsAFixedPoint(t *testing.T) {
 			}
 
 			for run := range 4 {
-				if _, err := reconcileMainConfig(store, cf); err != nil {
+				if _, err := reconcileMainConfig(store, cf, nil); err != nil {
 					t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 				}
 				if got, _ := store.read(opencodeMergedPath); string(got) != live {
@@ -553,7 +554,7 @@ func TestReconcileMainConfigKeylessDropInIsAFixedPoint(t *testing.T) {
 	}
 
 	for run := range 4 {
-		if _, err := reconcileMainConfig(store, cf); err != nil {
+		if _, err := reconcileMainConfig(store, cf, nil); err != nil {
 			t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 		}
 		if got, _ := store.read(opencodeMergedPath); string(got) != `{"theme":"dark"}` {

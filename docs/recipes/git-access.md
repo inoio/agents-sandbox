@@ -21,6 +21,7 @@ All approaches in this recipe authenticate over HTTPS. A repository cloned over 
 
 Sandboxes need to be able to reach the git server hosts. Under the default `public` profile, the public git hosts are already reachable. Under non-public profiles, add each host so it is both allowed and resolvable:
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 network:
@@ -61,6 +62,7 @@ RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_$
 
 Configure the startup hook:
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
@@ -87,6 +89,7 @@ fi
 
 Define the token as secret. The name and the two hosts are both significant:
 
+<!-- doc-example: secret -->
 ```yaml
 # in project-specific user-config directory
 GH_TOKEN:
@@ -116,6 +119,7 @@ PRs.
 
 Configure git's credential store directly and write the placeholder into `~/.git-credentials` from a startup hook:
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
@@ -138,6 +142,7 @@ fi
 
 Then, configure the secret with a GitLab token:
 
+<!-- doc-example: secret -->
 ```yaml
 # in project-specific user-config directory
 GITLAB_TOKEN:
@@ -154,6 +159,7 @@ convention. The token needs the `read_repository` scope, and `write_repository` 
 The credential store covers only `git` operations. To enable agents to call the GitLab REST API, widen the token's
 header scope to include GitLab's `PRIVATE-TOKEN` header:
 
+<!-- doc-example: secret -->
 ```yaml
 # in project-specific user-config directory
 GITLAB_TOKEN:
@@ -207,6 +213,7 @@ GITLAB_HOST=gitlab.example.com
 The credential store works for any HTTPS git host: one line per host in `~/.git-credentials`, each carrying that
 host's own secret placeholder. Use this instead of the `gh` route for GitHub, not alongside it.
 
+<!-- doc-example: config -->
 ```yaml
 # .agents-sandbox/config.yaml
 home:
@@ -240,6 +247,7 @@ proxy only ever substitutes that host's token.
 
 Then, define the necessary secrets:
 
+<!-- doc-example: secret -->
 ```yaml
 # in project-specific user-config directory
 GITLAB_TOKEN:

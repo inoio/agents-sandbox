@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -14,20 +13,6 @@ import (
 )
 
 const apiSubcommand = "api"
-
-// CommandError is a failed gh invocation carrying stderr and exit status.
-type CommandError struct {
-	Stderr   string
-	ExitCode int
-}
-
-// Error returns the captured stderr, or a generic message when gh wrote none.
-func (e *CommandError) Error() string {
-	if message := strings.TrimSpace(e.Stderr); message != "" {
-		return message
-	}
-	return fmt.Sprintf("gh exited with status %d", e.ExitCode)
-}
 
 const apiCommand = "api"
 
@@ -56,47 +41,22 @@ type defaultRunner struct{}
 var procRun = proc.Run
 
 func (defaultRunner) Run(ctx context.Context, args ...string) (string, error) {
-	output, err := procRun(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
-	stdout := strings.TrimRight(output.Stdout, "\n")
-	if commandErr, ok := errors.AsType[*proc.Error](err); ok {
-		return stdout, &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
-	}
-	return stdout, err
-}
-
-// Stderr returns the stderr a failed gh invocation wrote.
-func Stderr(err error) string {
-	if commandErr, ok := errors.AsType[*CommandError](err); ok {
-		return commandErr.Stderr
-	}
+	output, err := procRun(
+		ctx,
+		append([]string{"gh"}, args...),
+		proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0, Interactive: false},
+	)
 	if procErr, ok := errors.AsType[*proc.Error](err); ok {
-		return procErr.Stderr
+		procErr.Name = "gh"
 	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return string(exitErr.Stderr)
-	}
-	return ""
-}
-
-// ExitStatus maps a failed gh invocation to its exit status.
-func ExitStatus(err error) int {
-	if commandErr, ok := errors.AsType[*CommandError](err); ok {
-		return max(commandErr.ExitCode, 1)
-	}
-	if procErr, ok := errors.AsType[*proc.Error](err); ok {
-		return max(procErr.ExitCode, 1)
-	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return max(exitErr.ExitCode(), 1)
-	}
-	return 1
+	return strings.TrimRight(output.Stdout, "\n"), err
 }
 
 // Combined returns stdout and stderr joined as a shell `2>&1` capture would,
 // along with the command error.
 func Combined(ctx context.Context, runner Runner, args ...string) (string, error) {
 	stdout, err := runner.Run(ctx, args...)
-	stderr := Stderr(err)
+	stderr := proc.Stderr(err)
 	if stderr == "" {
 		return stdout, err
 	}

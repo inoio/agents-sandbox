@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -985,7 +988,7 @@ func TestVolumeOpAbortsWhenHomeVolumeChangedConcurrently(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"},
 		false, false,
 		volCallbacks{
-			dryRun: func(string) string { return "" },
+			dryRun: func(string, string, bool) string { return "" },
 			main: func(_ msb.Client, _ docker.Client, oldVolume, _ string) error {
 				if oldVolume != "vol-1" {
 					t.Fatalf("snapshot home volume = %q, want vol-1", oldVolume)
@@ -1027,6 +1030,39 @@ func TestVolumeOpAbortsWhenHomeVolumeChangedConcurrently(t *testing.T) {
 	}
 }
 
+// TestCmdResetRmNeverRemovesTheJustCommittedVolume pins that --rm never
+// removes the replacement the operation just committed, even when the source
+// argument names that deterministic replacement.
+func TestCmdResetRmNeverRemovesTheJustCommittedVolume(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	withFakeHomeVolumeClock(t)
+	k := state.Key{Slug: "testproj-rmCommitted", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "recorded-vol", ImageDigest: "sha256:abc"})
+	committed := HomeVolumeName(k)
+	var removed []string
+	mock.RemoveVolumeFn = func(_ context.Context, name string) error {
+		removed = append(removed, name)
+		return nil
+	}
+
+	if err := CmdReset(context.Background(), docker.Get(), k, committed,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		true, false, ui,
+	); err != nil {
+		t.Fatalf("CmdReset: %v", err)
+	}
+	if slices.Contains(removed, committed) {
+		t.Errorf("removed volumes = %v, want the just-committed volume %q kept", removed, committed)
+	}
+	st, readErr := state.ReadState(k)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if st.HomeVolume != committed {
+		t.Errorf("HomeVolume = %q, want the committed volume %q", st.HomeVolume, committed)
+	}
+}
+
 // setupVolumeOpsFixtures installs the isolate state dir and the default msb
 // mock needed by the volume operations tests and returns the mock handles.
 // Tests that need a pre-existing home state or a customized msb mock declare
@@ -1062,6 +1098,219 @@ func TestVolumeOpReportsAFailedVolumeCreate(t *testing.T) {
 	}
 	if len(mock.CreatedSandboxes) != 0 {
 		t.Errorf("created sandboxes %v, want no prefill after the failed create", mock.CreatedSandboxes)
+	}
+}
+
+// TestCreateReplacementGuidesDiscardOnTakenName pins the one create failure a
+// retry cannot resolve by itself: a taken replacement name fails with the
+// discard instructions (naming the volume) and wraps the cause, while every
+// other create failure keeps the plain prefix.
+func TestCreateReplacementGuidesDiscardOnTakenName(t *testing.T) {
+	t.Run("taken name", func(t *testing.T) {
+		mock, _ := setupVolumeOpsFixtures(t)
+		taken := &msbSdk.Error{Kind: msbSdk.ErrVolumeAlreadyExists, Message: "taken-vol"}
+		mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return nil, taken
+		}
+
+		err := createReplacement(context.Background(), mock, "taken-vol")
+		if _, preserved := errors.AsType[*replacementTakenError](err); !preserved {
+			t.Fatalf("error = %v, want the replacementTakenError", err)
+		}
+		if !strings.Contains(err.Error(), "agents-sandbox volume remove taken-vol") {
+			t.Errorf("error = %v, want it to name the discard command", err)
+		}
+		if !errors.Is(err, taken) {
+			t.Errorf("errors.Is(error, taken) = false, want the cause wrapped (%v)", err)
+		}
+	})
+
+	t.Run("other create failure", func(t *testing.T) {
+		mock, _ := setupVolumeOpsFixtures(t)
+		boom := errors.New("disk full")
+		mock.CreateVolumeFn = func(_ context.Context, _ string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+			return nil, boom
+		}
+
+		err := createReplacement(context.Background(), mock, "fresh-vol")
+		if _, preserved := errors.AsType[*replacementTakenError](err); preserved {
+			t.Fatalf("error = %v, want the plain create-volume wrapping", err)
+		}
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "create volume fresh-vol") {
+			t.Fatalf("error = %v, want the plain create-volume wrapping of %v", err, boom)
+		}
+	})
+}
+
+func TestPlanReplacementChoosesRetainedReplacementOrFresh(t *testing.T) {
+	withFakeHomeVolumeClock(t)
+	const (
+		source    = "source-vol"
+		home      = "home-vol"
+		recovered = "recovered-vol"
+		retained  = "retained-vol"
+	)
+	key := state.Key{Slug: "plan-replacement", Agent: "opencode"}
+	freshName := HomeVolumeName(key)
+	lookupErr := errors.New("daemon unavailable")
+	cases := []struct {
+		name        string
+		retained    []string
+		volumes     []string
+		source      string
+		home        string
+		recovered   string
+		reuse       bool
+		lookupFails string
+		wantName    string
+		wantReused  bool
+		wantStale   []string
+		wantErr     bool
+	}{
+		{
+			name:       "reuse disabled resolves fresh",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      false,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "no retained records resolves fresh",
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "reuses the newest surviving retained replacement",
+			retained:   []string{"older-retained", retained},
+			volumes:    []string{"older-retained", retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   retained,
+			wantReused: true,
+		},
+		{
+			name:       "reuses a surviving retained replacement and reports a stale older record",
+			retained:   []string{"stale-older", retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   retained,
+			wantReused: true,
+			wantStale:  []string{"stale-older"},
+		},
+		{
+			name:       "never reuses the source volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     retained,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "never reuses the recorded home volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       retained,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "never reuses the recovered marker volume",
+			retained:   []string{retained},
+			volumes:    []string{retained},
+			source:     source,
+			home:       home,
+			recovered:  retained,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+		},
+		{
+			name:       "stale records without a surviving volume resolve fresh and report stale",
+			retained:   []string{"stale-vol"},
+			source:     source,
+			home:       home,
+			recovered:  recovered,
+			reuse:      true,
+			wantName:   freshName,
+			wantReused: false,
+			wantStale:  []string{"stale-vol"},
+		},
+		{
+			name:        "transient lookup error fails closed without reuse",
+			retained:    []string{retained},
+			source:      source,
+			home:        home,
+			recovered:   recovered,
+			reuse:       true,
+			lookupFails: retained,
+			wantName:    "",
+			wantReused:  false,
+			wantErr:     true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &msbtest.MockMsbClient{}
+			if tc.lookupFails != "" {
+				mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
+					if name == tc.lookupFails {
+						var handle msb.VolumeHandle
+						return handle, lookupErr
+					}
+					var handle msb.VolumeHandle
+					return handle, volumeNotFoundError(name)
+				}
+			} else {
+				for _, name := range tc.volumes {
+					mock.Volumes = append(mock.Volumes, &msbtest.MockVolumeHandle{Name_: name})
+				}
+			}
+			stateSnapshot := &state.HomeState{
+				HomeVolume:          tc.home,
+				RecoveredHomeVolume: tc.recovered,
+				RetainedHomeVolumes: tc.retained,
+			}
+
+			name, reused, stale, err := planReplacement(
+				context.Background(), mock, key, stateSnapshot, tc.source, tc.reuse, &termiotest.Mock{},
+			)
+
+			if tc.wantErr {
+				if !errors.Is(err, lookupErr) {
+					t.Fatalf("error = %v, want it to wrap %v", err, lookupErr)
+				}
+			} else if err != nil {
+				t.Fatalf("planReplacement: %v", err)
+			}
+			if name != tc.wantName || reused != tc.wantReused {
+				t.Errorf(
+					"planReplacement() = (%q, %v), want (%q, %v)",
+					name, reused, tc.wantName, tc.wantReused,
+				)
+			}
+			if diff := cmp.Diff(tc.wantStale, stale); diff != "" {
+				t.Errorf("stale differs (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

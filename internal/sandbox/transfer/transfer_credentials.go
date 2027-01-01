@@ -10,11 +10,17 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
-// The openings of the three reference forms.
+// The openings of the reference forms, and of opencode2's identity placeholder:
+// every occurrence of it refuses like any other reference, since no
+// declaration holds an identity token.
 const (
 	referenceOpenDollar = "${"
 	referenceOpenEnv    = "{env:"
 	referenceOpenFile   = "{file:"
+	// referenceOpenIdentity is the opening of opencode2's {identity:<id>}
+	// placeholder, which fills a named identities entry's token into
+	// provider/MCP header values.
+	referenceOpenIdentity = "{identity:"
 )
 
 // ReferenceForm is the lexical form of a config reference.
@@ -66,12 +72,17 @@ func bindingOf(decision Decision) CredentialBinding {
 }
 
 // replaceStaticCredentials replaces each accepted literal with its secret's
-// placeholder and returns the credentials. A literal that still appears
-// anywhere else in the document after the replacement would leak there, so it
-// refuses the candidate.
+// placeholder and returns the credentials and the unapproved occurrences of a
+// literal beside the credential itself. A literal that still appears anywhere
+// else in the document after the replacement would leak there, so it refuses
+// the candidate and names the collision and the literal's source; with
+// collect set the collisions are only reported.
+// hideCredentials are the unit's credential values that hide a path segment.
 func replaceStaticCredentials(
-	document *configdecode.TransferDocument, source string, statics []staticLocation,
-) ([]readback.Credential, TransferRefusal, bool) {
+	policy TransferPolicy, document *configdecode.TransferDocument, source string,
+	statics []staticLocation, hideCredentials []string,
+	approvals []PlainTextOccurrence, collect bool,
+) ([]readback.Credential, []PlainTextCollision, TransferRefusal, bool) {
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
 		value := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
@@ -79,19 +90,68 @@ func replaceStaticCredentials(
 			value = static.binding.EnvVar
 		}
 		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, value) {
-			return nil, FileRefusal(ReasonCredentialUnclassified), false
+			return nil, nil, FileRefusal(ReasonCredentialUnclassified), false
 		}
 		if static.binding.RenamedTo != "" {
 			renameMember(document, static.path, static.binding.RenamedTo)
 		}
 		credentials = append(credentials, credentialForNode(static, source))
 	}
+	plainText := providerNameValues(statics)
+	var collisions []PlainTextCollision
 	for _, static := range statics {
-		if transferTreeContains(document.Root, static.value) {
-			return nil, FileRefusal(ReasonExcludedPath), false
+		if plainText[static.value] {
+			continue
+		}
+		for _, occurrence := range collisionsIn(document.Root, static.value, nil) {
+			if approvedPlainText(approvals, source, static.value, occurrence) {
+				continue
+			}
+			collisions = append(collisions, PlainTextCollision{
+				Occurrence: PlainTextOccurrence{
+					File: source, Path: occurrence.path, Member: occurrence.member, Value: static.value,
+				},
+				SourceFile: source, SourcePath: slices.Clone(static.path), Value: static.value,
+			})
 		}
 	}
-	return credentials, TransferRefusal{}, true
+	if len(collisions) > 0 && !collect {
+		first := collisions[0]
+		refusal := FileRefusal(ReasonExcludedPath)
+		refusal.Location = renderCollisionPath(policy, hideCredentials, first.Occurrence.Path)
+		refusal.Collision = &Collision{
+			Member:     first.Occurrence.Member,
+			SourceFile: first.SourceFile,
+			SourcePath: renderCollisionPath(policy, hideCredentials, first.SourcePath),
+		}
+		return nil, collisions, refusal, false
+	}
+	return credentials, collisions, TransferRefusal{}, true
+}
+
+// providerNameValues are the credential literals that equal their provider's
+// name: they stay in the config as plain text wherever else they occur.
+func providerNameValues(statics []staticLocation) map[string]bool {
+	values := map[string]bool{}
+	for _, static := range statics {
+		if static.binding.Provider != "" && static.value == static.binding.Provider {
+			values[static.value] = true
+		}
+	}
+	return values
+}
+
+// plainTextProviders names the providers whose credential literal equals the
+// provider name, in document order without duplicates.
+func plainTextProviders(statics []staticLocation) []string {
+	var providers []string
+	for _, static := range statics {
+		if static.binding.Provider != "" && static.value == static.binding.Provider &&
+			!slices.Contains(providers, static.binding.Provider) {
+			providers = append(providers, static.binding.Provider)
+		}
+	}
+	return providers
 }
 
 // credentialForNode returns the credential a replaced literal names.
@@ -134,27 +194,10 @@ func renameMember(document *configdecode.TransferDocument, keyPath []string, nam
 // DocumentContains reports whether any decoded scalar or member name in
 // document contains value; false for a nil document.
 func DocumentContains(document *configdecode.TransferDocument, value string) bool {
-	return document != nil && transferTreeContains(document.Root, value)
-}
-
-// transferTreeContains reports whether any scalar or member name in the tree
-// contains value. Every scalar keeps its source text in the output, so a
-// number, boolean, or null can carry a literal key too.
-func transferTreeContains(node *configdecode.TransferValue, value string) bool {
-	// Every kind but the two containers is a scalar.
-	//exhaustive:ignore
-	switch node.Kind {
-	case configdecode.TransferObject:
-		return slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return strings.Contains(member.Key, value) || transferTreeContains(member.Value, value)
-		})
-	case configdecode.TransferArray:
-		return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
-			return transferTreeContains(element, value)
-		})
-	default:
-		return strings.Contains(node.Scalar, value)
+	if document == nil {
+		return false
 	}
+	return containsValue(document.Root, value)
 }
 
 // cloneTransferDocument deep-copies a document so the replacement leaves the

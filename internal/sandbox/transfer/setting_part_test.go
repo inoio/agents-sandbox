@@ -334,7 +334,8 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 			require.Len(t, parts, 1)
 			require.Equal(t, test.effect, parts[0].effect.kind)
 			require.Equal(t, test.recommend, parts[0].effect.recommendation())
-			explained := test.effect != EffectHarmless && test.effect != EffectUndecided
+			explained := test.effect != EffectHarmless &&
+				(test.effect != EffectUndecided || parts[0].effect.askAlways)
 			require.Equal(t, explained, parts[0].effect.reason != "")
 		})
 	}
@@ -713,4 +714,26 @@ func TestCodexNewProviderPrimarySkipsAMultiPathPart(t *testing.T) {
 	}
 	require.Equal(t, -1, codexNewProviderPrimary(parts, document, EffectFingerprint{}, nil))
 	require.False(t, parts[0].savedTogether)
+}
+
+func TestMergeSettingPartCarriesUnreviewedFromEitherPart(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ target, addition, want bool }{
+		"target only":   {true, false, true},
+		"addition only": {false, true, true},
+		"neither":       {false, false, false},
+		"both":          {true, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			//exhaustruct:ignore // only the unreviewed flag matters
+			target := settingPart{unreviewed: test.target}
+			//exhaustruct:ignore // only the unreviewed flag matters
+			addition := settingPart{unreviewed: test.addition}
+
+			mergeSettingPart(&target, addition)
+
+			require.Equal(t, test.want, target.unreviewed)
+		})
+	}
 }

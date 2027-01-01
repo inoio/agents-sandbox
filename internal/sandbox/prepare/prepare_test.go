@@ -1,6 +1,7 @@
 package prepare
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/docslink"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -1278,8 +1280,8 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
 			); err != nil {
 				t.Fatalf("setupSandboxStage: %v", err)
-			} else if !outcome.HomeProvisioned {
-				t.Error("setupSandboxStage did not return the provisioning outcome")
+			} else if diff := cmp.Diff(reprovision.ProvisionOutcome{}, outcome); diff != "" {
+				t.Errorf("superseded run outcome (-want +got):\n%s", diff)
 			}
 			if len(*daemonCalls) != 0 {
 				t.Errorf(
@@ -1382,6 +1384,79 @@ func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	if err == nil {
 		t.Fatal("resolveIdentityStage succeeded with an unresolvable identity, want an error")
 	}
+}
+
+// TestResolveIdentityStageRefusesAssessedWorkspaceBindChange pins the
+// preflight guard: a bind root re-resolved after preflight must match the root
+// the sensitive-bind policy assessed, or preparation stops before any VM work.
+func TestResolveIdentityStageRefusesAssessedWorkspaceBindChange(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := resolvedRunOptions(t, options.RunOptions{
+		Agent:         "opencode2",
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: identity.BindRoot},
+	})
+	if _, err := resolveIdentityStage(context.Background(), opts, &termiotest.Mock{}); err != nil {
+		t.Fatalf("resolveIdentityStage with matching assessment: %v", err)
+	}
+	opts.WorkspaceBind = &options.AssessedWorkspaceBind{
+		BindRoot: filepath.Join(dir, "moved"),
+	}
+	_, err = resolveIdentityStage(context.Background(), opts, &termiotest.Mock{})
+	if err == nil {
+		t.Fatal("resolveIdentityStage succeeded after the bind root moved, want refusal")
+	}
+	if !strings.Contains(err.Error(), viperconfig.KeyWorkspaceOnSensitiveBind) {
+		t.Errorf("error %q does not name %s", err, viperconfig.KeyWorkspaceOnSensitiveBind)
+	}
+}
+
+// TestCheckAssessedWorkspaceBind covers the bind-root comparison and the bypass
+// when no preflight assessment is carried.
+func TestCheckAssessedWorkspaceBind(t *testing.T) {
+	identity := git.Identity{BindRoot: "/work"}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{}, identity); err != nil {
+		t.Fatalf("unassessed options refused: %v", err)
+	}
+	if err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/work"},
+	}, identity); err != nil {
+		t.Fatalf("matching assessment refused: %v", err)
+	}
+	err := checkAssessedWorkspaceBind(options.RunOptions{
+		WorkspaceBind: &options.AssessedWorkspaceBind{BindRoot: "/other"},
+	}, identity)
+	if err == nil || !strings.Contains(err.Error(), "/other") {
+		t.Errorf("bind root change error = %v, want refusal naming assessed bind root", err)
+	}
+}
+
+// TestResolveIdentityStageRefusesOutsideWorktree pins that an outside worktree
+// is refused before any state or VM work, naming both roots and the
+// bare-worktree layout recipe that the error points to.
+func TestResolveIdentityStageRefusesOutsideWorktree(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	checkout, worktree := outsideWorktreeDir(t)
+	t.Chdir(worktree)
+
+	_, err := resolveIdentityStage(
+		context.Background(),
+		options.RunOptions{ResolvedAgent: opencodeResolved(t)},
+		&termiotest.Mock{},
+	)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "outside its checkout")
+	require.Contains(t, err.Error(), worktree)
+	require.Contains(t, err.Error(), checkout)
+	require.Contains(t, err.Error(), docslink.PageURL("recipes/bare-worktrees"))
 }
 
 // TestResolveVersionStageLeavesLegacyUpdaterStateUntouched pins that preparation
@@ -1550,7 +1625,8 @@ func TestGuestWorkspacePath(t *testing.T) {
 		{"cwd is bind root", "/workspace", "/workspace", "/workspace"},
 		{"nested directory", "/repo", "/repo/internal/foo", "/workspace/internal/foo"},
 		{"nested worktree root", "/root/wt", "/root/wt", "/workspace"},
-		{"rel error falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
+		{"cwd ancestor of bind root", "/repo/internal", "/repo", mounts.WorkspaceMountPath},
+		{"relative bind falls back to mount path", "relative/bind", "/repo", mounts.WorkspaceMountPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := guestWorkspacePath(tc.bindRoot, tc.cwd); got != tc.want {
@@ -1558,6 +1634,41 @@ func TestGuestWorkspacePath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("mixed spelling aligns by component identity", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		realParent := filepath.Join(base, "RealParent")
+		bindRoot := filepath.Join(realParent, "Checkout")
+		if err := os.MkdirAll(filepath.Join(bindRoot, "wt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		aliasParent := filepath.Join(base, "alias-parent")
+		if err := os.Symlink(realParent, aliasParent); err != nil {
+			t.Fatal(err)
+		}
+		cwd := filepath.Join(aliasParent, "Checkout", "wt")
+		if got := guestWorkspacePath(bindRoot, cwd); got != "/workspace/wt" {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want /workspace/wt", bindRoot, cwd, got)
+		}
+	})
+	t.Run("sibling directories fall back to mount path", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindRoot := filepath.Join(base, "bind")
+		sibling := filepath.Join(base, "sibling")
+		for _, dir := range []string{bindRoot, sibling} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := guestWorkspacePath(bindRoot, sibling); got != mounts.WorkspaceMountPath {
+			t.Errorf("guestWorkspacePath(%q, %q) = %q, want %q", bindRoot, sibling, got, mounts.WorkspaceMountPath)
+		}
+	})
 }
 
 // TestResolveServeHostPort pins the host port a run publishes the agent server
@@ -2094,6 +2205,79 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 
 	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "home-vol" || err != nil {
 		t.Errorf("liveHomeVolume() = %q, %v; want %q and no error", got, err, "home-vol")
+	}
+}
+
+// TestKeptVMMountedHome pins the readable named home mount lookup a kept VM's
+// session reports, including every way the mount can be unknown.
+func TestKeptVMMountedHome(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		handle msb.SandboxHandle
+		want   string
+	}{
+		"nil handle":        {handle: nil, want: ""},
+		"unreadable mounts": {handle: &msbtest.MockSandboxHandle{MountsErr: errors.New("mounts boom")}, want: ""},
+		"no home mount": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			"/data": msb.Mount.Named("data", msb.MountOptions{}),
+		}}, want: ""},
+		"named home": {handle: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+			mounts.VMHomeDir: msb.Mount.Named("mounted-home", msb.MountOptions{}),
+		}}, want: "mounted-home"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := keptVMMountedHome(testCase.handle); got != testCase.want {
+				t.Errorf("keptVMMountedHome() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestPlanReconfigStageSkipVMKeepsTheHomeVolume pins that a dry run applies its
+// migrate action without replacing the volume, logging the deferral instead.
+func TestPlanReconfigStageSkipVMKeepsTheHomeVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutMemoryEnv(t)
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     "vm",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: &msbtest.MockSandbox{},
+		Cfg:       &msb.SandboxConfig{Image: "img:old"},
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}}
+	msbtest.WithMsbMock(t, client)
+	ui := termiotest.NewTestMock(t)
+	opts := options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "migrate"}
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	home := preparedHome{
+		client:     client,
+		volumes:    volume.NewManager(docker.Get()),
+		homeVolume: "vol",
+		homeState:  state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"},
+	}
+
+	plan, err := planReconfigForTest(t,
+		context.Background(),
+		configpaths.Get(),
+		session,
+		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
+		home,
+		true,
+		opts,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planReconfigForTest: %v", err)
+	}
+	if plan.homeVolume != "vol" {
+		t.Errorf("plan homeVolume = %q, want the skipped dry run's vol", plan.homeVolume)
+	}
+	if plan.decision.HomeAction == nil || *plan.decision.HomeAction != volume.ActionMigrate {
+		t.Errorf("plan HomeAction = %v, want migrate", plan.decision.HomeAction)
+	}
+	if !contains(joinStrings(ui.InfoCalls), "dry-run-vm: migrate deferred") {
+		t.Errorf("infos = %v, want the migrate deferral notice", ui.InfoCalls)
 	}
 }
 
@@ -3241,8 +3425,8 @@ func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-				return nil, true
+			generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+				return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 			})
 			err := (&learn.Run{}).RecordManagedBaseline(k, tc.baseline, true, generation, policy, nil)
 			if err != nil {
@@ -3285,8 +3469,8 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testin
 			configpathstest.WithMockConfigPaths(t)
 			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-				return nil, true
+			generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+				return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 			})
 			if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
 				t.Fatalf("RecordManagedBaseline: %v", err)
@@ -3321,8 +3505,8 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
-	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
-		return nil, true
+	generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
 	})
 	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
@@ -3346,6 +3530,78 @@ func TestGuardWriteBackBaselineDropsTheBaselineOverARemovedUnitFile(t *testing.T
 	if _, err := learn.ReadManagedBaseline(k); err == nil {
 		t.Error("ReadManagedBaseline = nil, want the baseline dropped over a removed unit file")
 	}
+}
+
+// The write-back baseline survives a provisioning the guest path resolution
+// refused before its first write, like a mount conflict (#1572): nothing was
+// written, so the home still holds what the baseline describes.
+func TestGuardWriteBackBaselineKeepsTheBaselineOverARefusalBeforeAnyWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+	generation, _ := learn.GuardProvisioning(k, policy, func() learn.ProvisionReport {
+		return learn.ProvisionReport{LauncherFiles: nil, Complete: true, RefusedBeforeWrite: false}
+	})
+	if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+	const member = "/home/dev/.config/opencode/opencode.json"
+	configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{member: []byte("{}")}}
+	sb := &resolutionConflictSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+		},
+		resolutions: map[string]string{
+			"/workspace":                          "/workspace\x00",
+			member:                                "/workspace/host/cfg.json\x00/home/dev/.config/opencode",
+			filepath.Dir(member):                  filepath.Dir(member) + "\x00",
+			"/tmp/agents-sandbox-home-files.json": "/tmp/agents-sandbox-home-files.json\x00",
+			"/tmp":                                "/tmp\x00",
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	guardWriteBackBaseline(k, func() reprovision.ProvisionOutcome {
+		outcome, provisionErr := reprovision.Provision(context.Background(), sb, configFiles, &ui)
+		if !errors.Is(provisionErr, reprovision.ErrMountConflict) {
+			t.Fatalf("Provision error = %v, want the mount conflict refusal", provisionErr)
+		}
+		return outcome
+	}, &ui)
+
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("warnings = %v, want none: a refusal before the first write keeps the baseline", ui.WarnCalls)
+	}
+	if _, err := learn.ReadManagedBaseline(k); err != nil {
+		t.Errorf("ReadManagedBaseline error = %v, want the baseline kept", err)
+	}
+}
+
+// resolutionConflictSandbox answers the provisioning path-resolution exec from
+// resolutions, one "<resolved>\x00<symlink>" pair plus its terminator per
+// requested path, NUL-delimited like the guest helper's answer, and delegates
+// every other exec to the underlying mock.
+type resolutionConflictSandbox struct {
+	*msbtest.MockSandbox
+
+	resolutions map[string]string
+}
+
+func (s *resolutionConflictSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) == 1 && args[0] == msbtest.PathResolutionVerb {
+		var reply bytes.Buffer
+		for _, path := range msbtest.PathResolutionPaths(req.StdinBytes) {
+			protocol, ok := s.resolutions[path]
+			if !ok {
+				return nil, fmt.Errorf("the resolution exec requested unmocked path %q", path)
+			}
+			reply.WriteString(protocol + "\x00")
+		}
+		return msbtest.NewTestResult(true, guest.ExitOK, reply.String(), "", nil), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {

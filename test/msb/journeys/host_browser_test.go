@@ -12,9 +12,12 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 func TestParseLoginLinkNeedsALoopbackCallback(t *testing.T) {
+	t.Parallel()
 	const callback = "http://localhost:1455/auth/callback"
 	link := "https://auth.example.test/oauth/authorize?" + url.Values{
 		"redirect_uri": {callback},
@@ -41,6 +44,7 @@ func TestParseLoginLinkNeedsALoopbackCallback(t *testing.T) {
 }
 
 func TestCallbackURLReturnsToTheHostLoopbackWithTheState(t *testing.T) {
+	t.Parallel()
 	callback, _ := url.Parse("http://localhost:1455/auth/callback")
 	got, err := url.Parse(callbackURL(&LoginLink{Callback: callback, State: "the-state"}, nil))
 	if err != nil {
@@ -54,6 +58,7 @@ func TestCallbackURLReturnsToTheHostLoopbackWithTheState(t *testing.T) {
 }
 
 func TestCallbackURLCarriesTheAdaptersProviderParameters(t *testing.T) {
+	t.Parallel()
 	callback, err := url.Parse("http://localhost:1455/auth/callback?nonce=retained")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +78,7 @@ func TestCallbackURLCarriesTheAdaptersProviderParameters(t *testing.T) {
 }
 
 func TestCallbackAnswerProblemTellsTheHarnesssAnswerFromTheForwarders(t *testing.T) {
+	t.Parallel()
 	const marker = "Codex Sign-in"
 	relayed := http.Header{"Content-Security-Policy": {"sandbox; default-src 'none'"}}
 	page := "<title>Codex Sign-in Error</title>"
@@ -105,6 +111,7 @@ func TestCallbackAnswerProblemTellsTheHarnesssAnswerFromTheForwarders(t *testing
 }
 
 func TestHostBrowserRecordsTheLinksItIsAskedToOpen(t *testing.T) {
+	t.Parallel()
 	browser, err := newHostBrowser(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -124,8 +131,10 @@ func TestHostBrowserRecordsTheLinksItIsAskedToOpen(t *testing.T) {
 	}
 	for _, link := range links {
 		//testenv:allow running the fake handler the launcher would run
-		command := exec.CommandContext(t.Context(), resolved, link)
-		if out, err := command.CombinedOutput(); err != nil {
+		out, err := driver.RunCombinedOutput(func() *exec.Cmd {
+			return exec.CommandContext(t.Context(), resolved, link)
+		})
+		if err != nil {
 			t.Fatalf("%s %q: %v\n%s", resolved, link, err, out)
 		}
 	}
@@ -139,6 +148,7 @@ func TestHostBrowserRecordsTheLinksItIsAskedToOpen(t *testing.T) {
 }
 
 func TestHostOpenCommandFollowsTheLaunchersOpener(t *testing.T) {
+	t.Parallel()
 	if hostOpenCommand("darwin") != "open" || hostOpenCommand("linux") != "xdg-open" {
 		t.Errorf("hostOpenCommand = %q (darwin), %q (linux); want open and xdg-open",
 			hostOpenCommand("darwin"), hostOpenCommand("linux"))
@@ -162,6 +172,7 @@ func lookPathIn(command string, env []string) (string, error) {
 }
 
 func TestLinkOriginProblemAcceptsOnlyTheStubsOrigin(t *testing.T) {
+	t.Parallel()
 	const origin = "http://host.microsandbox.internal:4242"
 	if problem := linkOriginProblem(origin+"/authorize?x=1", origin); problem != nil {
 		t.Errorf("the stub's link: %v", problem)
@@ -178,6 +189,7 @@ func TestLinkOriginProblemAcceptsOnlyTheStubsOrigin(t *testing.T) {
 }
 
 func TestOnHostLoopbackKeepsTheCallback(t *testing.T) {
+	t.Parallel()
 	target, _ := url.Parse("http://localhost:34219/callback/x?code=c&state=s")
 	if got := onHostLoopback(target); got != "http://127.0.0.1:34219/callback/x?code=c&state=s" {
 		t.Errorf("onHostLoopback = %s", got)

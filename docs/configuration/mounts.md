@@ -12,6 +12,7 @@ The `mounts` map exposes additional host directories inside the sandbox. Each ke
 value is either the host source directory or a mapping with `source` and optional `readonly`. Sources may be absolute or
 start with `~/`. Mounts are writable by default; set `readonly: true` when the sandbox must not modify the host directory.
 
+<!-- doc-example: config -->
 ```yaml
 mounts:
   /home/dev/.m2: ~/.m2
@@ -38,6 +39,22 @@ the mount's guest target and host source, and every conflicting entry or file (w
 entries or files. A mount with nothing to write beneath it stays valid, such as mounting `~/.m2/repository` while a
 `home:` entry writes `.m2/settings.xml`. Stale-file cleanup and main-config reconciliation still skip mounted paths
 without failing.
+
+A symlink inside the home volume can lead the launcher's writes into a mount even when no provisioned path is lexically
+beneath the mount's target, including the `/workspace` bind of the host repo. When provisioning first works in the VM
+it resolves every path it may write or remove — including each state default's temporary file and the written-home-files
+record, and each touched path's parent directory, whose resolution an entry operation (a remove, a rename-over, a
+create) is judged by — plus the mount targets, in one guest-helper call, before touching a file. A write whose resolved
+location is in a mount, or that sits as an entry inside a mounted directory whose own last component points elsewhere
+(a remove, a rename-over, and a create act on that entry through its parent, without following anything on it), stops
+the run with the config file declaring the mount, the conflicting entry, and the symlink named. The `/workspace` bind
+is not declared in any config file, so its error names the target instead of a host source. A cleanup path whose
+resolution lands in a mount either way is skipped instead of deleted, like the lexical case. A dangling or looping
+symlink —
+including one whose target passes through a regular file — resolves to where the link points instead of failing the
+answer, so legitimate home symlinks keep provisioning working. If the running VM's helper predates the resolution — or
+resolving the paths fails otherwise — provisioning stops (an old helper stops the run asking to recreate the VM)
+rather than writing an unvalidated path.
 
 The `/workspace` bind mount mirrors ordinary `rwx` permission bits set inside the VM onto the real host files (ownership
 and setuid/setgid are never propagated). This keeps host git working trees consistent with the VM, which otherwise

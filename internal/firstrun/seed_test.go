@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
@@ -516,6 +517,66 @@ func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestInstallHostFileReportsOnlyTheSecretsAConflictLeft pins that a conflict
+// after an earlier secret write reports the secret that is on disk and never
+// names the one the conflict did not install.
+func TestInstallHostFileReportsOnlyTheSecretsAConflictLeft(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${KEY}\n",
+		credentials: []readback.Credential{
+			{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}},
+			{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}},
+		},
+		newBindings: []readback.Credential{
+			{EnvVar: "A_API_KEY", Value: "sk-a-secret", Hosts: []string{"a.example"}},
+			{EnvVar: "B_API_KEY", Value: "sk-b-secret", Hosts: []string{"b.example"}},
+		},
+	}
+	writes := 0
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		writes++
+		if writes == 1 {
+			return restoreSecret(dir, credential)
+		}
+		current, readErr := os.ReadFile(run.secretFile())
+		require.NoError(t, readErr)
+		competing := string(current) + "OPERATOR: {value: user-secret-value, hosts: [mine.example]}\n"
+		require.NoError(t, os.WriteFile(run.secretFile(), []byte(competing), 0o600))
+		return envsecret.SecretEdit{}, fmt.Errorf("firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, run.secretFile(), envsecret.ErrSecretFileChanged)
+	}
+
+	outcome, err := run.installHostFile(file)
+
+	require.ErrorIs(t, err, envsecret.ErrSecretFileChanged)
+	require.Zero(t, outcome.migrated)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.True(t, outcome.secretWriteConflict)
+	require.Equal(t, []string{"A_API_KEY"}, outcome.writtenSecrets)
+	content, readErr := os.ReadFile(run.secretFile())
+	require.NoError(t, readErr)
+	require.Contains(t, string(content), "A_API_KEY")
+	require.Contains(t, string(content), "OPERATOR")
+	require.NotContains(t, string(content), "B_API_KEY")
+	require.NoFileExists(t, filepath.Join(run.targetDir, "config.yaml"))
+	var skips seedSkips
+	skips.addInstall(outcome)
+	warning := skips.err()
+	require.ErrorContains(t, warning, run.secretFile())
+	require.ErrorContains(t, warning, "conflict")
+	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
+	require.NotContains(t, warning.Error(), "B_API_KEY")
+	require.NotContains(t, warning.Error(), "user-secret-value")
+}
+
 // TestWriteSeedSecretsPreservesTheCause pins the ERRORF_WRAP contract of the
 // shared secret writer: a write failure keeps its cause reachable, so a caller
 // can tell the failure apart.
@@ -523,12 +584,65 @@ func TestWriteSeedSecretsPreservesTheCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte("\tnot: [valid"), 0o600))
 
-	err := writeSeedSecrets(dir, []readback.Credential{{
+	written, err := writeSeedSecrets(dir, []readback.Credential{{
 		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
 	}})
 
 	require.Error(t, err)
 	require.Error(t, errors.Unwrap(err), "the secret-write error must be wrapped, not flattened")
+	require.Empty(t, written, "a failed secret is not reported as written")
+}
+
+// TestWriteSeedSecretsRecordsTheInstalledNameOnErrInstalled pins that a write
+// whose bytes were installed before a durability error still reports its name
+// while returning the error unchanged.
+func TestWriteSeedSecretsRecordsTheInstalledNameOnErrInstalled(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	errInstalled := fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		return envsecret.SecretEdit{}, errInstalled
+	}
+
+	written, err := writeSeedSecrets(t.TempDir(), []readback.Credential{{
+		EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"},
+	}})
+
+	require.Equal(t, []string{"MOONSHOT_API_KEY"}, written)
+	require.ErrorIs(t, err, atomicwrite.ErrInstalled)
+	require.Equal(t, errInstalled, err, "the error must be returned unchanged")
+}
+
+// TestWriteSeedSecretsReturnsTheNamesItWrote pins that a successful write
+// returns every installed env-var name to the caller.
+func TestWriteSeedSecretsReturnsTheNamesItWrote(t *testing.T) {
+	dir := t.TempDir()
+
+	written, err := writeSeedSecrets(dir, []readback.Credential{
+		{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}},
+		{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"A_API_KEY", "B_API_KEY"}, written)
+	secrets := readSeedSecrets(t, dir)
+	require.Equal(t, "sk-a", secrets["A_API_KEY"].Value)
+	require.Equal(t, "sk-b", secrets["B_API_KEY"].Value)
+}
+
+// TestSeedSkipsNamesBothAConflictAndTheChangedSecretFile pins that a secret
+// conflict keeps the changed-file clause the conflict reason is appended to.
+func TestSeedSkipsNamesBothAConflictAndTheChangedSecretFile(t *testing.T) {
+	err := seedSkips{
+		changedSecretFile:   "/secret/env.secret.yaml",
+		secretWriteConflict: true,
+		writtenSecrets:      []string{"X_API_KEY"},
+	}.err()
+
+	require.ErrorContains(t, err,
+		"left /secret/env.secret.yaml as it is, because it changed during a failed install: "+
+			"a secret write conflicted with another writer's edit")
+	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
 }
 
 // TestSeedFromHostReportsAFailedManagedWrite pins the managed-config write
@@ -995,7 +1109,8 @@ func seedOneFile(run seedRun, hostHome string) (int, error) {
 	if len(refused) > 0 {
 		return 0, errors.New(refused[0])
 	}
-	return run.installHostFile(admitted[0])
+	outcome, err := run.installHostFile(admitted[0])
+	return outcome.migrated, err
 }
 
 // secondHermesConfigPath is a second host config the hermes merge reads.
@@ -1362,4 +1477,198 @@ func TestSeedFromHostLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
 	require.NoError(t, err)
 	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
 	require.Equal(t, modelsdev.KeyHeaders(), secrets["OPENAI_API_KEY"].HeaderFields)
+}
+
+// TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict pins that a
+// secret-file conflict stops the installed files and reports every remaining
+// admitted host file as unseedable without attempting its install.
+func TestInstallAdmittedReportsRemainingHostFilesAfterASecretConflict(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	writes := 0
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		writes++
+		return envsecret.SecretEdit{}, fmt.Errorf(
+			"firstrun: write secret X_API_KEY: %w",
+			envsecret.ErrSecretFileChanged,
+		)
+	}
+	admitted := []admittedFile{
+		{
+			hostPath:      "/host/first.yaml",
+			path:          "first.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/third.yaml",
+			path:          "third.yaml",
+			placeholdered: "api_key: ${X_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}},
+		},
+	}
+
+	outcome, failed, existing := run.installAdmitted(admitted)
+
+	require.Equal(t, 1, writes, "the conflict stops the remaining installs")
+	require.True(t, outcome.secretWriteConflict)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.Equal(t, []string{"/host/first.yaml", "/host/second.yaml", "/host/third.yaml"}, failed)
+	require.Empty(t, existing)
+	require.NoDirExists(t, run.targetDir, "no managed copy is installed")
+}
+
+// TestInstallAdmittedSkipsExistingCopyAndAggregatesWrittenSecrets pins that an
+// existing managed copy is kept without stopping later files, and that the
+// written secret names from every installed file are aggregated.
+func TestInstallAdmittedSkipsExistingCopyAndAggregatesWrittenSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	require.NoError(t, os.MkdirAll(run.targetDir, 0o700))
+	first := seedCandidate{hostPath: "/host/first.yaml", path: "first.yaml"}
+	existingCopy := run.managedCopy(first)
+	require.NoError(t, os.WriteFile(existingCopy, []byte("user's copy\n"), 0o644))
+	admitted := []admittedFile{
+		{
+			hostPath:      first.hostPath,
+			path:          first.path,
+			placeholdered: "api_key: ${FIRST_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "FIRST_API_KEY", Value: "sk-first", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "FIRST_API_KEY", Value: "sk-first", Hosts: []string{"a.example"}},
+			},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${SECOND_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "SECOND_API_KEY", Value: "sk-second", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "SECOND_API_KEY", Value: "sk-second", Hosts: []string{"a.example"}},
+			},
+		},
+		{
+			hostPath:      "/host/third.yaml",
+			path:          "third.yaml",
+			placeholdered: "api_key: ${THIRD_API_KEY}\n",
+			credentials: []readback.Credential{
+				{EnvVar: "THIRD_API_KEY", Value: "sk-third", Hosts: []string{"a.example"}},
+			},
+			newBindings: []readback.Credential{
+				{EnvVar: "THIRD_API_KEY", Value: "sk-third", Hosts: []string{"a.example"}},
+			},
+		},
+	}
+
+	outcome, failed, existing := run.installAdmitted(admitted)
+
+	require.Empty(t, failed)
+	require.Equal(t, []string{existingCopy}, existing)
+	require.Equal(t, 2, outcome.migrated)
+	require.Equal(t, []string{"SECOND_API_KEY", "THIRD_API_KEY"}, outcome.writtenSecrets)
+	require.Equal(t, "user's copy\n", readFileString(t, existingCopy))
+	for _, name := range []string{"second.yaml", "third.yaml"} {
+		content, err := os.ReadFile(filepath.Join(run.targetDir, name))
+		require.NoError(t, err)
+		require.Contains(t, string(content), "api_key:")
+	}
+	secrets := readSeedSecrets(t, scopeDir)
+	require.Contains(t, secrets, "SECOND_API_KEY")
+	require.Contains(t, secrets, "THIRD_API_KEY")
+	require.NotContains(t, secrets, "FIRST_API_KEY")
+}
+
+// TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails pins that a
+// failed managed-copy write still reports the secrets written before it.
+func TestInstallHostFileKeepsWrittenSecretsWhenManagedCopyWriteFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	targetFile := filepath.Join(scopeDir, "hermes")
+	require.NoError(t, os.MkdirAll(filepath.Dir(targetFile), 0o700))
+	require.NoError(t, os.WriteFile(targetFile, []byte("not a directory"), 0o644))
+	run := testSeedRun(paths, scopeDir, targetFile)
+	credential := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Hosts: []string{"a.example"}}
+	file := admittedFile{
+		hostPath:      "/host/config.yaml",
+		path:          "config.yaml",
+		placeholdered: "api_key: ${X_API_KEY}\n",
+		credentials:   []readback.Credential{credential},
+		newBindings:   []readback.Credential{credential},
+	}
+
+	outcome, err := run.installHostFile(file)
+
+	require.ErrorContains(t, err, "write managed config config.yaml")
+	require.Zero(t, outcome.migrated)
+	require.Equal(t, []string{"X_API_KEY"}, outcome.writtenSecrets)
+	secrets := readSeedSecrets(t, scopeDir)
+	require.Equal(t, "sk-x", secrets["X_API_KEY"].Value)
+}
+
+// TestInstallAdmittedReportsAnInstalledSecretOnErrInstalledBeforeAConflict pins
+// that a secret whose bytes were installed before an ErrInstalled is reported
+// with the later conflict's warning, while the conflicting secret is not.
+func TestInstallAdmittedReportsAnInstalledSecretOnErrInstalledBeforeAConflict(t *testing.T) {
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	run := testSeedRun(paths, scopeDir, filepath.Join(scopeDir, "hermes"))
+	errInstalled := fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+	writeTransferSecret = func(_ string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		if credential.EnvVar == "A_API_KEY" {
+			return envsecret.SecretEdit{}, errInstalled
+		}
+		return envsecret.SecretEdit{}, fmt.Errorf(
+			"firstrun: write secret %s: secret %q in %s: %w",
+			credential.EnvVar, credential.EnvVar, run.secretFile(), envsecret.ErrSecretFileChanged,
+		)
+	}
+	admitted := []admittedFile{
+		{
+			hostPath:      "/host/first.yaml",
+			path:          "first.yaml",
+			placeholdered: "api_key: ${A_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "A_API_KEY", Value: "sk-a", Hosts: []string{"a.example"}}},
+		},
+		{
+			hostPath:      "/host/second.yaml",
+			path:          "second.yaml",
+			placeholdered: "api_key: ${B_API_KEY}\n",
+			newBindings:   []readback.Credential{{EnvVar: "B_API_KEY", Value: "sk-b", Hosts: []string{"b.example"}}},
+		},
+	}
+
+	outcome, failed, existing := run.installAdmitted(admitted)
+
+	require.Empty(t, existing)
+	require.Equal(t, []string{"/host/first.yaml", "/host/second.yaml"}, failed)
+	require.Equal(t, []string{"A_API_KEY"}, outcome.writtenSecrets)
+	require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+	require.True(t, outcome.secretWriteConflict)
+	var skips seedSkips
+	skips.addInstall(outcome)
+	warning := skips.err()
+	require.ErrorContains(t, warning, run.secretFile())
+	require.ErrorContains(t, warning, "conflict")
+	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
+	require.NotContains(t, warning.Error(), "B_API_KEY")
 }

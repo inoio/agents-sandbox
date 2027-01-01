@@ -125,20 +125,26 @@ func StepScriptShellCommand(command string) Step {
 // StepAssertSentToModel waits until a turn's request held text, described by
 // what.
 func StepAssertSentToModel(what, text string) Step {
-	return stepAssertSentToModel(what, text, scaled(stubTurnTimeout))
+	return AsCheck(Step{Name: "the model receives " + what, Run: func(c *Context) error {
+		return assertSentToModel(c, text, c.scaled(stubTurnTimeout))
+	}})
 }
 
 func stepAssertSentToModel(what, text string, budget time.Duration) Step {
 	return AsCheck(Step{Name: "the model receives " + what, Run: func(c *Context) error {
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
-		}
-		return pollUntil(budget, stubPollInterval, func() (bool, error) {
-			return c.Stub.SentToModel(text), nil
-		}, func() error {
-			return fmt.Errorf("no turn held %q within %s", text, budget)
-		})
+		return assertSentToModel(c, text, budget)
 	}})
+}
+
+func assertSentToModel(c *Context, text string, budget time.Duration) error {
+	if c.Stub == nil {
+		return errors.New("no stub provider on the context; seed it first")
+	}
+	return pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return c.Stub.SentToModel(text), nil
+	}, func() error {
+		return fmt.Errorf("no turn held %q within %s", text, budget)
+	})
 }
 
 // StepAssertNoProjectFile asserts the project does not hold name.
@@ -160,7 +166,7 @@ func StepAssertShown(what, text string) Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(text, scaled(stubTurnTimeout)); err != nil {
+		if err := ses.WaitForMarker(text, c.scaled(stubTurnTimeout)); err != nil {
 			return fmt.Errorf("%q was not shown: %w\n%s", text, err, ses.OutputTail())
 		}
 		return nil
@@ -297,19 +303,28 @@ func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byt
 // StepAssertProjectFile waits until the harness wrote name in the project on
 // the host with content (trailing whitespace ignored), owned by the host user.
 func StepAssertProjectFile(name, content string) Step {
-	return stepAssertProjectFile(name, content, scaled(stubTurnTimeout))
+	return AsCheck(Step{
+		Name: strconv.Quote(name) + " is in the project on the host, owned by the host user",
+		Run: func(c *Context) error {
+			return assertProjectFile(c, name, content, c.scaled(stubTurnTimeout))
+		},
+	})
 }
 
 func stepAssertProjectFile(name, content string, budget time.Duration) Step {
 	return AsCheck(Step{
 		Name: strconv.Quote(name) + " is in the project on the host, owned by the host user",
 		Run: func(c *Context) error {
-			return pollUntil(budget, stubPollInterval, func() (bool, error) {
-				return projectFileProblem(c.Root, c.ProjectDir(), name, content) == nil, nil
-			}, func() error {
-				return fmt.Errorf("within %s: %w", budget, projectFileProblem(c.Root, c.ProjectDir(), name, content))
-			})
+			return assertProjectFile(c, name, content, budget)
 		},
+	})
+}
+
+func assertProjectFile(c *Context, name, content string, budget time.Duration) error {
+	return pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return projectFileProblem(c.Root, c.ProjectDir(), name, content) == nil, nil
+	}, func() error {
+		return fmt.Errorf("within %s: %w", budget, projectFileProblem(c.Root, c.ProjectDir(), name, content))
 	})
 }
 
@@ -423,7 +438,7 @@ func StepStopVM() Step {
 	return Step{Name: "the user stops the project VM", Run: func(c *Context) error {
 		ctx, cancel := context.WithTimeout(
 			context.Background(),
-			scaled(vmStopTimeout),
+			c.scaled(vmStopTimeout),
 		)
 		defer cancel()
 		stop := exec.CommandContext(ctx, c.Binary, "stop", "--agent", c.Agent)
@@ -479,6 +494,6 @@ func StepAssertSessionRestored(prompt string) Step {
 		if err != nil {
 			return err
 		}
-		return ses.WaitForMarker(prompt, scaled(stubTurnTimeout))
+		return ses.WaitForMarker(prompt, c.scaled(stubTurnTimeout))
 	}})
 }
