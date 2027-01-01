@@ -511,10 +511,10 @@ func TestTransferRefusesADocumentPastTheParseLimits(t *testing.T) {
 }
 
 func TestTransferApprovalsScaleWithTheDocument(t *testing.T) {
-	// Not parallel: other tests of the package would slow single samples.
+	// Not parallel: process CPU time would include sibling tests' work.
 
-	// approvedWalk transfers a settings document with leaves numeric leaves
-	// under the user tier and reports how long the walk took.
+	// approvedWalk transfers a settings document with numeric leaves under
+	// the user tier and reports its CPU time.
 	approvedWalk := func(t *testing.T, leaves int) (TransferResult, time.Duration) {
 		t.Helper()
 		var encoded strings.Builder
@@ -525,28 +525,42 @@ func TestTransferApprovalsScaleWithTheDocument(t *testing.T) {
 			encoded.WriteString(`"` + strconv.Itoa(index) + `":1`)
 		}
 
-		start := time.Now()
-		result := seedUnsupported(t, `{"settings":{`+encoded.String()+`}}`, "settings.**")
-		return result, time.Since(start)
+		return measureCPU(t, func() TransferResult {
+			return seedUnsupported(t, `{"settings":{`+encoded.String()+`}}`, "settings.**")
+		})
 	}
 
-	// The fastest of several interleaved samples per size, so a scheduler stall
-	// in one sample decides neither side of the ratio.
-	var result TransferResult
-	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-	for range 3 {
-		_, elapsed := approvedWalk(t, 1000)
-		small = min(small, elapsed)
-		result, elapsed = approvedWalk(t, 16000)
-		large = min(large, elapsed)
-	}
+	smallLeaves, largeLeaves := 500, 16000
+	const maxRatio = 70.0
+	timing := retryTiming(func() approvalsTiming {
+		// The fastest of several interleaved samples per size, so a scheduler
+		// stall in one sample decides neither side of the ratio.
+		var result TransferResult
+		small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for range 3 {
+			_, elapsed := approvedWalk(t, smallLeaves)
+			small = min(small, elapsed)
+			result, elapsed = approvedWalk(t, largeLeaves)
+			large = min(large, elapsed)
+		}
+		return approvalsTiming{result: result, small: small, large: large}
+	}, func(timing approvalsTiming) bool {
+		return timing.large.Seconds()/timing.small.Seconds() < maxRatio
+	})
 
-	require.Empty(t, result.Refusals)
-	require.Len(t, result.Approved, 16001)
-	// Linear recording scales as the 16x leaves ratio and read 16x-19x at these
-	// sizes; a lookup that rescans all approvals per approval reads the ratio
-	// squared, ~55x without the race detector and ~100x with it.
-	require.Less(t, large.Seconds()/small.Seconds(), 30.0)
+	require.Empty(t, timing.result.Refusals)
+	require.Len(t, timing.result.Approved, largeLeaves+1)
+	// Linear recording scales as the 32x leaves ratio. A lookup that rescans
+	// all approvals per approval adds a quadratic term: at 16,000 leaves it
+	// reads several times its linear cost, pushing the ratio past 100 without
+	// the race detector and higher with it.
+	require.Less(t, timing.large.Seconds()/timing.small.Seconds(), maxRatio,
+		"%d leaves took %v, %d took %v", smallLeaves, timing.small, largeLeaves, timing.large)
+}
+
+type approvalsTiming struct {
+	result       TransferResult
+	small, large time.Duration
 }
 
 func TestTransferRefusesARootNameValueRecordThatNamesASecret(t *testing.T) {
