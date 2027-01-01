@@ -38,6 +38,3 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`, `plans/2026-12-30-1383-upstream-drift-plan.md`, `plans/2026-12-30-1383-rebase-status-plan.md`, `plans/2026-12-30-1383-new-changelog-fragment-plan.md`, `plans/2026-12-30-1383-classify-changes-plan.md`, `plans/2026-12-30-1383-classifier-env-cleanup-plan.md`
   - Description: Five #1383 devtool port specs and their TDD plans: rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, TDD plan, classifier env cleanup
-- `plans/2027-01-01-check-docs-devtool.md`, `plans/2027-01-01-check-docs-devtool-plan.md`
-  - Description: Design and TDD plan for porting `ci/check-docs.sh` to standalone `devtool check-docs` (`internal/devtool/docscheck`) plus a `docs-linkcheck` wrapper over it and `docs-examples`, on top of PR #1751.
-  - Read If: Executing the `check-docs` port or diagnosing its Markdown slug and Go link extraction behavior.

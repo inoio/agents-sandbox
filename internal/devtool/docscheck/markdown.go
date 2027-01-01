@@ -40,6 +40,7 @@ func parseMarkdown(content string) parsedMarkdown {
 	parser := &markdownParser{
 		source:      source,
 		lineStarts:  lineStarts(source),
+		links:       nil,
 		anchors:     map[string]struct{}{},
 		usedSlugs:   map[string]int{},
 		visible:     map[int]*strings.Builder{},
@@ -74,12 +75,16 @@ func (p *markdownParser) walk(document ast.Node) {
 		case *ast.Image:
 			p.links = append(p.links, markdownLink{Line: p.lineOf(n.Pos()), Target: string(n.Destination)})
 		case *ast.AutoLink:
-			p.links = append(p.links, markdownLink{Line: p.lineOf(n.Pos()), Target: string(n.URL(p.source))})
+			target := string(n.URL(p.source))
+			if n.AutoLinkType == ast.AutoLinkEmail {
+				target = "mailto:" + target
+			}
+			p.links = append(p.links, markdownLink{Line: p.lineOf(n.Pos()), Target: target})
 			return ast.WalkSkipChildren, nil
 		case *ast.Heading:
-			p.addHeadingAnchor(string(n.Text(p.source)))
+			p.addHeadingAnchor(nodeText(n, p.source))
 		case *ast.RawHTML:
-			for index := 0; index < n.Segments.Len(); index++ {
+			for index := range n.Segments.Len() {
 				segment := n.Segments.At(index)
 				p.collectHTMLAnchors(string(segment.Value(p.source)))
 			}
@@ -119,7 +124,7 @@ func (p *markdownParser) addHeadingAnchor(headingText string) {
 }
 
 func (p *markdownParser) collectHTMLBlockAnchors(block *ast.HTMLBlock) {
-	for index := 0; index < block.Lines().Len(); index++ {
+	for index := range block.Lines().Len() {
 		segment := block.Lines().At(index)
 		p.collectHTMLAnchors(string(segment.Value(p.source)))
 	}
@@ -139,7 +144,7 @@ func (p *markdownParser) collectHTMLAnchors(rawHTML string) {
 func (p *markdownParser) appendText(offset int, value string) {
 	line := p.lineOf(offset)
 	start := 0
-	for index := 0; index < len(value); index++ {
+	for index := range len(value) {
 		if value[index] != '\n' {
 			continue
 		}
@@ -251,7 +256,7 @@ func blankFrontMatter(content string) string {
 		offset = following
 	}
 	blanked := []byte(content)
-	for index := 0; index < end; index++ {
+	for index := range end {
 		if blanked[index] != '\n' {
 			blanked[index] = ' '
 		}
@@ -259,7 +264,7 @@ func blankFrontMatter(content string) string {
 	return string(blanked)
 }
 
-func readLine(content string, offset int) (line string, next int) {
+func readLine(content string, offset int) (string, int) {
 	if offset >= len(content) {
 		return "", offset
 	}
@@ -267,6 +272,24 @@ func readLine(content string, offset int) (line string, next int) {
 		return content[offset : offset+newline+1], offset + newline + 1
 	}
 	return content[offset:], len(content)
+}
+
+func nodeText(node ast.Node, source []byte) string {
+	var builder strings.Builder
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		switch typed := child.(type) {
+		case *ast.Text:
+			builder.Write(typed.Segment.Value(source))
+		case *ast.String:
+			builder.Write(typed.Value)
+		default:
+			builder.WriteString(nodeText(child, source))
+		}
+		if lineBreak, ok := child.(interface{ SoftLineBreak() bool }); ok && lineBreak.SoftLineBreak() {
+			builder.WriteByte('\n')
+		}
+	}
+	return builder.String()
 }
 
 func rewriteJekyllLinks(content string) string {

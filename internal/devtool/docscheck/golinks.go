@@ -156,9 +156,9 @@ func goSourceFiles(root string) ([]string, error) {
 			if entry.IsDir() || !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".go") {
 				return nil
 			}
-			relative, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
+			relative, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return relErr
 			}
 			files = append(files, filepath.ToSlash(relative))
 			return nil

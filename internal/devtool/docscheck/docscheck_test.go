@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/docslink"
 )
 
 func TestCheckValidFixture(t *testing.T) {
@@ -67,7 +69,7 @@ func TestCheckViolations(t *testing.T) {
 				appendFixtureFile(
 					t,
 					fixturePath(root, "README.md"),
-					"\n[Install](https://inoio.github.io/agents-sandbox/install.html#the-base-image)\n",
+					"\n[Install]("+siteURL("install.html#the-base-image")+")\n",
 				)
 			},
 			want: "fragment 'the-base-image' matches no heading in docs/install.md",
@@ -153,7 +155,7 @@ func TestCheckViolations(t *testing.T) {
 				appendFixtureFile(
 					t,
 					fixturePath(root, "docs/introduction.md"),
-					"\n[Rendered](https://inoio.github.io/agents-sandbox/install.html#no-such-heading)\n",
+					"\n[Rendered]("+siteURL("install.html#no-such-heading")+")\n",
 				)
 			},
 			want: "fragment 'no-such-heading' matches no heading in docs/install.md",
@@ -210,7 +212,7 @@ func TestCheckResolvesLinks(t *testing.T) {
 				appendFixtureFile(
 					t,
 					fixturePath(root, "README.md"),
-					"\n[Install](https://inoio.github.io/agents-sandbox/install.html#install)\n",
+					"\n[Install]("+siteURL("install.html#install")+")\n",
 				)
 			},
 		},
@@ -230,7 +232,7 @@ func TestCheckResolvesLinks(t *testing.T) {
 				appendFixtureFile(
 					t,
 					fixturePath(root, "README.md"),
-					"\n[Install][ref]\n\n[ref]: <https://inoio.github.io/agents-sandbox/install.html#install>\n",
+					"\n[Install][ref]\n\n[ref]: <"+siteURL("install.html#install")+">\n",
 				)
 			},
 		},
@@ -401,6 +403,10 @@ See [Install]({% link install.md %}) and [Launcher]({% link configuration/launch
 	writeFixtureFile(tb, fixturePath(root, "internal/fixture/fixture.go"), checkFixtureGo)
 	writeFixtureFile(tb, fixturePath(root, "docs/troubleshooting.md"), "# Troubleshooting\n\n## Docker not running\n")
 	return root
+}
+
+func siteURL(path string) string {
+	return docslink.BaseURL + "/" + path
 }
 
 func fixturePath(root, rel string) string {

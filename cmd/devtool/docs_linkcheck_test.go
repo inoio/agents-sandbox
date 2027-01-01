@@ -236,7 +236,10 @@ func TestRunDocsLinkcheckComposesBothChecks(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
-		if !strings.HasPrefix(stdout.String(), "check-docs: all internal links are valid\ndocs/page.md:2: config example:") {
+		if !strings.HasPrefix(
+			stdout.String(),
+			"check-docs: all internal links are valid\ndocs/page.md:2: config example:",
+		) {
 			t.Fatalf("stdout = %q", stdout.String())
 		}
 		if stderr.String() != "docs-examples: 1 violation(s)\n" {

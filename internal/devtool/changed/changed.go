@@ -219,7 +219,6 @@ const (
 )
 
 var exactTargetGroups = map[string][]string{
-	"ci/check-docs.sh":                              {docsLinkcheck, docsLinkcheckTest},
 	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
 	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
 	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
@@ -279,6 +278,11 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/new_changelog_fragment_test.go":   {"new-changelog-fragment-test"},
 }
 
+func addAndReport(add func(...string), targets ...string) bool {
+	add(targets...)
+	return true
+}
+
 func addNamedTargets(path string, add func(...string)) bool {
 	if targets, ok := exactTargetGroups[path]; ok {
 		add(targets...)
@@ -315,6 +319,8 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/ci_guards_test.go":
 		add(ciGuardsCheck, "ci-guards-check-test")
 		return true
+	case shellMatch("internal/devtool/docscheck/*", path):
+		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
 		add("classify-changes-test", ciGuardsCheck)
 		return true

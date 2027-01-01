@@ -54,15 +54,15 @@ func TestParseGoDocTargets(t *testing.T) {
 		{
 			name: "commented calls and urls ignored",
 			content: "package fixture\n\n// var _ = SectionURL(\"troubleshooting\", \"dead\")\n" +
-				"// const literal = \"https://inoio.github.io/agents-sandbox/troubleshooting.html#dead\"\n" +
+				"// const literal = \"" + siteURL("troubleshooting.html#dead") + "\"\n" +
 				"var _ = 1 // SectionURL(\"install\", \"dead\")\n",
 		},
 		{
 			name: "literal urls",
 			content: "package fixture\n\n" +
-				"const a = \"https://inoio.github.io/agents-sandbox/troubleshooting.html#one\"\n" +
-				"const raw = `https://inoio.github.io/agents-sandbox/install.html#two`\n" +
-				"var _ = []string{\"https://inoio.github.io/agents-sandbox/troubleshooting.html#three\", \"https://inoio.github.io/agents-sandbox/troubleshooting.html#four\"}\n",
+				"const a = \"" + siteURL("troubleshooting.html#one") + "\"\n" +
+				"const raw = `" + siteURL("install.html#two") + "`\n" +
+				"var _ = []string{\"" + siteURL("troubleshooting.html#three") + "\", \"" + siteURL("troubleshooting.html#four") + "\"}\n",
 			want: []goDocTarget{
 				{Line: 3, Page: "troubleshooting", Anchor: "one"},
 				{Line: 4, Page: "install", Anchor: "two"},
@@ -71,8 +71,10 @@ func TestParseGoDocTargets(t *testing.T) {
 			},
 		},
 		{
-			name:    "multiline raw string line offset",
-			content: "package fixture\n\nconst raw = `line one\nline two https://inoio.github.io/agents-sandbox/troubleshooting.html#later`\n",
+			name: "multiline raw string line offset",
+			content: "package fixture\n\nconst raw = `line one\nline two " + siteURL(
+				"troubleshooting.html#later",
+			) + "`\n",
 			want: []goDocTarget{
 				{Line: 4, Page: "troubleshooting", Anchor: "later"},
 			},
@@ -162,7 +164,7 @@ func TestCheckGoLinks(t *testing.T) {
 		appendFixtureFile(
 			t,
 			fixturePath(root, "internal/fixture/fixture.go"),
-			"\nconst literal = `https://inoio.github.io/agents-sandbox/troubleshooting.html#dead-anchor`\n",
+			"\nconst literal = `"+siteURL("troubleshooting.html#dead-anchor")+"`\n",
 		)
 		violations, err := Check(root)
 		if err != nil {
@@ -181,7 +183,7 @@ func TestCheckGoLinks(t *testing.T) {
 			t,
 			fixturePath(root, "internal/fixture/fixture.go"),
 			"\n// var _ = SectionURL(\"troubleshooting\", \"dead\")\n"+
-				"// const url = \"https://inoio.github.io/agents-sandbox/troubleshooting.html#dead\"\n",
+				"// const url = \""+siteURL("troubleshooting.html#dead")+"\"\n",
 		)
 		violations, err := Check(root)
 		if err != nil {
@@ -205,7 +207,7 @@ func TestCheckGoLinks(t *testing.T) {
 		writeFixtureFile(
 			t,
 			fixturePath(root, "cmd/app/main.go"),
-			"package main\n\nconst url = \"https://inoio.github.io/agents-sandbox/troubleshooting.html#dead-anchor\"\n",
+			"package main\n\nconst url = \""+siteURL("troubleshooting.html#dead-anchor")+"\"\n",
 		)
 		violations, err := Check(root)
 		if err != nil {

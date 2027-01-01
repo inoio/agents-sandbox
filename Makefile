@@ -868,7 +868,7 @@ docs-diagrams:
 
 # Validate documentation links, linking style, and YAML examples (run by `make check` and CI).
 docs-linkcheck:
-	@status=0; ci/check-docs.sh || status=1; ./scripts/devtool.sh docs-examples || status=1; exit $$status
+	./scripts/devtool.sh docs-linkcheck
 
 # Validate the CI path classification, workflow conditions, fast-path gates,
 # timeouts, release invariants, and hosted msb workflow shape. See

@@ -197,7 +197,8 @@ Use the linter as a guide for code style: Run it after every major edit, for sma
   (`https://inoio.github.io/agents-sandbox/<page>.html`, or `.../<dir>/` for an `index.md` page); non-docs relative
   links
   must resolve to a repo file. Pages under `docs/` link to each other with Jekyll `{% link %}` tags. `make check` runs
-  `ci/check-docs.sh` (and its harness `test/scripts/check_docs_test.go`) to enforce this.
+  the documentation gate through `devtool docs-linkcheck` (standalone `devtool check-docs` / `devtool docs-examples`)
+  and its harness `test/scripts/check_docs_test.go`.
 - When you struggled with something non-obvious, propose to the user to document it in `AGENTS.md`.
 - The Jekyll build (used by `make docs-serve` and GitHub Pages) minifies output HTML onto a single line. An inline
   `<script>` in `docs/_includes/` that starts with a `//` line comment silently disables the whole script (the comment

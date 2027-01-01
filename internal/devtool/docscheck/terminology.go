@@ -14,8 +14,7 @@ func checkTerminology(rel string, lines []lineText) []Violation {
 	var violations []Violation
 	for _, line := range lines {
 		scrubbed := urlPattern.ReplaceAllString(line.Text, "")
-		switch {
-		case harnessPattern.MatchString(scrubbed):
+		if harnessPattern.MatchString(scrubbed) {
 			violations = append(violations, Violation{
 				Path:    rel,
 				Line:    line.Line,

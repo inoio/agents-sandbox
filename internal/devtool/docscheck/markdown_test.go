@@ -75,6 +75,14 @@ func TestParseMarkdownLinks(t *testing.T) {
 		}
 	})
 
+	t.Run("email autolink is mailto", func(t *testing.T) {
+		got := parseMarkdown("Mail <opensource@inoio.de>.\n")
+		want := []markdownLink{{Line: 1, Target: "mailto:opensource@inoio.de"}}
+		if !slices.Equal(got.Links, want) {
+			t.Fatalf("links = %+v, want %+v", got.Links, want)
+		}
+	})
+
 	t.Run("multiline link reports opening line", func(t *testing.T) {
 		content := "Intro\n\n[multi\nline](dest.md)\n"
 		got := parseMarkdown(content)

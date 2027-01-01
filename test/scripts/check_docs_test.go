@@ -797,7 +797,6 @@ var checkDocsCases = []checkDocsCase{
 		},
 		1, "docs/introduction.md:8: {% link %} target 'nope.md' does not exist",
 	},
-
 }
 
 // TestCheckDocsStreams pins the stdout/stderr split and exit codes of

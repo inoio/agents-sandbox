@@ -38,8 +38,11 @@ func TestCheckTerminology(t *testing.T) {
 			}},
 		},
 		{
-			name:  "filler words",
-			lines: []lineText{{Line: 1, Text: "This is simply done, easy, and quickly."}, {Line: 2, Text: "Let's begin."}},
+			name: "filler words",
+			lines: []lineText{
+				{Line: 1, Text: "This is simply done, easy, and quickly."},
+				{Line: 2, Text: "Let's begin."},
+			},
 			want: []Violation{
 				{
 					Path:    "docs/introduction.md",
@@ -189,7 +192,8 @@ func TestCheckTerminologyThroughCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Check() error = %v", err)
 		}
-		if len(violations) != 1 || violations[0].Message != `terminology: "harness" is internal vocabulary; use "agent"` {
+		if len(violations) != 1 ||
+			violations[0].Message != `terminology: "harness" is internal vocabulary; use "agent"` {
 			t.Fatalf("violations = %+v, want harness terminology violation", violations)
 		}
 	})

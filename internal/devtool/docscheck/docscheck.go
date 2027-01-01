@@ -40,20 +40,21 @@ func Check(root string) ([]Violation, error) {
 		root:    root,
 		docsDir: filepath.Join(root, "docs"),
 		pages:   map[string]parsedMarkdown{},
+		err:     nil,
 	}
 	var violations []Violation
 	for _, rel := range rootFiles {
-		content, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			return nil, err
+		content, readErr := os.ReadFile(filepath.Join(root, rel))
+		if readErr != nil {
+			return nil, readErr
 		}
 		parsed := parseMarkdown(string(content))
 		violations = append(violations, checker.checkLinks(rel, "root", parsed)...)
 	}
 	for _, rel := range docsFiles {
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			return nil, err
+		content, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if readErr != nil {
+			return nil, readErr
 		}
 		parsed := parseMarkdown(string(content))
 		checker.pages[rel] = parsed
@@ -64,9 +65,9 @@ func Check(root string) ([]Violation, error) {
 		return nil, err
 	}
 	for _, rel := range goFiles {
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			return nil, err
+		content, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if readErr != nil {
+			return nil, readErr
 		}
 		targets, err := parseGoDocTargets(rel, string(content))
 		if err != nil {
@@ -245,22 +246,18 @@ func isExternalTarget(target string) bool {
 }
 
 func beforeFragment(target string) string {
-	if fragmentStart := strings.Index(target, "#"); fragmentStart >= 0 {
-		return target[:fragmentStart]
-	}
-	return target
+	before, _, _ := strings.Cut(target, "#")
+	return before
 }
 
-func extractJekyllTarget(target string) (path, fragment string) {
-	path = strings.TrimPrefix(target, "{% link ")
-	if end := strings.Index(path, "%}"); end >= 0 {
-		path = path[:end]
-	}
+func extractJekyllTarget(target string) (string, string) {
+	before, after, found := strings.Cut(target, "%}")
+	path := strings.TrimPrefix(before, "{% link ")
 	path = strings.TrimSuffix(path, " ")
-	if end := strings.Index(target, "%}"); end >= 0 {
-		fragment = strings.TrimPrefix(target[end+2:], "#")
+	if !found {
+		return path, ""
 	}
-	return path, fragment
+	return path, strings.TrimPrefix(after, "#")
 }
 
 func rootMarkdownFiles(root string) ([]string, error) {
@@ -295,9 +292,9 @@ func docsMarkdownFiles(root string) ([]string, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		relative, err := filepath.Rel(docsDir, path)
-		if err != nil {
-			return err
+		relative, relErr := filepath.Rel(docsDir, path)
+		if relErr != nil {
+			return relErr
 		}
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
