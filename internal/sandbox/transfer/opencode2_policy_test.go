@@ -3131,3 +3131,36 @@ func TestOpencode2VocabularyRowsRefuseWrongTypesAndReferences(t *testing.T) {
 		})
 	}
 }
+
+func TestMcpLocalCommandsNamesCommandsAndEndpointsAndRefusesTheRest(t *testing.T) {
+	t.Parallel()
+	mcp := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, content), "mcp")
+	}
+	commands, ok := mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"sleep":{"type":"local","command":["sleep","60"]},` +
+			`"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "sleep 60, https://mcp.context7.com/mcp", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"off":{"type":"local","command":["echo","off"],"disabled":true}}}}`))
+	require.True(t, ok)
+	require.Equal(t, "echo off ("+mcpSwitchedOffConsent+")", commands)
+
+	commands, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","` +
+			strings.Repeat("x", 201) + `"]}}}}`))
+	require.False(t, ok)
+	require.Empty(t, commands)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`))
+	require.False(t, ok)
+
+	_, ok = mcpLocalCommands(mcp(
+		`{"mcp":{"servers":{"local":{"type":"local","command":["echo"]},` +
+			`"other":{"type":"remote","url":"https://other.example/mcp","oauth":false}}}}`))
+	require.False(t, ok)
+}

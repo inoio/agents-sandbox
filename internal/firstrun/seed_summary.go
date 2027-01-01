@@ -169,7 +169,7 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 		admittedPlugins := (key == keyPlugin || key == keyPlugins) && len(setting.Consent) == 0 &&
 			setting.Refusal == nil
 		askedCommand := slices.ContainsFunc(collected.askedCommands[setting.File], func(path []string) bool {
-			return len(setting.Paths) > 0 && slices.Equal(path, setting.Paths[0])
+			return slices.Equal(path, setting.Paths[0])
 		})
 		if key == keyHooks && collected.hooks[setting.File].fingerprint != "" ||
 			slices.Contains(collected.askedPlugins[setting.File], key) || admittedPlugins || askedCommand {

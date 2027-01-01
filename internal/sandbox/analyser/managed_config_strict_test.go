@@ -2310,6 +2310,9 @@ func TestDescribeConsentsNamesALocalMCPCommandWithinBounds(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "the local MCP server command npx -y pkg",
 		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: "npx -y pkg"}}))
+	exact := strings.Repeat("a", 200)
+	require.Equal(t, "the local MCP server command "+exact,
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: exact}}))
 	long := describeConsents([]transfer.Consent{{
 		Kind: transfer.ConsentMCPCommand, Integration: strings.Repeat("a", 300),
 	}})

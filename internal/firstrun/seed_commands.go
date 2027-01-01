@@ -31,7 +31,6 @@ func (run seedRun) offerCommands(
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
 	for _, member := range members {
-		run.commands = collected.commands
 		run.offerMemberCommands(collected, policy, members, member, patterns, declared, opts)
 	}
 }
@@ -45,8 +44,7 @@ func (run seedRun) noteUnconsentedCommands(
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
 	for _, member := range members {
 		base := run.transferMember(policy, members, member, patterns, declared)
-		review, ok := transfer.ReviewCommands(policy, base.result.Original)
-		if ok && len(review.Runnable)+len(review.Blocked) > 0 {
+		if _, ok := transfer.ReviewCommands(policy, base.result.Original); ok {
 			collected.unconsentedCommands = true
 			return
 		}
@@ -63,10 +61,10 @@ func (run seedRun) offerMemberCommands(
 		return
 	}
 	selection := commandSelectionOf(review, review.Runnable)
-	asked := commandPaths(review)
 	admitted, importable := run.dryRunWithCommands(
-		*collected, policy, members, member.hostPath, selection, asked, opts,
+		*collected, policy, members, member.hostPath, selection, opts,
 	)
+	asked := commandPaths(review)
 	if !importable {
 		collected.unconsentedCommands = true
 		return
@@ -79,7 +77,6 @@ func (run seedRun) offerMemberCommands(
 	leftOut := selected.leftOut
 	if !accepted {
 		collected.commands[member.hostPath] = commandSelectionOf(review, nil)
-		collected.askedCommands[member.hostPath] = commandPaths(review)
 		if len(review.Runnable) == 0 {
 			collected.importNothing = true
 			return
@@ -90,7 +87,7 @@ func (run seedRun) offerMemberCommands(
 		return
 	}
 	collected.commands[member.hostPath] = commandSelectionOf(review, chosen)
-	collected.askedCommands[member.hostPath] = commandPaths(review)
+	collected.askedCommands[member.hostPath] = asked
 	for _, command := range leftOut {
 		collected.leftOutNames = append(collected.leftOutNames, command.Slot)
 	}
@@ -145,8 +142,7 @@ func (run seedRun) selectCommands(offer CommandOffer, opts SeedOptions) (selecte
 	for _, command := range nodeCommands {
 		nodeNamed = append(nodeNamed, nodeSettingLine(command))
 	}
-	if len(nodeCommands) > 0 && len(nodeNamed) > 0 && opts.ImportNodeSettings != nil &&
-		!opts.ImportNodeSettings(nodeNamed) {
+	if len(nodeCommands) > 0 && opts.ImportNodeSettings != nil && !opts.ImportNodeSettings(nodeNamed) {
 		chosen = slices.DeleteFunc(chosen, func(command transfer.Command) bool {
 			return slices.Contains(nodeCommands, command)
 		})
@@ -188,14 +184,10 @@ func commandPaths(review transfer.CommandReview) [][]string {
 
 func (run seedRun) dryRunWithCommands(
 	collected declarations, policy transfer.TransferPolicy, members []seedCandidate,
-	hostPath string, selection transfer.CommandSelection, asked [][]string, opts SeedOptions,
+	hostPath string, selection transfer.CommandSelection, opts SeedOptions,
 ) ([]admittedTransfer, bool) {
 	decl := collected
-	decl.commands = map[string]transfer.CommandSelection{}
-	maps.Copy(decl.commands, collected.commands)
+	decl.commands = maps.Clone(collected.commands)
 	decl.commands[hostPath] = selection
-	decl.askedCommands = map[string][][]string{}
-	maps.Copy(decl.askedCommands, collected.askedCommands)
-	decl.askedCommands[hostPath] = asked
 	return run.dryRunInstall(policy, members, decl, acceptEveryLaterOffer(opts))
 }

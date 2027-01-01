@@ -848,7 +848,7 @@ func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
 	var commands []string
 	hasLocal := false
 	for _, member := range reviewedMCPMembers(node) {
-		if isLocalMCPServer(member.Value) && reviewedLocalMCPServer(member.Value) {
+		if reviewedLocalMCPServer(member.Value) {
 			hasLocal = true
 			argv := localMCPServerArgv(member.Value)
 			if shownArgv(argv) == hiddenHook {

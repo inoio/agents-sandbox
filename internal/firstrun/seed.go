@@ -106,7 +106,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		decl       declarations
 	)
 	if importsConfig {
-		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
+		codexHooks = run.screenAndChooseHooks(f, hostHome, opts)
 	}
 	if importsConfig && strict {
 		// The saved pattern only lets the write-back hold what was imported.
@@ -206,6 +206,7 @@ func (run seedRun) seedInstructionsOnly(
 func hookcheckAgent(agentName string) hookcheck.Agent {
 	switch agentName {
 	case "opencode2":
+		// gomutants:disable-next-line RETURN_ZERO reason="OpenCode2 is the zero Agent, so *new(hookcheck.Agent) is the same value"
 		return hookcheck.OpenCode2
 	case "codex":
 		return hookcheck.Codex
@@ -217,14 +218,9 @@ func hookcheckAgent(agentName string) hookcheck.Agent {
 // screenAndChooseHooks sets what no copied file may carry, from the config
 // unit, and offers the hooks an agent keeps apart from its config.
 func (run *seedRun) screenAndChooseHooks(
-	f Facts, hostHome string, scopes []configpaths.ConfigScope, opts SeedOptions,
+	f Facts, hostHome string, opts SeedOptions,
 ) codexHookChoice {
 	separatesHooks := transfer.SeparatesHooks(f.Agent, f.StrictTransfer)
-	if separatesHooks {
-		// Only codex's hooks travel apart from the config, so they review on
-		// their own agent.
-		run.hookScripts = newRunHookScripts(hookcheckAgent(f.Agent), hostHome, run.targetDir, scopes, opts)
-	}
 	// The heuristic seed imports no hooks to screen.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
 		run.rescreen(hostHome, policy)

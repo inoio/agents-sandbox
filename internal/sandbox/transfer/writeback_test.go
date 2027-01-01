@@ -1951,3 +1951,96 @@ func TestSavingLosesATableEntryComparesMembersAtEveryDepth(t *testing.T) {
 	require.False(t, savingLosesATableEntry(parsedEffect(t, `{}`).Root, nil),
 		"an empty table has no entry a missing candidate could lose")
 }
+
+// consentTestPolicy gives the same consent at one path for a write-back
+// comparison, without running the policy's other rows.
+type consentTestPolicy struct {
+	WriteBackPolicy
+
+	path    []string
+	consent Consent
+}
+
+func (p consentTestPolicy) Consent(
+	keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != len(p.path) {
+		return Consent{}, false
+	}
+	for index := range keyPath {
+		if keyPath[index] != p.path[index] {
+			return Consent{}, false
+		}
+	}
+	return p.consent, true
+}
+
+func (p consentTestPolicy) Compare([]string) CompareMode { return CompareNone }
+
+func TestWriteBackCollectConsentsSkipsAMCPServerCommandButKeepsLooking(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baselineDocument := parsedEffect(t, `{}`)
+	fingerprint, err := FingerprintEffect(policy, baselineDocument)
+	require.NoError(t, err)
+	candidate := parsedEffect(t, `{"mcp":{"servers":{"tool":{"type":"local",`+
+		`"command":["echo","plainword"]}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`)
+	comparison := &writeBackComparison{
+		policy: policy, baseline: fingerprint, effect: candidate,
+		walked: walkedUnit{documentValues: []string{"plainword"}}, file: unitJSONC, current: baselineDocument,
+		userPatterns: nil, held: nil, unnamed: 0, consents: nil, leftOut: nil,
+	}
+
+	comparison.collectConsents(nil, candidate.Root, candidate)
+
+	require.Len(t, comparison.consents, 1)
+	require.Equal(t, []string{"plugins"}, comparison.consents[0].path)
+	require.Equal(t, ConsentPlugin, comparison.consents[0].consent.Kind)
+}
+
+func TestWriteBackCollectConsentsGatesOnlyLocalMCPCommandConsents(t *testing.T) {
+	t.Parallel()
+	baselineDocument := parsedEffect(t, `{}`)
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, baselineDocument)
+	require.NoError(t, err)
+	candidate := parsedEffect(t,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","plainword"]}}}}`)
+	comparison := &writeBackComparison{
+		policy: consentTestPolicy{
+			WriteBackPolicy: nil, path: []string{"mcp"},
+			consent: Consent{
+				Kind: ConsentMCP, Provider: "", Host: "", Integration: "", EnvVar: "",
+			},
+		},
+		baseline: fingerprint, effect: candidate,
+		walked: walkedUnit{documentValues: []string{"plainword"}}, file: unitJSONC, current: baselineDocument,
+		userPatterns: nil, held: nil, unnamed: 0, consents: nil, leftOut: nil,
+	}
+
+	comparison.collectConsents(nil, candidate.Root, candidate)
+
+	require.Len(t, comparison.consents, 1)
+	require.Equal(t, []string{"mcp"}, comparison.consents[0].path)
+	require.Equal(t, ConsentMCP, comparison.consents[0].consent.Kind)
+}
+
+func TestConsentedIntegrationMatchesEveryIntegrationConsentKind(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []ConsentKind{ConsentMCP, ConsentMCPCommand, ConsentPlugin} {
+		comparison := &writeBackComparison{
+			policy: nil, baseline: nil, effect: nil,
+			walked: walkedUnit{}, file: "", current: nil,
+			userPatterns: nil, held: nil, unnamed: 0,
+			consents: []consentAt{{
+				path:    []string{"a"},
+				consent: Consent{Kind: kind, Provider: "", Host: "", Integration: "", EnvVar: ""},
+			}},
+			leftOut: nil,
+		}
+		require.True(t, comparison.consentedIntegration([]string{"a"}), kind)
+		require.False(t, comparison.consentedIntegration([]string{"b"}), kind)
+	}
+}

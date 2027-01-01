@@ -1,7 +1,6 @@
 package hookcheck
 
 import (
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,12 +35,9 @@ func ExecCommand(program string, arguments []string) (string, bool) {
 // argvOutside reports whether a word of an argv command names a file outside
 // the sandbox: an absolute path outside /workspace and /tmp, home expansion, a
 // .claude path, or any parent-directory segment. A relative word stays under
-// the workspace after normalization. A URL word is subject to the same checks;
-// its scheme's slash is not an absolute path.
+// the workspace. A URL word is subject to the same checks; its scheme's slash
+// is not an absolute path.
 func argvOutside(word string) bool {
-	if word == "" {
-		return false
-	}
 	if strings.Contains(word, "$HOME") || strings.Contains(word, "${HOME}") {
 		return true
 	}
@@ -55,28 +51,17 @@ func argvOutside(word string) bool {
 	if slices.Contains(strings.Split(text, "/"), "..") {
 		return true
 	}
-	if strings.HasPrefix(text, "~") || homePathMarker.MatchString(text) {
+	if homePathMarker.MatchString(text) {
 		return true
 	}
-	urlWord := strings.Contains(text, "://")
-	checked := text
-	if urlWord {
-		checked = strings.ReplaceAll(text, "://", ":")
-	}
+	checked := strings.ReplaceAll(text, "://", ":")
 	if strings.HasPrefix(checked, "/") {
 		return !sandboxAbsolute(checked)
 	}
-	if _, value, ok := strings.Cut(checked, "="); ok && strings.HasPrefix(value, "/") {
+	if _, value, _ := strings.Cut(checked, "="); strings.HasPrefix(value, "/") {
 		return !sandboxAbsolute(value)
 	}
-	if absPathMarker.MatchString(checked) {
-		return true
-	}
-	if urlWord {
-		return false
-	}
-	cleaned := path.Clean("/workspace/" + text)
-	return cleaned != "/workspace" && !strings.HasPrefix(cleaned, "/workspace/")
+	return absPathMarker.MatchString(checked)
 }
 
 // sandboxAbsolute reports whether an absolute path names the sandbox's own

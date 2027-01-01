@@ -1,10 +1,14 @@
 package firstrun
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -83,11 +87,15 @@ func TestSeedOffersCommandsBeforeTheLockAndKeepsDeclinedAndBlockedOut(t *testing
 }
 
 func TestSeedDeclinedCommandsStayOut(t *testing.T) {
+	var summaries []SummaryOffer
 	slugDir, result, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{` + commandEverything + `}}}`,
 	}, SeedOptions{
 		SelectCommands: func(CommandOffer) ([]transfer.Command, bool) { return nil, false },
-		ChooseSettings: takeEverySetting,
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			summaries = append(summaries, offer)
+			return takeEverySetting(offer)
+		},
 	})
 
 	require.NoError(t, err)
@@ -97,6 +105,10 @@ func TestSeedDeclinedCommandsStayOut(t *testing.T) {
 	require.NotContains(t, managed, "npx")
 	require.NotContains(t, managed, "mcp")
 	require.Equal(t, []string{"mcp.servers.everything"}, result.LeftOutSettings)
+	require.Len(t, summaries, 1)
+	review := summaries[0].Review(nil, nil)
+	require.Len(t, review.Settings, 1, "the declined command stays out of the summary")
+	require.Equal(t, "share", review.Settings[0].Name)
 }
 
 func TestSeedBlockedCommandStaysOut(t *testing.T) {
@@ -251,4 +263,60 @@ func TestSeedPerProfileHookcheckAgentHasNoScriptsForOpencode2(t *testing.T) {
 	require.Empty(t, hookcheckAgent("opencode2").ScriptsDir)
 	require.Equal(t, ".claude/hooks", hookcheckAgent("claude-code").ScriptsDir)
 	require.Equal(t, ".codex/hooks", hookcheckAgent("codex").ScriptsDir)
+}
+
+func TestSeedWithholdsACommandHoldingACredentialOfItsConfig(t *testing.T) {
+	var offers []CommandOffer
+	_, _, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1",` +
+			`"apiKey":"sk-x-AAAAAAAA"}}},"mcp":{"servers":{"tool":{"type":"local",` +
+			`"command":["echo","sk-x-AAAAAAAA"]}}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offers = append(offers, offer)
+			return nil, false
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Empty(t, offers[0].Runnable)
+	require.Len(t, offers[0].Blocked, 1)
+	require.Equal(t, "not shown", offers[0].Blocked[0].Shown)
+	require.Equal(t, "holds a credential of your config", offers[0].Blocked[0].Reason)
+}
+
+func TestSeedRefusesAnUnconsentedCommandBesideASymlinkedSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, os.MkdirAll(slugDir, 0o700))
+	link := filepath.Join(slugDir, "env.secret.yaml")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "absent.yaml"), link))
+	hostFiles := writeOpencode2HostFiles(t, map[string]string{
+		"opencode.json": `{"mcp":{"servers":{` + commandEverything + `}},"provider":{"xai":{"options":` +
+			`{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+	})
+	summaryAsked := false
+	commandAsked := false
+
+	_, err := SeedFromHost(
+		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
+		paths, hostFiles.home, SeedOptions{
+			SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+				commandAsked = true
+				return offer.Runnable, true
+			},
+			ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+				summaryAsked = true
+				return takeEverySetting(offer)
+			},
+		},
+	)
+
+	require.ErrorContains(t, err, "without a terminal")
+	require.ErrorContains(t, err, "mcp.servers.everything")
+	require.False(t, summaryAsked)
+	require.False(t, commandAsked)
 }

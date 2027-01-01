@@ -51,8 +51,10 @@ func TestCommandOfferProblemRequiresBlockedReasonAndEveryRunnableEntry(t *testin
 		t.Errorf("complete offer: %v", err)
 	}
 	for name, prompt := range map[string]string{
-		"reason missing":     strings.ReplaceAll(complete, "(deno is not in the sandbox image)", ""),
-		"blocked missing":    strings.ReplaceAll(complete, opencode2CommandsBlockedLine, "mcp.servers.fixall: deno fmt"),
+		"reason missing":  strings.ReplaceAll(complete, "(deno is not in the sandbox image)", ""),
+		"blocked missing": strings.ReplaceAll(complete, opencode2CommandsBlockedLine, "mcp.servers.fixall: deno fmt"),
+		"no blocked heading": strings.ReplaceAll(complete,
+			"These cannot run in the sandbox and are left out:\n", ""),
 		"runnable missing":   strings.ReplaceAll(complete, opencode2CommandsKeepSlot+": "+opencode2CommandsKeepCommand, ""),
 		"declined missing":   strings.ReplaceAll(complete, opencode2CommandsDeclinedSlot+": echo declined", ""),
 		"no command heading": strings.ReplaceAll(complete, "These can run there:", ""),

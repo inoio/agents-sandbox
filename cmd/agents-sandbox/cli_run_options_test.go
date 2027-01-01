@@ -3309,3 +3309,111 @@ func TestAnswersToUnsureScriptsLeavesTheScriptOutWhenTheQuestionFailedDespiteAYe
 		)
 	}
 }
+
+func TestSelectRunnableCommandsShowsTheBlockedSectionOnlyWhenSomethingIsBlocked(t *testing.T) {
+	t.Run("none blocked", func(t *testing.T) {
+		command := transfer.Command{Slot: "mcp.servers.x", Shown: "echo x"}
+		prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+			Agent: "opencode2", Runnable: []transfer.Command{command},
+		})
+		if strings.Contains(prompt, "These cannot run in the sandbox") {
+			t.Errorf("prompt = %q, want no blocked section", prompt)
+		}
+	})
+	t.Run("one blocked", func(t *testing.T) {
+		blocked := transfer.Command{
+			Slot: "mcp.servers.x", Shown: "deno fmt", Reason: "deno is not in the sandbox image",
+		}
+		prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+			Agent:    "opencode2",
+			Runnable: []transfer.Command{{Slot: "mcp.servers.y", Shown: "echo y"}},
+			Blocked:  []transfer.Command{blocked},
+		})
+		const want = "These cannot run in the sandbox and are left out:\n" +
+			"  mcp.servers.x: deno fmt (deno is not in the sandbox image)\n"
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	})
+}
+
+func TestSelectRunnableCommandsRestAnswerRequiresAcceptanceWithoutError(t *testing.T) {
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		ConfirmFn:           func(string) bool { return false },
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2",
+		Blocked: []transfer.Command{
+			{Slot: "mcp.servers.x", Shown: "deno fmt", Reason: "deno is not in the sandbox image"},
+		},
+	})
+
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("accepted = %v, chosen = %v, want declining", accepted, chosen)
+	}
+
+	ui = &termiotest.Mock{
+		IsInteractiveResult: true,
+		ConfirmFn:           func(string) bool { return true },
+		ConfirmErr:          errors.New("closed"),
+	}
+	chosen, accepted = selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2",
+		Blocked: []transfer.Command{
+			{Slot: "mcp.servers.x", Shown: "deno fmt", Reason: "deno is not in the sandbox image"},
+		},
+	})
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("accepted = %v, chosen = %v, want an error to decline", accepted, chosen)
+	}
+}
+
+func TestSelectRunnableCommandsWarnsSwitchedOffOnlyWhenACommandIsDisabled(t *testing.T) {
+	command := transfer.Command{Slot: "mcp.servers.on", Shown: "echo on"}
+
+	prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	if strings.Contains(prompt, "stays off in the config") {
+		t.Errorf("prompt = %q, want no switched-off warning", prompt)
+	}
+}
+
+func TestSelectRunnableCommandsSelectErrorDiscardsAnAnswer(t *testing.T) {
+	command := transfer.Command{Slot: "mcp.servers.x", Shown: "echo x"}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			return importAllCommands, errors.New("closed")
+		},
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("accepted = %v, chosen = %v, want an error to decline", accepted, chosen)
+	}
+}
+
+func TestSelectRunnableCommandsChooseEachErrorDiscardsChosenCommands(t *testing.T) {
+	command := transfer.Command{Slot: "mcp.servers.x", Shown: "echo x"}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            func(string, []termio.Choice, string) (string, error) { return chooseCommands, nil },
+		ConfirmFn:           func(string) bool { return true },
+		ConfirmErr:          errors.New("closed"),
+	}
+
+	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	if accepted || len(chosen) != 0 {
+		t.Fatalf("accepted = %v, chosen = %v, want the error to discard the chosen command", accepted, chosen)
+	}
+}

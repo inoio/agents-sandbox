@@ -1,5 +1,7 @@
 package transfer
 
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|undecided)$ RETURN_ZERO reason="allow() is the zero Decision and undecided the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+
 import (
 	"cmp"
 	"slices"
@@ -67,20 +69,17 @@ func isLocalMCPServer(node *configdecode.TransferValue) bool {
 }
 
 func localMCPServerKeysAllowed(node *configdecode.TransferValue) bool {
-	hasCommand := false
 	turnOff := 0
 	for _, member := range node.Members {
 		switch member.Key {
-		case "type":
-		case keyCommand:
-			hasCommand = true
+		case "type", keyCommand:
 		case keyDisabled, keyEnabled:
 			turnOff++
 		default:
 			return false
 		}
 	}
-	return hasCommand && turnOff <= 1
+	return turnOff <= 1
 }
 
 // localMCPServerEntry decides a local entry: the reviewed localshape admits it,
@@ -252,7 +251,7 @@ func (command Command) holdsRawWord(holds func(string) bool) bool {
 // can be shown whole and holds no withheld credential in a raw argv word.
 func mcpCommandsReviewable(node *configdecode.TransferValue, holds func(string) bool) bool {
 	for _, member := range reviewedMCPMembers(node) {
-		if !isLocalMCPServer(member.Value) || !reviewedLocalMCPServer(member.Value) {
+		if !reviewedLocalMCPServer(member.Value) {
 			continue
 		}
 		argv := localMCPServerArgv(member.Value)
@@ -305,7 +304,7 @@ func reviewedOrLocalTypeDecision(node *configdecode.TransferValue) Decision {
 func localMCPServerForMember(
 	ctx *PolicyContext, keyPath []string,
 ) *configdecode.TransferValue {
-	if ctx == nil || ctx.Document == nil || len(keyPath) < 2 {
+	if ctx == nil || len(keyPath) < 2 {
 		return nil
 	}
 	entry := lookupMember(ctx.Document, keyPath[:len(keyPath)-1]...)

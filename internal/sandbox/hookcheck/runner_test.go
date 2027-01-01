@@ -17,12 +17,15 @@ func TestExecCommandAdmitsTheNodeFamilyAndWorkspaceArguments(t *testing.T) {
 		{"npx", []string{"-y", "@modelcontextprotocol/server-everything"}},
 		{"npm", []string{"run", "serve"}},
 		{"node", []string{"./tools/x.js"}},
-		{"nodejs", []string{"a", "bare-word", "./y"}},
+		{"nodejs", []string{"a", "bare-word", "./y", "."}},
 		{"echo", []string{"./tools/x.js", "journeys-formatted.txt", "/workspace/x", "/tmp/y"}},
 		{"echo", []string{"", "https://example.com/x", "-I/tmp/x", "/tmp", "/dev/null"}},
 		{"echo", []string{"--prefix=/workspace", "--out=/tmp/x", "--device=/dev/null"}},
 		{"git", nil},
+		{"git", []string{"branch"}},
 		{"git", []string{"branch", "--show-current"}},
+		{"git", []string{"status"}},
+		{"git", []string{"status", "--short"}},
 	} {
 		reason, needsNode := hookcheck.ExecCommand(argv.program, argv.args)
 
@@ -64,7 +67,13 @@ func TestExecCommandBlocksProgramsAndHostPaths(t *testing.T) {
 		{"echo", []string{"https://a?path=/etc/passwd"}, outside},
 		{"echo", []string{"--file=/etc/x"}, outside},
 		{"echo", []string{"--prefix=/workspace/../etc"}, outside},
+		{"node", []string{"-I/etc/x"}, outside},
+		{"node", []string{"-I~/x"}, outside},
+		{"node", []string{"@/etc/x"}, outside},
+		{"node", []string{"foo:/etc/x"}, outside},
 		{"git", []string{"commit"}, "git may run other code or change the repository with these arguments"},
+		{"git", []string{"branch", "new"}, "git may run other code or change the repository with these arguments"},
+		{"git", []string{"branch", "new", "--all"}, "git may run other code or change the repository with these arguments"},
 		{"curl", []string{"-K", "cfg"}, "curl -K runs other code"},
 		{"osascript", []string{"-e", "x"}, "osascript drives the host desktop"},
 	} {
@@ -80,6 +89,6 @@ func TestExecCommandTreatsAnEmptyArgvAsNotRunnable(t *testing.T) {
 
 	reason, needsNode := hookcheck.ExecCommand("", nil)
 
-	require.NotEmpty(t, reason)
+	require.Equal(t, "the command cannot be analysed", reason)
 	require.False(t, needsNode)
 }
