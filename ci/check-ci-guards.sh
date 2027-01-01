@@ -609,6 +609,7 @@ has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
 # trunk before the pull request head, so diffing it against the direct base
 # still carries the trunk's (and lower pull requests') changes. The changelog
 # job must diff the pull request head itself.
+# shellcheck disable=SC2016 # the workflow expression is literal text, not a shell expansion.
 has_token "$(job_block changelog)" 'GITHUB_SHA: ${{ github.event.pull_request.head.sha }}' \
   "ci.yml: 'changelog' diffs the merge ref instead of the pull request head; a stacked PR would pick up the trunk's changes"
 
