@@ -287,6 +287,12 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		"opencode2 formatter table": {
 			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, EffectUndecided, AdviseNothing,
 		},
+		"opencode2 automations on": {
+			opencode2PolicyName, `{"automations":true}`, []string{"automations"}, EffectRunsProgram, AdviseLeaveOut,
+		},
+		"opencode2 automations off": {
+			opencode2PolicyName, `{"automations":false}`, []string{"automations"}, EffectRestricts, AdviseTakeOver,
+		},
 		"opencode2 language servers": {
 			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, EffectHarmless, AdviseTakeOver,
 		},

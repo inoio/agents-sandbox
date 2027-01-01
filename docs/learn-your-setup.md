@@ -146,6 +146,13 @@ there. A changed or added native provider `settings.baseURL` still refuses the w
 identity holds a client secret. The `identity` settings of a native provider or a remote MCP server, and any
 header or key value carrying the `{identity:<id>}` placeholder, refuse all the same.
 
+The reviewed permission action names include the ones opencode2 v2.7.0 adds (`artifact_publish`, `handoff`,
+`generate_image`, `generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`, the
+`opencode_session_*` actions and `opencode_watch_mcp_event`) in both `permissions` and `permission`. `automations: false`
+switches automations off and is taken over; `automations: true` runs prompts, shell commands or code on timers or MCP
+events and is left out unless you switch it on in the import summary, and a learning session never saves a change to
+`automations`.
+
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
 [yours to choose](#provider-endpoints). Under `provider`, a path that may hold a token (a known key shape, a long id or

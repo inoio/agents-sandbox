@@ -479,8 +479,26 @@ credential, and request headers may carry the placeholder `{identity:<id>}` for 
 refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
 they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
 an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
-`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; no other 2.7.0
-setting is in scope.
+`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; the other 2.7.0 changes in scope are
+the permission action names and the `automations` row below.
+
+### OpenCode 2 permission actions and automations
+
+v2.7.0 (source checked at tag v2.7.0) adds permission action names to the reviewed vocabulary:
+`artifact_publish`, `handoff`, `generate_image` (renamed from v2.2.5's `experimental_image_generate`),
+`generate_video`, `machine_forward`, `opencode_api`, `opencode_list_mcp_events`,
+`opencode_session_create`, `opencode_session_interrupt`, `opencode_session_move`,
+`opencode_session_prompt`, `opencode_session_rename`, and `opencode_watch_mcp_event`. The policy admits
+them like the v2.2.5 actions, in `permissions` and the v1 `permission` map alike; the 2.7.0
+`policies`-only actions (`websearch.use`, `experimental.tool.auto`, `experimental.permission.save`,
+`experimental.server.pair`) stay outside.
+
+v2.7.0's top-level `automations` boolean defaults to true and runs prompts, shell commands or code
+on timers or MCP events (`packages/schema/src/config.ts`, `packages/core/src/automation.ts`). The
+reviewed row admits a boolean and holds it fixed on write-back: `false` restricts ("switches
+automations off") and is recommended for taking over, so a host that disabled automations keeps them
+off in the sandbox; `true` has the `runs a program` effect and is only imported when the user
+explicitly switches it on in the import summary. The reviewed version stays v2.2.5.
 
 ### Provider key headers
 
@@ -590,9 +608,11 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   helpers; a `command` identity runs a program.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing; its schema
-  source does not declare `identities`, which appears only in the mutable current v2 schema) and claude-code's
-  settings reference and SchemaStore schema (mutable, current on 2026-12-30, without a pinned 2.1.358 schema copy).
+  source does not declare `identities`, which appears only in the mutable current v2 schema), opencode2 v2.7.0 for the
+  permission action names and `automations` row, and claude-code's settings reference and SchemaStore schema (mutable,
+  current on 2026-12-30, without a pinned 2.1.358 schema copy).
 - The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
+  A changed `automations` refuses the whole save, like the other fixed opencode2 rows.
 
 ### Parts of a config
 
