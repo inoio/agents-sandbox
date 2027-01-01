@@ -588,12 +588,10 @@ func fixedReason(setting transfer.ImportSetting) string {
 
 // refusalFieldClause names the setting or field the refusal points at, when
 // the row's name names a setting above it. The walk renders the location and
-// hides a key that is not plain, so no secret value reaches the line.
+// hides a key that is not plain, so no secret value reaches the line. An
+// empty location matches the row's paths at depth 0, so the loop decides it.
 func refusalFieldClause(setting transfer.ImportSetting) string {
 	location := setting.Refusal.Location
-	if len(location) == 0 {
-		return ""
-	}
 	for _, path := range setting.Paths {
 		if len(location) <= len(path) && slices.Equal(path[:len(location)], location) {
 			return ""

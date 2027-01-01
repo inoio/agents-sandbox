@@ -1028,3 +1028,62 @@ func TestShownTypeHidesAnEntryNameThatHoldsARecognisedSecret(t *testing.T) {
 	require.Equal(t, "a table with 2 entries", texts.shownType(table))
 	require.NotContains(t, texts.shownType(table), credential)
 }
+
+func TestShownTypeKeepsTheCountedTypeForAnEmptyTable(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: nil, unnamed: 0,
+	}
+	table := &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: nil}
+
+	shown := texts.shownType(table)
+
+	require.Equal(t, "a table with 0 entries", shown)
+	require.NotContains(t, shown, ": ")
+}
+
+// A member name that is a possible credential itself hides even when it is a
+// plain word: only the whole line could print it.
+func TestShownTypeHidesAnEntryNameThatIsAShortSecret(t *testing.T) {
+	t.Parallel()
+	const credential = "zq7"
+	table := &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: nil}
+	for _, key := range []string{"context7", credential} {
+		table.Members = append(table.Members, configdecode.TransferMember{
+			Key: key, Value: &configdecode.TransferValue{Kind: configdecode.TransferBool},
+		},
+		)
+	}
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: nil,
+		shortSecrets: []string{credential}, unnamed: 0,
+	}
+
+	shown := texts.shownType(table)
+
+	require.Equal(t, "a table with 2 entries", shown)
+	require.NotContains(t, shown, credential)
+}
+
+func TestShownTypeKeepsTheCountedTypeWhenTheEntryNamesDoNotFit(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: nil, unnamed: 0,
+	}
+	table := &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: nil}
+	for _, key := range []string{
+		strings.Repeat("plainname-", 6) + "a",
+		strings.Repeat("plainname-", 6) + "b",
+		strings.Repeat("plainname-", 6) + "c",
+	} {
+		table.Members = append(table.Members, configdecode.TransferMember{
+			Key: key, Value: &configdecode.TransferValue{Kind: configdecode.TransferBool},
+		},
+		)
+	}
+
+	shown := texts.shownType(table)
+
+	require.Equal(t, "a table with 3 entries", shown)
+	require.NotContains(t, shown, "plainname")
+}

@@ -1428,6 +1428,32 @@ func TestFixedReasonAddsWhatFormattersLose(t *testing.T) {
 		"your formatters do not run in the sandbox", reason)
 }
 
+func TestFixedReasonLeavesOutTheAdviceWhenItsOwnMeaningExplainsTheValue(t *testing.T) {
+	t.Parallel()
+	reason := fixedReason(transfer.ImportSetting{
+		Paths: [][]string{{"approval_policy"}},
+		Refusal: &transfer.TransferRefusal{
+			Reason:  transfer.ReasonValueOutsideDomain,
+			Meaning: "codex no longer accepts `untrusted` and does not start with it",
+		},
+	})
+
+	require.Equal(t, "cannot be taken over: codex no longer accepts `untrusted` and does not start with it", reason)
+}
+
+func TestRefusalFieldClauseNamesAFieldNoPathOfTheRowCovers(t *testing.T) {
+	t.Parallel()
+	clause := refusalFieldClause(transfer.ImportSetting{
+		Paths: [][]string{{"model_providers", "corp", "request_max_retries_other"}},
+		Refusal: &transfer.TransferRefusal{
+			Reason:   transfer.ReasonValueOutsideDomain,
+			Location: []string{"model_providers", "corp", "request_max_retries"},
+		},
+	})
+
+	require.Equal(t, " (at `model_providers.corp.request_max_retries`)", clause)
+}
+
 func TestImportSummaryAnnouncesASingleUndecidedSetting(t *testing.T) {
 	t.Parallel()
 	summary := newImportSummary(claudeOffer(t, `{"fooPolicy":true}`))
