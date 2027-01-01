@@ -17,8 +17,10 @@ Polls gh pr checks and reads all checks instead of using gh pr checks --watch
 or --required, so a transient API failure does not end the wait and required
 contexts that have not reported yet still count. The expected contexts come
 from the base branch's effective rulesets (GET repos/{owner}/{repo}/rules/
-branches/<base>); a required context with no reported check, or a pending
-bucket, retries at --interval. A failed or unreadable checks/rules read retries
+branches/<base>); a GitHub native-stack member resolves its base from the
+stack's trunk base (pulls/<n>.stack.number -> stacks/<n>.base.ref) on every
+poll. A required context with no reported check, or a pending bucket, retries
+at --interval. A failed or unreadable checks/rules read retries
 with exponential backoff starting at --interval, capped at 120 seconds, and
 overridable with WAIT_FOR_CHECKS_MAX_BACKOFF until --timeout. Pending checks
 never consume a retry budget, only the deadline does.
@@ -32,10 +34,11 @@ advisory checks to settle and names any advisory failures on the success line;
 an unrecognized bucket in the payload, or a failed read is an error that
 retries.
 
-HEAD_SHA is the pushed commit being checked. The PR head and base branch are
-read before every checks read and again before a pass or failure is reported; a
-failed read retries with backoff, while a lagging headRefOid or a head or base
-that moves during the wait is refused rather than certified. The success line
+HEAD_SHA is the pushed commit being checked. The PR head and base branch (a
+native-stack member's trunk base, re-resolved each poll) are read before every
+checks read and again before a pass or failure is reported; a failed read
+retries with backoff, while a lagging headRefOid or a head or base that moves
+during the wait is refused rather than certified. The success line
 names the bound head: checks: all pass at <sha> (or checks: required checks
 pass at <sha>).
 

@@ -279,9 +279,25 @@ func (r *runner) loadPR(pr int) (string, bool) {
 	}
 }
 
-func (r *runner) prIsClosed(pr int) bool {
-	state, _ := r.readPRState(pr)
-	return state == stateClosed
+func (r *runner) reportTerminalWaitState(pr int) bool {
+	state, err := r.readPRState(pr)
+	if err != nil || state == stateOpen {
+		return false
+	}
+	switch state {
+	case stateMerged:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was merged while waiting for its checks\n", pr)
+	case stateClosed:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
+	default:
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d was in an unexpected state while waiting for its checks: %s\n",
+			pr,
+			state,
+		)
+	}
+	return true
 }
 
 func (r *runner) headCommit(pr int) string {
@@ -490,11 +506,9 @@ func (r *runner) watchAttemptOnBase(
 		}
 		snapshot, action := r.acquireSnapshot(pr, base, &noChecksAttempts)
 		switch action {
-		case snapshotRetry:
-			continue
 		case snapshotFail:
 			return "", true, false
-		case snapshotReady:
+		case snapshotRetry, snapshotReady:
 		}
 		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base, trackBase, stackNumber)
 		switch refsAction {
@@ -505,10 +519,12 @@ func (r *runner) watchAttemptOnBase(
 			return "", true, false
 		case watchRefsStable:
 		}
+		if action == snapshotRetry {
+			continue
+		}
 		switch snapshot.Required {
 		case checks.RequiredPending:
-			if r.prIsClosed(pr) {
-				fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
+			if r.reportTerminalWaitState(pr) {
 				return "", true, false
 			}
 			if !r.sleep(r.options.RetryDelay) {
@@ -549,6 +565,9 @@ func (r *runner) acquireSnapshot(pr int, base string, noChecksAttempts *int) (ch
 		return snapshot, snapshotReady
 	}
 	if strings.Contains(err.Error(), "no checks reported") {
+		if r.reportTerminalWaitState(pr) {
+			return checks.Snapshot{}, snapshotFail
+		}
 		*noChecksAttempts++
 		if *noChecksAttempts > waitForChecksAttempts {
 			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
@@ -630,8 +649,7 @@ func (r *runner) settleFailedAttempt(
 		pr,
 		strings.Join(failed, ","),
 	)
-	if r.prIsClosed(pr) {
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
+	if r.reportTerminalWaitState(pr) {
 		return "", true, false
 	}
 	if !r.sleep(r.options.SettleDelay) {

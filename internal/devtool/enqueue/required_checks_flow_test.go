@@ -68,6 +68,209 @@ func TestRunPendingChecksStopsWhenPRCloses(t *testing.T) {
 	}
 }
 
+func TestRunPendingChecksStopsWhenPRLeavesOpen(t *testing.T) {
+	t.Run("merged while waiting", func(t *testing.T) {
+		fake := newSingle(
+			stateRoute(42, "OPEN", "MERGED"),
+			checksReadRoute(42, checksPending()),
+		)
+		sleeper := &fakeSleeper{}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "PR #42 was merged while waiting for its checks")
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 before the merged probe", count)
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none for a merged PR", sleeper.delays)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called for a merged PR: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("unexpected state while waiting", func(t *testing.T) {
+		fake := newSingle(
+			stateRoute(42, "OPEN", "LOCKED"),
+			checksReadRoute(42, checksPending()),
+		)
+		sleeper := &fakeSleeper{}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(
+			t,
+			"stderr",
+			result.stderr,
+			"PR #42 was in an unexpected state while waiting for its checks: LOCKED",
+		)
+		if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+			t.Errorf("checks reads = %d, want 1 before the state probe", count)
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none for a terminal PR", sleeper.delays)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called for a terminal PR: %v", fake.joinedCalls())
+		}
+	})
+}
+
+func TestRunNoChecksRetryObservesHeadMove(t *testing.T) {
+	noReport := failResult(1, "no checks reported\n")
+	fake := newSingle(
+		headRoute(42, "old-head", "old-head", "new-head"),
+		checksReadRoute(42, noReport, noReport, checksPass()),
+	)
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+	assertStatus(t, result, 0)
+	assertContains(t, "stdout", result.stdout, "its head moved to new-head; watching the new commit")
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+		t.Errorf("checks reads = %d, want 3 across the no-checks retries and head move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second, 2 * time.Second}) {
+		t.Errorf("sleeps = %v, want two no-checks retry delays before the head move", sleeper.delays)
+	}
+	if !fake.hasCall("sha=new-head") {
+		t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunNoChecksRetryStopsWhenPRLeavesOpen(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		state   string
+		message string
+	}{
+		{name: "closed", state: "CLOSED", message: "PR #42 was closed while waiting for its checks"},
+		{name: "merged", state: "MERGED", message: "PR #42 was merged while waiting for its checks"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			noReport := failResult(1, "no checks reported\n")
+			fake := newSingle(
+				stateRoute(42, "OPEN", testCase.state),
+				checksReadRoute(42, noReport),
+			)
+			sleeper := &fakeSleeper{}
+
+			result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+			assertStatus(t, result, 1)
+			assertContains(t, "stderr", result.stderr, testCase.message)
+			if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 1 {
+				t.Errorf("checks reads = %d, want 1 before the terminal probe", count)
+			}
+			if len(sleeper.delays) != 0 {
+				t.Errorf("sleeps = %v, want no retry delays after a terminal probe", sleeper.delays)
+			}
+			if fake.hasCall("merge-async") {
+				t.Errorf("merge-async called for a terminal PR: %v", fake.joinedCalls())
+			}
+		})
+	}
+}
+
+func TestRunPendingChecksObservesHeadMove(t *testing.T) {
+	fake := newSingle(
+		headRoute(42, "old-head", "old-head", "new-head"),
+		checksReadRoute(42, checksPending(), checksPending(), checksPass()),
+	)
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+	assertStatus(t, result, 0)
+	assertContains(t, "stdout", result.stdout, "its head moved to new-head; watching the new commit")
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+		t.Errorf("checks reads = %d, want 3 across the pending wait and head move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+		t.Errorf("sleeps = %v, want one pending retry delay before the head move", sleeper.delays)
+	}
+	if !fake.hasCall("sha=new-head") {
+		t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunPendingChecksObservesBaseMove(t *testing.T) {
+	base := newRoute(
+		containsArgs("pr view 42 --json baseRefName"),
+		okResult(`{"baseRefName":"main"}`),
+		okResult(`{"baseRefName":"main"}`),
+		okResult(`{"baseRefName":"release/1.0"}`),
+	)
+	mainRules := newRoute(
+		containsArgs("/rules/branches/main"),
+		okResult(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]]`),
+	)
+	releaseRules := newRoute(
+		containsArgs("/rules/branches/release%2F1.0"),
+		okResult(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]]`),
+	)
+	checks := checksReadRoute(
+		42,
+		checksPending(),
+		checksPending(),
+		okResult(`[{"name":"test","bucket":"pass"}]`),
+	)
+	fake := newSingle(base, mainRules, releaseRules, checks)
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+	assertStatus(t, result, 0)
+	assertContains(t, "stdout", result.stdout, "its base moved to release/1.0; waiting on the new base")
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count != 3 {
+		t.Errorf("checks reads = %d, want 3 across the pending wait and base move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+		t.Errorf("sleeps = %v, want one pending retry delay before the base move", sleeper.delays)
+	}
+	if !fake.hasCall("/rules/branches/release%2F1.0") {
+		t.Errorf("new base rules were not read: %v", fake.joinedCalls())
+	}
+	if !fake.hasCall("merge-async") {
+		t.Errorf("merge-async was not called: %v", fake.joinedCalls())
+	}
+}
+
+func TestNativeStackPendingChecksObserveTrunkBaseMove(t *testing.T) {
+	fake := newMulti([]int{41},
+		pullStackRoute(41),
+		stackRouteBases(
+			[]string{"main", "main", "release/1.0"},
+			stackMember(41, "open", ""),
+		),
+		checksReadRoute(41, checksPending(), checksPending()),
+	)
+	sleeper := &fakeSleeper{}
+
+	result := runEnqueue(context.Background(), nativeOptions(41), fake, nil, sleeper)
+
+	assertStatus(t, result, 1)
+	assertContains(
+		t,
+		"stdout",
+		result.stdout,
+		"its trunk base moved from main to release/1.0; run the landing again",
+	)
+	if count := fake.countExact("pr", "checks", "41", "--json", "name,bucket,startedAt"); count != 2 {
+		t.Errorf("checks reads = %d, want 2 across the pending wait and trunk move", count)
+	}
+	if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
+		t.Errorf("sleeps = %v, want one pending retry delay before the trunk move", sleeper.delays)
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("stack landed after its trunk base moved: %v", fake.joinedCalls())
+	}
+}
+
 func TestRunNativeStackRefusesTrunkBaseMovement(t *testing.T) {
 	t.Run("during a member watch", func(t *testing.T) {
 		fake := newMulti([]int{41},
