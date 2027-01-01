@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -16,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -262,6 +264,161 @@ func TestManagedConfigWarnsNothingForAnUnchangedPiSettings(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, findings)
 	require.Empty(t, ui.WarnCalls)
+}
+
+// The test fixtures of pi's own settings writes below.
+
+// seededPiSettings is the settings.json the pi seed wrote into the per-slug
+// config, and what the VM home held before the session.
+const seededPiSettings = `{"theme":"dark","quietStartup":true}`
+
+// rewritePiSettingsStateOnly renders pi's own save of 1.12.0 over
+// seededPiSettings: the whole file re-indented, and the keys pi records about
+// its own use appended — setLastChangelogVersion on the fresh interactive start,
+// setRadiusIntroShown at the intro, setExtensionChangelogVersion beside a
+// package extension's changelog, getOrCreateDeviceId, and the trackingId its
+// analytics opt-in generates. Nothing a setting decides about is different.
+const rewritePiSettingsStateOnly = `{
+  "theme": "dark",
+  "quietStartup": true,
+  "lastChangelogVersion": "1.12.0",
+  "radiusIntroShown": true,
+  "extensionChangelogVersions": {"codemode": "1.12.0"},
+  "deviceId": "0d9c1d33-9d68-4758-927c-5c047874b8a4",
+  "trackingId": "a4890e4f-2f37-4f6a-9dd0-241b8a3f47bb"
+}`
+
+// writePerSlugPiMember writes the launcher-side pi config file the seed wrote,
+// under the mock per-slug config scope.
+func writePerSlugPiMember(t *testing.T, name, content string) {
+	t.Helper()
+	dir := filepath.Join(configpaths.Get().UserSlugConfigDir("slug"), "pi")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, name, content)
+}
+
+// piStrictFacts builds the pi facts of a strict learning run, with the mock
+// per-slug scope and a home-relative read-back naming changed.
+func piStrictFacts(home string, logger termio.Logger, changed ...string) ManagedConfigFacts {
+	return ManagedConfigFacts{
+		Home: home, Slug: "slug", Paths: configpaths.Get(), Agent: "pi",
+		StrictTransfer: true, ReadBack: readback.ReadBack{
+			ConfigPaths: []string{".pi/agent/settings.json", ".pi/agent/models.json"},
+			Changed:     changed,
+		},
+		Logger: logger,
+	}
+}
+
+// TestManagedConfigStaysSilentForAPiStateOnlyRewrite pins #1799: pi rewrites
+// settings.json with its own state beside the imported settings, so a digest
+// change whose settings still hold what the seed wrote is no change.
+func TestManagedConfigStaysSilentForAPiStateOnlyRewrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writePerSlugPiMember(t, "settings.json", seededPiSettings)
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", rewritePiSettingsStateOnly)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(
+		piStrictFacts(home, ui, ".pi/agent/settings.json"),
+	)
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	if diff := cmp.Diff([]string(nil), ui.WarnCalls); diff != "" {
+		t.Errorf("WarnCalls (-want +got):\n%s", diff)
+	}
+}
+
+// A pi setting the user changed through the session still warns, whatever else
+// pi rewrote around it.
+func TestManagedConfigWarnsWhenAPiSessionChangesASetting(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writePerSlugPiMember(t, "settings.json", seededPiSettings)
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", `{
+  "theme": "dark",
+  "quietStartup": true,
+  "defaultProvider": "anthropic",
+  "lastChangelogVersion": "1.12.0",
+  "deviceId": "0d9c1d33-9d68-4758-927c-5c047874b8a4"
+}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(
+		piStrictFacts(home, ui, ".pi/agent/settings.json"),
+	)
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	if diff := cmp.Diff([]string{
+		"Did not save changed .pi/agent/settings.json: the strict transfer for pi does not save changes yet. " +
+			"Set them in your agents-sandbox config instead.",
+	}, ui.WarnCalls); diff != "" {
+		t.Errorf("WarnCalls (-want +got):\n%s", diff)
+	}
+}
+
+// A unit member pi never writes (models.json) warns while a state-only rewrite
+// of the managed settings file stays quiet beside it.
+func TestManagedConfigWarnsOnlyForTheChangedPiUnitMember(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writePerSlugPiMember(t, "settings.json", seededPiSettings)
+	writePerSlugPiMember(t, "models.json", `{"providers":{"stub":{"baseUrl":"https://stub.example/v1"}}}`)
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".pi/agent/settings.json", rewritePiSettingsStateOnly)
+	writeManagedConfig(t, home, ".pi/agent/models.json",
+		`{"providers":{"stub":{"baseUrl":"https://stub.example/v1","apiKey":"sk-user-new"}}}`)
+	ui := &termiotest.Mock{}
+
+	findings, err := ManagedConfigFindings(
+		piStrictFacts(home, ui, ".pi/agent/models.json", ".pi/agent/settings.json"),
+	)
+	require.NoError(t, err)
+	require.Empty(t, findings)
+	if diff := cmp.Diff([]string{
+		"Did not save changed .pi/agent/models.json: the strict transfer for pi does not save changes yet. " +
+			"Set them in your agents-sandbox config instead.",
+	}, ui.WarnCalls); diff != "" {
+		t.Errorf("WarnCalls (-want +got):\n%s", diff)
+	}
+}
+
+// Without a comparable changed member — the home no longer holds the file, or
+// the launcher's per-slug copy is absent or does not parse — the branch warns as
+// every digest change does: only both copies compared prove the write stayed
+// inside pi's own state.
+func TestManagedConfigWarnsForAPiChangeWithoutAComparableManagedCopy(t *testing.T) {
+	cases := map[string]struct {
+		managed string
+		home    string
+	}{
+		"no managed copy":            {managed: "", home: rewritePiSettingsStateOnly},
+		"a copy that does not parse": {managed: `{`, home: rewritePiSettingsStateOnly},
+		"a gone home file":           {managed: seededPiSettings, home: ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			if tc.managed != "" {
+				writePerSlugPiMember(t, "settings.json", tc.managed)
+			}
+			home := t.TempDir()
+			if tc.home != "" {
+				writeManagedConfig(t, home, ".pi/agent/settings.json", tc.home)
+			}
+			ui := &termiotest.Mock{}
+
+			findings, err := ManagedConfigFindings(piStrictFacts(home, ui, ".pi/agent/settings.json"))
+			require.NoError(t, err)
+			require.Empty(t, findings)
+			if diff := cmp.Diff([]string{
+				"Did not save changed .pi/agent/settings.json: the strict transfer for pi does not save changes yet. " +
+					"Set them in your agents-sandbox config instead.",
+			}, ui.WarnCalls); diff != "" {
+				t.Errorf("WarnCalls (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 // With the strict switch off, pi keeps the heuristic write-back: a changed

@@ -69,7 +69,13 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   (`lastChangelogVersion` is recorded on a fresh interactive start, `interactive-mode.js getChangelogForDisplay`);
   `pi mcp add/remove` and `/mcp` change `mcp.json` (`docs/mcp.md`); `/login`, `/logout`, `pi auth` write `auth.json`;
   `models-store.json` is the refreshed catalog cache. `/model` and `/thinking` persist defaults only through their
-  save-default action (`docs/models.md`); ordinary selection is session-only.
+  save-default action (`docs/models.md`); ordinary selection is session-only. Verified against the published 1.12.0
+  source (#1799): every `settings.json` write runs through `SettingsManager`, and the keys it records without a user
+  setting are the state keys below — the changelog version on every fresh start of a home without one (and again when
+  the saved version is unreadable), `radiusIntroShown` once at the fullscreen intro, `extensionChangelogVersions` only
+  for npm package extensions, `deviceId` on its first use, and `trackingId` generated on a first analytics opt-in. pi
+  1.12.0 writes no `models.json` (its loader keeps an immutable snapshot) and changes `mcp.json` only through
+  `pi mcp add`/`remove` and `/mcp` (`extensions/mcp/config.js editMcpServers`).
 - **First-time analytics dialog** (`dist/cli/startup-ui.js`, `first-time-setup.js`): runs only for the official package
   with `PI_EXPERIMENTAL=1`, default agent dir, and no `settings.json`. It is not triggered by a normal seeded
   `settings.json`; **unverified** in a VM.
@@ -94,8 +100,9 @@ marks what needs a run. Before writing any reviewed enum/range row, read `schema
   whether `/settings` or Ctrl+S writes the expected keys).
 - Whether `${NAME}`/`$NAME` in `models.json`/`mcp.json` reaches the msb secret placeholder in the header or API key the
   provider/MCP client actually sends, including `Authorization` and `x-api-key`.
-- Whether pi rewrites `models.json` or `mcp.json` by itself beyond `/mcp`/`pi mcp add/remove`; PR 5's unit handling
-  relies on this. Also what reprovisioning does to an in-VM edit.
+- Whether pi's published `settings.json` writer set holds in a live run — the source shows only `SettingsManager`
+  writes it and never `models.json` (`mcp.json` only via `/mcp` and `pi mcp add`/`remove`), but a run still owes
+  confirmation. PR 5's unit handling relies on it. Also what reprovisioning does to an in-VM edit.
 - Project trust in `/workspace` with default `ask` and with an imported `trust` setting.
 - The reviewed domains (enums, ranges, defaults) of grouped settings, built-in tool names, and share/external-
   destination settings. `sessionShareDestination` stays unpreselected until a run confirms its vocabulary cannot
@@ -198,7 +205,11 @@ Files and behaviour:
   findings; otherwise warn once with the exact text
   `Did not save changed %s: the strict transfer for %s does not save changes yet. Set them in your agents-sandbox config instead.`
   (changed member paths joined `", "`, then `f.Agent`) and return no findings. Never enter the heuristic loop. No
-  baseline is recorded because baseline capture gates on `WriteBackPolicyFor`.
+  baseline is recorded because baseline capture gates on `WriteBackPolicyFor`. The harness's own state is no change
+  (#1799): both copies of a changed member drop it (the write-back's `DropState`) before comparison, and the member's
+  state-free fingerprint is compared against the per-slug managed copy the seed wrote; only a difference beyond the
+  state warns. A member the comparison cannot judge (unreadable, unparseable, no per-slug managed copy) warns as the
+  digest change does.
 - `internal/firstrun/host.go` needs no PR 1 change: `settings.json` is already a provision rule; `models.json`/`mcp.json`
   join strict unit discovery in PR 2/4. A models-only host therefore has no host-seed offer until PR 2.
 
