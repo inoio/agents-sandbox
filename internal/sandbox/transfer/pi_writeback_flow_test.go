@@ -133,11 +133,6 @@ func TestPiWriteBackSavesAReviewedSettingsChange(t *testing.T) {
 			candidate: `{"theme":"light","images":{"blockImages":true},"defaultTools":["-powershell"]}`,
 			changes:   [][]string{{"images", "blockImages"}, {"defaultTools"}},
 		},
-		"added restriction beside an addition at the same row": {
-			baseline:  `{}`,
-			candidate: `{"defaultTools":["read","bash","-powershell"]}`,
-			changes:   [][]string{{"defaultTools"}},
-		},
 		"unchanged settings change nothing": {
 			baseline: `{"quietStartup":true,"theme":"dark"}`, candidate: `{"quietStartup":true,"theme":"dark"}`,
 		},
@@ -297,6 +292,92 @@ func TestPiWriteBackNamesAnUnreviewedThinkingKeyBesideSavedSettings(t *testing.T
 	require.Empty(t, selectableUnreviewedLines(result), "the key's value is pi's own, not offered")
 }
 
+// TestPiWriteBackRefusesAProjectTrustWordPiReadsDifferently pins that a trust
+// word nobody reviewed beside the baseline value refuses the save: pi reads an
+// unknown word as its default, ask, so the word would move what pi trusts a
+// project directory for out of the row's value, while pi's own words and the
+// baseline's own value keep their treatment.
+func TestPiWriteBackRefusesAProjectTrustWordPiReadsDifferently(t *testing.T) {
+	t.Parallel()
+	t.Run("a word beside a baseline value the import installed", func(t *testing.T) {
+		t.Parallel()
+		result := piWriteBack(t, `{"defaultProjectTrust":"never"}`, `{"defaultProjectTrust":"yolo"}`)
+		require.NotEmpty(t, result.Refusals, "the unknown word refuses the save")
+		require.Equal(t, ReasonValueOutsideDomain, result.Refusals[0].Refusal.Reason, piUnitRefusalTexts(t, result))
+		require.Equal(t, "pi reads an unknown project-trust word as ask", result.Refusals[0].Refusal.Meaning)
+		require.Contains(t, renderedLocations(result), "defaultProjectTrust", piUnitRefusalTexts(t, result))
+		require.Empty(t, result.Changes)
+		require.Nil(t, result.Effect)
+	})
+	t.Run("a word where the baseline holds none", func(t *testing.T) {
+		t.Parallel()
+		result := piWriteBack(t, `{}`, `{"defaultProjectTrust":"yolo"}`)
+		require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+		require.Empty(t, result.Changes)
+		require.Equal(t, [][]string{{"defaultProjectTrust"}}, result.Unreviewed)
+		settings := selectableUnreviewedLines(result)
+		require.Len(t, settings, 1)
+		require.True(t, settings[0].Asked, "pi's off-list word starts under Leave out, and Save all never takes it")
+	})
+	t.Run("pi's own off-list value unchanged beside its baseline", func(t *testing.T) {
+		t.Parallel()
+		result := piWriteBack(t, `{"defaultProjectTrust":"yolo"}`, `{"defaultProjectTrust":"yolo"}`)
+		require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+		require.Empty(t, result.Changes)
+		require.Empty(t, result.LeftOut)
+	})
+}
+
+// TestPiWriteBackLeavesForeignProviderAndServerTablesOutOfTheManagedFile pins
+// that providers and mcpServers inside settings.json, tables pi reads from its
+// provider and MCP files alone, stay out of the save: pi's rows review them in
+// those files, so the settings.json table is the user tier's value the save
+// leaves out and names — no secret stored for what it holds and forged neither
+// by consent nor by selection — while the reviewed settings beside it save as
+// usual.
+func TestPiWriteBackLeavesForeignProviderAndServerTablesOutOfTheManagedFile(t *testing.T) {
+	t.Parallel()
+	result := piWriteBack(t, `{"theme":"dark"}`, `{"theme":"light",`+
+		`"providers":{"stub":{"name":"The stub","baseUrl":"https://stub.example.net/v1","apiKey":"sk-virtually-a-key"}},`+
+		`"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.net/mcp",`+
+		`"headers":{"Authorization":"Bearer vm-hands-me-a-token"}}}}`)
+	require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+	require.Equal(t, [][]string{{"theme"}}, result.Changes)
+	require.ElementsMatch(t, []string{"mcpServers", "providers"}, result.LeftOut)
+	require.Empty(t, selectableUnreviewedLines(result), "a foreign table is named, never offered")
+	require.Empty(t, result.ConsentsFor(result.Changes), "no consent asks about a table the save never writes")
+	require.Empty(t, result.Credentials, "no secret is stored for the tables' credentials")
+	require.Empty(t, result.WrittenCredentials(result.Changes))
+
+	// The tables pi reads from their own files still save their reviewed
+	// credential consents; settings.json stays foreign to them.
+	policy, fingerprint := piWriteBackFingerprint(t, map[string]string{
+		piSettingsPath: `{"theme":"dark"}`, piModelsPath: `{"providers":{"acme":` +
+			`{"name":"Acme","baseUrl":"https://llm.example.net/v1"}}}`,
+	})
+	native := WriteBack(WriteBackRequest{Policy: policy, Baseline: fingerprint, Files: piUnitFiles(t, map[string]string{
+		piSettingsPath: `{"theme":"light"}`,
+		piModelsPath:   `{"providers":{"acme":{"name":"Acme","baseUrl":"https://llm.example.net/v1","apiKey":"sk-acme-key"}}}`,
+	})})
+	require.Empty(t, native.Refusals, piUnitRefusalTexts(t, native))
+	require.Equal(t, []Consent{
+		{Kind: ConsentAPIKey, Provider: "acme", Host: "llm.example.net", EnvVar: "ACME_API_KEY"},
+	}, native.ConsentsFor([][]string{{"providers", "acme"}}))
+}
+
+// TestPiWriteBackKeepsATableTheBaselineHoldsBesideSettings pins that a providers
+// table settings.json already carries as the baseline does keeps its walk's
+// decisions, so a session's other settings beside it save unchanged.
+func TestPiWriteBackKeepsATableTheBaselineHoldsBesideSettings(t *testing.T) {
+	t.Parallel()
+	result := piWriteBack(t,
+		`{"theme":"dark","providers":{"stub":{"name":"The stub","baseUrl":"https://stub.example.net/v1"}}}`,
+		`{"theme":"light","providers":{"stub":{"name":"The stub","baseUrl":"https://stub.example.net/v1"}}}`)
+	require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+	require.Equal(t, [][]string{{"theme"}}, result.Changes)
+	require.Empty(t, result.LeftOut, "the table the baseline holds equals the session's")
+}
+
 // TestPiWriteBackOffersAListPiMatchesWiderThanOneProvider pins that an
 // unqualified enabledModels entry pi matches against every provider it has
 // leaves the list as one asked unreviewed change, saved by choice and never by
@@ -367,19 +448,50 @@ func TestPiWriteBackRefusesRemovingARestrictionOrWideningTrust(t *testing.T) {
 	}
 }
 
-// TestPiWriteBackAsksAboutAToolActivationAndAnImageLoosening pins decision 9's
-// asked changes beside trust: switching pi's inactive tool on and switching its
-// image blocking off are each one asked choice, and pi's other changes at those
-// rows save themselves.
+// TestPiWriteBackAsksAboutAToolActivationAndAnImageLoosening pins that a tools
+// change which holds an entry that does not remove a tool — a plain or +name
+// list entry the baseline lacks, whether it replaces the narrow set the import
+// installed or widens what pi runs — asks as one consent, while a change that
+// holds only removals and the image-blocking switch ask or save per their rows.
 func TestPiWriteBackAsksAboutAToolActivationAndAnImageLoosening(t *testing.T) {
 	t.Parallel()
-	t.Run("tools activation", func(t *testing.T) {
-		t.Parallel()
-		result := piWriteBack(t, `{"defaultTools":["read"]}`, `{"defaultTools":["read","+codemode"]}`)
-		require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
-		require.Equal(t, []Consent{{Kind: ConsentSecurity, Integration: "defaultTools"}},
-			result.ConsentsFor(result.Changes))
-	})
+	for name, test := range map[string]struct {
+		baseline, candidate string
+	}{
+		"a tool activation the set the import narrowed gains": {
+			baseline: `{"defaultTools":["read"]}`, candidate: `{"defaultTools":["read","+codemode"]}`,
+		},
+		"activating both tools at once": {
+			baseline: `{"defaultTools":["read"]}`, candidate: `{"defaultTools":["read","codemode","tool_search"]}`,
+		},
+		"a plain list the import narrowed, widened by the entries it replaces": {
+			baseline: `{"defaultTools":["read"]}`, candidate: `{"defaultTools":["read","bash","edit","write"]}`,
+		},
+		"a plain list where the baseline holds none": {
+			baseline: `{}`, candidate: `{"defaultTools":["bash","write"]}`,
+		},
+		"a plain list where the baseline holds the empty list": {
+			baseline: `{"defaultTools":[]}`, candidate: `{"defaultTools":["bash","write"]}`,
+		},
+		"a removal reversed by a plain name": {
+			baseline: `{"defaultTools":["-bash"]}`, candidate: `{"defaultTools":["-bash","+bash"]}`,
+		},
+		"a +name in a list the baseline holds none of": {
+			baseline: `{}`, candidate: `{"defaultTools":["+grep"]}`,
+		},
+		"a plain list narrowing the starting set where the baseline holds none": {
+			baseline: `{}`, candidate: `{"defaultTools":["read","bash","-powershell"]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piWriteBack(t, test.baseline, test.candidate)
+			require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+			require.Equal(t, []Consent{{Kind: ConsentSecurity, Integration: "defaultTools"}},
+				result.ConsentsFor(result.Changes), test.candidate)
+			require.Contains(t, changedPiPaths(result), "defaultTools")
+		})
+	}
 	t.Run("image blocking switched off", func(t *testing.T) {
 		t.Parallel()
 		result := piWriteBack(t, `{"images":{"blockImages":true}}`, `{"images":{"blockImages":false}}`)
@@ -388,18 +500,25 @@ func TestPiWriteBackAsksAboutAToolActivationAndAnImageLoosening(t *testing.T) {
 			result.ConsentsFor(result.Changes))
 		require.Contains(t, changedPiPaths(result), "images.blockImages")
 	})
-	t.Run("activating both tools at once", func(t *testing.T) {
+	t.Run("a change that holds only removals saves itself", func(t *testing.T) {
 		t.Parallel()
-		result := piWriteBack(t, `{"defaultTools":["read"]}`, `{"defaultTools":["read","codemode","tool_search"]}`)
-		require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
-		require.Equal(t, []Consent{{Kind: ConsentSecurity, Integration: "defaultTools"}},
-			result.ConsentsFor(result.Changes), "one consent covers the change")
-	})
-	t.Run("an added narrowing saves itself", func(t *testing.T) {
-		t.Parallel()
-		result := piWriteBack(t, `{}`, `{"defaultTools":["read","-powershell"]}`)
-		require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
-		require.Empty(t, result.Consents, "an added restriction saves without a choice")
+		for name, test := range map[string]struct {
+			baseline, candidate string
+		}{
+			"a narrowing of the set the import installed": {
+				baseline: `{"defaultTools":["read","bash"]}`, candidate: `{"defaultTools":["read","bash","-grep"]}`,
+			},
+			"a removal where the baseline holds none": {
+				baseline: `{}`, candidate: `{"defaultTools":["-grep"]}`,
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				result := piWriteBack(t, test.baseline, test.candidate)
+				require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
+				require.Empty(t, result.Consents, "a change that removes tools only narrows")
+			})
+		}
 	})
 }
 
@@ -461,24 +580,31 @@ func TestPiWriteBackDropsPiStateBesideTheCandidate(t *testing.T) {
 
 // TestPiWriteBackHoldsAnExistingProviderFixed pins that a changed compared value
 // of an entry the baseline holds refuses the save, and that an unchanged one
-// writes nothing: pi's own fields save no credential a session changed.
+// writes nothing: pi's own fields save no credential a session changed. The
+// provider and MCP entries write pi's provider and MCP files, so their changes
+// walk beside the managed settings.json there and refuse at the row.
 func TestPiWriteBackHoldsAnExistingProviderFixed(t *testing.T) {
 	t.Parallel()
+	const settings = `{"theme":"dark"}`
 	for name, test := range map[string]struct {
+		file                string
 		baseline, candidate string
 		location            string
 	}{
 		"changed provider endpoint": {
+			file:      piModelsPath,
 			baseline:  `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1"}}}`,
 			candidate: `{"providers":{"acme":{"baseUrl":"https://api.example.net/v1"}}}`,
 			location:  "providers.acme.baseUrl",
 		},
 		"changed provider key": {
+			file:      piModelsPath,
 			baseline:  `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1","apiKey":"sk-acme-key"}}}`,
 			candidate: `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1","apiKey":"sk-acme-new"}}}`,
 			location:  "providers.acme.apiKey",
 		},
 		"changed provider header": {
+			file: piModelsPath,
 			baseline: `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1",` +
 				`"headers":{"Authorization":"Bearer one"}}}}`,
 			candidate: `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1",` +
@@ -486,11 +612,13 @@ func TestPiWriteBackHoldsAnExistingProviderFixed(t *testing.T) {
 			location: "providers.acme.headers.Authorization",
 		},
 		"changed server endpoint": {
+			file:      piMCPPath,
 			baseline:  `{"mcpServers":{"docs":{"url":"https://mcp.example.net/mcp"}}}`,
 			candidate: `{"mcpServers":{"docs":{"url":"https://mcp.example.net/other"}}}`,
 			location:  "mcpServers.docs.url",
 		},
 		"changed server header": {
+			file: piMCPPath,
 			baseline: `{"mcpServers":{"docs":{"url":"https://mcp.example.net/mcp",` +
 				`"headers":{"Authorization":"Bearer one"}}}}`,
 			candidate: `{"mcpServers":{"docs":{"url":"https://mcp.example.net/mcp",` +
@@ -500,7 +628,11 @@ func TestPiWriteBackHoldsAnExistingProviderFixed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			result := piWriteBack(t, test.baseline, test.candidate)
+			policy, fingerprint := piWriteBackFingerprint(t, map[string]string{
+				piSettingsPath: settings, test.file: test.baseline,
+			})
+			result := WriteBack(WriteBackRequest{Policy: policy, Baseline: fingerprint, Files: piUnitFiles(t,
+				map[string]string{piSettingsPath: `{"theme":"light"}`, test.file: test.candidate})})
 			require.NotEmpty(t, result.Refusals, "the changed compared value refuses the save")
 			require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason, piUnitRefusalTexts(t, result))
 			require.Contains(t, renderedLocations(result), test.location, piUnitRefusalTexts(t, result))
@@ -603,7 +735,9 @@ func TestPiWriteBackAsksAboutAHeaderCredentialOfAnExistingEntry(t *testing.T) {
 	const withHeader = `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1",` +
 		`"headers":{"Authorization":"Bearer two"}}}}`
 
-	result := piWriteBack(t, endpoint, withHeader)
+	result := piWriteBackUnit(t,
+		map[string]string{piModelsPath: endpoint},
+		map[string]string{piModelsPath: withHeader})
 
 	require.Empty(t, result.Refusals, piUnitRefusalTexts(t, result))
 	consents := result.ConsentsFor([][]string{{"providers", "acme", "headers", "Authorization"}})

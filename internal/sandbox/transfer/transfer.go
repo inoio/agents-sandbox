@@ -145,6 +145,11 @@ func (b CredentialBinding) HeaderFields() []string {
 type PolicyContext struct {
 	Direction Direction
 	Document  *configdecode.TransferDocument
+	// File is the home-relative path of the walked document, which a policy
+	// whose rows serve several unit members reads to keep each member's
+	// authorization its own.
+	//exhaustruct:optional
+	File string
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
@@ -692,6 +697,7 @@ func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 		context: &PolicyContext{
 			Direction:           req.Direction,
 			Document:            document,
+			File:                req.Path,
 			DeclaredEnvVars:     req.DeclaredEnvVars,
 			HeaderScopes:        req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders,

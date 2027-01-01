@@ -991,12 +991,27 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	// A thinking key asks when it names its provider, never for a plain id.
 	require.False(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "qwen3:8b"}, nil, nil))
 	require.True(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "corp/model"}, nil, nil))
-	// A tools value asks only about pi's own widening, never about a narrowing
-	// or a plain list.
-	require.False(t, consentOf(piToolsActivationConsent, []string{"defaultTools"}, stringAt("read"), nil))
-	require.True(t, consentOf(piToolsActivationConsent, []string{"defaultTools"}, entries(stringAt("+codemode")), nil))
-	require.False(t, consentOf(piToolsActivationConsent, []string{"defaultTools"},
-		entries(stringAt("read"), stringAt("-bash")), nil))
+	// A tools value asks about an entry the baseline's list does not hold and
+	// that does not remove a tool, on the whole list and as the one entry the
+	// walk hands beside the list's, while a removal only drops and a list the
+	// baseline holds unchanged saves itself.
+	emptyTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{piSettingsPath: `{}`})}
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, stringAt("read"), emptyTools))
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("+grep")), emptyTools))
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, stringAt("-bash"), emptyTools))
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, numberAt("1"), emptyTools))
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, entries(stringAt("read")), nil),
+		"the consent reads the baseline, and the walk always hands one")
+	heldTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{
+		piSettingsPath: `{"defaultTools":["read"]}`,
+	})}
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("read")), heldTools))
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("read"), stringAt("+codemode")), heldTools))
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("read"), stringAt("-bash")), heldTools))
 	// Image blocking asks for a baseline-held true that the save switches off.
 	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, numberAt("1"), nil))
 	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonTrue), nil))

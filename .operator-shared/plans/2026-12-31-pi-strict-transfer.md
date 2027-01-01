@@ -486,11 +486,16 @@ series is complete.
 7. **MCP OAuth/server shape.** Import plain remote HTTP servers; leave out `oauth.clientSecret`,
    `oauth.authServerMetadataUrl`, `auth.provider`, and stdio command; `mcp-auth.json` never travels.
 8. **Write-back unit.** Keep all unit members in `WriteBackPolicy.UnitFiles()` per the `ConfigUnit` contract; saving
-   writes only `settings.json`. Compared changes in `models.json`/`mcp.json` refuse the save; uncompared changes get
+   writes only `settings.json`. A `providers` or `mcpServers` table the session's `settings.json` holds that the
+   baseline does not carry there is left out and named like the shell settings, storing no secret for it. Compared
+   changes in `models.json`/`mcp.json` refuse the save; uncompared changes get
    the existing "only settings in `settings.json` are saved" warning without blocking reviewed settings.
-9. **Save consent shape.** Save harmless preferences and added restrictions preselected; ask individually when
-   `defaultProvider` changes to a provider the baseline lacks, when a new model target/provider is introduced, or when
-   an unreviewed setting is chosen; refuse removal of a restriction and widening `defaultProjectTrust`/`enableAnalytics`.
+9. **Save consent shape.** Save harmless preferences and added restrictions preselected, where a `defaultTools`
+   change that holds an entry the baseline's list does not and that does not remove a tool asks as one consent;
+   ask individually when `defaultProvider` changes to a provider the baseline lacks, when a new model target/provider
+   is introduced, or when an unreviewed setting is chosen; refuse removal of a restriction and widening
+   `defaultProjectTrust`/`enableAnalytics`, where a trust word nobody reviewed beside the baseline-held value refuses
+   too, since pi reads an unknown project-trust word as ask.
 10. **Order.** pi follows the strict-default flip (#1227), as the readiness plan says.
 
 ## Open decision

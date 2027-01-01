@@ -29,6 +29,9 @@ const (
 	piToolBash     = "bash"
 	piToolCodemode = "codemode"
 	piToolSearch   = "tool_search"
+	piAsk          = "ask"
+	piAlways       = "always"
+	piNever        = "never"
 	piIDOpenAI     = "openai"
 )
 
@@ -727,17 +730,38 @@ func piSelectorConsent(provider string) (Consent, bool) {
 	return Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}, true
 }
 
-// piToolsActivationConsent is the consent a tools change needs when the save
-// would switch on a tool pi registers inactive: codemode and tool_search
-// widen what pi runs, so the save asks about them individually. Every other
-// tools change saves itself; a removal refuses at the row.
-func piToolsActivationConsent(
-	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
+// piDefaultToolsConsent is the consent a tools change needs when the save
+// holds an entry the baseline's tools list does not and that does not remove a
+// tool: resolveDefaultTools replaces the set pi starts with by the list's plain
+// entries and adds behind +name, so such an entry rewrites either the narrow
+// set the import installed or the set pi starts with, whatever its effect
+// says, while a removal only narrows and an unchanged list saves itself. The
+// consent row asks once for the whole change.
+func piDefaultToolsConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
-	if effect := piDefaultToolsEffect(nil, node, nil); effect.kind != EffectLoosens {
+	if ctx == nil {
 		return Consent{}, false
 	}
-	return Consent{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "defaultTools"}, true
+	held := ctx.Baseline.HeldElements(keyPath)
+	// The walk hands the whole list at the row's path and one entry beside the
+	// list's, so both shapes decide as entries do.
+	entries := node.Elements
+	if node.Kind == configdecode.TransferString {
+		entries = []*configdecode.TransferValue{node}
+	}
+	for _, entry := range entries {
+		if entry.Kind != configdecode.TransferString || piRemovesTool(entry.Scalar) {
+			// A wrong kind is the walk's to refuse, a removal only drops.
+			continue
+		}
+		// An element was encoded with its list, so it encodes alone.
+		digest, _ := valueDigest(entry)
+		if !slices.Contains(held, digest) {
+			return Consent{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "defaultTools"}, true
+		}
+	}
+	return Consent{}, false
 }
 
 // piImageBlockingConsent is the consent a blockImages change needs when the
@@ -873,11 +897,38 @@ func piReviewedTheme(name string) bool {
 // piProjectTrustEffect judges pi's fallback project-trust value against pi's
 // own default, ask.
 var piProjectTrustEffect = map[string]settingEffect{
-	"ask": harmless,
-	"always": loosens("project extensions and packages load without asking").
+	piAsk: harmless,
+	piAlways: loosens("project extensions and packages load without asking").
 		otherwise("pi asks before it trusts a project directory"),
-	"never": restricts("pi never trusts a project directory").
+	piNever: restricts("pi never trusts a project directory").
 		otherwise("pi asks before it trusts a project directory"),
+}
+
+// piProjectTrustWords are the values of defaultProjectTrust pi's own settings
+// carry; pi reads any other word as its default, ask.
+var piProjectTrustWords = []string{piAsk, piAlways, piNever}
+
+// piProjectTrustDecision judges pi's fallback project-trust value: pi's own
+// words, and, when the baseline holds the setting, every other word — pi reads
+// an unknown word as ask, so a session's word beside the trust value the import
+// installed would move what pi trusts a project directory for out of the row's
+// value, and the save refuses rather than leaving the word to the user tier.
+func piProjectTrustDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Kind == configdecode.TransferString && slices.Contains(piProjectTrustWords, node.Scalar) {
+		return allow()
+	}
+	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+		return refuseNonString(node)
+	}
+	if ctx == nil || !ctx.Baseline.Holds(keyPath) {
+		return unreviewed()
+	}
+	if comparison, _ := ctx.Baseline.Compare(keyPath, node); comparison == NodeEqual {
+		return unreviewed()
+	}
+	decision := refuse(ReasonValueOutsideDomain)
+	decision.Meaning = "pi reads an unknown project-trust word as ask"
+	return decision
 }
 
 // piUnit is the profile's statement of the file pi reads together; the policy
@@ -896,6 +947,32 @@ func piTransferPolicy() TransferPolicy { return piPolicy{} }
 
 func (piPolicy) Name() string           { return piPolicyName }
 func (piPolicy) HarnessVersion() string { return versions.Reviewed[piPolicyName] }
+
+// piForeignSettingsTable reports whether keyPath names one of the tables pi
+// reads from its provider and MCP files alone; pi's settings.json declares
+// neither.
+func piForeignSettingsTable(keyPath []string) bool {
+	return len(keyPath) == 1 && (keyPath[0] == piUnitProviderKey || keyPath[0] == piMCPServersKey)
+}
+
+// piLeavesForeignSettingsTableOut reports whether the walk deciding keyPath is
+// pi's managed settings.json on a write-back, and the providers or mcpServers
+// table it met there is not there as the baseline holds it. pi reviews these
+// tables in its provider and MCP files alone, so a table the session wrote into
+// settings.json holds nothing pi reads, and the save leaves it out and names it
+// like the settings pi fixed out: the row decisions cannot decide it, so no
+// secret is stored for what it holds and nothing is written either. A table
+// the baseline already holds as settings.json carries it keeps its walk.
+func piLeavesForeignSettingsTableOut(
+	ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue,
+) bool {
+	if ctx == nil || ctx.Direction != TransferWriteBack || !piForeignSettingsTable(keyPath) ||
+		ctx.File != piUnit().ManagedPath() {
+		return false
+	}
+	comparison, _ := ctx.Baseline.Compare(keyPath, node)
+	return comparison != NodeEqual
+}
 
 // FileSupported admits the file the profile's unit says the transfer copies.
 func (piPolicy) FileSupported(filePath string) bool {
@@ -942,8 +1019,15 @@ func (piPolicy) Consent(
 }
 
 // Decides finds the first row that decides keyPath; a path no row matches is
-// unreviewed.
+// unreviewed. A foreign settings table that is not there as the baseline holds
+// it is left out ahead of the rows, so a table pi reads from its provider and
+// MCP files alone is never decided inside the managed settings.json.
 func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if piLeavesForeignSettingsTableOut(ctx, keyPath, node) {
+		decision := unreviewed()
+		decision.LeftOutSetting = true
+		return decision
+	}
 	return piTable.decide(keyPath, node, ctx)
 }
 
@@ -987,14 +1071,15 @@ var piRows = []policyRow{
 		saved().consenting(piThinkingLevelConsent).havingEffect(piModelThinkingEffect),
 
 	// Restrictions: what narrows pi travels with the copy, and on a save an
-	// added value saves itself while a removal refuses, so the session cannot
-	// widen what it started narrower. The values whose change pi's own trust
-	// and analytics answer are the save's to refuse at the row, and the
-	// extensions list is one the save never writes.
-	row(wordRow("ask", "always", "never"), named("defaultProjectTrust")).
+	// added entry beside the baseline's list — which resolves the set pi starts
+	// with anew, narrow or wide — asks as one consent while a removal only
+	// drops, so the session cannot install the narrow set back. The word whose
+	// change pi's own trust and analytics answer is the save's to refuse at the
+	// row, and the extensions list is one the save never writes.
+	row(pathRow(piProjectTrustDecision), named("defaultProjectTrust")).
 		comparingExactly().havingWordValues(piProjectTrustEffect, undecided),
 	row(pathRow(piDefaultToolsDecision), named("defaultTools")).
-		saved().comparing(CompareAppend).consenting(piToolsActivationConsent).havingEffect(piDefaultToolsEffect),
+		saved().comparing(CompareAppend).consenting(piDefaultToolsConsent).havingEffect(piDefaultToolsEffect),
 	row(pathRow(piExtensionsDecision), named("extensions")).
 		leftOut().havingEffect(piExtensionsEffect),
 	row(boolRow, named("images"), named("blockImages")).
@@ -1014,8 +1099,8 @@ var piRows = []policyRow{
 		saved().havingWordList([]string{"regular", "fullscreen"}, harmless),
 	row(piBoolOrWordRow("transcript", "resume-hint"), named("fullscreenExitOutput")).
 		saved().havingWordList([]string{"transcript", "resume-hint"}, harmless),
-	row(piBoolOrWordRow(claudeAutoMode, "always", "hidden"), named("fullscreenScrollbar")).
-		saved().havingWordList([]string{claudeAutoMode, "always", "hidden"}, harmless),
+	row(piBoolOrWordRow(claudeAutoMode, piAlways, "hidden"), named("fullscreenScrollbar")).
+		saved().havingWordList([]string{claudeAutoMode, piAlways, "hidden"}, harmless),
 	row(numberRow(0, 1, true), named("outputPad")).saved().having(harmless),
 	row(numberRow(0, 3, false), named("editorPaddingX")).saved().having(harmless),
 	row(numberRow(3, 20, false), named("autocompleteMaxVisible")).saved().having(harmless),

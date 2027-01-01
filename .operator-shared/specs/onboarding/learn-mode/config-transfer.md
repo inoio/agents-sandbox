@@ -450,12 +450,22 @@ pi is a write-back policy from #1461 whose unit is the `ConfigUnit` above and wh
 so the save writes reviewed `settings.json` rows alone and keeps `models.json` and `mcp.json` in
 `UnitFiles`. The session's candidate walks the unit through the shared boundary; the baseline drops what pi records
 about its own use (the state keys read-back shares) at both ends, so a state-only rewrite of the merged file writes
-nothing. The rows carry the save shapes above:
-reviewed preferences and added restrictions (`images.blockImages: true`, `defaultTools` narrowing and removal
-entries) save themselves preselected; any change at `defaultProjectTrust` and `enableAnalytics`, a removal of a
+nothing. pi reads providers and MCP servers from its provider and MCP files alone, so a `providers` or `mcpServers`
+table the session's `settings.json` holds that is not there as the baseline carries it is the user tier's value the
+save leaves out like the settings pi fixed out: named, never written, with no secret stored for the credentials it
+holds and no consent or row decision asked about them; a table the baseline already holds as `settings.json`
+carries it keeps its row walk.
+The rows carry the save shapes above:
+reviewed preferences save themselves preselected, and so do an added restriction (`images.blockImages: true`) and a
+`defaultTools` change that holds only entries the baseline's list holds or removals, which can only narrow the set
+pi starts with; a `defaultTools` change that holds an entry that list does not — a plain or `+name` entry, whether
+it replaces the narrow set the import installed or widens what pi runs, in a held list or a fresh one — asks as one
+consent, so the session's `["read"]` cannot become `["read","bash","edit","write"]` and no `+grep` enters a fresh
+list unasked; any change at `defaultProjectTrust` and `enableAnalytics`, a removal of a
 restriction, and a changed endpoint, key or header of a provider or MCP server entry the baseline holds refuse the
-unit (`writeback-changed`) unless a consent admits it; switching pi's inactive tools on and switching image blocking
-off ask individually, beside a selector — `defaultProvider`, a `defaultModel` pair, a qualified `enabledModels`
+unit (`writeback-changed`) unless a consent admits it, and a project-trust word nobody reviewed beside the
+baseline-held value refuses too, since pi reads an unknown project-trust word as its default, ask; switching image
+blocking off asks individually, beside a selector — `defaultProvider`, a `defaultModel` pair, a qualified `enabledModels`
 entry, a provider-qualified `modelThinkingLevels` key, the provider entry the baseline lacks, or the credential the
 baseline holds no key for — changed to a provider whose provider-file entry the baseline holds none of: the consent
 names the provider without a host, because pi's endpoint comes from its provider file, and a header credential's
