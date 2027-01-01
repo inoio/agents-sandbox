@@ -63,7 +63,7 @@ var (
 	stepNamePattern                = regexp.MustCompile(`^[[:space:]]*- name:`)
 	presenceStepPattern            = regexp.MustCompile(`github\.event_name == .pull_request.`)
 	shapeHasChangedPattern         = regexp.MustCompile(`[[:space:]]--changed`)
-	changelogBasePipePattern       = regexp.MustCompile(`ci/event-base\.sh.*\|\|`)
+	changelogBasePipePattern       = regexp.MustCompile(`devtool\.sh event-base.*\|\|`)
 	changelogDiffPipePattern       = regexp.MustCompile(`git diff.*\|\|`)
 	changelogDisableErrexitPattern = regexp.MustCompile(`set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+errexit)`)
 	changesDiffFallbackPattern     = regexp.MustCompile(`git diff.*\|\|[[:space:]]*true`)

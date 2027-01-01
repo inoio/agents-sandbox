@@ -444,11 +444,12 @@ func TestMapTargets(t *testing.T) {
 			},
 		},
 		{
-			name:  "basefetch package selects fetch-base-test",
+			name:  "basefetch package selects fetch-base and event-base tests",
 			files: []string{"internal/devtool/basefetch/basefetch.go"},
 			want: []string{
 				"compile-changed",
 				"docs-linkcheck",
+				"event-base-test",
 				"fetch-base-test",
 				"lint-changed",
 				"test-changed",
@@ -800,6 +801,9 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: "cmd/devtool/classify_changes.go", want: true},
 		{path: "cmd/devtool/classify_changes_test.go", want: true},
 		{path: "internal/devtool/basefetch/basefetch.go", want: true},
+		{path: "internal/devtool/eventbase/eventbase.go", want: true},
+		{path: "cmd/devtool/event_base.go", want: true},
+		{path: "cmd/devtool/event_base_test.go", want: true},
 		{path: "internal/devtool/cleanup/eligibility.go", want: true},
 		{path: "cmd/devtool/cleanup_merged_branches.go", want: true},
 		{path: "cmd/devtool/cleanup_merged_branches_test.go", want: true},

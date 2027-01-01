@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           required=false
-          if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
+          if base=$(./scripts/devtool.sh event-base) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             required="$(./scripts/devtool.sh classify-changes /tmp/changed.txt | sed -n 's/^harness=//p')"
           else
             # Fail closed: an undecidable base or a failed diff runs the suite.

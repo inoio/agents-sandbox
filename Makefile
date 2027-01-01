@@ -905,9 +905,10 @@ changelog-check-test:
 changelog-checker-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/changelog
 
-# Test the CI base-SHA resolver itself (fixtures only: never touches this repo).
+# Test the CI base-SHA resolver command and its harness (fixtures only: never touches this repo).
 event-base-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run EventBase
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/eventbase
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run EventBase
 
 # Test devtool classify-changes itself (fixtures only: never touches this repo).
 classify-changes-test:

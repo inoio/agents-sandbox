@@ -130,10 +130,10 @@ func (c *checker) checkFastPath(
 	changesBlock := ci.block("changes")
 	changelogBlock := ci.block("changelog")
 
-	c.hasToken(changesBlock, "ci/event-base.sh",
-		"ci.yml: 'changes' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
-	c.hasToken(changelogBlock, "ci/event-base.sh",
-		"ci.yml: 'changelog' does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	c.hasToken(changesBlock, "./scripts/devtool.sh event-base",
+		"ci.yml: 'changes' does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)")
+	c.hasToken(changelogBlock, "./scripts/devtool.sh event-base",
+		"ci.yml: 'changelog' does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)")
 	c.checkChangelogJob(changelogBlock)
 	c.checkChangesStep(changesBlock)
 
@@ -645,8 +645,8 @@ func (c *checker) checkMSBPRGating(content string) {
 	if !blockMatchesFixed(harness, "actions/setup-go@") {
 		c.report("msb-pr.yml: 'harness' is missing actions/setup-go before invoking devtool")
 	}
-	if !blockMatchesFixed(content, "ci/event-base.sh") {
-		c.report("msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)")
+	if !blockMatchesFixed(content, "./scripts/devtool.sh event-base") {
+		c.report("msb-pr.yml: the harness gate does not call ./scripts/devtool.sh event-base (the merge-base must not be re-inlined)")
 	}
 	msbJobIf := joinLines(matchingLines(jobs.block("msb"), jobIfPattern))
 	if !strings.Contains(msbJobIf, "needs.harness.outputs.required == 'true'") {

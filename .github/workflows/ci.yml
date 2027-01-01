@@ -82,7 +82,7 @@ jobs:
           # a detected rename — `git mv internal/foo/bar.go .agents-sandbox/bar.go`
           # yields a single `.agents-sandbox/**` path, classifies as non-code,
           # and skips every required job's work while reporting green.
-          if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
+          if base=$(./scripts/devtool.sh event-base) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             # `devtool classify-changes` owns the exempt set and the outputs;
             # it lives in a tested Go package (`internal/devtool/classify`)
             # because a producer piped into `grep -q` fails open once the list
@@ -151,7 +151,7 @@ jobs:
           # Presence is the only gate on these changes (the queue re-checks shape
           # only), so a failed base or diff must fail the check, not leave an
           # empty list that passes. A transient failure is retried by re-running.
-          base=$(ci/event-base.sh)
+          base=$(./scripts/devtool.sh event-base)
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
           # The status tells an added fragment from an edited one.
