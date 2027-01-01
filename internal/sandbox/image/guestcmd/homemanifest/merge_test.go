@@ -130,8 +130,8 @@ func withMergeImageHome(t *testing.T, source string) {
 	t.Cleanup(func() { imageHomePath = original })
 }
 
-func legacyReplacementBackupName(relative string) string {
-	sum := sha256.Sum256([]byte(relative))
+func legacyReplacementBackupName() string {
+	sum := sha256.Sum256([]byte("p"))
 	return ".home-merge-backup-" + hex.EncodeToString(sum[:16])
 }
 
@@ -1720,8 +1720,8 @@ func TestMergeRecoveryIgnoresUnjournaledBackupLikeUserEntries(t *testing.T) {
 	// An ordinary user file that happens to carry the legacy deterministic
 	// backup name (and a journal-like user file) must never be interpreted as
 	// merge ownership.
-	legacyBackup := filepath.Join(volume, legacyReplacementBackupName("p"))
-	writeMergeFile(t, volume, legacyReplacementBackupName("p"), "ordinary user file", 0o600)
+	legacyBackup := filepath.Join(volume, legacyReplacementBackupName())
+	writeMergeFile(t, volume, legacyReplacementBackupName(), "ordinary user file", 0o600)
 	writeMergeFile(t, volume, ".home-merge-journal-notes", "ordinary journal-like user file", 0o600)
 	source := t.TempDir()
 	withMergeImageHome(t, source)
@@ -1734,7 +1734,7 @@ func TestMergeRecoveryIgnoresUnjournaledBackupLikeUserEntries(t *testing.T) {
 	if got := readMergeFile(t, volume, "p/user-data"); got != "precious user data" {
 		t.Fatalf("p/user-data = %q, want user data preserved", got)
 	}
-	if got := readMergeFile(t, volume, legacyReplacementBackupName("p")); got != "ordinary user file" {
+	if got := readMergeFile(t, volume, legacyReplacementBackupName()); got != "ordinary user file" {
 		t.Fatalf("legacy backup-like file = %q, want untouched", got)
 	}
 	if got := readMergeFile(t, volume, ".home-merge-journal-notes"); got != "ordinary journal-like user file" {
@@ -1749,7 +1749,7 @@ func TestMergeReplacementDoesNotClobberBackupLikeSibling(t *testing.T) {
 	base := mergeManifest(mergeDirEntry("p"))
 	volume := t.TempDir()
 	makeMergeDir(t, volume, "p", 0o755)
-	legacyName := legacyReplacementBackupName("p")
+	legacyName := legacyReplacementBackupName()
 	writeMergeFile(t, volume, legacyName, "ordinary user file", 0o600)
 	source := t.TempDir()
 	writeMergeFile(t, source, "p", "now a file", 0o600)
@@ -1866,7 +1866,7 @@ func TestMergeRecoverySkipsBlockedAncestors(t *testing.T) {
 	})
 }
 
-func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
+func TestMergeRecoveryErrors(t *testing.T) {
 	t.Run("merge propagates recovery stat error", func(t *testing.T) {
 		root := t.TempDir()
 		base := mergeManifest(mergeFileEntry("x", "old", 0o644))
@@ -1978,7 +1978,9 @@ func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
 			t.Fatal("recoverInterruptedReplacements succeeded, want rename error")
 		}
 	})
+}
 
+func TestMergeRenameAsideErrors(t *testing.T) {
 	t.Run("rename aside missing path is a no-op", func(t *testing.T) {
 		root := t.TempDir()
 		plan := newMergePlan()
@@ -2091,6 +2093,25 @@ func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("apply plan rename aside error joins rollback", func(t *testing.T) {
+		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
+		volume := t.TempDir()
+		writeMergeFile(t, volume, "p", "base file", 0o644)
+		source := t.TempDir()
+		makeMergeDir(t, source, "p", 0o755)
+		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
+		theirs := walkMergeTree(t, source)
+		withMergeImageHome(t, source)
+		stubHomemanifestHook(t, &renamePath, func(string, string) error {
+			return errors.New("set aside boom")
+		})
+		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
+			t.Fatal("Merge succeeded, want set-aside error")
+		}
+	})
+}
+
+func TestMergeCommitAndRollbackErrors(t *testing.T) {
 	t.Run("commit replacements remove error", func(t *testing.T) {
 		plan := newMergePlan()
 		plan.replacementBackups["x"] = "/backup/x"
@@ -2179,23 +2200,6 @@ func TestMergeRecoveryAndReplacementErrors(t *testing.T) {
 		}
 		if got := readMergeFile(t, root, "x"); got != "backup" {
 			t.Fatalf("x = %q, want restored backup", got)
-		}
-	})
-
-	t.Run("apply plan rename aside error joins rollback", func(t *testing.T) {
-		base := mergeManifest(mergeFileEntry("p", "base file", 0o644))
-		volume := t.TempDir()
-		writeMergeFile(t, volume, "p", "base file", 0o644)
-		source := t.TempDir()
-		makeMergeDir(t, source, "p", 0o755)
-		writeMergeFile(t, source, "p/inside.txt", "inside", 0o640)
-		theirs := walkMergeTree(t, source)
-		withMergeImageHome(t, source)
-		stubHomemanifestHook(t, &renamePath, func(string, string) error {
-			return errors.New("set aside boom")
-		})
-		if _, err := Merge(volume, MergeRequest{Base: &base, Theirs: theirs}); err == nil {
-			t.Fatal("Merge succeeded, want set-aside error")
 		}
 	})
 }

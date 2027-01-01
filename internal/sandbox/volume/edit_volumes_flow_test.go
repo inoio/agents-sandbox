@@ -147,6 +147,7 @@ func TestCmdEdit_DryRun(t *testing.T) {
 
 type lockCheckingAttachSandbox struct {
 	*msbtest.MockSandbox
+
 	onAttach func(context.Context) (int, error)
 }
 

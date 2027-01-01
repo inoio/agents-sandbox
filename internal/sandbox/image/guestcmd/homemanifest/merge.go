@@ -483,13 +483,13 @@ func readReplacementJournal(journalPath string) (replacementJournalRecord, bool,
 	}
 	var record replacementJournalRecord
 	if err := json.Unmarshal(data, &record); err != nil {
-		return replacementJournalRecord{}, false, nil
+		return replacementJournalRecord{}, false, nil //nolint:nilerr // a journal-like user file is ignored, not a recovery failure
 	}
 	if record.Version != replacementJournalVersion || validatePath(record.Target) != nil ||
 		validatePath(record.Backup) != nil ||
 		path.Dir(record.Target) != path.Dir(record.Backup) ||
 		!strings.HasPrefix(path.Base(record.Backup), replacementBackupPrefix) {
-		return replacementJournalRecord{}, false, nil
+		return replacementJournalRecord{}, false, nil //nolint:nilerr // a foreign entry that merely matches the journal prefix is ignored
 	}
 	return record, true, nil
 }
@@ -504,8 +504,8 @@ func recoverReplacementJournal(root, journalPath string, record replacementJourn
 	}
 	backup := filepath.Join(root, filepath.FromSlash(record.Backup))
 	if _, err := lstatPath(backup); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		if err := removeReplacementJournal(journalPath); err != nil {
-			return fmt.Errorf("remove stale replacement journal for %s: %w", record.Target, err)
+		if removeErr := removeReplacementJournal(journalPath); removeErr != nil {
+			return fmt.Errorf("remove stale replacement journal for %s: %w", record.Target, removeErr)
 		}
 		return nil
 	} else if err != nil {

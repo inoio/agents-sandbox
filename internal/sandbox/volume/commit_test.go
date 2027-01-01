@@ -101,7 +101,10 @@ func TestCommitNewHomeVolumeClearsOnlyTheRecoveredRetainedRecord(t *testing.T) {
 	if diff := cmp.Diff([]string{"other-retained"}, persisted.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff(map[string]string{"other-retained": "manifest-other"}, persisted.RetainedHomeVolumeManifests); diff != "" {
+	if diff := cmp.Diff(
+		map[string]string{"other-retained": "manifest-other"},
+		persisted.RetainedHomeVolumeManifests,
+	); diff != "" {
 		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 }

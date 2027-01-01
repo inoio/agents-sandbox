@@ -231,9 +231,12 @@ func TestClearRetainedRecordClearsOnlyTheMatchingVolume(t *testing.T) {
 	ui := &termiotest.Mock{}
 	key := state.Key{Slug: "clear-aBc1234D", Agent: "opencode"}
 	if err := seedHomeState(key, state.HomeState{
-		HomeVolume:                  "recorded-vol",
-		RetainedHomeVolumes:         []string{"other-retained", "third-retained"},
-		RetainedHomeVolumeManifests: map[string]string{"other-retained": "manifest-other", "third-retained": "manifest-third"},
+		HomeVolume:          "recorded-vol",
+		RetainedHomeVolumes: []string{"other-retained", "third-retained"},
+		RetainedHomeVolumeManifests: map[string]string{
+			"other-retained": "manifest-other",
+			"third-retained": "manifest-third",
+		},
 	}); err != nil {
 		t.Fatalf("seed home state: %v", err)
 	}
@@ -247,7 +250,10 @@ func TestClearRetainedRecordClearsOnlyTheMatchingVolume(t *testing.T) {
 	if diff := cmp.Diff([]string{"third-retained"}, st.RetainedHomeVolumes); diff != "" {
 		t.Errorf("RetainedHomeVolumes differs (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff(map[string]string{"third-retained": "manifest-third"}, st.RetainedHomeVolumeManifests); diff != "" {
+	if diff := cmp.Diff(
+		map[string]string{"third-retained": "manifest-third"},
+		st.RetainedHomeVolumeManifests,
+	); diff != "" {
 		t.Errorf("RetainedHomeVolumeManifests differs (-want +got):\n%s", diff)
 	}
 	if st.HomeVolume != "recorded-vol" {

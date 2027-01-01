@@ -329,15 +329,9 @@ func volumeOp(
 		return nil
 	}
 	if cbs.lockSourceVolume {
-		release, err := acquireHomeVolumeWriteLock(ctx, k, oldVolume, func() {
-			ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
-		})
+		release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
 		if err != nil {
-			return fmt.Errorf(
-				"start volume edit on %q (finish any concurrent merge or edit and retry): %w",
-				oldVolume,
-				err,
-			)
+			return err
 		}
 		defer release()
 	}
@@ -350,23 +344,10 @@ func volumeOp(
 		return err
 	}
 
-	// A fresh replacement is seeded from the current image; a reused retained
-	// replacement keeps the manifest of the image it was originally prefilled
-	// from (empty when that seed baseline is unknown), never the current image's.
-	seedManifest := st.RetainedHomeVolumeManifests[newVolumeName]
-	if !reused {
-		seedManifest = vm.imageManifestForRecord(ctx, info, ui)
-	}
+	seedManifest := replacementSeedManifest(ctx, vm, info, st, newVolumeName, reused, ui)
 
 	if err := cbs.main(client, dclient, oldVolume, newVolumeName); err != nil {
-		if _, preserved := errors.AsType[*editSessionPreservedError](err); preserved {
-			markRetainedReplacement(k, newVolumeName, seedManifest, ui)
-			return err
-		}
-		if !reused {
-			cleanupFreshReplacement(vm, client, newVolumeName, ui)
-		}
-		return err
+		return handleVolumeMainFailure(vm, client, k, newVolumeName, seedManifest, reused, err, ui)
 	}
 
 	// The operation replaced the volume a pending recovered-volume marker may
@@ -390,15 +371,82 @@ func volumeOp(
 	// claim is spent; retire it so it is not left stale.
 	clearAdoptionClaim(k, oldVolume, ui)
 
-	if rmOld && oldVolume != newVolumeName {
-		if err := RemoveVolume(ctx, client, oldVolume, ui); err != nil {
-			ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
-		} else {
-			ui.Infof("removed old volume %q", oldVolume)
-		}
-	}
-
+	removeOldVolumeAfterCommit(ctx, client, oldVolume, newVolumeName, rmOld, ui)
 	return nil
+}
+
+func handleVolumeMainFailure(
+	vm *Manager,
+	client msb.Client,
+	k state.Key,
+	newVolumeName, seedManifest string,
+	reused bool,
+	mainErr error,
+	ui OpsUI,
+) error {
+	if _, preserved := errors.AsType[*editSessionPreservedError](mainErr); preserved {
+		markRetainedReplacement(k, newVolumeName, seedManifest, ui)
+		return mainErr
+	}
+	if !reused {
+		cleanupFreshReplacement(vm, client, newVolumeName, ui)
+	}
+	return mainErr
+}
+
+func removeOldVolumeAfterCommit(
+	ctx context.Context,
+	client msb.Client,
+	oldVolume, newVolumeName string,
+	rmOld bool,
+	ui OpsUI,
+) {
+	if !rmOld || oldVolume == newVolumeName {
+		return
+	}
+	if err := RemoveVolume(ctx, client, oldVolume, ui); err != nil {
+		ui.Warnf("failed to remove old volume %q: %v", oldVolume, err)
+	} else {
+		ui.Infof("removed old volume %q", oldVolume)
+	}
+}
+
+func acquireSourceVolumeWriteLock(
+	ctx context.Context,
+	k state.Key,
+	oldVolume string,
+	ui OpsUI,
+) (func(), error) {
+	release, err := acquireHomeVolumeWriteLock(ctx, k, oldVolume, func() {
+		ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
+	})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"start volume edit on %q (finish any concurrent merge or edit and retry): %w",
+			oldVolume,
+			err,
+		)
+	}
+	return release, nil
+}
+
+// replacementSeedManifest returns the image manifest a replacement is seeded
+// from: the current image for a fresh replacement, and the retained seed
+// baseline for a reused retained replacement (empty when that baseline is
+// unknown), never the current image's manifest for a reused volume.
+func replacementSeedManifest(
+	ctx context.Context,
+	vm *Manager,
+	info image.ImageInfo,
+	st *state.HomeState,
+	newVolumeName string,
+	reused bool,
+	ui OpsUI,
+) string {
+	if reused {
+		return st.RetainedHomeVolumeManifests[newVolumeName]
+	}
+	return vm.imageManifestForRecord(ctx, info, ui)
 }
 
 // prepareReplacement creates and prefills a fresh replacement volume. A reused

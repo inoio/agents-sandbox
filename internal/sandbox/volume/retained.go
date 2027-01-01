@@ -84,6 +84,18 @@ func clearRetainedRecord(k state.Key, name string, ui termio.Logger) {
 	}
 }
 
+// clearRetainedReplacement drops name and its seed-manifest entry from cur.
+func clearRetainedReplacement(cur *state.HomeState, name string) {
+	cur.RetainedHomeVolumes = withoutRetainedVolume(cur.RetainedHomeVolumes, name)
+	if cur.RetainedHomeVolumeManifests == nil {
+		return
+	}
+	delete(cur.RetainedHomeVolumeManifests, name)
+	if len(cur.RetainedHomeVolumeManifests) == 0 {
+		cur.RetainedHomeVolumeManifests = nil
+	}
+}
+
 // withoutRetainedVolume returns names without target, preserving order and
 // returning nil when none remain.
 func withoutRetainedVolume(names []string, target string) []string {
