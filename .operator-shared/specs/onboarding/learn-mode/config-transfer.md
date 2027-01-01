@@ -374,7 +374,8 @@ other than 443 the seed refuses a literal or an undeclared reference as `credent
 
 The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
 decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
-authorizes a reference only when its list names every header the value is sent in: the MCP header, claude-code's key
+authorizes a reference only when its list names every header the value is sent in: the MCP header, a pi provider
+header, claude-code's key
 header, codex's `authorization`, or all of an opencode2 provider key's [authentication headers](#provider-key-headers). A
 key sent in any header needs an unlimited declaration. The refusal of a provider key names the headers the declaration
 must cover.
@@ -385,6 +386,18 @@ name outside its grammar, or one that reads as a reference or a secret, renders 
 member-key checks still run on it. `mcp-header-unsupported`
 names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
 `env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
+
+### pi provider headers
+
+A header of a pi provider, model, or `modelOverrides` entry travels as written only when it is on the plain list
+read-back uses (`readback.IsPlainPiHeaderName`), holds no `$NAME` interpolation or `!` command, and passes the shape
+rules. `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `Host`, and a name that is no HTTP token are never copied. Every
+other provider header is a credential, whatever its name says, for the provider's reviewed endpoint host (the `baseUrl`,
+else the pinned built-in default), limited to that header. The endpoint must be remote `https`; on a port other than 443
+a literal or an undeclared reference refuses. A literal or a whole `$NAME`/`${NAME}`, each optionally behind `Bearer `,
+`Basic `, or `Token `, is taken as for an [MCP header token](#opencode-2-mcp-header-tokens); the literal is stored as
+`<PROVIDER>_<HEADER>`, and a header deriving the provider key's own `<PROVIDER>_API_KEY` beside an `apiKey` refuses as
+`credential-conflict`. A model or override header that is not plain refuses: secrets are stored for a whole provider.
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 

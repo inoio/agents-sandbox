@@ -549,7 +549,7 @@ Scenario: strict-pi-seed
   Then the seed offers the secret by variable, host and header, never by value
   When the user lets the seed create the secret
   # check
-  When the user accepts the import summary, which names providers.acme.baseUrl, providers.acme.apiKey, providers.ollama-host.baseUrl, providers.ollama-host.apiKey, providers.acme.models, Leave out:, providers.acme.headers, providers.acme.compat, providers.ollama-local.baseUrl, providers.ollama-local.apiKey, providers.ollama-local.models, packages, httpProxy, runs pi packages; install them in the sandbox, sends model requests and keys through a proxy
+  When the user accepts the import summary, which names providers.acme.baseUrl, providers.acme.apiKey, providers.ollama-host.baseUrl, providers.ollama-host.apiKey, providers.acme.models, Leave out:, providers.acme.headers.Cookie, providers.acme.compat, providers.ollama-local.baseUrl, providers.ollama-local.apiKey, providers.ollama-local.models, packages, httpProxy, runs pi packages; install them in the sandbox, sends model requests and keys through a proxy
   When the user takes over defaultProvider
   When the user takes over an endpoint the question warns about
   When the user takes over the host-gateway endpoints of ollama-host, stub

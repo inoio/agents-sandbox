@@ -2250,20 +2250,44 @@ func TestSeedImportsThePiModelsMembers(t *testing.T) {
 	require.NotContains(t, managed, "sk-host-lab-key-9881")
 	// The fields pi composes or routes around stay out, and so does the image
 	// provider's models, which refuse their own parts.
-	for _, absent := range []string{"$schema", "headers", "compat", "oauth", "modelOverrides"} {
+	for _, absent := range []string{"$schema", "compat", "oauth"} {
 		require.NotContains(t, managed, absent, managed)
 	}
 	require.Contains(t, managed, `"id": "lab-chat"`)
+	require.Contains(t, managed, `"X-Title": "journeys"`)
+	require.Contains(t, managed, `"name": "Lab Chat"`)
 	require.Contains(t, managed, `"contextWindow": 128000`)
 	settings, ok := managedPi(slugDir, "settings.json")
 	require.True(t, ok)
 	require.Contains(t, settings, `"defaultProvider": "llm-lab"`,
 		"the selector naming the imported provider travels with the settings")
-	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.headers", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.compat", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.oauth", result.LeftOutSettings)
-	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.modelOverrides", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.lab-vision.models", result.LeftOutSettings)
+}
+
+// TestSeedStoresAPiProviderHeaderForThatHeaderOnly pins a credential header of
+// a provider: its secret is limited to the endpoint host and that header.
+func TestSeedStoresAPiProviderHeaderForThatHeaderOnly(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{"providers":{"llm-lab":{"baseUrl":"https://llm.example.net/v1",
+			"api":"openai-completions","apiKey":"sk-host-lab-key-9881",
+			"headers":{"X-Tenant-Token":"tenant-host-9881"},"models":[{"id":"lab-chat"}]}}}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Secrets)
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"X-Tenant-Token": "${LLM_LAB_X_TENANT_TOKEN}"`)
+	require.NotContains(t, managed, "tenant-host-9881")
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "LLM_LAB_X_TENANT_TOKEN")
+	require.Contains(t, string(secrets), "x-tenant-token")
 }
 
 // TestSeedOffersTheSecretAPiReferenceLacks pins the secret offer for pi: a

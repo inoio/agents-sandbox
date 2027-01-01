@@ -84,7 +84,7 @@ func piSeedModelsDocument(addr string) string {
       "baseUrl": "https://` + piSeedAcmeHost + `/v1",
       "api": "openai-completions",
       "apiKey": "${` + piSeedAccessKeyEnvVar + `}",
-      "headers": {"X-Title": "journeys"},
+      "headers": {"X-Title": "journeys", "Cookie": "session=journeys"},
       "compat": {"imageInput": "images"},
       "authHeader": true,
       "models": [
@@ -169,7 +169,7 @@ var strictPiSeedJourney = Journey{
 			"providers.ollama-host.apiKey",
 			"providers.acme.models",
 			"Leave out:",
-			"providers.acme.headers",
+			"providers.acme.headers.Cookie",
 			"providers.acme.compat",
 			"providers.ollama-local.baseUrl",
 			"providers.ollama-local.apiKey",
@@ -379,7 +379,7 @@ func piSeedModelsProblem(managed string) error {
 		return fmt.Errorf("want the stub provider's key as written on the gateway, got %q:\n%s", stubKey, managed)
 	}
 	for _, token := range []string{
-		"$schema", piSeedAccessValue, "sk-ollama-local-host", "X-Title", "compat", "localhost", "qwen3-coder",
+		"$schema", piSeedAccessValue, "sk-ollama-local-host", "Cookie", "compat", "localhost", "qwen3-coder",
 	} {
 		if strings.Contains(managed, token) {
 			return fmt.Errorf("the managed models hold %q:\n%s", token, managed)

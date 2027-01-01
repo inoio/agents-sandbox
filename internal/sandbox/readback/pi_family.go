@@ -312,6 +312,12 @@ func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []stri
 // the headers that are known to carry no credential anywhere.
 var plainHeaderNames = []string{"http-referer", "referer", "x-title"}
 
+// IsPlainPiHeaderName reports whether a header of a pi provider or model is
+// known to carry no credential.
+func IsPlainPiHeaderName(name string) bool {
+	return secretshape.IsPlainHeaderName(name) || slices.Contains(plainHeaderNames, strings.ToLower(name))
+}
+
 // headerName is an HTTP field name. Anything else comes from the sandbox and
 // names neither a secret nor a header to scope it to.
 var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -323,8 +329,8 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 		// A value that is no string reads as "", which add ignores.
 		value, _ := table[name].(string)
 		literal := w.literalPart(value)
-		isPlain := secretshape.IsPlainHeaderName(name) || slices.Contains(plainHeaderNames, strings.ToLower(name))
-		if isPlain && !secretshape.LooksLikeSecretValue(literal) || !looksSecret(owner, name, literal) {
+		if IsPlainPiHeaderName(name) && !secretshape.LooksLikeSecretValue(literal) ||
+			!looksSecret(owner, name, literal) {
 			continue
 		}
 		site := credentialSite{
