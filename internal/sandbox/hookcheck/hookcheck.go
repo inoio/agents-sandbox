@@ -175,16 +175,12 @@ func CallsNodeProgram(command string) bool {
 	}
 	found := false
 	syntax.Walk(file, func(node syntax.Node) bool {
-		if found {
-			return false
+		// An assignment alone is a call with no words.
+		if call, ok := node.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			name, literal := literalText(call.Args[0])
+			found = found || literal && slices.Contains(nodeBlockCommands, name)
 		}
-		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		name, literal := literalText(call.Args[0])
-		found = literal && slices.Contains(nodeBlockCommands, name)
-		return !found
+		return true
 	})
 	return found
 }
