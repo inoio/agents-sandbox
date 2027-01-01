@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -2728,6 +2730,34 @@ func TestRenderDockerfileNodeMarkerBesideANodeAgent(t *testing.T) {
 	final := finalStage(t, s)
 	if !strings.Contains(final, "COPY --from="+nodeStageAlias) {
 		t.Errorf("the marker must still copy the node tree into the runner; got:\n%s", final)
+	}
+}
+
+// TestRenderDockerfileNodeMarkerStageProvidesNodejsName pins that the node stage
+// the marker emits links nodejs to node beside it in the tool bin. The host
+// import lists nodejs as a Node program that adding node provides
+// (internal/firstrun nodePrograms), so the marker's copy must offer the nodejs
+// name too, not only node, npm, and npx.
+func TestRenderDockerfileNodeMarkerStageProvidesNodejsName(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	s := mustRender(t, a, []byte("FROM agents-sandbox/runner-base:latest\n"+NodeMarker+"\n"), dockerOff)
+	got := strings.TrimSpace(stageBlock(t, s, nodeStageAlias))
+	want := strings.TrimSpace(`
+USER root
+ARG NODE_VERSION=v24.24.0
+RUN mkdir -p /opt/agents-sandbox && \
+    case "$(uname -m)" in \
+      x86_64) NODE_ARCH=x64 ;; \
+      aarch64) NODE_ARCH=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+      | tar -xz -C /opt/agents-sandbox --strip-components=1 && \
+    ln -s node /opt/agents-sandbox/bin/nodejs
+ENV PATH="/opt/agents-sandbox/bin:${PATH}"
+`)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("the node stage must link nodejs to node (-want +got):\n%s", diff)
 	}
 }
 

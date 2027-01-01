@@ -533,11 +533,14 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
 // nodeStage renders the Node.js tool stage on the tool base. It installs Node
 // into toolDir unconditionally: the fixed tool base never carries node, and a
 // base-provided node is handled by the runner's PATH precedence and recorded by
-// adoption. It is emitted when the agent needs node, or when the project's
-// final stage asks for it with the NodeMarker, and is never part of the
-// runner's lineage: the runner copies the tree from it only through the agent
-// tool tree, or at the marker through nodeMergeBlock. The pinned version is the
-// ARG default so a bump changes the rendered content and invalidates this stage.
+// adoption. The tarball provides node, npm, and npx; the stage links nodejs to
+// node beside them, so the tree also offers the nodejs name the host import
+// lists as a Node program. It is emitted when the agent needs node, or when the
+// project's final stage asks for it with the NodeMarker, and is never part of
+// the runner's lineage: the runner copies the tree from it only through the
+// agent tool tree, or at the marker through nodeMergeBlock. The pinned version
+// is the ARG default so a bump changes the rendered content and invalidates this
+// stage.
 func nodeStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root
@@ -549,9 +552,10 @@ RUN mkdir -p %s && \
       *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
-      | tar -xz -C %s --strip-components=1
+      | tar -xz -C %s --strip-components=1 && \
+    ln -s node %s/nodejs
 ENV PATH="%s:${PATH}"
-`, toolbaseStageAlias, nodeStageAlias, nodeVersion, toolDir, toolDir, toolBin)
+`, toolbaseStageAlias, nodeStageAlias, nodeVersion, toolDir, toolDir, toolBin, toolBin)
 }
 
 // agentStage renders the agent tool stage on parentAlias (the node stage when
@@ -829,10 +833,10 @@ func injectMarkerBlock(bodyLines [][]byte, index int, block string, want bool) (
 	return spliced, true
 }
 
-// nodeMergeBlock copies the pinned node tool tree (node, npm, npx) from the
-// node stage into the final stage at the marker's place. It is the same root
-// copy the agent tool tree uses; the runner's PATH already exposes toolBin, so
-// steps after the marker see node, npm, and npx.
+// nodeMergeBlock copies the pinned node tool tree (node, npm, npx, and nodejs)
+// from the node stage into the final stage at the marker's place. It is the same
+// root copy the agent tool tree uses; the runner's PATH already exposes toolBin,
+// so steps after the marker see node, npm, npx, and nodejs.
 func nodeMergeBlock() string {
 	return fmt.Sprintf("COPY --from=%s %s %s\n", nodeStageAlias, toolDir, toolDir)
 }
