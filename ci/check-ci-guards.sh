@@ -796,6 +796,7 @@ has_token "$changes_block" 's/^image=//p' \
   "ci.yml: 'changes' does not parse the classifier's image output"
 has_token "$changes_block" 'image=false' \
   "ci.yml: 'changes' does not initialize image=false"
+# shellcheck disable=SC2016 # the workflow token is literal text, not a shell expansion.
 has_token "$changes_block" 'echo "image=$image"' \
   "ci.yml: 'changes' does not write the image output"
 changes_fail_closed="$(awk '
