@@ -26,6 +26,10 @@ const (
 	ptyDrainGrace = 500 * time.Millisecond
 	// ptyOutputTailLimit caps the output an error message quotes.
 	ptyOutputTailLimit = 500
+	// quitOutputTailLimit is the longer cap the quit-timeout error quotes: a
+	// harness that ignored its quit key is diagnosed from the last stretch of
+	// its output, far beyond the short tail every other error message carries.
+	quitOutputTailLimit = 8 * 1024
 	// fallbackTerminalRows and fallbackTerminalCols size the child's terminal
 	// when the test process has none to inherit. A full-screen TUI renders
 	// into zero columns without a size, so a fallback is required.
@@ -623,12 +627,25 @@ func (s *Session) ExitStatus() string {
 }
 
 // OutputTail renders the tail of the captured output, without escape
-// sequences, for an error message. The cut lands on a rune boundary by
-// dropping any partial rune the byte offset splits.
+// sequences, for an error message.
 func (s *Session) OutputTail() string {
+	return s.outputTailWithin(ptyOutputTailLimit)
+}
+
+// QuitOutputTail renders the same tail at the cap the quit-timeout error
+// quotes, long enough to show what a harness that ignored its quit key was
+// printing when it stopped answering.
+func (s *Session) QuitOutputTail() string {
+	return s.outputTailWithin(quitOutputTailLimit)
+}
+
+// outputTailWithin renders the last limit bytes of the captured output, without
+// escape sequences, for an error message. The cut lands on a rune boundary by
+// dropping any partial rune the byte offset splits.
+func (s *Session) outputTailWithin(limit int) string {
 	text := StripANSI(s.Output())
-	if len(text) > ptyOutputTailLimit {
-		text = "…" + strings.ToValidUTF8(text[len(text)-ptyOutputTailLimit:], "")
+	if len(text) > limit {
+		text = "…" + strings.ToValidUTF8(text[len(text)-limit:], "")
 	}
 	return fmt.Sprintf("%q", text)
 }

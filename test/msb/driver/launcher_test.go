@@ -421,16 +421,19 @@ func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
 	}
 }
 
-// TestQuitUntilMarkerTimeoutReportsTheLastScreen pins the timeout diagnostic:
-// the error carries the rendered screen, so a TUI that ignored the quit keys is
-// visible as the screen showed it rather than only as a raw pty tail.
-func TestQuitUntilMarkerTimeoutReportsTheLastScreen(t *testing.T) {
+// TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail pins the timeout diagnostic:
+// the error carries the last stretch of the raw output, ANSI stripped, past the
+// short tail every other error quotes, so a TUI that ignored the quit keys is
+// visible as it was printed.
+func TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail(t *testing.T) {
 	t.Parallel()
+	// The filler puts the screen's last line beyond the short tail's reach: a
+	// timeout quoting the short tail would have cut the filler's start away.
+	filler := strings.Repeat("x", 1200)
 	ses := startRawSession(t,
 		`printf READY; stty raw -echo; `+
-			`printf '\033[?1049h\033[2J\033[1;1Hhello\033[2;1Hstub default \302\267 /workspace'`+
-			`'\033[3;1Htab to queue message\033[?25l'; sleep 30`)
-	if err := ses.WaitForMarker("tab to queue message", 5*time.Second); err != nil {
+			`printf '\033[?1049h`+filler+`\033[2Jtail-of-the-screen'; sleep 30`)
+	if err := ses.WaitForMarker("tail-of-the-screen", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 
@@ -440,17 +443,16 @@ func TestQuitUntilMarkerTimeoutReportsTheLastScreen(t *testing.T) {
 	}
 	message := err.Error()
 	for _, want := range []string{
-		"last screen:",
-		"hello",
-		"stub default \xc2\xb7 /workspace",
-		"tab to queue message",
+		"output tail:",
+		filler,
+		"tail-of-the-screen",
 	} {
 		if !strings.Contains(message, want) {
 			t.Errorf("QuitUntilMarker error = %q, want %q", message, want)
 		}
 	}
 	if strings.Contains(message, "\x1b") {
-		t.Errorf("QuitUntilMarker error = %q, want no escape sequences in the rendered screen", message)
+		t.Errorf("QuitUntilMarker error = %q, want no escape sequences in the quoted tail", message)
 	}
 }
 
