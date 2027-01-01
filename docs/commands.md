@@ -969,7 +969,8 @@ agents-sandbox tree
 
 ### doctor
 
-Check the host prerequisites — Docker and the platform's VM support (KVM on Linux, Apple Silicon on macOS) — and
+Check the host prerequisites — Docker, the platform's VM support (KVM on Linux, Apple Silicon on macOS), and a data
+directory [short enough for the sandbox sockets]({% link troubleshooting.md %}#sandbox-runtime-socket-path-is-too-long) — and
 ensure the private microsandbox runtime is provisioned, then exit. Run automatically before `run` and `shell`; a
 failing check prints the command that fixes it and links to the matching troubleshooting section.
 

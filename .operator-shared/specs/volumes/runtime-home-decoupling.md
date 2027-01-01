@@ -59,6 +59,18 @@ only the one-time opt-in copy in [legacy-runtime-migration.md](legacy-runtime-mi
   low-level `msb` adapter can resolve the same home without importing the runtime
   package (issue #160).
 
+### Socket path length
+
+- microsandbox binds a sandbox's sockets at `<home>/run/sandboxes/<24 hex>/control.sock` (home + 52 bytes) and
+  requires the path to be shorter than `sockaddr_un.sun_path` (108 on Linux, 104 on macOS). The hash makes the
+  length independent of the project, so `runtime.CheckSocketPathLength` decides it from the home alone. Check the
+  suffix against the runtime source on an SDK bump.
+- The root preflight refuses before the first question on commands that can create a sandbox (not on previews, nor on
+  list/remove commands, which stay usable), and `doctor` reports the same. The remedy is a shorter
+  `XDG_DATA_HOME`.
+- There is no automatic short fallback: moving the home would orphan volumes, and a symlink under a shared temp
+  directory adds a second, disposable name for persistent data and depends on the runtime's storage-ancestor rules.
+
 ### No user-facing msb
 
 - agents-sandbox stops installing or advertising an `msb` for the user. The

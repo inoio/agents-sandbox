@@ -18,6 +18,7 @@ var (
 	checkAllFunc      = realCheckAll
 	checkDockerFunc   = realCheckDocker
 	collectChecksFunc = collectChecks
+	socketPathFunc    = runtime.CheckSocketPathLength
 )
 
 // CheckDocker reports whether the docker binary is on PATH. The Docker client
@@ -60,6 +61,7 @@ func collectChecks(ctx context.Context, dclient docker.Client) checkResults {
 	for _, err := range []error{
 		checkPlatform(),
 		CheckDocker(ctx, dclient),
+		socketPathFunc(),
 	} {
 		if err != nil {
 			results.errs = append(results.errs, err)

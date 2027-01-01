@@ -39,3 +39,13 @@ func SetCheckDocker(fn func(context.Context, docker.Client) error) func(context.
 	checkDockerFunc = fn
 	return prev
 }
+
+// SetSocketPathCheck replaces the runtime socket path check and returns the
+// previous value so a caller can restore it.
+//
+//deadcode:ignore reason="test seam: only tests set it"
+func SetSocketPathCheck(fn func() error) func() error {
+	prev := socketPathFunc
+	socketPathFunc = fn
+	return prev
+}

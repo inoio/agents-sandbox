@@ -100,6 +100,25 @@ chmod g-w,o-w ~/.local/share
 and use `umask 022` so directories you create later are not group-writable. To avoid the default location entirely,
 point `XDG_DATA_HOME` at a directory whose ancestors are not group- or other-writable.
 
+#### "sandbox runtime socket path is too long"
+
+The runtime binds each sandbox's Unix sockets under its data directory, and the platform limits the length of a socket
+path. The runtime home, `<data dir>/agents-sandbox/msb`, may be at most 55 bytes on Linux and 51 bytes on macOS. With
+the default `~/.local/share` that is a home directory path of at most 23 bytes on Linux and 19 bytes on macOS.
+`agents-sandbox doctor` and every command that starts a sandbox report a longer one:
+
+```console
+the microsandbox runtime home /home/firstname.lastname/.local/share/agents-sandbox/msb is too long: ...
+```
+
+Set `XDG_DATA_HOME` to an absolute path of at most 36 bytes on Linux or 32 bytes on macOS, in a directory you own that
+is not cleaned up automatically (so not under `/tmp` or `/var/tmp`), and set it for every `agents-sandbox` invocation (an
+alias keeps other programs' data where it is).
+`MSB_HOME` has no effect, because the launcher sets it itself.
+
+The new location starts empty. Home volumes already under the old data directory are not moved; `volume list` without
+the variable still shows them.
+
 If you encounter a runtime error, submit a bug report at:
 
 <https://github.com/inoio/agents-sandbox/issues/new?template=bug_report.yml>
