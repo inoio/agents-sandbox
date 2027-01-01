@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -1407,6 +1408,14 @@ func TestCIGuards(t *testing.T) {
 	})
 }
 
+// TestCIGuardsFixtureIsolatesAmbientGitEnvironment proves a hostile ambient
+// GIT_DIR does not point the checker's git calls away from the staged fixture.
+func TestCIGuardsFixtureIsolatesAmbientGitEnvironment(t *testing.T) {
+	t.Setenv("GIT_DIR", "/nonexistent/ci-guards.git")
+	f := newCIGuardsFixture(t)
+	ciGuardsExpect(t, f.root, 0, "")
+}
+
 // failingListRunner resolves the toplevel but fails git ls-files.
 type failingListRunner struct{}
 
@@ -1448,7 +1457,39 @@ func TestCheckWorkflowReadError(t *testing.T) {
 // when non-empty, a substring of its diagnostics.
 func ciGuardsExpect(t *testing.T, root string, wantStatus int, wantSubstring string) {
 	t.Helper()
-	ciGuardsExpectWithRunner(t, git.DefaultRunner(), root, wantStatus, wantSubstring)
+	ciGuardsExpectWithRunner(t, isolatedGitRunner{}, root, wantStatus, wantSubstring)
+}
+
+// isolatedGitRunner runs git with testutil's git isolation applied to the
+// child environment. The fixtures stage their repository through
+// testutil.RunGit, which strips an ambient GIT_DIR/GIT_INDEX_FILE; the checker
+// must read the same fixture repository, so its git calls need the same
+// isolation rather than the production runner's inherited environment.
+type isolatedGitRunner struct{}
+
+func (isolatedGitRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {
+	return runIsolatedGit(ctx, repo, nil, args)
+}
+
+func (isolatedGitRunner) RunInput(ctx context.Context, repo, input string, args ...string) (string, error) {
+	return runIsolatedGit(ctx, repo, []byte(input), args)
+}
+
+func runIsolatedGit(ctx context.Context, repo string, stdin []byte, args []string) (string, error) {
+	fullArgs := append([]string{"git", "-C", repo}, args...)
+	output, err := proc.Run(ctx, fullArgs, proc.Options{
+		Dir: "",
+		Env: testutil.GitIsolationEnvironment(
+			os.Environ(),
+		), //testenv:allow the fixture runner neutralizes the inherited git environment
+		Stdin:       stdin,
+		Grace:       0,
+		Interactive: false,
+	})
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(output.Stdout, "\n"), nil
 }
 
 // ciGuardsExpectWithRunner runs Check with runner and asserts the verdict and,
@@ -1493,7 +1534,7 @@ func ciGuardsExpectWithRunner(
 // the joined diagnostics contain every wanted substring.
 func assertCIGuardsContains(t *testing.T, root string, wanted ...string) {
 	t.Helper()
-	violations := Check(context.Background(), git.DefaultRunner(), root)
+	violations := Check(context.Background(), isolatedGitRunner{}, root)
 	if len(violations) == 0 {
 		t.Fatalf("expected violations, got none; wanted %q", wanted)
 	}
