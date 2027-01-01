@@ -271,6 +271,21 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "check-docs",
+		helpLine:                "  check-docs                Validate documentation links, fragments, and terminology.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runCheckDocs(
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
+	{
 		name:                    "brain-check",
 		helpLine:                "  brain-check               Check the Operator brain's structural rules.",
 		cancellationAware:       false,

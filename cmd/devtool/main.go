@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/ciguards"
 	"github.com/inoio/agents-sandbox/internal/devtool/cleanup"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/docscheck"
 	"github.com/inoio/agents-sandbox/internal/devtool/drift"
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
@@ -64,6 +65,8 @@ var (
 	enqueuePR       = enqueue.Run
 
 	ciGuards = ciguards.Check
+
+	checkDocs = docscheck.Check
 
 	rebaseStatus         = rebase.Run
 	upstreamDrift        = drift.Run
