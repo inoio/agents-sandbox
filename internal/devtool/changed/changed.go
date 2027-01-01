@@ -287,6 +287,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		add(targets...)
 		return true
 	}
+	if addChangelogTargets(path, add) {
+		return true
+	}
 	switch {
 	case shellMatch("internal/devtool/braincheck/*", path),
 		path == "cmd/devtool/brain_check.go",
@@ -304,22 +307,6 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
 		return addAndReport(add, upstreamDriftTest)
-	case shellMatch("internal/devtool/changelog/check*.go", path):
-		return addAndReport(add, "changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
-	case path == "cmd/devtool/check_changelog.go",
-		path == "cmd/devtool/check_changelog_test.go":
-		return addAndReport(add, "changelog-check", "changelog-check-test")
-	case shellMatch("internal/devtool/changelog/*", path):
-		return addAndReport(
-			add,
-			newChangelogFragmentTest,
-			"changelog-check",
-			"changelog-checker-test",
-			"changelog-check-test",
-		)
-	case path == "cmd/devtool/new_changelog_fragment.go",
-		path == "cmd/devtool/new_changelog_fragment_test.go":
-		return addAndReport(add, newChangelogFragmentTest)
 	case shellMatch("internal/devtool/ciguards/*", path),
 		path == "cmd/devtool/ci_guards.go",
 		path == "cmd/devtool/ci_guards_test.go":
@@ -384,6 +371,29 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/docsexamples/*.go", path):
 		add(docsLinkcheck, docsLinkcheckTest)
 		return true
+	default:
+		return false
+	}
+}
+
+func addChangelogTargets(path string, add func(...string)) bool {
+	switch {
+	case shellMatch("internal/devtool/changelog/check*.go", path):
+		return addAndReport(add, "changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
+	case path == "cmd/devtool/check_changelog.go",
+		path == "cmd/devtool/check_changelog_test.go":
+		return addAndReport(add, "changelog-check", "changelog-check-test")
+	case shellMatch("internal/devtool/changelog/*", path):
+		return addAndReport(
+			add,
+			newChangelogFragmentTest,
+			"changelog-check",
+			"changelog-checker-test",
+			"changelog-check-test",
+		)
+	case path == "cmd/devtool/new_changelog_fragment.go",
+		path == "cmd/devtool/new_changelog_fragment_test.go":
+		return addAndReport(add, newChangelogFragmentTest)
 	default:
 		return false
 	}
