@@ -110,13 +110,14 @@ func lineDiff(before, after []string) []string {
 		return append(prefixed("- ", before), prefixed("+ ", after)...)
 	}
 	// common[i][j] is the length of the longest common subsequence of
-	// before[i:] and after[j:].
-	// gomutants:disable-next-line INTEGER_INCREMENT reason="an extra row is never read: the walk stops at the last row of before"
-	common := make([][]int, len(before)+1)
+	// before[i:] and after[j:]. The extra sentinel row and column are appended
+	// after the zero rows are allocated, keeping the allocation sizes free of
+	// an unchecked length increment.
+	common := make([][]int, len(before))
 	for i := range common {
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="an extra column is never read: the walk stops at the last column of after"
-		common[i] = make([]int, len(after)+1)
+		common[i] = diffRow(len(after))
 	}
+	common = append(common, diffRow(len(after)))
 	for i, beforeLine := range slices.Backward(before) {
 		for j, afterLine := range slices.Backward(after) {
 			if beforeLine == afterLine {
@@ -145,6 +146,14 @@ func lineDiff(before, after []string) []string {
 	}
 	lines = append(lines, prefixed("- ", before[i:])...)
 	return append(lines, prefixed("+ ", after[j:])...)
+}
+
+// diffRow returns a zero row with the trailing sentinel column. The sentinel is
+// appended after the row allocation, so no allocation size is computed as
+// len+1 and cannot overflow.
+func diffRow(width int) []int {
+	row := make([]int, width)
+	return append(row, 0)
 }
 
 func prefixed(prefix string, entries []string) []string {

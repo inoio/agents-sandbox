@@ -368,9 +368,12 @@ var parseSettingProbe = ParseLayerSettings
 
 // rejectGroupConfigWriteTarget refuses an automatic config write whose resolved
 // target aliases any config file candidate of a project group layer for slug.
+// Group discovery ignores the approval filter: an unapproved group is hidden
+// from reads, but a symlink to its config file still targets a shared group
+// file that automation must not edit.
 func rejectGroupConfigWriteTarget(paths configpaths.ConfigPaths, slug, target string) error {
 	targetForms := pathAliasForms(target)
-	for _, layer := range ConfigLayers(paths, slug) {
+	for _, layer := range ConfigLayers(configpaths.WithProjectLayer(paths), slug) {
 		if layer.Name != LayerNameGroupConfig || layer.Path == "" {
 			continue
 		}
