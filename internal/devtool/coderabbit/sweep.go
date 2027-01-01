@@ -56,12 +56,16 @@ type sweepPullRequest struct {
 }
 
 type sweepCandidate struct {
-	number         int
-	head           string
-	ready          bool
-	commentTrigger bool
-	changedFiles   int
-	headEpoch      int64
+	number           int
+	head             string
+	base             string
+	ready            bool
+	commentTrigger   bool
+	changedFiles     int
+	depth            int
+	lastReviewedHead string
+	headEpoch        int64
+	score            sweepScore
 }
 
 type sweepCheck struct {
@@ -302,9 +306,11 @@ func (r *sweepRun) discoverCandidates() int {
 		return r.fail("open PRs reach the 1000-row limit")
 	}
 	openHeadBranches := make(map[string]struct{}, len(pullRequests))
+	openBases := make(map[string]string, len(pullRequests))
 	for _, pullRequest := range pullRequests {
 		if pullRequest.HeadRefName != "" {
 			openHeadBranches[pullRequest.HeadRefName] = struct{}{}
+			openBases[pullRequest.HeadRefName] = pullRequest.BaseRefName
 		}
 	}
 	r.candidates = r.candidates[:0]
@@ -314,12 +320,16 @@ func (r *sweepRun) discoverCandidates() int {
 		}
 		ready := hasLabel(pullRequest.Labels, reviewReadyLabel)
 		r.candidates = append(r.candidates, sweepCandidate{
-			number:         pullRequest.Number,
-			head:           pullRequest.HeadRefOid,
-			ready:          ready,
-			commentTrigger: ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
-			changedFiles:   pullRequest.ChangedFiles,
-			headEpoch:      0,
+			number:           pullRequest.Number,
+			head:             pullRequest.HeadRefOid,
+			base:             pullRequest.BaseRefName,
+			ready:            ready,
+			commentTrigger:   ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
+			changedFiles:     pullRequest.ChangedFiles,
+			depth:            stackDepth(pullRequest.BaseRefName, openBases),
+			lastReviewedHead: "",
+			headEpoch:        0,
+			score:            sweepScore{},
 		})
 	}
 	return 0
@@ -364,17 +374,18 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 		return false, 0
 	}
 	candidate.headEpoch = headEpoch
-	reviewed, code := r.readReviewedAtHead(*candidate)
+	reviews, code := r.readReviews(*candidate)
 	if code != 0 {
 		return false, code
 	}
-	if reviewed {
+	if reviewedAtHead(reviews, candidate.head) {
 		return false, 0
 	}
 	comments, code := r.readComments(*candidate)
 	if code != 0 {
 		return false, code
 	}
+	candidate.lastReviewedHead = latestReviewedHead(reviews, comments)
 	if summarizedAtHead(comments, candidate.head) {
 		return false, 0
 	}
@@ -397,11 +408,15 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	if recent {
 		return false, 0
 	}
-	hasCode, code := r.classifyChangedFiles(*candidate)
+	hasCode, functional, code := r.classification(candidate)
 	if code != 0 {
 		return false, code
 	}
-	return hasCode, 0
+	if !hasCode {
+		return false, 0
+	}
+	r.fillPreference(candidate, functional)
+	return true, 0
 }
 
 func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
@@ -505,28 +520,40 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	return parsed.Unix(), 0
 }
 
-func (r *sweepRun) readReviewedAtHead(candidate sweepCandidate) (bool, int) {
+func (r *sweepRun) readReviews(candidate sweepCandidate) ([]gh.Review, int) {
 	reviews, err := gh.APIPaginatedRaw[gh.Review](
 		r.ctx,
 		r.deps.GH,
 		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d/reviews", candidate.number),
 	)
 	if err != nil {
-		return false, r.fail(fmt.Sprintf(
+		return nil, r.fail(fmt.Sprintf(
 			"could not read PR #%d reviews: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
 	}
+	return reviews, 0
+}
+
+func reviewedAtHead(reviews []gh.Review, head string) bool {
 	for _, review := range reviews {
-		if review.User.Login != sweepCodeRabbitLogin || review.CommitID != candidate.head {
+		if review.User.Login != sweepCodeRabbitLogin || review.CommitID != head {
 			continue
 		}
 		if strings.TrimSpace(review.Body) != "" || review.State == "APPROVED" {
-			return true, 0
+			return true
 		}
 	}
-	return false, 0
+	return false
+}
+
+func (r *sweepRun) readReviewedAtHead(candidate sweepCandidate) (bool, int) {
+	reviews, code := r.readReviews(candidate)
+	if code != 0 {
+		return false, code
+	}
+	return reviewedAtHead(reviews, candidate.head), 0
 }
 
 func (r *sweepRun) readComments(candidate sweepCandidate) ([]gh.IssueComment, int) {
@@ -662,17 +689,17 @@ func (r *sweepRun) hasRecentTrigger(
 	return false, 0
 }
 
-func (r *sweepRun) classifyChangedFiles(candidate sweepCandidate) (bool, int) {
+func (r *sweepRun) classification(candidate *sweepCandidate) (bool, bool, int) {
 	files, err := gh.ChangedFiles(r.ctx, r.deps.GH, candidate.number)
 	if err != nil {
-		return false, r.fail(fmt.Sprintf(
+		return false, false, r.fail(fmt.Sprintf(
 			"could not read PR #%d changed files: %s",
 			candidate.number,
 			firstLine(commandErrorText(err)),
 		))
 	}
 	if len(files) < candidate.changedFiles {
-		return false, r.fail(fmt.Sprintf(
+		return false, false, r.fail(fmt.Sprintf(
 			"GitHub listed %d of %d changed files for PR #%d",
 			len(files),
 			candidate.changedFiles,
@@ -700,13 +727,102 @@ func (r *sweepRun) classifyChangedFiles(candidate sweepCandidate) (bool, int) {
 	}
 	hasCode, classifyErr := classifier(r.ctx, paths)
 	if classifyErr != nil {
-		return false, r.fail(fmt.Sprintf(
+		return false, false, r.fail(fmt.Sprintf(
 			"could not classify PR #%d: %s",
 			candidate.number,
 			classifyErr.Error(),
 		))
 	}
-	return hasCode, 0
+	functional := false
+	nonTestPaths := functionalPaths(paths)
+	if hasCode && len(nonTestPaths) > 0 {
+		if len(nonTestPaths) == len(paths) {
+			functional = hasCode
+		} else {
+			functional, classifyErr = classifier(r.ctx, nonTestPaths)
+			if classifyErr != nil {
+				return false, false, r.fail(fmt.Sprintf(
+					"could not classify PR #%d: %s",
+					candidate.number,
+					classifyErr.Error(),
+				))
+			}
+		}
+	}
+	return hasCode, functional, 0
+}
+
+func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string {
+	latestEpoch := int64(-1)
+	head := ""
+	for _, review := range reviews {
+		if review.Login() != sweepCodeRabbitLogin || review.CommitID == "" {
+			continue
+		}
+		if strings.TrimSpace(review.Body) == "" && review.State != "APPROVED" {
+			continue
+		}
+		at, err := parseTimestamp(review.SubmittedAt)
+		if err != nil {
+			continue
+		}
+		if at.Unix() > latestEpoch {
+			latestEpoch = at.Unix()
+			head = review.CommitID
+		}
+	}
+	for _, comment := range comments {
+		if comment.User.Login != sweepCodeRabbitLogin {
+			continue
+		}
+		commit := prreview.CodeRabbitSummaryCommit(comment.Body)
+		if commit == "" {
+			continue
+		}
+		at, err := parseTimestamp(comment.CreatedAt)
+		if err != nil {
+			continue
+		}
+		if at.Unix() > latestEpoch {
+			latestEpoch = at.Unix()
+			head = commit
+		}
+	}
+	return head
+}
+
+func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
+	score := sweepScore{
+		stack:      stackScore(candidate.depth),
+		functional: functionalScore(functional),
+		semantic:   0,
+		diff:       0,
+	}
+	current, err := compareContribution(r.ctx, r.deps.GH, candidate.base, candidate.head)
+	if err != nil {
+		candidate.score = score
+		return
+	}
+	if candidate.lastReviewedHead == "" {
+		score.semantic = semanticScore(true)
+		score.diff = diffSizeScore(current.totalLines)
+		candidate.score = score
+		return
+	}
+	previous, err := compareContribution(
+		r.ctx,
+		r.deps.GH,
+		candidate.base,
+		candidate.lastReviewedHead,
+	)
+	if err != nil {
+		candidate.score = score
+		return
+	}
+	lines, semantic := current.changedSince(previous)
+	score.semantic = semanticScore(semantic)
+	score.diff = diffSizeScore(lines)
+	candidate.score = score
 }
 
 func (r *sweepRun) sortEligible() {
@@ -718,6 +834,11 @@ func (r *sweepRun) sortEligible() {
 			}
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,RETURN_ZERO reason="the mirrored branch: slices.SortFunc only orders by the comparator's sign and calls it in both directions, so 0, 1, and 2 all sort ready candidates first"
 			return 1
+		}
+		leftScore := left.score.total()
+		rightScore := right.score.total()
+		if leftScore != rightScore {
+			return cmp.Compare(rightScore, leftScore)
 		}
 		if left.headEpoch != right.headEpoch {
 			return cmp.Compare(left.headEpoch, right.headEpoch)
