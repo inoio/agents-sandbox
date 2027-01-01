@@ -86,7 +86,7 @@ value. Logins are not imported — sign in inside the sandbox.
 | opencode2 | `opencode.json` and `opencode.jsonc` together or not at all; `config.json` is ignored | The settings the session changed in `opencode.jsonc`; a key the session added or changed becomes a secret |
 | Claude Code | The reviewed rows of `~/.claude/settings.json`; the hooks you choose; an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` becomes a secret | The settings the session changed in `settings.json` |
 | Codex | `~/.codex/config.toml` whole or not at all; the hooks you choose from it and from `~/.codex/hooks.json` | What the session changed in the model and reasoning settings, `file_opener`, the reviewed TUI settings, and `features.shell_tool`; the security settings you switch on; and a new provider with its key |
-| pi | The reviewed rows of `~/.pi/agent/settings.json`, the reviewed providers of `~/.pi/agent/models.json`, and the reviewed remote servers of `~/.pi/agent/mcp.json` | The settings the session changed in `settings.json`: the reviewed preferences and any added restriction, with a tools change that adds an entry the start set does not hold, and a selector changed to a provider the session introduced, asked about first; a changed provider endpoint, key or server URL refuses the whole save, and every other change in those two files is named per file and left out. A `providers` or `mcpServers` table the session wrote into `settings.json`, which pi reads from its other two files alone, is left out and named. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
+| pi | The reviewed rows of `~/.pi/agent/settings.json`, the reviewed providers of `~/.pi/agent/models.json`, and the reviewed remote servers of `~/.pi/agent/mcp.json` | The settings the session changed in `settings.json`: the reviewed preferences and any added restriction, with a tools change that does not spell the baseline's tool list asked about first, and a selector changed to a provider the session introduced, asked about too; a changed provider endpoint, key or server URL refuses the whole save, and every other change in those two files is named per file and left out. A `providers` or `mcpServers` table the session wrote into `settings.json`, which pi reads from its other two files alone, refuses the save when it differs from what agents-sandbox provisioned. What pi records about itself (its changelog version, its `deviceId` and `trackingId`) is not a change |
 | Every other agent | The default copy of the config files the agent's merge reads | A managed copy of each config file the session created or changed |
 
 The reviewed rows apply when `experimental.strict-config-transfer` is `true`. With it off, and for every other agent,
@@ -611,14 +611,18 @@ against pi 1.12.0 (pi 1.12.0's own published schema and sources), file by file f
 pi's own settings and a learning session's save come from the same list: pi's own records drop from both sides
 before the comparison. The reviewed preferences and any added restriction are preselected; introducing a provider the
 baseline did not hold and switching pi's image blocking off start under **Leave out** until you switch them on, and a
-tools change that holds an entry the start set does not — bringing a tool back, switching pi's inactive tools on, or
-replacing the narrowed set with a wider one — asks there too instead of installing the new start set unasked. Losing
+tools change that does not spell the baseline's tool list — bringing a tool back or switching pi's inactive tools
+on, replacing the narrowed set with a wider one, or reordering the `+name` and `-name` entries pi applies in order —
+asks there too instead of installing the new start set unasked. Appending `-` entries to that list, or to the list
+agents-sandbox recorded none of, saves itself, and against the baseline's empty list such appends ask instead, since
+pi resolves the empty list to no tools and the removals against its default. Losing
 a restriction, widening pi's project trust or analytics, or moving pi's project trust to a word agents-sandbox has
 not reviewed while the save covers its value (pi would read the unknown word as its own default, ask) refuses the
 whole save, and a changed endpoint, key or header of a provider or MCP server the launch baseline holds rejects the
 save too, so no write-back copies a credential you typed in. A `providers` or `mcpServers` table the session wrote
-into `settings.json`, which pi reads from its other two files alone, is left out and named instead of saved, with no
-secret stored for what it holds. Every other change in `models.json` or `mcp.json`, such as a
+into `settings.json`, which pi reads from its other two files alone, refuses the save when it differs from what
+agents-sandbox provisioned, so the changed key and header checks of those two files always decide their own rows.
+Every other change in `models.json` or `mcp.json`, such as a
 provider's display name or a server's flag, is named per file with the *only settings in `settings.json` are saved*
 warning and left out, beside the changes that do save.
 
@@ -1003,8 +1007,13 @@ so every clone of it shares the same settings. It proposes:
   preferences beside whatever restriction the session added, and a selector changed to a provider whose entry the
   session's `models.json` introduces is asked about first (the question names the provider, not a host, since the
   endpoint comes from its provider file). Switching pi's inactive tool on and switching its image blocking off are
-  asked about in the same way. A change that removes a restriction, widens pi's project trust or its analytics, or
-  changes the endpoint, key or header of a provider or MCP server the launch baseline holds refuses the whole save.
+  asked about in the same way, and so is a tools change that does not spell the baseline's tool list — bringing a
+  tool back, switching pi's inactive tools on, replacing the narrowed set with a wider one, or reordering the
+  `+name` and `-name` entries pi applies in order — while appending `-` entries to it, or to a list agents-sandbox
+  recorded none of, saves itself. A change that removes a restriction, widens pi's project trust or its analytics, or
+  changes the endpoint, key or header of a provider or MCP server the launch baseline holds refuses the whole save,
+  and so does a `providers` or `mcpServers` table the session wrote into `settings.json` that differs from what
+  agents-sandbox provisioned, since pi reads those tables from its other two files alone.
   The settings pi refuses on import — `packages`, foreign extensions, the proxy and shell settings, and what pi
   records about its own use — are named and left out beside a save, and the settings agents-sandbox has not reviewed
   are offered as their own asked lines. Every other change of `models.json` and `mcp.json`, such as a provider's

@@ -730,13 +730,19 @@ func piSelectorConsent(provider string) (Consent, bool) {
 	return Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}, true
 }
 
-// piDefaultToolsConsent is the consent a tools change needs when the save
-// holds an entry the baseline's tools list does not and that does not remove a
-// tool: resolveDefaultTools replaces the set pi starts with by the list's plain
-// entries and adds behind +name, so such an entry rewrites either the narrow
-// set the import installed or the set pi starts with, whatever its effect
-// says, while a removal only narrows and an unchanged list saves itself. The
-// consent row asks once for the whole change.
+// piDefaultToolsConsent is the consent a tools change needs when pi would not
+// start from the tool set the baseline's list resolves to: resolveDefaultTools
+// replaces the set pi starts with by the list's plain names and applies +name
+// and -name in order, so an entry the baseline's list does not hold beside it —
+// a plain or +name entry that rewrites the narrow set the import installed or
+// widens what pi runs, in a held list or a fresh one — and a reordering the
+// fold answers differently, as ["+bash","-bash"] re-spelled to ["-bash","+bash"],
+// ask as one consent. A list that holds the baseline's entries and only runs
+// removals after them, or a fresh one that holds only removals, starts pi from
+// that set minus the named tools and saves itself; against the baseline's empty
+// list, which pi resolves to its empty start, appended removals instead
+// re-ground pi to its default and ask. The consent row asks once for the whole
+// change.
 func piDefaultToolsConsent(
 	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
@@ -750,18 +756,49 @@ func piDefaultToolsConsent(
 	if node.Kind == configdecode.TransferString {
 		entries = []*configdecode.TransferValue{node}
 	}
-	for _, entry := range entries {
+	// An element was encoded with its list, so it encodes alone.
+	digests := make([]string, len(entries))
+	for index, entry := range entries {
+		digests[index], _ = valueDigest(entry)
+	}
+	for index, entry := range entries {
 		if entry.Kind != configdecode.TransferString || piRemovesTool(entry.Scalar) {
 			// A wrong kind is the walk's to refuse, a removal only drops.
 			continue
 		}
-		// An element was encoded with its list, so it encodes alone.
-		digest, _ := valueDigest(entry)
-		if !slices.Contains(held, digest) {
-			return Consent{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "defaultTools"}, true
+		if !slices.Contains(held, digests[index]) {
+			return piDefaultToolsChangeConsent(), true
 		}
 	}
+	if node.Kind != configdecode.TransferArray {
+		// An entry beside its list holds no list of its own to re-ground pi with.
+		return Consent{}, false
+	}
+	comparison, _ := ctx.Baseline.Compare(keyPath, node)
+	if comparison == NodeEqual {
+		// The unchanged list saves itself.
+		return Consent{}, false
+	}
+	if piReorderedToolEntries(digests, held) {
+		return piDefaultToolsChangeConsent(), true
+	}
+	if ctx.Baseline.Holds(keyPath) && len(held) == 0 {
+		return piDefaultToolsChangeConsent(), true
+	}
 	return Consent{}, false
+}
+
+// piDefaultToolsChangeConsent is the consent of a tools change: the save
+// installs a start set pi did not start from at the baseline.
+func piDefaultToolsChangeConsent() Consent {
+	return Consent{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "defaultTools"}
+}
+
+// piReorderedToolEntries reports whether digests and held hold the same element
+// digests, so the list reorders entries pi folds in order: a reordered +name and
+// -name pair answers the fold differently.
+func piReorderedToolEntries(digests, held []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(digests)), held)
 }
 
 // piImageBlockingConsent is the consent a blockImages change needs when the
@@ -955,17 +992,14 @@ func piForeignSettingsTable(keyPath []string) bool {
 	return len(keyPath) == 1 && (keyPath[0] == piUnitProviderKey || keyPath[0] == piMCPServersKey)
 }
 
-// piLeavesForeignSettingsTableOut reports whether the walk deciding keyPath is
-// pi's managed settings.json on a write-back, and the providers or mcpServers
-// table it met there is not there as the baseline holds it. pi reviews these
-// tables in its provider and MCP files alone, so a table the session wrote into
-// settings.json holds nothing pi reads, and the save leaves it out and names it
-// like the settings pi fixed out: the row decisions cannot decide it, so no
-// secret is stored for what it holds and nothing is written either. A table
-// the baseline already holds as settings.json carries it keeps its walk.
-func piLeavesForeignSettingsTableOut(
-	ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue,
-) bool {
+// piRefusesForeignSettingsTable reports whether a write-back refuses its save
+// at the providers or mcpServers table the managed settings.json holds, because
+// it differs from the baseline's: pi reads these tables from its provider and
+// MCP files alone, so a table set aside out of the merged document would walk
+// the changed key and header checks of their entries' rows past its own files
+// as well, and the save no longer holds nothing pi runs. A table the baseline
+// carries unchanged keeps its rows below.
+func piRefusesForeignSettingsTable(ctx *PolicyContext, keyPath []string, node *configdecode.TransferValue) bool {
 	if ctx == nil || ctx.Direction != TransferWriteBack || !piForeignSettingsTable(keyPath) ||
 		ctx.File != piUnit().ManagedPath() {
 		return false
@@ -1019,14 +1053,14 @@ func (piPolicy) Consent(
 }
 
 // Decides finds the first row that decides keyPath; a path no row matches is
-// unreviewed. A foreign settings table that is not there as the baseline holds
-// it is left out ahead of the rows, so a table pi reads from its provider and
-// MCP files alone is never decided inside the managed settings.json.
+// unreviewed. On a write-back, a providers or mcpServers table the managed
+// settings.json holds that differs from the baseline refuses the save ahead of
+// its rows: pi reads these tables from its provider and MCP files alone, and a
+// table walked out of the merged document would keep the changed key and header
+// checks of those files' rows from deciding beside it.
 func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if piLeavesForeignSettingsTableOut(ctx, keyPath, node) {
-		decision := unreviewed()
-		decision.LeftOutSetting = true
-		return decision
+	if piRefusesForeignSettingsTable(ctx, keyPath, node) {
+		return refuse(ReasonWriteBackChanged)
 	}
 	return piTable.decide(keyPath, node, ctx)
 }

@@ -1012,6 +1012,32 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 		entries(stringAt("read"), stringAt("+codemode")), heldTools))
 	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
 		entries(stringAt("read"), stringAt("-bash")), heldTools))
+	// The baseline's empty list is pi's empty start: an appended removal
+	// re-grounds pi to its default instead of narrowing it, while the unchanged
+	// empty list saves itself.
+	emptyListTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{
+		piSettingsPath: `{"defaultTools":[]}`,
+	})}
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("-bash")), emptyListTools))
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, entries(), emptyListTools),
+		"the unchanged list saves itself")
+	// The fold answers a reordering differently, so it asks: pi applies +name
+	// and -name in order.
+	modifierTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{
+		piSettingsPath: `{"defaultTools":["+bash","-bash"]}`,
+	})}
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("-bash"), stringAt("+bash")), modifierTools))
+	orderedTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{
+		piSettingsPath: `{"defaultTools":["read","bash"]}`,
+	})}
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("bash"), stringAt("read")), orderedTools))
+	// A list that holds the baseline's entries and only runs removals after
+	// them narrows what pi starts with, so it saves itself.
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(stringAt("read"), stringAt("bash"), stringAt("-grep")), orderedTools))
 	// Image blocking asks for a baseline-held true that the save switches off.
 	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, numberAt("1"), nil))
 	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonTrue), nil))
