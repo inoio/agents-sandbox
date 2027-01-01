@@ -785,6 +785,12 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 	return head
 }
 
+func reliableStackBaseline(previous sweepContribution) bool {
+	return previous.baseCommit != "" &&
+		previous.mergeBaseCommit != "" &&
+		previous.baseCommit == previous.mergeBaseCommit
+}
+
 func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
 	score := sweepScore{
 		stack:      stackScore(candidate.depth),
@@ -810,6 +816,10 @@ func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
 		candidate.lastReviewedHead,
 	)
 	if err != nil {
+		candidate.score = score
+		return
+	}
+	if candidate.depth > 0 && !reliableStackBaseline(previous) {
 		candidate.score = score
 		return
 	}

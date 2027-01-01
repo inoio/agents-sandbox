@@ -2624,7 +2624,16 @@ func evaluateCandidateScore(t *testing.T, h *sweepHarness) sweepScore {
 }
 
 func sweepComparePayload(lines int, patch string) map[string]any {
-	return map[string]any{
+	return sweepComparePayloadWithCommits(lines, patch, "base-sha", "base-sha")
+}
+
+func sweepComparePayloadWithCommits(
+	lines int,
+	patch string,
+	baseCommit string,
+	mergeBaseCommit string,
+) map[string]any {
+	payload := map[string]any{
 		"files": []any{map[string]any{
 			"filename":  "internal/foo.go",
 			"status":    "modified",
@@ -2633,6 +2642,13 @@ func sweepComparePayload(lines int, patch string) map[string]any {
 			"patch":     patch,
 		}},
 	}
+	if baseCommit != "" {
+		payload["base_commit"] = map[string]any{"sha": baseCommit}
+	}
+	if mergeBaseCommit != "" {
+		payload["merge_base_commit"] = map[string]any{"sha": mergeBaseCommit}
+	}
+	return payload
 }
 
 func TestRequestCoderabbitReviewPreferenceDiscoveryDepth(t *testing.T) {
@@ -2861,6 +2877,113 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 
 		if score.semantic != 3 || score.diff != 3 {
 			t.Fatalf("semantic/diff = %d/%d, want 3/3", score.semantic, score.diff)
+		}
+	})
+
+	t.Run("stacked rewritten parent leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
+		h.addPR(sweepPRFixture{
+			number: 42, head: "new", branch: "upper", base: "lower",
+			files: []string{"internal/child.go"},
+		})
+		h.setReviews(42, review)
+		h.setCompare("lower", "old", map[string]any{
+			"base_commit":       map[string]any{"sha": "old-base"},
+			"merge_base_commit": map[string]any{"sha": "old-merge-base"},
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
+		})
+		h.setCompare(
+			"lower",
+			"new",
+			sweepComparePayloadWithCommits(7, "@@ -0,0 +1,7 @@\n+child", "new-base", "new-base"),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: -2, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("stacked unchanged parent baseline scores changes normally", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
+		h.addPR(sweepPRFixture{
+			number: 42, head: "new", branch: "upper", base: "lower",
+			files: []string{"internal/foo.go"},
+		})
+		h.setReviews(42, review)
+		h.setCompare(
+			"lower",
+			"old",
+			sweepComparePayloadWithCommits(
+				10,
+				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
+				"lower-sha",
+				"lower-sha",
+			),
+		)
+		h.setCompare(
+			"lower",
+			"new",
+			sweepComparePayloadWithCommits(
+				7,
+				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
+				"lower-sha",
+				"lower-sha",
+			),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: -2, functional: 4, semantic: 3, diff: 1}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
+		}
+	})
+
+	t.Run("stacked missing commit SHAs leaves semantic and diff neutral", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
+		h.addPR(sweepPRFixture{
+			number: 42, head: "new", branch: "upper", base: "lower",
+			files: []string{"internal/foo.go"},
+		})
+		h.setReviews(42, review)
+		h.setCompare(
+			"lower",
+			"old",
+			sweepComparePayloadWithCommits(
+				10,
+				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
+				"",
+				"",
+			),
+		)
+		h.setCompare(
+			"lower",
+			"new",
+			sweepComparePayloadWithCommits(
+				7,
+				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
+				"lower-sha",
+				"lower-sha",
+			),
+		)
+
+		score := evaluateCandidateScore(t, h)
+
+		want := sweepScore{stack: -2, functional: 4, semantic: 0, diff: 0}
+		if score != want {
+			t.Fatalf("score = %+v, want %+v", score, want)
 		}
 	})
 }

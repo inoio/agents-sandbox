@@ -122,8 +122,10 @@ type sweepFileContribution struct {
 }
 
 type sweepContribution struct {
-	totalLines int
-	files      map[string]sweepFileContribution
+	totalLines      int
+	baseCommit      string
+	mergeBaseCommit string
+	files           map[string]sweepFileContribution
 }
 
 func compareContribution(
@@ -137,6 +139,12 @@ func compareContribution(
 		return sweepContribution{}, err
 	}
 	var payload struct {
+		BaseCommit struct {
+			SHA string `json:"sha"`
+		} `json:"base_commit"`
+		MergeBaseCommit struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
 		Files []struct {
 			Filename         string `json:"filename"`
 			PreviousFilename string `json:"previous_filename"`
@@ -151,8 +159,10 @@ func compareContribution(
 		return sweepContribution{}, decodeErr
 	}
 	contribution := sweepContribution{
-		totalLines: 0,
-		files:      make(map[string]sweepFileContribution, len(payload.Files)),
+		totalLines:      0,
+		baseCommit:      payload.BaseCommit.SHA,
+		mergeBaseCommit: payload.MergeBaseCommit.SHA,
+		files:           make(map[string]sweepFileContribution, len(payload.Files)),
 	}
 	for _, file := range payload.Files {
 		lines := file.Additions + file.Deletions
