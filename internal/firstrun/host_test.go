@@ -186,19 +186,22 @@ func TestHostFilesFindsProvisionedConfig(t *testing.T) {
 }
 
 // TestHostFilesEnumeratesAUnitMemberTheRulesLeaveOut pins that the strict probe
-// reads pi's models.json even though pi's drop-in rules name it nowhere: it is
-// a unit member the seed reviews whole, so a models-only host gets the offer.
-// Without the strict switch, and with the file absent, nothing is enumerated.
+// reads pi's models.json and mcp.json even though pi's drop-in rules name them
+// nowhere: they are unit members the seed reviews whole, so a host with only
+// one of them gets the offer. Without the strict switch, and with the files
+// absent, nothing is enumerated.
 func TestHostFilesEnumeratesAUnitMemberTheRulesLeaveOut(t *testing.T) {
 	pi, ok := agent.Lookup("pi")
 	require.True(t, ok, "pi is registered")
 
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, piModelsRelPath, `{"providers":{}}`)
+	writeHostFile(t, hostHome, ".pi/agent/mcp.json", `{"mcpServers":{}}`)
 	writeHostFile(t, hostHome, ".pi/agent/settings.json", `{"theme":"dark"}`)
 
 	files, hash := HostFiles(pi, hostHome, true)
 	want := []string{
+		filepath.Join(hostHome, ".pi/agent/mcp.json"),
 		filepath.Join(hostHome, ".pi/agent/models.json"),
 		filepath.Join(hostHome, ".pi/agent/settings.json"),
 	}
@@ -207,8 +210,8 @@ func TestHostFilesEnumeratesAUnitMemberTheRulesLeaveOut(t *testing.T) {
 	}
 	require.NotEmpty(t, hash)
 
-	// Without the strict switch, and with the file absent, models.json is not
-	// enumerated: the heuristic seed has no review for it.
+	// Without the strict switch, and with the files absent, the unit members
+	// are not enumerated: the heuristic seed has no review for them.
 	_, nonStrict := HostFiles(pi, t.TempDir(), false)
 	require.Empty(t, nonStrict)
 	_, noFile := HostFiles(pi, t.TempDir(), true)
@@ -574,15 +577,16 @@ func TestHostFilesKeepsOnlyTheUnitBesideTheSeedableFiles(t *testing.T) {
 	require.NotEqual(t, emptyDigest, overCapDigest, "an over-cap member does not hash like an empty one")
 }
 
-// TestHostFilesFindsPiSettingsAndModels pins that the strict seed reads pi's
-// settings file and its providers file: the login store and keybindings stay
-// outside the unit on every path, and models.json is enumerated beside the
-// rules although the drop-in never selects it.
-func TestHostFilesFindsPiSettingsAndModels(t *testing.T) {
+// TestHostFilesFindsPiSettingsModelsAndMCP pins that the strict seed reads pi's
+// settings, provider and MCP files: the login store and keybindings stay
+// outside the unit on every path, and models.json and mcp.json are enumerated
+// beside the rules although the drop-in never selects them.
+func TestHostFilesFindsPiSettingsModelsAndMCP(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".pi/agent/settings.json", `{"theme":"dark"}`)
 	writeHostFile(t, hostHome, ".pi/agent/auth.json", `{"openai":{"type":"api_key"}}`)
 	writeHostFile(t, hostHome, ".pi/agent/models.json", `{"providers":{"stub":{"apiKey":"sk-kept"}}}`)
+	writeHostFile(t, hostHome, ".pi/agent/mcp.json", `{"mcpServers":{}}`)
 	writeHostFile(t, hostHome, ".pi/agent/keybindings.json", `{"bind":1}`)
 	a, ok := agent.Lookup("pi")
 	require.True(t, ok)
@@ -590,16 +594,16 @@ func TestHostFilesFindsPiSettingsAndModels(t *testing.T) {
 	files, _ := HostFiles(a, hostHome, true)
 
 	require.Equal(t, []string{
+		filepath.Join(hostHome, ".pi/agent/mcp.json"),
 		filepath.Join(hostHome, ".pi/agent/models.json"),
 		filepath.Join(hostHome, ".pi/agent/settings.json"),
 	}, files)
 }
 
-// TestHostFilesOffersNoPiSeedForAMcpOnlyHost pins the plan's cut so far: a
-// host that holds only pi's MCP file gets no host-seed offer, because the
-// unit is settings.json and models.json until mcp.json's rows land (PR 4).
-// A models-only host sees the offer since the providers file joined the unit.
-func TestHostFilesOffersNoPiSeedForAMcpOnlyHost(t *testing.T) {
+// TestHostFilesOffersPiSeedForAMcpOnlyHost pins that a host holding only pi's
+// MCP file gets the offer under the strict switch, because mcp.json is a unit
+// member, and no offer without it.
+func TestHostFilesOffersPiSeedForAMcpOnlyHost(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".pi/agent/mcp.json", `{"mcpServers":{}}`)
 	a, ok := agent.Lookup("pi")
@@ -607,8 +611,11 @@ func TestHostFilesOffersNoPiSeedForAMcpOnlyHost(t *testing.T) {
 
 	files, digest := HostFiles(a, hostHome, true)
 
-	require.Nil(t, files)
-	require.Empty(t, digest)
+	require.Equal(t, []string{filepath.Join(hostHome, ".pi/agent/mcp.json")}, files)
+	require.NotEmpty(t, digest)
+	nonStrictFiles, nonStrictDigest := HostFiles(a, hostHome, false)
+	require.Nil(t, nonStrictFiles)
+	require.Empty(t, nonStrictDigest)
 }
 
 // TestHostFilesSkipsADirectoryAtAStrictUnitMemberPath pins that a strict-only
