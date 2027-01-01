@@ -44,6 +44,4 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2027-01-01-claude-mcp-import.md`
   - Description: Plan for #1772: import claude-code's user-scope MCP servers into a launcher `mcp.json` merged into the VM `~/.claude.json`.
   - Read If: #1772; claude-code MCP servers; a host import or launcher write involving `~/.claude.json`.
-- `plans/2027-01-01-coderabbit-review-preference.md`, `plans/2027-01-01-coderabbit-review-preference-plan.md`
-  - Description: Design and TDD plan for preferring lower-stack, functional, larger-diff, semantic PRs in `request-coderabbit-review` selection.
-  - Read If: Changing `request-coderabbit-review` selection/order or the preference score in `internal/devtool/coderabbit`.
+
