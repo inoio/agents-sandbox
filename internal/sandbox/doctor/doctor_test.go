@@ -123,6 +123,23 @@ func TestCheckMsbIgnoresMsbHomeAndMsbPathEnv(t *testing.T) {
 	}
 }
 
+func TestCheckMsbReportsTheShortRuntimeHomeWhenTheDefaultIsTooLongForSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	mockEnsureInstalled(t, false)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	warnings, err := checkMsb(context.Background())
+	if err != nil {
+		t.Fatalf("checkMsb() error = %v", err)
+	}
+	want := filepath.Join(longHome, ".asb", "msb", "bin")
+	if joined := strings.Join(warnings, " "); !strings.Contains(joined, want) {
+		t.Errorf("checkMsb() = %q, want it to name the short runtime home %q", joined, want)
+	}
+}
+
 // TestCheckMsbReportsImageCacheMarker covers the msb check's image-cache line:
 // the marker lives under the private microsandbox home and records the runtime
 // version that last refreshed the cache, so a marker equal to the pinned runtime
