@@ -32,7 +32,8 @@ func TestNotImportedReportGroupsByFileInTheOrderSeen(t *testing.T) {
 		"    mcp_servers.jira: you left it out\n"+
 		"  /c/claude/skills/release\n"+
 		"    skill `skills/release`: you left it out\n"+
-		"To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.\n"+
+		"To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, "+
+		"copy it into the listed directory.\n"+
 		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, "+
 		"then run `agents-sandbox run --agent codex --setup`.", report)
 }
@@ -53,6 +54,56 @@ func TestNotImportedReportIsEmptyWhenEverythingWasImported(t *testing.T) {
 	t.Parallel()
 
 	require.Empty(t, notImportedReport("codex", firstrun.SeedResult{}))
+}
+
+// TestNotImportedReportShowsTheClaudeMCPServersAndHowToAddOne pins the state
+// file's lines: each server the report names under its host path, one per
+// line, and the lines tell how to add one in the sandbox.
+func TestNotImportedReportShowsTheClaudeMCPServersAndHowToAddOne(t *testing.T) {
+	t.Parallel()
+
+	reason := "not copied; to add one, run `claude mcp add --scope user` in the sandbox"
+	report := notImportedReport("claude-code", firstrun.SeedResult{NotImported: []firstrun.NotImported{
+		{Item: "MCP server `github-mcp`", Reason: reason, File: "/home/you/.claude.json"},
+		{Item: "MCP server `value-store`", Reason: reason, File: "/home/you/.claude.json"},
+	}})
+
+	if diff := cmp.Diff([]string{
+		"These parts of your host config were not imported:",
+		"  /home/you/.claude.json",
+		"    MCP server `github-mcp`: " + reason,
+		"    MCP server `value-store`: " + reason,
+		"To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, " +
+			"copy it into the listed directory.",
+		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
+			"then run `agents-sandbox run --agent claude-code --setup`.",
+	}, strings.Split(report, "\n")); diff != "" {
+		t.Errorf("report lines (-want +got):\n%s", diff)
+	}
+}
+
+// TestNotImportedReportBoundsTheClaudeServerLines pins that many servers of
+// the state file are bounded like the other parts of one file: the count grows
+// by one per server and the bound hides the rest, where the state-file file
+// group is not a long line.
+func TestNotImportedReportBoundsTheClaudeServerLines(t *testing.T) {
+	t.Parallel()
+
+	parts := make([]firstrun.NotImported, 0, maxReportedPerFile+1)
+	for range maxReportedPerFile + 1 {
+		parts = append(parts, firstrun.NotImported{
+			Item:   "MCP server `s`",
+			Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+			File:   "/home/you/.claude.json",
+		})
+	}
+
+	report := notImportedReport("claude-code", firstrun.SeedResult{NotImported: parts})
+
+	lines := strings.Split(report, "\n")
+	require.Len(t, lines, 1+1+maxReportedPerFile+1+2)
+	require.Equal(t, "    and 1 more", lines[len(lines)-3])
+	require.Contains(t, report, "run `claude mcp add --scope user` in the sandbox")
 }
 
 func TestImportSummaryAnswersWhyEachSettingIsLeftOut(t *testing.T) {
