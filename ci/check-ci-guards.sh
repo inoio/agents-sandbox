@@ -393,7 +393,7 @@ assert_paths_ignore_blocks() {
 
 assert_canonical internal/devtool/classify/rules.go "$(globs_from_changes_regex | LC_ALL=C sort -u)"
 assert_paths_ignore_blocks mutation.yml "$MUTATION_YML" 1
-assert_paths_ignore_blocks codeql.yml "$CODEQL_YML" 2
+assert_paths_ignore_blocks codeql.yml "$CODEQL_YML" 1
 assert_canonical check-changelog.sh "$(globs_from_changelog_check | LC_ALL=C sort -u)"
 
 docs_pattern="$(raw_constant "$CLASSIFY_RULES" DocsPattern || true)"
@@ -964,6 +964,33 @@ top_level_on_block() {
 if block_matches "$(top_level_on_block "$CI_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
   report "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)"
 fi
+
+FUZZ_YML="$ROOT/.github/workflows/fuzz.yml"
+if [[ -f "$FUZZ_YML" ]]; then
+  fuzz_on="$(top_level_on_block "$FUZZ_YML")"
+  if block_matches "$fuzz_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+    report "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)"
+  fi
+  if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+    report "fuzz.yml: missing a schedule trigger"
+  fi
+  if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?workflow_dispatch[\"']?[[:space:]]*:"; then
+    report "fuzz.yml: missing a workflow_dispatch trigger"
+  fi
+fi
+
+codeql_on="$(top_level_on_block "$CODEQL_YML")"
+if block_matches "$codeql_on" "^[[:space:]]*[\"']?push[\"']?[[:space:]]*:"; then
+  report "codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)"
+fi
+for trigger in pull_request schedule workflow_dispatch; do
+  if ! block_matches "$codeql_on" "^[[:space:]]*[\"']?${trigger}[\"']?[[:space:]]*:"; then
+    report "codeql.yml: missing a ${trigger} trigger"
+  fi
+done
+codeql_matrix_line="include: \${{ fromJSON(github.event_name == 'pull_request' && '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"}]' || '[{\"language\":\"actions\",\"build-mode\":\"none\"},{\"language\":\"go\",\"build-mode\":\"autobuild\"},{\"language\":\"ruby\",\"build-mode\":\"none\"}]') }}"
+contains_trimmed_line "$CODEQL_YML" "$codeql_matrix_line" \
+  || report "codeql.yml: the matrix does not keep ruby off pull_request"
 
 NIGHTLY_YML="$ROOT/.github/workflows/nightly.yml"
 if [[ ! -f "$NIGHTLY_YML" ]]; then

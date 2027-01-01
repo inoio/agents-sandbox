@@ -78,6 +78,44 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' is missing a job-level timeout-minutes")
 	})
 
+	t.Run("fuzz.yml reintroducing a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/fuzz.yml",
+			"on:\n  schedule:\n",
+			"on:\n  push:\n    branches: [main]\n  schedule:\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	})
+
+	t.Run("codeql.yml reintroducing a push trigger", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"on:\n  pull_request:\n",
+			"on:\n  push:\n    branches: [main]\n  pull_request:\n",
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"codeql.yml: has a push trigger (scanning is PR, weekly schedule, and dispatch only)",
+		)
+	})
+
+	t.Run("codeql.yml running ruby on pull_request", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"github.event_name == 'pull_request' &&",
+			"github.event_name != 'pull_request' &&",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: the matrix does not keep ruby off pull_request")
+	})
+
 	t.Run("codeql.yml adding an entry", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -99,8 +137,8 @@ func TestCIGuards(t *testing.T) {
 	t.Run("codeql.yml losing a whole paths-ignore block", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/codeql.yml", ciGuardsCodeQLPullRequestBlock, "")
-		ciGuardsExpect(t, f.root, 1, "expected 2 paths-ignore block")
+		f.replace(".github/workflows/codeql.yml", ciGuardsCodeQLPathsIgnoreBlock, "")
+		ciGuardsExpect(t, f.root, 1, "expected 1 paths-ignore block")
 	})
 
 	t.Run("classifier regex renaming an entry", func(t *testing.T) {
@@ -1479,6 +1517,7 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write("internal/devtool/classify/classify.go", ciGuardsClassifyGoContent)
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
 	f.write(".github/workflows/nightly.yml", ciGuardsNightlyContent)
+	f.write(".github/workflows/fuzz.yml", ciGuardsFuzzContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
@@ -1662,9 +1701,30 @@ func ciGuardsIsJobKey(line string) bool {
 	return true
 }
 
-// ciGuardsCodeQLPullRequestBlock is codeql.yml's second paths-ignore block (the
+// ciGuardsFuzzContent is the fixture fuzz.yml with schedule and dispatch only.
+const ciGuardsFuzzContent = `name: fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+  fuzz:
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+`
+
+// ciGuardsCodeQLPathsIgnoreBlock is codeql.yml's only paths-ignore block (the
 // pull_request trigger), removed whole by one case.
-const ciGuardsCodeQLPullRequestBlock = `  pull_request:
+const ciGuardsCodeQLPathsIgnoreBlock = `  pull_request:
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2128,22 +2188,9 @@ jobs:
       - run: make vulncheck
 `
 
-// ciGuardsCodeQLContent is the fixture codeql.yml, carrying the same list under
-// both push and pull_request.
+// ciGuardsCodeQLContent is the fixture codeql.yml, carrying the list only under
+// pull_request and the schedule/dispatch-only ruby matrix line.
 const ciGuardsCodeQLContent = `on:
-  push:
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.operator-shared/**'
-      - 'Formula/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.agents-sandbox/**'
-      - '.agents/**'
-      - '.idea/**'
-      - 'opencode.jsonc'
-      - '.gitignore'
-      - '.coderabbit.yaml'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -2157,6 +2204,17 @@ const ciGuardsCodeQLContent = `on:
       - 'opencode.jsonc'
       - '.gitignore'
       - '.coderabbit.yaml'
+  schedule:
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"}]' || '[{"language":"actions","build-mode":"none"},{"language":"go","build-mode":"autobuild"},{"language":"ruby","build-mode":"none"}]') }}
 `
 
 // ciGuardsChangelogContent is the fixture ci/check-changelog.sh. It mirrors the
