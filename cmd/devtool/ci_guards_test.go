@@ -215,6 +215,13 @@ func TestRunCIGuardsViolations(t *testing.T) {
 			wantStatus: 0,
 		},
 		{
+			name:       "single violation",
+			violations: []string{"only"},
+			wantStatus: 1,
+			wantStdout: "ci-guards: 1 violation(s) found\n",
+			wantStderr: "ci-guards: only\n",
+		},
+		{
 			name:       "violations",
 			violations: []string{"first", "second\n    + diff"},
 			wantStatus: 1,
