@@ -711,8 +711,8 @@ func QuitUntilMarker(ses *Session, key []byte, marker string, budget time.Durati
 			nextPress = time.Now().Add(quitIntervalAfterPress(presses))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)",
-				marker, budget, key, presses, harnessLeft)
+			return fmt.Errorf("%q never appeared within %s (presses of %#x: %d, harness left: %t)\noutput tail:\n%s",
+				marker, budget, key, presses, harnessLeft, ses.QuitOutputTail())
 		}
 		// gomutants:disable-next-line STATEMENT_REMOVE reason="the sleep only sets the poll cadence; without it the loop polls faster with the same outcome"
 		time.Sleep(ptyPollInterval) //testenv:allow polls a live pty

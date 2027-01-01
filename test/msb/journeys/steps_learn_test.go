@@ -199,6 +199,109 @@ func TestStepAssertLearnArtefactGone(t *testing.T) {
 	}
 }
 
+// quitTestContext builds a learn-quit context around a fake launcher whose
+// shell client prints a canned process list, recording the step's logs.
+func quitTestContext(t *testing.T, ses *driver.Session, tb *recordingTB) *Context {
+	t.Helper()
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	const shellCommand = "printf 'dev@vm$ '; dd bs=1 count=1 >/dev/null 2>&1; " +
+		"printf 'PID PPID STAT WCHAN COMM ARGS\\n123 1 S 0:00 codex /opt/codex\\n'; exit 0"
+	launcher := "#!/bin/sh\nif [ \"$1\" = shell ]; then\n  " + shellCommand + "\nfi\nexit 9\n"
+	if err := os.WriteFile(binary, []byte(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return &Context{
+		TB:            tb,
+		Root:          root,
+		Home:          t.TempDir(),
+		Project:       root,
+		Binary:        binary,
+		Agent:         codexAgentName,
+		Spec:          driver.Spec{QuitKey: []byte{driver.CtrlD}},
+		TimeoutFactor: 0.02,
+		Session:       ses,
+	}
+}
+
+// TestStepQuitLogsProcessDiagnosticsWhenThePromptNeverAppears pins that a quit
+// timeout reports the raw output tail in the step error and logs the VM's
+// process list, without replacing the active session.
+func TestStepQuitLogsProcessDiagnosticsWhenThePromptNeverAppears(t *testing.T) {
+	t.Parallel()
+	ses := driver.MustStartUnderPTY(t, "", nil,
+		"sh", "-c",
+		`stty raw -echo; printf '\033[?1049h\033[2J\033[1;1Hhello\033[2;1Hstub default'; sleep 30`)
+	t.Cleanup(ses.Close)
+	if err := ses.WaitForMarker("stub default", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	tb := &recordingTB{}
+	ctx := quitTestContext(t, ses, tb)
+
+	err := StepQuit().Run(ctx)
+	if err == nil {
+		t.Fatal("StepQuit = nil error, want the quit timeout")
+	}
+	for _, want := range []string{"output tail:", "hello", "stub default"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("StepQuit error = %q, want %q", err, want)
+		}
+	}
+	if ctx.Session != ses {
+		t.Error("StepQuit diagnostics replaced the journey's active session")
+	}
+	joined := strings.Join(tb.logs, "\n")
+	for _, want := range []string{
+		"quit diagnostics",
+		"123 1 S 0:00 codex /opt/codex",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("diagnostics logs = %q, want %q", joined, want)
+		}
+	}
+}
+
+// TestStepQuitLogsNothingWhenTheHarnessQuits pins that a successful quit leaves
+// the diagnostics alone.
+func TestStepQuitLogsNothingWhenTheHarnessQuits(t *testing.T) {
+	t.Parallel()
+	ses := driver.MustStartUnderPTY(t, "", nil,
+		"sh", "-c",
+		`printf READY; stty raw -echo; printf '`+learnExitPromptMarker+`'; sleep 30`)
+	t.Cleanup(ses.Close)
+	if err := ses.WaitForMarker(learnExitPromptMarker, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	tb := &recordingTB{}
+	ctx := quitTestContext(t, ses, tb)
+
+	if err := StepQuit().Run(ctx); err != nil {
+		t.Fatalf("StepQuit = %v, want nil", err)
+	}
+	if joined := strings.Join(tb.logs, "\n"); strings.Contains(joined, "quit diagnostics") {
+		t.Errorf("diagnostics logs = %q, want none after a successful quit", joined)
+	}
+}
+
+// TestStepQuitSkipsDiagnosticsWhenTheSessionExited pins that a session which
+// exited before the prompt reports its exit without running the VM diagnostics.
+func TestStepQuitSkipsDiagnosticsWhenTheSessionExited(t *testing.T) {
+	t.Parallel()
+	ses := driver.MustStartUnderPTY(t, "", nil, "sh", "-c", "exit 3")
+	t.Cleanup(ses.Close)
+	tb := &recordingTB{}
+	ctx := quitTestContext(t, ses, tb)
+
+	err := StepQuit().Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "session exited before") {
+		t.Fatalf("StepQuit = %v, want the exited-before-prompt error", err)
+	}
+	if joined := strings.Join(tb.logs, "\n"); strings.Contains(joined, "quit diagnostics") {
+		t.Errorf("diagnostics logs = %q, want none for an exited session", joined)
+	}
+}
+
 func TestExitChoiceLabelNamesThePromptsChoices(t *testing.T) {
 	t.Parallel()
 	for key, want := range map[string]string{

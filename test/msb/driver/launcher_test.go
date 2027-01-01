@@ -421,6 +421,41 @@ func TestQuitUntilMarkerReportsWhyItStopped(t *testing.T) {
 	}
 }
 
+// TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail pins the timeout diagnostic:
+// the error carries the last stretch of the raw output, ANSI stripped, past the
+// short tail every other error quotes, so a TUI that ignored the quit keys is
+// visible as it was printed.
+func TestQuitUntilMarkerTimeoutQuotesTheRawOutputTail(t *testing.T) {
+	t.Parallel()
+	// The filler puts the screen's last line beyond the short tail's reach: a
+	// timeout quoting the short tail would have cut the filler's start away.
+	filler := strings.Repeat("x", 1200)
+	ses := startRawSession(t,
+		`printf READY; stty raw -echo; `+
+			`printf '\033[?1049h`+filler+`\033[2Jtail-of-the-screen'; sleep 30`)
+	if err := ses.WaitForMarker("tail-of-the-screen", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	err := QuitUntilMarker(ses, []byte{CtrlD}, "SAVE_PROMPT", 300*time.Millisecond)
+	if err == nil {
+		t.Fatal("QuitUntilMarker = nil error, want a timeout")
+	}
+	message := err.Error()
+	for _, want := range []string{
+		"output tail:",
+		filler,
+		"tail-of-the-screen",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("QuitUntilMarker error = %q, want %q", message, want)
+		}
+	}
+	if strings.Contains(message, "\x1b") {
+		t.Errorf("QuitUntilMarker error = %q, want no escape sequences in the quoted tail", message)
+	}
+}
+
 // TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds pins that the
 // prebuild pays the one-time image-cache refresh once every image loaded, so the
 // first harness start does not run the multi-GB refresh inside its readiness
