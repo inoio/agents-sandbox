@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s workspace trust, and the `ANTHROPIC_API_KEY` placeholder approval claude-code''s key question gets.'
-read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`, `reprovision.stateDefaultsFor`/`mergeStateDefaults`/`setKeys`/`materializeStateDefaults`, claude-code''s workspace-trust or `customApiKeyResponses` pre-approval; or diagnosing an agent''s question the launcher pre-answered (or one that came back).'
+description: 'Contract for the launcher-set keys in an agent''s own state file: the `StateDefaulter` capability and its fill-missing merge, claude-code''s workspace trust, the `ANTHROPIC_API_KEY` placeholder approval, and its launcher-owned `mcpServers` table with its recorded base.'
+read_if: 'Changing `agent.StateDefaulter`/`StateDefault`/`agent.IfAbsent`/`agent.LauncherTable`, `reprovision.stateDefaultsFor`/`mergeStateDefaults`/`mergeStateDefault`/`setKeys`/`setOwnedEntries`/`loadLauncherTable`/`materializeStateDefaults`, claude-code''s workspace-trust or `customApiKeyResponses` pre-approval or `claude/mcp.json`; or diagnosing an agent''s question the launcher pre-answered (or one that came back), a lost or re-added MCP server, or a mirrored `claude/mcp.json`.'
 ---
 
 # Agent state defaults
@@ -16,8 +16,18 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
 - **A whole value applies only while its key is missing** (`agent.IfAbsent`, a value in an `agent.StateDefault.Keys`
   table): it is set in one piece, never descended into, so a value the agent already stored at that key stays
   byte-for-byte, whatever it holds.
+- **A launcher-owned table merges whole entries and removes dropped ones** (`agent.LauncherTable`): the table at `Key`
+  of the named launcher config-dir file is read from every scope in order, later scopes winning whole entries by name,
+  and merged into `Key` of the state file. The launcher owns each named entry as a whole: a changed entry replaces the
+  live value, every other key and every foreign entry stays, and the entries written are recorded as the base beside the
+  state file (`mainConfigBasePath`), so an entry recorded in the base that the launcher no longer sets is removed. The
+  file is not mirrored into the agent's VM config dir. A launcher file that cannot be read or whose table is not a JSON
+  object is skipped with a warning while the other scopes still merge. A state file that cannot be read or is not a
+  JSON object is left alone with a warning, base untouched; a write only happens when the merged document differs, by
+  rename with mode 0600 and exact numbers preserved.
 - **claude-code's `~/.claude.json` defaults.** `projects["/workspace"].hasTrustDialogAccepted: true` pre-answers the
-  folder-trust question for the directory the user chose on the host, and the VM is the isolation boundary (#780). And
+  folder-trust question for the directory the user chose on the host, and the VM is the isolation boundary (#780). Its
+  launcher-owned table is `mcpServers` from `claude/mcp.json` in the launcher config scopes.
   `customApiKeyResponses.approved` gains the `${ANTHROPIC_API_KEY}` placeholder, declared as a whole value
   (`agent.IfAbsent`, #1773): claude-code asks once whether to use an API key from its environment and remembers the
   answer by the key's last 20 characters — the placeholder is 20 characters and the only value `ANTHROPIC_API_KEY`

@@ -155,6 +155,24 @@ func TestClaudeCodePreAcceptsTheWorkspaceTrust(t *testing.T) {
 // only value ANTHROPIC_API_KEY takes in the VM and no real key can match it, so
 // the launcher pre-approves it unconditionally: every run's defaults carry the
 // approval beside the trust.
+// TestClaudeCodeDeclaresItsLauncherMCPTable pins that claude-code's state
+// default names the launcher file and state-file key whose entries are merged
+// into ~/.claude.json.
+func TestClaudeCodeDeclaresItsLauncherMCPTable(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	defaulter, ok := agent.AsStateDefaulter(a)
+	if !ok {
+		t.Fatal("claude-code should implement StateDefaulter")
+	}
+	defaults := defaulter.StateDefaults()
+	if len(defaults) != 1 || defaults[0].LauncherTable == nil {
+		t.Fatalf("StateDefaults = %+v, want one default with a launcher table", defaults)
+	}
+	if *defaults[0].LauncherTable != (agent.LauncherTable{File: "mcp.json", Key: "mcpServers"}) {
+		t.Errorf("LauncherTable = %+v, want mcp.json's mcpServers table", *defaults[0].LauncherTable)
+	}
+}
+
 func TestClaudeCodePreApprovesTheEnvKeyPlaceholder(t *testing.T) {
 	a, _ := agent.Lookup("claude-code")
 	defaulter, ok := agent.AsStateDefaulter(a)

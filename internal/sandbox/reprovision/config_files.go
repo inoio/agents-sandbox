@@ -383,8 +383,10 @@ func LoadConfigFilesForHost(
 	if err != nil {
 		return nil, err
 	}
+	stateDefaults := stateDefaultsFor(a.Profile, vmHome)
+	loadLauncherTables(stateDefaults, orderedSourceDirs(src), ui)
 
-	mirrorEntries := subject.buildMirror(src)
+	mirrorEntries := subject.buildMirror(src, stateOwnedFiles(stateDefaults)...)
 	mirror, mirrorModes := mirrorMaps(mirrorEntries)
 	mirrorHostPaths := make(map[string]string, len(mirrorEntries))
 	for path, entry := range mirrorEntries {
@@ -442,7 +444,7 @@ func LoadConfigFilesForHost(
 		Hooks:               hooks,
 		HostHome:            hostHome,
 		Keys:                keys,
-		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
+		StateDefaults:       stateDefaults,
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
 	}, nil
 }
@@ -674,14 +676,14 @@ func (s configSubject) buildMergedConfig(src ConfigSource, overrides map[string]
 // the user and project <agent> config dirs that is neither a top-level snippet
 // match nor a top-level config-family name, keyed by VM path under the agent's
 // VM config directory. A subject without a merger has no mirror.
-func (s configSubject) buildMirror(src ConfigSource) map[string]config.MirrorEntry {
+func (s configSubject) buildMirror(src ConfigSource, excludedFiles ...string) map[string]config.MirrorEntry {
 	if s.merger == nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="the caller only ranges over the map, so an empty and a nil map read the same"
 		return map[string]config.MirrorEntry{}
 	}
 	entries := config.ScanMirror(
 		s.snippetPattern,
-		s.familyNames,
+		slices.Concat(s.familyNames, excludedFiles),
 		orderedSourceDirs(src),
 		filepath.Dir(s.vmConfigPath),
 	)
@@ -757,17 +759,19 @@ func Describe(
 	}
 	subject := resolveConfigSubject(resolved, vmHome)
 	hostFiles := subject.hostFilesFromProvisioner(hostHome, cf)
-	return cf.Merged, cf.Sources, hostFiles, subject.mirrorFilesFromConfig(cf.Source), cf.Skipped, cf.Source, nil
+	return cf.Merged, cf.Sources, hostFiles,
+		subject.mirrorFilesFromConfig(cf.Source, stateOwnedFiles(cf.StateDefaults)...),
+		cf.Skipped, cf.Source, nil
 }
 
 // mirrorFilesFromConfig returns the mirror display records for the subject.
-func (s configSubject) mirrorFilesFromConfig(src ConfigSource) []MirrorFile {
+func (s configSubject) mirrorFilesFromConfig(src ConfigSource, excludedFiles ...string) []MirrorFile {
 	if s.merger == nil {
 		return nil
 	}
 	entries := config.ScanMirror(
 		s.snippetPattern,
-		s.familyNames,
+		slices.Concat(s.familyNames, excludedFiles),
 		orderedSourceDirs(src),
 		filepath.Dir(s.vmConfigPath),
 	)

@@ -133,8 +133,6 @@ func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
 	}
 }
 
-// claude-code's MCP server is declared in the project: the step writes the
-// project file and the approving settings snippet.
 func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
 	t.Parallel()
 	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: Harness{}}); err == nil ||
@@ -167,20 +165,19 @@ func TestMCPConnectionCheckReportsACommandItCouldNotSend(t *testing.T) {
 	}
 }
 
-func TestDeclareMCPServerWritesProjectFilesAndSnippets(t *testing.T) {
+func TestDeclareMCPServerWritesClaudeLauncherMCPFile(t *testing.T) {
 	t.Parallel()
 	c := &Context{TB: t, Agent: claudeCodeAgentName, Home: t.TempDir(), Project: t.TempDir()}
 	const url = "https://host.microsandbox.internal:1/mcp"
 	if err := declareMCPServer(c, *claudeCodeHarness.MCP, url); err != nil {
 		t.Fatal(err)
 	}
-	project, err := os.ReadFile(filepath.Join(c.Project, ".mcp.json"))
-	if err != nil || !strings.Contains(string(project), url) {
-		t.Errorf(".mcp.json = %q (%v), want the server's URL", project, err)
+	content, err := os.ReadFile(filepath.Join(c.Home, "config", "agents-sandbox", "claude", "mcp.json"))
+	if err != nil || !strings.Contains(string(content), url) {
+		t.Errorf("mcp.json = %q (%v), want the server's URL", content, err)
 	}
-	matches, _ := filepath.Glob(filepath.Join(c.Home, "*", "*", "*", claudeCodeMCPSnippet))
-	if len(matches) != 1 {
-		t.Errorf("the approving snippet %s was not seeded under the home: %v", claudeCodeMCPSnippet, matches)
+	if _, err := os.Stat(filepath.Join(c.Project, ".mcp.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("project .mcp.json stat = %v, want no project declaration", err)
 	}
 }
 
@@ -361,7 +358,9 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := os.WriteFile(projectFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	projectOnly := MCPFacts{ProjectFiles: claudeCodeHarness.MCP.ProjectFiles}
+	projectOnly := MCPFacts{ProjectFiles: func(string, string) map[string]string {
+		return map[string]string{".mcp.json": "{}"}
+	}}
 	if err := declareMCPServer(
 		&Context{Agent: claudeCodeAgentName, Project: projectFile},
 		projectOnly,
@@ -529,14 +528,14 @@ func TestProbeHostLoopbackCallbackPortErrorsAndIPv6Handling(t *testing.T) {
 	})
 }
 
-func TestSeedAgentSnippetsSkipsAnEmptyMap(t *testing.T) {
+func TestSeedAgentConfigFilesSkipsAnEmptyMap(t *testing.T) {
 	t.Parallel()
 	c := &Context{TB: t, Agent: "nonexistent-agent", Home: t.TempDir()}
-	if err := seedAgentSnippets(c, nil); err != nil {
-		t.Fatalf("seedAgentSnippets(nil) = %v, want nil for an empty snippet set", err)
+	if err := seedAgentConfigFiles(c, nil); err != nil {
+		t.Fatalf("seedAgentConfigFiles(nil) = %v, want nil for an empty set", err)
 	}
-	if err := seedAgentSnippets(c, map[string]string{"config.yml": "x"}); err == nil ||
+	if err := seedAgentConfigFiles(c, map[string]string{"config.yml": "x"}); err == nil ||
 		!strings.Contains(err.Error(), "unknown agent") {
-		t.Fatalf("seedAgentSnippets(nonempty) = %v, want unknown-agent error", err)
+		t.Fatalf("seedAgentConfigFiles(nonempty) = %v, want unknown-agent error", err)
 	}
 }

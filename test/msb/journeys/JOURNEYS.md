@@ -1044,6 +1044,8 @@ Scenario: mcp-oauth-login
   Then the harness TUI comes up
   # check
   And the launcher boots the stopped VM again
+  # check
+  And claude mcp list shows the launcher's MCP server, only on claude-code
   When the harness checks the MCP connection when startup is lazy
   # check
   And the harness calls the MCP server with the sign-in's token

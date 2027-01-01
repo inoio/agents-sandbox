@@ -268,7 +268,8 @@ claude-code: the list also covers the MCP servers of `~/.claude.json`, the file 
 relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
 there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
 withheld, and such a server's line names no server. To add one in the sandbox, run `claude mcp add --scope user`
-there. Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
+there, or put it in a launcher `claude/mcp.json` (see [Claude Code MCP servers]({% link configuration/agent.md %}#claude-code-mcp-servers)).
+Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
 bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
 line.
 

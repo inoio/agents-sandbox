@@ -31,7 +31,7 @@ func TestEveryDrivenHarnessHasAnAdapter(t *testing.T) {
 }
 
 // Each MCP adapter declares the server where its harness reads it: a home file,
-// a snippet the launcher merges, or a project file.
+// a snippet the launcher merges, a launcher file, or a project file.
 func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
 	t.Parallel()
 	const url = "https://host.microsandbox.internal:1/mcp"
@@ -58,6 +58,11 @@ func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
 				declared = declared || strings.Contains(content, url)
 			}
 		}
+		if mcp.LauncherFiles != nil {
+			for _, content := range mcp.LauncherFiles(stubMCPServerName, url) {
+				declared = declared || strings.Contains(content, url)
+			}
+		}
 		if mcp.ProjectFiles != nil {
 			for _, content := range mcp.ProjectFiles(stubMCPServerName, url) {
 				declared = declared || strings.Contains(content, url)
@@ -69,7 +74,7 @@ func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
 			}
 		}
 		if !declared {
-			t.Errorf("%s: no home file, snippet, or project file names the server's URL", name)
+			t.Errorf("%s: no home file, snippet, launcher file, or project file names the server's URL", name)
 		}
 	}
 }

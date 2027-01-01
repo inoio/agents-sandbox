@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -102,24 +103,31 @@ func probeHostLoopbackCallbackPort() (int, error) {
 	return port, nil
 }
 
-// seedAgentSnippets writes launcher snippets into the journey's agent config
-// dir, the same way declareMCPServer and StepConfigureLauncherEnv seed them.
-func seedAgentSnippets(c *Context, snippets map[string]string) error {
-	if len(snippets) == 0 {
+// seedAgentConfigFiles writes launcher agent-config-dir files into the
+// journey's agent config dir, the same way declareMCPServer and
+// StepConfigureLauncherEnv seed them.
+func seedAgentConfigFiles(c *Context, files map[string]string) error {
+	if len(files) == 0 {
 		return nil
 	}
 	profile, ok := agent.Lookup(c.Agent)
 	if !ok {
 		return fmt.Errorf("unknown agent %q", c.Agent)
 	}
-	return driver.SeedAgentSnippets(c.Home, profile.ConfigDirName(), snippets)
+	return driver.SeedAgentSnippets(c.Home, profile.ConfigDirName(), files)
 }
 
 // declareMCPServer declares the stub MCP server at url the harness's way: its
-// launcher snippets and its project files (the adapter's MCP facts).
+// launcher snippets, launcher files, and project files (the adapter's MCP
+// facts).
 func declareMCPServer(c *Context, mcp MCPFacts, url string) error {
 	if mcp.Snippets != nil {
-		if err := seedAgentSnippets(c, mcp.Snippets(stubMCPServerName, url)); err != nil {
+		if err := seedAgentConfigFiles(c, mcp.Snippets(stubMCPServerName, url)); err != nil {
+			return err
+		}
+	}
+	if mcp.LauncherFiles != nil {
+		if err := seedAgentConfigFiles(c, mcp.LauncherFiles(stubMCPServerName, url)); err != nil {
 			return err
 		}
 	}
@@ -186,6 +194,25 @@ const shellPromptTimeout = 2 * time.Minute
 // shellPromptMarker is part of the VM shell's prompt (dev@<vm>), which shows
 // once the shell reads input.
 const shellPromptMarker = "dev@"
+
+// StepAssertClaudeMCPListShowsServer runs `claude mcp list` in the journey's
+// VM and checks the launcher-configured server is listed.
+func StepAssertClaudeMCPListShowsServer() Step {
+	return AsCheck(Step{Name: "claude mcp list shows the launcher's MCP server", Run: func(c *Context) error {
+		code, ses, err := runInShellAside(c, "claude mcp list")
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("claude mcp list exited %d; output: %s", code, ses.OutputTail())
+		}
+		output := driver.MarkerText(string(ses.Output()))
+		if !strings.Contains(output, stubMCPServerName) {
+			return fmt.Errorf("claude mcp list did not show %q; output: %s", stubMCPServerName, ses.OutputTail())
+		}
+		return nil
+	}})
+}
 
 // StepAssertMCPLoginCompleted checks the MCP sign-in finished: the login
 // command exited 0 and the stub's token endpoint issued a token, which it does

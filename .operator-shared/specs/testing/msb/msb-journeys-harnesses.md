@@ -197,8 +197,9 @@ adapters provide the shell command that stores a login, a status command, and a 
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
 
 - **A full OAuth login.** A stub authorization server on the host (`StubOAuthServer`) guards a stub MCP server
-  the harness's way declares (`MCP.HomeFiles`, `MCP.Snippets`, or `MCP.ProjectFiles`; claude-code reads its servers
-  from the project's `.mcp.json`). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
+  the harness's way declares (`MCP.HomeFiles`, `MCP.Snippets`, `MCP.LauncherFiles`, or `MCP.ProjectFiles`;
+  claude-code reads its servers from its launcher `claude/mcp.json`, merged into the VM's user-scope
+  `~/.claude.json`, and its cell checks that `claude mcp list` shows the server). The harness's sign-in runs the whole flow: the MCP endpoint's 401 names the
   protected-resource metadata, the harness registers a client, the opener hands the authorize link to the fake
   browser, which follows the server's redirect to the callback on the host loopback, the forwarder replays it
   into the VM, and the harness exchanges the code with its PKCE verifier (the stub issues a token only for a

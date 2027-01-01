@@ -142,7 +142,7 @@ func runProvision(
 			return err
 		}
 	}
-	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults)
+	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults, ui)
 	paths = append(paths, written...)
 	return err
 }

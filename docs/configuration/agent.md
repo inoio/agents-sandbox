@@ -212,6 +212,35 @@ it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
 
+### Claude Code MCP servers
+
+Claude Code reads its user-scope MCP servers from `mcpServers` in `~/.claude.json`. Put a `{"mcpServers": {...}}` file
+at `claude/mcp.json` in any launcher config dir — `~/.config/agents-sandbox/claude/`,
+`~/.config/agents-sandbox/<slug>/claude/`, or `.agents-sandbox/claude/`. Later scopes win whole server entries by name.
+Each start merges the result into user-scope `mcpServers` of the VM's `~/.claude.json`, beside claude-code's state
+defaults. The launcher owns only the server entries it writes, each as a whole: every other key and every server added
+in the VM under another name stays, a changed entry is replaced whole, and a server dropped from `mcp.json` is removed
+on the next start using a base recorded on the home volume. `mcp.json` is not mirrored to `~/.claude/mcp.json`. A
+missing `mcp.json` is ignored, and one that cannot be read or has no JSON object at `mcpServers` is skipped with a
+warning while the other scopes still merge. The VM file is written only when the result differs, preserving exact
+numbers; a `~/.claude.json` that cannot be read or is not a JSON object is left alone with a warning.
+
+To add a server by hand inside the sandbox instead, run `claude mcp add --scope user`; servers under names the launcher
+does not own stay in the file. Keep credentials out of `mcp.json` as for every file in these config directories — see
+the warning in [Config snippet merge](#config-snippet-merge) — and reference them through the environment or
+[Secrets]({% link configuration/secrets.md %}).
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}
+```
+
 ## Verbatim config directory mirror
 
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,

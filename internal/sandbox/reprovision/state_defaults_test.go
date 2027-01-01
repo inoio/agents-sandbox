@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 const claudeState = "/home/dev/.claude.json"
@@ -81,6 +82,277 @@ func TestMergeStateDefaults(t *testing.T) {
 				t.Errorf("%s: merged = %s, want every other key kept exactly", name, merged)
 			}
 		}
+	}
+}
+
+func decodeTestJSON(t *testing.T, content string) map[string]any {
+	t.Helper()
+	var document map[string]any
+	decoder := json.NewDecoder(strings.NewReader(content))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		t.Fatalf("decode test JSON %q: %v", content, err)
+	}
+	return document
+}
+
+func claudeOwnedState(content, base string, owned map[string]any) ([]byte, bool, bool) {
+	return mergeStateDefault(
+		[]byte(content),
+		[]byte(base),
+		StateDefault{VMPath: claudeState, OwnedKey: "mcpServers", Owned: owned},
+	)
+}
+
+func TestMergeStateDefaultOwnedEntriesKeepsForeignKeysAndServers(t *testing.T) {
+	merged, changed, ok := claudeOwnedState(
+		`{"oauthAccount":{"email":"a@b"},"numStartups":7,`+
+			`"mcpServers":{"guest":{"type":"stdio","command":"guest"},"github":{"url":"https://github.example"}}}`,
+		`{"mcpServers":{"gone":{"command":"old"}}}`,
+		decodeTestJSON(t, `{"context7":{"type":"http","url":"https://context7.example/mcp"}}`),
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	want := decodeTestJSON(t, `{
+		"oauthAccount":{"email":"a@b"},
+		"numStartups":7,
+		"mcpServers":{
+			"guest":{"type":"stdio","command":"guest"},
+			"github":{"url":"https://github.example"},
+			"context7":{"type":"http","url":"https://context7.example/mcp"}
+		}
+	}`)
+	if diff := cmp.Diff(want, decodeTestJSON(t, string(merged))); diff != "" {
+		t.Errorf("merged (-want +got):\n%s", diff)
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesPreservesExactNumbers(t *testing.T) {
+	const (
+		startups = "12345678901234567"
+		timeout  = "18446744073709551615"
+	)
+	merged, changed, ok := claudeOwnedState(
+		`{"numStartups":`+startups+`,"mcpServers":{"guest":{"command":"x","timeout":`+timeout+`}}}`,
+		"",
+		decodeTestJSON(t, `{"added":{"command":"y","timeout":9007199254740993}}`),
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	document := decodeTestJSON(t, string(merged))
+	if got := document["numStartups"].(json.Number).String(); got != startups {
+		t.Errorf("numStartups = %s, want %s", got, startups)
+	}
+	servers := document["mcpServers"].(map[string]any)
+	if got := servers["guest"].(map[string]any)["timeout"].(json.Number).String(); got != timeout {
+		t.Errorf("guest timeout = %s, want %s", got, timeout)
+	}
+	if got := servers["added"].(map[string]any)["timeout"].(json.Number).String(); got != "9007199254740993" {
+		t.Errorf("added timeout = %s, want 9007199254740993", got)
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesReplacesWholeEntry(t *testing.T) {
+	merged, changed, ok := claudeOwnedState(
+		`{"mcpServers":{"docs":{"command":"old","args":["--old"],"env":{"A":"1"}}}}`,
+		`{"mcpServers":{"docs":{"command":"old","args":["--old"],"env":{"A":"1"}}}}`,
+		decodeTestJSON(t, `{"docs":{"command":"new"}}`),
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	want := decodeTestJSON(t, `{"mcpServers":{"docs":{"command":"new"}}}`)
+	if diff := cmp.Diff(want, decodeTestJSON(t, string(merged))); diff != "" {
+		t.Errorf("merged (-want +got):\n%s", diff)
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesRemovesDroppedBaseEntry(t *testing.T) {
+	merged, changed, ok := claudeOwnedState(
+		`{"mcpServers":{"gone":{"command":"old"},"guest":{"command":"guest"}}}`,
+		`{"mcpServers":{"gone":{"command":"old"}}}`,
+		nil,
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	want := decodeTestJSON(t, `{"mcpServers":{"guest":{"command":"guest"}}}`)
+	if diff := cmp.Diff(want, decodeTestJSON(t, string(merged))); diff != "" {
+		t.Errorf("merged (-want +got):\n%s", diff)
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesLeavesInvalidStateFileAlone(t *testing.T) {
+	for name, content := range map[string]string{
+		"not JSON": `{not json`,
+		"array":    `[1,2]`,
+		"null":     `null`,
+		"number":   `7`,
+		"string":   `"text"`,
+	} {
+		merged, changed, ok := claudeOwnedState(content, "", decodeTestJSON(t, `{"s":{"command":"x"}}`))
+		if changed || ok || merged != nil {
+			t.Errorf("%s: merged, changed, ok = %q, %v, %v; want nil, false, false", name, merged, changed, ok)
+		}
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesNoChangeWritesNothing(t *testing.T) {
+	const state = `{"foreign":1,"mcpServers":{"guest":{"command":"g"},"s":{"command":"x"}}}`
+	merged, changed, ok := claudeOwnedState(
+		state,
+		`{"mcpServers":{"s":{"command":"x"}}}`,
+		decodeTestJSON(t, `{"s":{"command":"x"}}`),
+	)
+	if changed || !ok || merged != nil {
+		t.Errorf("merged, changed, ok = %q, %v, %v; want nil, false, true", merged, changed, ok)
+	}
+}
+
+// TestMergeStateDefaultAddsDefaultsAndOwnedEntriesTogether pins that one state
+// document write carries both the missing defaults and the launcher's table
+// entries.
+func TestMergeStateDefaultAddsDefaultsAndOwnedEntriesTogether(t *testing.T) {
+	merged, changed, ok := mergeStateDefault(
+		[]byte(`{"foreign":1}`),
+		nil,
+		StateDefault{
+			VMPath:   claudeState,
+			Keys:     workspaceTrust(),
+			OwnedKey: "mcpServers",
+			Owned:    decodeTestJSON(t, `{"s":{"command":"x"}}`),
+		},
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	document := decodeTestJSON(t, string(merged))
+	if document["foreign"] == nil || document["projects"] == nil || document["mcpServers"] == nil {
+		t.Errorf("merged = %s, want the foreign key, default, and owned entries", merged)
+	}
+	if document["mcpServers"].(map[string]any)["s"] == nil {
+		t.Errorf("merged = %s, want the owned server entry", merged)
+	}
+}
+
+func TestMergeLauncherTablesLastScopeWinsWholeEntry(t *testing.T) {
+	generic, perSlug, project := t.TempDir(), t.TempDir(), t.TempDir()
+	for dir, content := range map[string]string{
+		generic: `{"mcpServers":{"shared":{"command":"generic","args":["--generic"]},"generic":{"command":"g"}}}`,
+		perSlug: `{"mcpServers":{"shared":{"command":"per-slug"}}}`,
+		project: `{"mcpServers":{"project":{"url":"https://project.example/mcp"}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui := termiotest.NewTestMock(t)
+	got := loadLauncherTable([]string{generic, perSlug, project}, "mcp.json", "mcpServers", &ui)
+	want := decodeTestJSON(t, `{"mcpServers":{
+		"shared":{"command":"per-slug"},
+		"generic":{"command":"g"},
+		"project":{"url":"https://project.example/mcp"}
+	}}`)["mcpServers"]
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("loadLauncherTable (-want +got):\n%s", diff)
+	}
+}
+
+func TestLoadLauncherTablesSkipsDefaultsWithoutTable(t *testing.T) {
+	defaults := []StateDefault{{VMPath: claudeState}}
+	loadLauncherTables(defaults, nil, nil)
+	if defaults[0].Owned != nil {
+		t.Errorf("Owned = %v, want nil for a default without a launcher table", defaults[0].Owned)
+	}
+}
+
+func TestLoadLauncherTableHandlesEmptyAndUnreadableScopes(t *testing.T) {
+	emptyTable, noKey, nonTable, readError := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for dir, content := range map[string]string{
+		emptyTable: `{"mcpServers":{}}`,
+		noKey:      `{}`,
+		nonTable:   `{"mcpServers":[]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(readError, "mcp.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{"", t.TempDir(), emptyTable, noKey, nonTable, readError}
+	if got := loadLauncherTable(dirs, "mcp.json", "mcpServers", nil); len(got) != 0 {
+		t.Errorf("loadLauncherTable = %v, want no entries", got)
+	}
+	ui := termiotest.NewTestMock(t)
+	loadLauncherTable([]string{readError}, "mcp.json", "mcpServers", &ui)
+	if len(ui.WarnCalls) != 1 {
+		t.Errorf("warnings = %v, want the unreadable file named", ui.WarnCalls)
+	}
+}
+
+func TestEncodeStateDocumentReportsAnUnsupportedValue(t *testing.T) {
+	if _, err := encodeStateDocument(map[string]any{"bad": make(chan int)}); err == nil {
+		t.Error("encodeStateDocument = nil error, want the unsupported value refused")
+	}
+}
+
+func TestMergeStateDefaultOwnedEntriesIgnoresAnInvalidBase(t *testing.T) {
+	merged, changed, ok := claudeOwnedState(
+		`{"mcpServers":{"s":{"command":"x"}}}`,
+		`{not json`,
+		decodeTestJSON(t, `{"s":{"command":"x"}}`),
+	)
+	if changed || !ok || merged != nil {
+		t.Errorf("merged, changed, ok = %q, %v, %v; want nil, false, true", merged, changed, ok)
+	}
+}
+
+func TestRecordStateBaseReportsAnUnencodableEntry(t *testing.T) {
+	err := recordStateBase(
+		hostConfigStore{vmHome: VMHomeDir, targetDir: t.TempDir(), hostHome: "", basePath: ""},
+		StateDefault{
+			OwnedKey: "mcpServers",
+			BasePath: "/home/dev/.local/state/agents-sandbox/config-base/.claude.json",
+			Owned:    map[string]any{"bad": make(chan int)},
+		},
+		nil,
+		true,
+	)
+	if err == nil {
+		t.Error("recordStateBase = nil error, want the unsupported entry refused")
+	}
+}
+
+func TestLoadLauncherTableSkipsInvalidFilesWithAWarning(t *testing.T) {
+	generic, broken, project := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(generic, "mcp.json"),
+		[]byte(`{"mcpServers":{"g":{"command":"g"}}}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, "mcp.json"), []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, "mcp.json"),
+		[]byte(`{"mcpServers":{"p":{"command":"p"}}}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+	got := loadLauncherTable([]string{generic, broken, project}, "mcp.json", "mcpServers", &ui)
+	want := decodeTestJSON(t, `{"mcpServers":{"g":{"command":"g"},"p":{"command":"p"}}}`)["mcpServers"]
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("loadLauncherTable (-want +got):\n%s", diff)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], filepath.Join(broken, "mcp.json")) {
+		t.Errorf("warnings = %v, want one naming %s", ui.WarnCalls, filepath.Join(broken, "mcp.json"))
 	}
 }
 
@@ -346,6 +618,193 @@ func TestSetKeysIfAbsentDoesNotStopTheLoop(t *testing.T) {
 		if diff := cmp.Diff(want, document); diff != "" {
 			t.Fatalf("document (-want +got):\n%s", diff)
 		}
+	}
+}
+
+func TestProvisionRecordsAndRemovesOwnedStateBase(t *testing.T) {
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	cf := &ConfigFiles{StateDefaults: []StateDefault{{
+		VMPath:   claudeState,
+		BasePath: basePath,
+		OwnedKey: "mcpServers",
+		Owned:    decodeTestJSON(t, `{"s":{"command":"x"}}`),
+	}}}
+	fs := newProvisionTestFS(map[string][]byte{
+		claudeState: []byte(`{"mcpServers":{"guest":{"command":"g"}}}`),
+	})
+	if _, err := Provision(
+		context.Background(),
+		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
+		cf,
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if fs.Writes[basePath] == nil {
+		t.Fatal("the owned state base was not written")
+	}
+	wantBase := decodeTestJSON(t, `{"mcpServers":{"s":{"command":"x"}}}`)
+	if diff := cmp.Diff(wantBase, decodeStateMap(t, fs.Writes[basePath])); diff != "" {
+		t.Errorf("base (-want +got):\n%s", diff)
+	}
+	state := fs.Writes[claudeState+stateTempSuffix]
+	if _, added := claudeServers(t, state)["s"]; !added {
+		t.Errorf("state = %s, want the owned server added", state)
+	}
+
+	empty := &ConfigFiles{StateDefaults: []StateDefault{{
+		VMPath:   claudeState,
+		BasePath: basePath,
+		OwnedKey: "mcpServers",
+		Owned:    nil,
+	}}}
+	nextFS := newProvisionTestFS(map[string][]byte{
+		claudeState: state,
+		basePath:    fs.Writes[basePath],
+	})
+	if _, err := Provision(
+		context.Background(),
+		&msbtest.MockSandbox{FSValue_: nextFS, ShellCalls: &[]string{}},
+		empty,
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision empty: %v", err)
+	}
+	nextState := nextFS.Writes[claudeState+stateTempSuffix]
+	if nextState == nil {
+		t.Fatal("the state file was not rewritten for the removal")
+	}
+	servers := claudeServers(t, nextState)
+	if _, dropped := servers["s"]; dropped {
+		t.Errorf("servers = %v, want the dropped owned server removed", servers)
+	}
+	if _, kept := servers["guest"]; !kept {
+		t.Errorf("servers = %v, want the foreign server kept", servers)
+	}
+	if !slices.Contains(nextFS.Removed, basePath) {
+		t.Errorf("removed = %v, want the empty launcher's base removed", nextFS.Removed)
+	}
+}
+
+func TestMaterializeOwnedStateEntriesAndBase(t *testing.T) {
+	target := t.TempDir()
+	settled := `{"mcpServers":{"guest":{"command":"g"}}}`
+	if err := os.WriteFile(filepath.Join(target, ".claude.json"), []byte(settled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDefault := StateDefault{
+		VMPath:   claudeState,
+		OwnedKey: "mcpServers",
+		Owned:    decodeTestJSON(t, `{"s":{"command":"x"}}`),
+	}
+	cf := &ConfigFiles{StateDefaults: []StateDefault{stateDefault}}
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(target, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := claudeServers(t, content)
+	if servers["s"] == nil || servers["guest"] == nil {
+		t.Errorf("servers = %v, want the owned and foreign servers", servers)
+	}
+	baseFile := filepath.Join(target, ".local/state/agents-sandbox/config-base/.claude.json")
+	baseInfo, err := os.Stat(baseFile)
+	if err != nil || baseInfo.Mode().Perm() != 0o600 {
+		t.Errorf("base file = %v, %v; want it recorded private", baseInfo, err)
+	}
+	// A second materialization with the same entries leaves state and base alone.
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize settled: %v", err)
+	}
+	stateDefault.Owned = nil
+	cf.StateDefaults = []StateDefault{stateDefault}
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize empty: %v", err)
+	}
+	content, err = os.ReadFile(filepath.Join(target, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers = claudeServers(t, content)
+	if _, dropped := servers["s"]; dropped {
+		t.Errorf("servers = %v, want the dropped owned server removed", servers)
+	}
+	if _, kept := servers["guest"]; !kept {
+		t.Errorf("servers = %v, want the foreign server kept", servers)
+	}
+	if _, err := os.Stat(baseFile); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("base file stat = %v, want the empty launcher's base removed", err)
+	}
+}
+
+func TestStateDefaultBasePathUsesARecordedBase(t *testing.T) {
+	const recorded = "/home/dev/.local/state/agents-sandbox/config-base/.claude.json"
+	if got := stateDefaultBasePath(VMHomeDir, StateDefault{BasePath: recorded}); got != recorded {
+		t.Errorf("stateDefaultBasePath = %q, want the recorded %q", got, recorded)
+	}
+}
+
+func TestMaterializeStateDefaultLeavesAnInvalidStateFileAlone(t *testing.T) {
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, ".claude.json"), []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
+	if err := Materialize(cf, VMHomeDir, target); err != nil {
+		t.Fatalf("Materialize: %v", err)
+	}
+	content, _ := os.ReadFile(filepath.Join(target, ".claude.json"))
+	if string(content) != `{not json` {
+		t.Errorf("state file = %s, want it untouched", content)
+	}
+}
+
+func TestReadMaterializedStateBaseReportsAnUnreadableBase(t *testing.T) {
+	target := t.TempDir()
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	baseDest, err := targetPath(basePath, VMHomeDir, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(baseDest, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if content, readable := readMaterializedStateBase(VMHomeDir, target, basePath); content != nil || readable {
+		t.Errorf("readMaterializedStateBase = %q, %v; want unreadable", content, readable)
+	}
+}
+
+func TestRecordMaterializedStateBaseReportsUnencodableAndUnwritable(t *testing.T) {
+	store := hostConfigStore{vmHome: VMHomeDir, targetDir: t.TempDir(), hostHome: "", basePath: ""}
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	err := recordMaterializedStateBase(
+		store,
+		StateDefault{
+			OwnedKey: "mcpServers",
+			Owned:    map[string]any{"bad": make(chan int)},
+		},
+		basePath,
+		nil,
+		true,
+	)
+	if err == nil {
+		t.Error("recordMaterializedStateBase = nil error, want the unsupported entry refused")
+	}
+	blocker := filepath.Join(store.targetDir, ".local")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = recordMaterializedStateBase(
+		store,
+		StateDefault{OwnedKey: "mcpServers", Owned: decodeTestJSON(t, `{"s":{"command":"x"}}`)},
+		basePath,
+		nil,
+		false,
+	)
+	if err == nil {
+		t.Error("recordMaterializedStateBase = nil error, want the unwritable base reported")
 	}
 }
 

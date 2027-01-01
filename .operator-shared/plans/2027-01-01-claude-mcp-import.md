@@ -86,7 +86,7 @@ accepts only HTTP/SSE servers without `${VAR}`.
    line.)
 2. **Launcher `mcp.json`.** Scope merge, write into `~/.claude.json`, base and removal, no mirroring; usable by hand,
    with docs. Tests: unit tests of the merge (foreign keys, numbers, replace, remove, invalid file, no change no write),
-   a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server.
+   a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server. (Built on this branch.)
 3. **Host import without header credentials.** Projection, policy rows, summary, managed `mcp.json`, menu offer and
    hash; replaces the message of step 1. Servers needing a secret are left out. Start by confirming that a projected
    document can join the claude-code walk and summary without becoming a `ConfigUnit` file; if it cannot, it gets its

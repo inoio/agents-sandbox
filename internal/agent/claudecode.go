@@ -37,6 +37,13 @@ const claudeEnvKeyDefaultRecord = "SB_" + claudeEnvKeyVar
 // claudeCodeStatePath is claude-code's global state file, home-relative.
 const claudeCodeStatePath = ".claude.json"
 
+// claudeCodeMCPFile is the launcher config-dir file whose mcpServers entries
+// merge into claude-code's user scope in the state file.
+const claudeCodeMCPFile = "mcp.json"
+
+// claudeCodeMCPServersKey is the state file's user-scope MCP-server table.
+const claudeCodeMCPServersKey = "mcpServers"
+
 type claudeCodeProfile struct{}
 
 func (claudeCodeProfile) Name() string          { return claudeCodeName }
@@ -141,6 +148,7 @@ func (claudeCodeProfile) StateDefaults() []StateDefault {
 					claudeEnvKeyPlaceholder, claudeEnvKeyDefaultRecord,
 				}},
 			},
+			LauncherTable: &LauncherTable{File: claudeCodeMCPFile, Key: claudeCodeMCPServersKey},
 		},
 	}
 }
