@@ -78,14 +78,10 @@ var (
 
 // piModelTerm matches the model reference pi starts up with: the id or glob
 // shapes --models bears (exact ids, fuzzy matches, case-insensitive globs),
-// optionally behind a reviewed thinking suffix.
-var piModelTermPattern = regexp.MustCompile(
-	`^[A-Za-z0-9.?*~][A-Za-z0-9._~*/?-]{0,127}(:(off|minimal|low|medium|high|xhigh|max))?$`,
-)
-
-// piModelID matches a per-model settings key: the model id without a glob and
-// without a thinking suffix, which a key carries none.
-var piModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/-]{0,127}$`)
+// behind a thinking suffix when one stands there. The colon itself is part of
+// the ids, so the grammar is piProviderModelID's beside the glob characters,
+// and a suffix of one id adds no second form.
+var piModelTermPattern = regexp.MustCompile(`^[A-Za-z0-9.?*~][A-Za-z0-9._~*/:?-]{0,127}$`)
 
 // piModelGlob reports whether a term carries the glob characters pi's model
 // patterns resolve with (minimatch `*` and `?` case-insensitively,
@@ -95,15 +91,41 @@ func piModelGlob(term string) bool {
 	return strings.ContainsAny(term, "*?")
 }
 
-// piReviewModelKey matches a per-model thinking key: a model id whose provider
-// pi builds in. The thinking level of a model another provider supplies is not
-// reviewed until that provider's own file imports.
+// piReviewModelKey matches a per-model key: a model id with no glob and no
+// token run, of the shape pi matches when it resolves a thinking-level key.
+// Whether the provider behind it is reviewed decides the piModelThinking
+// rows, so the setting follows the providers import.
 func piReviewModelKey(key string) bool {
-	if !piModelID.MatchString(key) || piTokenShapedModel(key) {
-		return false
+	return piProviderModelID.MatchString(key) && !piTokenShapedModel(key)
+}
+
+// piModelThinkingDecision judges a per-model thinking-level key by the value
+// and by the provider the key names: pi's thinking levels on a provider the
+// import takes over, unreviewed for one it does not.
+func piModelThinkingDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	provider, _, qualified := piModelProviderOf(keyPath[1])
+	if qualified && !piProviderReviewed(ctx, provider) {
+		return unreviewed()
 	}
-	provider, _, qualified := piModelProviderOf(key)
-	return !qualified || slices.Contains(piBuiltinProviders, provider)
+	return wordIn(node, slices.Contains(piThinkingLevels, node.Scalar))
+}
+
+// piModelThinkingEffect names what an unreviewed per-model key does: which
+// provider the models import does not carry, or which value nobody reviewed.
+func piModelThinkingEffect(
+	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if node.Kind != configdecode.TransferString {
+		return undecided
+	}
+	provider, _, qualified := piModelProviderOf(keyPath[1])
+	if qualified && !piProviderKnownInDocument(document, provider) {
+		return piCustomProviderNote()
+	}
+	if !slices.Contains(piThinkingLevels, node.Scalar) {
+		return unknownWordEffect()
+	}
+	return harmless
 }
 
 // piThemeName matches a theme id pi may startup with: the built-in system,
@@ -135,12 +157,12 @@ func piRemovesTool(entry string) bool {
 }
 
 // piCustomProviderNote is the warning a provider outside the pinned allowlist
-// brings: agents-sandbox reviews pi's custom providers only when models.json
-// joins the unit, so nothing here imports one.
+// brings when no unit member declares it either: the import only reviews
+// providers pi builds in or its provider file declares. It carries no value:
+// the provider's own spelling decides what an import may show, and the value
+// may be a token.
 func piCustomProviderNote() settingEffect {
-	return chosenEveryTime(
-		"names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
-	)
+	return chosenEveryTime("names a provider pi does not build in and the models import never adds")
 }
 
 // piBoolOrWordRow admits a boolean or one of words, leaves any other plain
@@ -204,21 +226,24 @@ func piReviewedPlainString(text string) bool {
 	return !opaqueModelName.MatchString(text)
 }
 
-// piProviderDecision admits the pinned built-in provider ids.
-func piProviderDecision(node *configdecode.TransferValue) Decision {
+// piProviderDecision admits the pinned built-in provider ids and the ones the
+// unit's provider file declares, so a selector follows the providers import.
+func piProviderDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	if slices.Contains(piBuiltinProviders, node.Scalar) {
+	if piProviderReviewed(ctx, node.Scalar) {
 		return allow()
 	}
 	return unreviewed()
 }
 
-// piProviderEffect asks about a provider outside the allowlist and takes pi's
+// piProviderEffect asks about a provider pi does not build in and takes pi's
 // own ones over.
-func piProviderEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
-	if node.Kind != configdecode.TransferString || slices.Contains(piBuiltinProviders, node.Scalar) {
+func piProviderEffect(
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if node.Kind != configdecode.TransferString || piProviderKnownInDocument(document, node.Scalar) {
 		return undecided
 	}
 	return piCustomProviderNote()
@@ -235,12 +260,10 @@ func piModelProviderOf(reference string) (string, string, bool) {
 }
 
 // piTokenShapedModel reports whether any segment of term is a long
-// separator-free run, a raw credential rather than a model id.
+// separator-free run, a raw credential rather than a model id, whatever
+// punctuation the id carries around it; "/" and ":" already end such a run.
 func piTokenShapedModel(term string) bool {
-	base, _, _ := strings.Cut(term, ":")
-	return slices.ContainsFunc(strings.Split(base, "/"), func(piece string) bool {
-		return opaqueModelName.MatchString(piece)
-	})
+	return holdsOpaqueRun(term)
 }
 
 // piDefaultModelDecision judges a defaultModel value: the id pi reads as one
@@ -249,7 +272,7 @@ func piDefaultModelDecision(keyPath []string, node *configdecode.TransferValue, 
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	return piDefaultModelTerm(node.Scalar, piDefaultModelReviewed(ctx.Document, node.Scalar))
+	return piDefaultModelTerm(node.Scalar, piUnitModelsReviewed(ctx, node.Scalar))
 }
 
 // piPairProviderOf is the provider pi pairs a defaultModel value with, and
@@ -267,19 +290,20 @@ func piPairProviderOf(document *configdecode.TransferDocument, reference string)
 	return provider, false
 }
 
-// piDefaultModelReviewed reports whether the pair pi restores a defaultModel
+// piUnitModelsReviewed reports whether the pair pi restores a defaultModel
 // value into uses a provider whose models the import reviews: the sibling
 // defaultProvider decides when the document names one, and the value's own
 // leading segment does when it does not (pi restores an unpaired plain term
-// inside its provider default).
-func piDefaultModelReviewed(document *configdecode.TransferDocument, reference string) bool {
-	provider, sibling := piPairProviderOf(document, reference)
+// inside its provider default). The provider pi's own catalogue supplies or
+// the unit's provider file imports counts.
+func piUnitModelsReviewed(ctx *PolicyContext, reference string) bool {
+	provider, sibling := piPairProviderOf(ctx.Document, reference)
 	if !sibling {
 		if _, _, qualified := piModelProviderOf(reference); !qualified {
 			return true
 		}
 	}
-	return slices.Contains(piBuiltinProviders, provider)
+	return piProviderReviewed(ctx, provider)
 }
 
 // piDefaultModelTerm decides one defaultModel value. pi 1.12.0 restores the
@@ -304,37 +328,51 @@ func piDefaultModelTerm(reference string, reviewed bool) Decision {
 }
 
 // piDefaultModelEffect asks about a defaultModel whose pair names a provider
-// pi does not build in and takes pi's exact ids over.
+// pi does not build in and the models import never adds, and takes pi's exact
+// ids over.
 func piDefaultModelEffect(
 	_ []string,
 	node *configdecode.TransferValue,
 	document *configdecode.TransferDocument,
 ) settingEffect {
-	if node.Kind != configdecode.TransferString || piDefaultModelReviewed(document, node.Scalar) {
+	if node.Kind != configdecode.TransferString {
+		return harmless
+	}
+	provider, sibling := piPairProviderOf(document, node.Scalar)
+	// Without a sibling provider pi restores an unpaired plain term in its own
+	// provider: the id itself names no second provider, so it stays harmless.
+	if !sibling {
+		if _, _, qualified := piModelProviderOf(node.Scalar); !qualified {
+			return harmless
+		}
+	}
+	if piProviderKnownInDocument(document, provider) {
 		return harmless
 	}
 	return piCustomProviderNote()
 }
 
 // piModelTerm decides one model-reference entry of pi's lists. pi resolves the
-// list against every provider it has, its built-in catalog and its models.json
-// together (resolveModelScopeFromModels): a provider-qualified entry matches
-// inside the provider it names, an unqualified term matches ids of every
-// provider, fuzzily and case-insensitively by glob, and the first match
-// becomes the startup model — so an unqualified term asks, whatever it spells.
-func piModelTerm(reference string) Decision {
+// list against every provider it has, its built-in catalog and its provider
+// file together (resolveModelScopeFromModels): a provider-qualified entry
+// matches inside the provider it names, an unqualified term matches ids of
+// every provider, fuzzily and case-insensitively by glob, and the first match
+// becomes the startup model — so an unqualified term asks, whatever it
+// spells, and a provider the import takes over names pi or the provider file
+// imports.
+func piModelTerm(ctx *PolicyContext, reference string) Decision {
 	provider, term, qualified := piModelProviderOf(reference)
 	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if slices.Contains(piBuiltinProviders, provider) {
+	if piProviderReviewed(ctx, provider) {
 		return allow()
 	}
 	return unreviewed()
 }
 
 // piModelTermEntry is piModelTerm for a list's entry.
-func piModelTermEntry(entry string) Decision { return piModelTerm(entry) }
+func piModelTermEntry(entry string, ctx *PolicyContext) Decision { return piModelTerm(ctx, entry) }
 
 // piModelsDecision judges pi's model lists: the list entry by entry, one of
 // its entries alone. One refused or asked entry takes the list with it.
@@ -347,10 +385,10 @@ func piModelsDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 func piEnabledModelsEffect(
 	_ []string,
 	node *configdecode.TransferValue,
-	_ *configdecode.TransferDocument,
+	document *configdecode.TransferDocument,
 ) settingEffect {
 	if node.Kind == configdecode.TransferArray {
-		if piAsksProviderOf(node) {
+		if _, providerElement := piUnnamedProviderOf(node, document); providerElement {
 			return piCustomProviderNote()
 		}
 		if piAsksUnqualifiedOf(node) {
@@ -360,6 +398,21 @@ func piEnabledModelsEffect(
 	return harmless
 }
 
+// piUnnamedProviderOf is the first provider an element names that pi does not
+// build in and the document does not declare, and whether one exists.
+func piUnnamedProviderOf(node *configdecode.TransferValue, document *configdecode.TransferDocument) (string, bool) {
+	for _, element := range node.Elements {
+		if element.Kind != configdecode.TransferString {
+			continue
+		}
+		provider, _, qualified := piModelProviderOf(element.Scalar)
+		if qualified && !piProviderKnownInDocument(document, provider) {
+			return provider, true
+		}
+	}
+	return "", false // gomutants:disable-next-line RETURN_ZERO reason="none exists, which the caller reads as the zero pair"
+}
+
 // piUnqualifiedModelNote is the warning a list with an unqualified term
 // brings: pi matches it against every provider it has, so the import does not
 // review the models the match picks.
@@ -367,18 +420,6 @@ func piUnqualifiedModelNote() settingEffect {
 	return chosenEveryTime(
 		"pi resolves it against every provider it has, so agents-sandbox does not review the models it picks",
 	)
-}
-
-// piAsksProviderOf reports whether any element of the array names a provider
-// outside the pinned allowlist.
-func piAsksProviderOf(node *configdecode.TransferValue) bool {
-	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
-		if element.Kind != configdecode.TransferString {
-			return false
-		}
-		provider, _, qualified := piModelProviderOf(element.Scalar)
-		return qualified && !slices.Contains(piBuiltinProviders, provider)
-	})
 }
 
 // piAsksUnqualifiedOf reports whether any element of the list names no
@@ -397,7 +438,9 @@ func piAsksUnqualifiedOf(node *configdecode.TransferValue) bool {
 // whole list at its first question, and refuses wrong kinds. The whole decision
 // travels unchanged, so its reason and meaning hold. enabledModels' elements
 // share one part.
-func piEntryList(node *configdecode.TransferValue, decide func(string) Decision) Decision {
+func piEntryList(
+	node *configdecode.TransferValue, ctx *PolicyContext, decide func(string, *PolicyContext) Decision,
+) Decision {
 	if node.Kind != configdecode.TransferArray {
 		return refuseNonString(node)
 	}
@@ -405,7 +448,7 @@ func piEntryList(node *configdecode.TransferValue, decide func(string) Decision)
 		if element.Kind != configdecode.TransferString {
 			return refuse(ReasonValueOutsideDomain)
 		}
-		if decision := decide(element.Scalar); decision.Disposition != Allow {
+		if decision := decide(element.Scalar, ctx); decision.Disposition != Allow {
 			return decision
 		}
 	}
@@ -414,7 +457,7 @@ func piEntryList(node *configdecode.TransferValue, decide func(string) Decision)
 
 // piDefaultToolsEntry judges one defaultTools entry: a reviewed tool name keeps
 // or adds it, a removal only drops one, a name without a reviewed owner asks.
-func piDefaultToolsEntry(entry string) Decision {
+func piDefaultToolsEntry(entry string, _ *PolicyContext) Decision {
 	if piRemovesTool(entry) || piBuiltinTool(entry) {
 		return allow()
 	}
@@ -431,15 +474,16 @@ func piDefaultToolsDecision(keyPath []string, node *configdecode.TransferValue, 
 // which shares the list's path: a value that is the document's own string
 // refuses as a wrong type, a leaf element decides as an entry.
 func piListDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext, entry func(string) Decision,
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+	entry func(string, *PolicyContext) Decision,
 ) Decision {
 	if node != lookupMember(ctx.Document, keyPath...) {
 		if node.Kind != configdecode.TransferString {
 			return refuse(ReasonValueOutsideDomain)
 		}
-		return entry(node.Scalar)
+		return entry(node.Scalar, ctx)
 	}
-	return piEntryList(node, entry)
+	return piEntryList(node, ctx, entry)
 }
 
 // piStartupTools are the tools pi starts with: its own active tools
@@ -538,7 +582,7 @@ func piInactiveToolReason(node *configdecode.TransferValue) string {
 // default (package-manager.ts), so the + form only re-enables one a removal
 // excluded and never loads new code — removals only disable or exclude, and
 // any other form loads code nobody reviewed, so the entry refuses the list.
-func piExtensionEntry(entry string) Decision {
+func piExtensionEntry(entry string, _ *PolicyContext) Decision {
 	if piBuiltinExtension(entry) || piRemovesTool(entry) {
 		return allow()
 	}
@@ -695,14 +739,14 @@ var piRows = []policyRow{
 	// stays pi's own choice, and anything pi resolves wider — a provider
 	// outside the pinned allowlist, an unqualified list entry, a pattern in
 	// a place pi reads exact — asks about the import or refuses it.
-	row(valueRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
+	row(pathRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
 	row(wordRow(piThinkingLevels...), named("defaultThinkingLevel")).
 		havingWordList(piThinkingLevels, harmless),
 	row(pathRow(piDefaultModelDecision), named("defaultModel")).havingEffect(piDefaultModelEffect),
 	row(pathRow(piModelsDecision), named("enabledModels")).havingEffect(piEnabledModelsEffect),
 	row(objectRow, named("modelThinkingLevels")).having(harmless),
-	row(wordRow(piThinkingLevels...), named("modelThinkingLevels"), matching(piReviewModelKey)).
-		havingWordList(piThinkingLevels, harmless),
+	row(pathRow(piModelThinkingDecision), named("modelThinkingLevels"), matching(piReviewModelKey)).
+		havingEffect(piModelThinkingEffect),
 
 	// Restrictions: what narrows pi travels with the copy; leaving one out
 	// warns the restriction is then missing in the sandbox.
@@ -838,5 +882,9 @@ var piRows = []policyRow{
 // value a row decision is called with.
 func (piPolicy) table() rowTable { return piTable }
 
-// piTable is pi's rows.
-var piTable = rowTable{rows: piRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}
+// piTable is pi's rows: the settings rows and the provider rows of its model
+// file.
+var piTable = rowTable{
+	rows:     slices.Concat(piRows, piModelRows),
+	receiver: opencode2Policy{catalogue: nil, providers: nil},
+}

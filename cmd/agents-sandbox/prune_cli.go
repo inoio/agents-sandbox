@@ -130,9 +130,10 @@ func runPruneBatch(
 		return err
 	}
 	report, pruneErr := pruning.Prune(cmd.Context(), docker.Get(), pruning.PruneOptions{
-		Age:    age,
-		DryRun: dryRun,
-		Retain: nil,
+		Age:                      age,
+		DryRun:                   dryRun,
+		Retain:                   nil,
+		VerboseInUseDockerImages: false,
 	}, ui)
 	var retired []string
 	var retiredErr error

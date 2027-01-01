@@ -20,7 +20,8 @@ The strict seed refuses a reference nothing declares (`dependency-missing`). For
   references scope differently are never offered, nor is a name from the system-variable list in the transfer policy (`PATH`, `HOME`, `LC_*`, `XDG_*`, `DOCKER_*`, every variable a profile or the runner image sets in the guest, and similar): the secret would replace that variable in the guest.
 - **Consent and source.** Only the named variable is read from the host environment, and only when it is set to a
   valid UTF-8 value of at least eight bytes on one line, without surrounding whitespace or control, format, or line-separator characters (a shorter value is no credential and its text would collide with the config). The prompt (`SeedOptions.CreateSecrets`, interactive only) lists name, host and header,
-  never a value. Declining, or a non-interactive run, writes no secret for it: the reference stays undeclared, so the setting that holds it is left out in the import summary, and without a terminal the file is refused; instruction files are seeded as before.
+  never a value, and defaults to yes: the user chose to import the host setup, and the secret is sent only to the named
+  host. A closed input declines. Declining, or a non-interactive run, writes no secret for it: the reference stays undeclared, so the setting that holds it is left out in the import summary, and without a terminal the file is refused; instruction files are seeded as before.
 - **Offered only for an importable unit.** Before the prompt the seed dry-runs the install with every later question
   answered for taking over (plugins left out): the same offers, unit walk, admission, secret creation, and install preconditions as
   the real run, writing nothing. The secret is offered only if that run installs, and only the secrets the unit still

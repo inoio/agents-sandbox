@@ -138,10 +138,16 @@ func (c *Context) setHostEnv(name, value string) {
 // checks it names the variable, the host, and the one header, and never the
 // value.
 func StepAssertSecretOfferNamesNoValue() Step {
-	return stepAssertSecretOffer(strictSeedTokenEnvVar, strictSeedGitHubHost, strictSeedTokenValue)
+	return stepAssertSecretOffer(
+		strictSeedTokenEnvVar+" -> "+strictSeedGitHubHost+" (authorization header only)",
+		strictSeedTokenValue,
+	)
 }
 
-func stepAssertSecretOffer(envVar, host, value string) Step {
+// stepAssertSecretOffer waits for the seed's secret prompt and checks it reads
+// the full offer line want — variable, host, and every header limit it names —
+// without ever showing value.
+func stepAssertSecretOffer(want, value string) Step {
 	return AsCheck(
 		Step{
 			Name: "the seed offers the secret by variable, host and header, never by value",
@@ -155,7 +161,6 @@ func stepAssertSecretOffer(envVar, host, value string) Step {
 					return fmt.Errorf("the secret offer was not asked: %w", err)
 				}
 				prompt := driver.StripANSI(ses.Output())
-				want := envVar + " -> " + host + " (authorization header only)"
 				if !strings.Contains(prompt, secretOfferQuestion) || !strings.Contains(prompt, want) {
 					return fmt.Errorf("the secret offer does not read %q:\n%s", want, ses.OutputTail())
 				}

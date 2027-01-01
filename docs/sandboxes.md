@@ -107,7 +107,8 @@ Pruning removes:
   renders as unknown (`-`), never `0`.
 - Dangling Docker images: after a rebuild the previous runner image is no longer referenced by any tag and is reclaimed
   by a scoped Docker image prune, gated by the `--older-than` threshold. Tagged images (base images and the current
-  `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting.
+  `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting. An image still in use by
+  a container is skipped: an explicit `prune` warns about it, while auto-prune logs it verbosely.
 - Unused runtime RAM: the published branch/snapshot memory backings that no live VM holds and that are older than the
   age threshold are reclaimed. The runtime revalidates ownership under its own locks, so the phase never races a live
   VM.
