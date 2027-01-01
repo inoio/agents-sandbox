@@ -317,7 +317,7 @@ func (r *sweepRun) discoverCandidates() int {
 			number:         pullRequest.Number,
 			head:           pullRequest.HeadRefOid,
 			ready:          ready,
-			commentTrigger: ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
+			commentTrigger: ready,
 			changedFiles:   pullRequest.ChangedFiles,
 			headEpoch:      0,
 		})

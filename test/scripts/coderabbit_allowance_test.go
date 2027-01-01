@@ -109,6 +109,23 @@ func TestCoderabbitAllowance(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "coderabbit-allowance: free - request CodeRabbit")
 	})
 
+	t.Run("counts a review-ready label on a stacked base", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitAllowanceHarness(t)
+		older := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "@coderabbitai review", stamp(recent), "https://example.test/pull/13#c"),
+		)
+		h.writeEvents(coderabbitLabelEvent("me", "review-ready", stamp(older), "https://example.test/pull/12"))
+		h.writePull(12, "me", false, "feat/stack-lower")
+
+		result := h.run()
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+older.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/12)")
+	})
+
 	t.Run("stays spent until the second-newest trigger leaves the hour", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
