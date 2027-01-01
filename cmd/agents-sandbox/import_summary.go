@@ -565,7 +565,11 @@ func (s *importSummary) reason(index int, state settingState) string {
 func fixedReason(setting transfer.ImportSetting) string {
 	var reason string
 	if setting.Refusal != nil {
-		reason = "cannot be taken over: " + setting.Refusal.Explanation()
+		reason = "cannot be taken over: " + setting.Refusal.Explanation() +
+			refusalFieldClause(setting)
+		if setting.Refusal.Reason == transfer.ReasonValueOutsideDomain && setting.Refusal.Meaning == "" {
+			reason += "; change or remove the value on your host"
+		}
 	} else {
 		host := ""
 		if setting.Missing[0].Host != "" {
@@ -580,6 +584,22 @@ func fixedReason(setting transfer.ImportSetting) string {
 		reason += "; without it: " + setting.Default
 	}
 	return reason
+}
+
+// refusalFieldClause names the setting or field the refusal points at, when
+// the row's name names a setting above it. The walk renders the location and
+// hides a key that is not plain, so no secret value reaches the line.
+func refusalFieldClause(setting transfer.ImportSetting) string {
+	location := setting.Refusal.Location
+	if len(location) == 0 {
+		return ""
+	}
+	for _, path := range setting.Paths {
+		if len(location) <= len(path) && slices.Equal(path[:len(location)], location) {
+			return ""
+		}
+	}
+	return " (at `" + strings.Join(location, ".") + "`)"
 }
 
 func (s *importSummary) choices() []termio.Choice {

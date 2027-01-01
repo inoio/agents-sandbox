@@ -632,7 +632,9 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 
 - A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
   refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
-  offer to store does not count: the setting names it instead.
+  offer to store does not count: the setting names it instead. The summary lacks a number for both and says why: the
+  refusal's meaning, the field it points at when the row's name names a setting above it, and, for the generic
+  value-outside meaning, that the user changes or removes the value on the host.
 - A file that does not parse, an ambiguous spelling, a setting split across files, and a refusal no part accounts for
   refuse the unit. A credential value that also stands in a setting, or a possible credential of a left-out setting or a
   checked-only file that does, is not a unit refusal: it is checked for the selection once every member passes, with a
@@ -666,7 +668,9 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
 
 - The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
 - The value on the line: a program's command with its arguments (the `command` alone where a shell reads it), a
-  reviewed scalar or list, otherwise the type alone. A
+  reviewed scalar or list, otherwise the type, which names a table's entries when they are few and plain, and the
+  count alone when one entry is wider, a table holds more, or an entry name is no plain name or holds a recognised
+  secret. A
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type. A setting whose effect
   withholds its value, such as one holding an off-list word, shows no value on the line; its whole redacted value still
   appears on request.

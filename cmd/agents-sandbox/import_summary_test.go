@@ -157,7 +157,7 @@ Leave out:
 
 You decide:
    10  spinnerTips              true or false, line 14                    not reviewed
-   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+   11  fooPolicy                a table with 1 entry: `+"`a`"+`, line 15        not reviewed
 
 Taking over a setting that is `+"`not reviewed`"+` also saves its name to learn.safe-key-patterns for this repository.
 
@@ -453,6 +453,62 @@ func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
 	require.True(t, slices.Equal([]int{0}, answer.LeftOut))
 }
 
+func TestImportSummaryNamesTheFieldThatIsOutsideAndSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"corp\"\n[model_providers.corp]\n"+
+			"base_url = \"https://llm.corp.example/v1\"\nrequest_max_retries = \"wrong\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(
+		t,
+		ui.questions[0],
+		"cannot be taken over: a value is outside what the transfer policy admits "+
+			"(at `model_providers.corp.request_max_retries`); change or remove the value on your host",
+	)
+	require.NotContains(t, ui.questions[0], "wrong")
+	require.Equal(t,
+		map[string]string{
+			"model_providers.corp": "cannot be taken over: a value is outside what the transfer policy admits " +
+				"(at `model_providers.corp.request_max_retries`); change or remove the value on your host",
+			"model_provider": "cannot stay without `model_providers.corp`",
+		},
+		reasonsByName(offer, answer))
+}
+
+func TestImportSummarySaysWhatToDoAboutAValueItsRowAlreadyNames(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := claudeOffer(t, `{"model":42}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(
+		t,
+		ui.questions[0],
+		"cannot be taken over: a value is outside what the transfer policy admits; "+
+			"change or remove the value on your host",
+	)
+	require.Contains(t, reasonsByName(offer, answer)["model"],
+		"change or remove the value on your host")
+	require.Contains(t, reasonsByName(offer, answer)["model"], "a value is outside what the transfer policy admits")
+}
+
+// A setting no saved pattern can spell shows no location: no consent could
+// name it, so the refusal carries none.
+func TestImportSummaryLeavesOutASettingNoPatternCanSpell(t *testing.T) {
+	t.Parallel()
+	offer := claudeOffer(t, `{"a b":1}`)
+
+	answer := chooseImportSettings(scripted("a"), offer)
+
+	require.Equal(t, []int{0}, answer.LeftOut)
+	require.Equal(t, "cannot be taken over: it holds settings outside the reviewed transfer policy",
+		answer.Reasons[0])
+}
+
 func TestImportSummarySaysWhatALeftOutFormatterTableLoses(t *testing.T) {
 	t.Parallel()
 	ui := scripted("a")
@@ -554,8 +610,8 @@ func TestImportSummaryNotesAProviderWhoseKeyEqualsItsName(t *testing.T) {
 	require.NotEmpty(t, ui.questions)
 	require.Contains(t, ui.questions[0], transfer.ProviderNameNote("lm-studio"))
 	require.Contains(t, ui.questions[0], "lm-studio")
-	require.Contains(t, ui.questions[0], "clear text")
-	require.Equal(t, 1, strings.Count(ui.questions[0], "clear text"), "one note line per provider")
+	require.Contains(t, ui.questions[0], "plain text")
+	require.Equal(t, 1, strings.Count(ui.questions[0], "plain text"), "one note line per provider")
 	require.Empty(t, ui.ConfirmCalls, "a provider-name key needs no collision question")
 }
 

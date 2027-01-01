@@ -54,7 +54,7 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 		"flag":              "true or false",
 		"nothing":           "empty",
 		"list":              "a list with 1 entry",
-		"table":             "a table with 2 entries",
+		"table":             "a table with 2 entries: `a`, `b`",
 	} {
 		require.Equal(t, shown, namedSetting(t, result, name).Shown, name)
 	}
@@ -995,6 +995,36 @@ func TestReviewImportShowsNoLocalMCPDetailWhenTheCommandIsNotShowable(t *testing
 			`"cwd":"."}}}}`)}})
 
 	setting := namedSetting(t, result, "mcp.servers.everything")
-	require.Equal(t, "a table with 3 entries", setting.Shown)
-	require.NotContains(t, setting.Shown, "cwd")
+	require.Equal(t, "a table with 3 entries: `type`, `command`, `cwd`", setting.Shown)
+}
+
+func TestReviewImportShowsTheEntryNamesOfATableItCannotShow(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"enabledPlugins":{"context7":true},"fourEntries":{"one":1,"two":2,"three":3,"four":4},`+
+			`"oddEntry":{"a b":1}}`))
+
+	require.Equal(t, "a table with 1 entry: `context7`",
+		namedSetting(t, result, "enabledPlugins").Shown)
+	require.Equal(t, "a table with 4 entries", namedSetting(t, result, "fourEntries").Shown)
+	require.Equal(t, "a table with 1 entry", namedSetting(t, result, "oddEntry").Shown)
+}
+
+func TestShownTypeHidesAnEntryNameThatHoldsARecognisedSecret(t *testing.T) {
+	t.Parallel()
+	const credential = "sk-ant-unique-never-display"
+	keys := []string{"context7", credential}
+	table := &configdecode.TransferValue{Kind: configdecode.TransferObject, Members: nil}
+	for _, key := range keys {
+		table.Members = append(table.Members, configdecode.TransferMember{
+			Key: key, Value: &configdecode.TransferValue{Kind: configdecode.TransferBool},
+		},
+		)
+	}
+	texts := &lineTexts{
+		files: map[string][]byte{}, stored: map[string][]HeaderSecret{}, secrets: []string{credential}, unnamed: 0,
+	}
+
+	require.Equal(t, "a table with 2 entries", texts.shownType(table))
+	require.NotContains(t, texts.shownType(table), credential)
 }
