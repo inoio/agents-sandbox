@@ -768,7 +768,7 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 		if comment.User.Login != sweepCodeRabbitLogin {
 			continue
 		}
-		commit := prreview.CodeRabbitSummaryCommit(comment.Body)
+		commit := prreview.CodeRabbitReviewedCommit(comment.Body)
 		if commit == "" {
 			continue
 		}

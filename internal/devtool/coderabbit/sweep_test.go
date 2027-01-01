@@ -3150,6 +3150,29 @@ func TestLatestReviewedHeadSelection(t *testing.T) {
 		}
 	})
 
+	t.Run("rate-limited summary retains its reviewed commit", func(t *testing.T) {
+		body := strings.Replace(
+			sweepSummaryForCommit(commitID("noticecommit")),
+			"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+			"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"+
+				"> ## Review limit reached\n",
+			1,
+		)
+		notice := sweepSummaryComment(
+			"coderabbitai[bot]",
+			body,
+			sweepNow.Add(-10*time.Minute),
+		)
+		got := latestReviewedHead(
+			[]gh.Review{validReview("older", sweepNow.Add(-30*time.Minute))},
+			[]gh.IssueComment{notice},
+		)
+		if got != commitID("noticecommit") {
+			t.Fatalf("latestReviewedHead() = %q, want noticecommit", got)
+		}
+	})
+
 	t.Run("epoch zero review is selected", func(t *testing.T) {
 		got := latestReviewedHead(
 			[]gh.Review{validReview("epochhead", time.Unix(0, 0))},
