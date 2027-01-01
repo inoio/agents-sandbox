@@ -46,11 +46,15 @@ type ResolveError struct {
 }
 
 // Error returns the stable resolution failure message.
+//
+//deadcode:ignore reason="base resolution is consumed by the stacked coverage-patch and check-base-merge devtool ports"
 func (e *ResolveError) Error() string {
 	return "cannot resolve base ref: " + e.Base
 }
 
 // Unwrap returns the underlying Git process error.
+//
+//deadcode:ignore reason="base resolution is consumed by the stacked coverage-patch and check-base-merge devtool ports"
 func (e *ResolveError) Unwrap() error { return e.Err }
 
 var (
@@ -160,6 +164,8 @@ func Fetch(ctx context.Context, runner Runner, repo, remote, branch string) (str
 
 // Resolve normalizes base and resolves it to a full commit SHA, fetching its
 // origin branch first unless skipFetch is set or the base names another ref.
+//
+//deadcode:ignore reason="base resolution is consumed by the stacked coverage-patch and check-base-merge devtool ports"
 func Resolve(
 	ctx context.Context,
 	runner Runner,
@@ -205,6 +211,7 @@ func Resolve(
 	return Resolved{Base: normalized, Tip: strings.TrimSpace(output.Stdout)}, nil
 }
 
+//deadcode:ignore reason="base resolution is consumed by the stacked coverage-patch and check-base-merge devtool ports"
 func normalizeBase(ctx context.Context, runner Runner, repo, base string) string {
 	if isCommitSHA(base) || strings.HasPrefix(base, "refs/") {
 		return base
@@ -223,6 +230,7 @@ func normalizeBase(ctx context.Context, runner Runner, repo, base string) string
 	return "origin/" + base
 }
 
+//deadcode:ignore reason="base resolution is consumed by the stacked coverage-patch and check-base-merge devtool ports"
 func isCommitSHA(value string) bool {
 	if len(value) != 40 && len(value) != 64 {
 		return false
