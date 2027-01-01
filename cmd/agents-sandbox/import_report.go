@@ -20,11 +20,14 @@ const (
 	truncationMark       = "..."
 )
 
-func notImportedHeader(agentName string) []string {
+// notImportedHeading introduces the list.
+const notImportedHeading = "These parts of your host config were not imported:"
+
+// notImportedAdvice follows the list with what the reader can do.
+func notImportedAdvice(agentName string) []string {
 	return []string{
-		"first-run setup: not imported from your host config. To add one, edit the file it is listed under " +
-			"(a skill or local plugin line names a directory to copy into).",
-		"  Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
+		"To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.",
+		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
 			"then run `agents-sandbox run --agent " + agentName + " --setup`.",
 	}
 }
@@ -56,7 +59,7 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 			),
 		)
 	}
-	lines := notImportedHeader(agentName)
+	lines := []string{notImportedHeading}
 	for _, file := range files {
 		lines = append(lines, "  "+termio.EscapeControl(file))
 		listed := perFile[file]
@@ -65,7 +68,7 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 		}
 		lines = append(lines, listed...)
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(append(lines, notImportedAdvice(agentName)...), "\n")
 }
 
 // reportLine indents one part and cuts it off at maxReportedLineRunes.

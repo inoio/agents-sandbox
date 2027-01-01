@@ -23,17 +23,17 @@ func TestNotImportedReportGroupsByFileInTheOrderSeen(t *testing.T) {
 		DeclinedSkills: []string{"skills/release"},
 	})
 
-	require.Equal(t, "first-run setup: not imported from your host config. To add one, edit the file it is listed "+
-		"under (a skill or local plugin line names a directory to copy into).\n"+
-		"  Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, "+
-		"then run `agents-sandbox run --agent codex --setup`.\n"+
+	require.Equal(t, "These parts of your host config were not imported:\n"+
 		"  /c/claude/settings.json\n"+
 		"    statusLine: runs a program\n"+
 		"    apiKeyHelper: it holds a credential\n"+
 		"  /c/codex/config.toml\n"+
 		"    mcp_servers.jira: you left it out\n"+
 		"  /c/claude/skills/release\n"+
-		"    skill `skills/release`: you left it out", report)
+		"    skill `skills/release`: you left it out\n"+
+		"To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.\n"+
+		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, "+
+		"then run `agents-sandbox run --agent codex --setup`.", report)
 }
 
 func TestNotImportedReportEscapesHostStrings(t *testing.T) {
@@ -78,9 +78,9 @@ func TestNotImportedReportBoundsLongListsAndLines(t *testing.T) {
 	report := notImportedReport("codex", firstrun.SeedResult{NotImported: parts})
 
 	lines := strings.Split(report, "\n")
-	require.Len(t, lines, 2+1+maxReportedPerFile+1)
-	require.Equal(t, "    and 3 more", lines[len(lines)-1])
-	for _, line := range lines[3:] {
+	require.Len(t, lines, 1+1+maxReportedPerFile+1+2)
+	require.Equal(t, "    and 3 more", lines[len(lines)-3])
+	for _, line := range lines[2 : len(lines)-2] {
 		require.LessOrEqual(t, utf8.RuneCountInString(line), maxReportedLineRunes)
 	}
 }
