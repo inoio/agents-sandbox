@@ -44,7 +44,8 @@ exists and cannot be read, or exceeds the read cap, leaves the screen incomplete
 the report names the config file. An absent file names nothing.
 
 A variable is named by a `${NAME}` or `{env:NAME}` reference outside the hooks, a provider's `env` list, or codex's
-`env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), whether or not the unit
+`env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), pi's own bare `$NAME`
+interpolation in its provider and MCP files included, whether or not the unit
 imports the setting; a file that does not decode names what its text references. Literal credentials are those the
 home read-back finds and those the walk classifies, every setting counted as consented to
 (`transfer.ClassifiedCredentials`), so a refused unit is screened too. Also screened are the values a secret-named key or
@@ -520,8 +521,7 @@ A permitting rule states:
 - positive whole-config evidence and adversarial boundary cases.
 
 A deciding row below an unreviewed, uncompared immediate parent needs a documented reason. The current exceptions
-are the nested credential-helper refusals under codex `mcp_servers.<id>` and `otel`, and claude-code `mcpServers` and
-marketplace keys.
+are the nested credential-helper refusals under codex `otel`, and claude-code `mcpServers` and marketplace keys.
 
 A filename shared by harness versions cannot select the policy. Unsupported harnesses and schema forms
 have no weaker heuristic fallback. A `$schema` supplied by the candidate is not a trusted policy selector
@@ -562,8 +562,9 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   credential. Known words keep their effect. Wrong types and references refuse, and exact-literal rows stay refused.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
-- An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
-  command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
+- An MCP server is judged by its entry, also under a reviewed name: opencode2's reviewed entry is harmless, codex's
+  reviewed remote server loosens by the user's choice and names its URL, one that names a command runs a program, and
+  any other remote server is undecided. claude-code's `headersHelper` and codex's
   `headers_helper`/`http_headers_helper` yield a credential, so the server that has one is refused, as is codex's
   telemetry helper, and opencode2's `identities` entries and the `identity` settings that name one are credential
   helpers; a `command` identity runs a program.
@@ -709,6 +710,24 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
+### Not-imported list
+
+The first-run report ends with one list (`SeedResult.NotImported`, plus the declined skills) of what of the config files
+stays on the host: settings the summary left out, MCP server commands, hooks and plugins, each once, with its reason,
+under the managed file it can be added to by hand (a local plugin or skill: the directory to copy it into). It is
+repeated after the session, which scrolls the setup away, and is not persisted. A setting's reason is the summary's
+(`SummaryAnswer.Reasons`). Hooks name no command: hooks of one event and one reason share a line, `<Event> hook: <reason>`,
+and several count theirs, `<Event> hooks (2): <reason>`, with the reason agreeing ("you left it out" becomes "you left
+them out"). No value is shown: a command or setting value holding a config credential is withheld, and no hook reason
+repeats a command either — it is one of the reasons the hooks question states, none of which holds more than a plain
+program name, a script's line, or a variable's name. Host strings are escaped, and both the lines per file and their
+length are bounded.
+
+The config's parts are listed only when the unit imported, also when nothing of it remained to install, never after
+"Import nothing" or a refusal. Codex's hooks are apart from the unit: a refused install lists them too, while a case
+that keeps them from being reviewed at all (a managed `hooks.json`, unreadable configs or secret files) reports only its
+problem line. State the agent recorded about itself keeps its own line and is not listed.
+
 ### Removed credentials
 
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` reports when a possible
@@ -822,7 +841,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
   approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
   lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
-  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). The file is written only after the seed admitted the hooks,
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). With `build-ca-certificates`
+  configured or a CA discovered (`image.DiscoversBuildCA`) both are the Debian variants (`image.DebianNodeBlock`/`DebianNodeDockerfile`), with a line saying why. The file is written only after the seed admitted the hooks,
   created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
@@ -920,21 +940,31 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
   refuses beside an `env_key`, without an accepted `base_url`, for a local host, for a port other than 443, when empty,
   and for a provider id whose derived name starts with a digit.
-- **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a user-scope
-  secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
-  `credential-conflict`; for another header the refusal names the one to cover. An undeclared name is `dependency-missing`; the refusal names variable, host and
-  `env.secret.yaml` when the name is upper-case words joined by `_`, and only such a name gets the
-  [secret offer](secret-offer.md). A value that is no variable name or looks like a key is refused unshown. codex hooks
-  holding the trimmed host value of an `env_key` variable, in any spelling but a system name, are left out
-  (`transfer.CodexKeyVariables`). For a local host every `env_key` refuses like a literal token, declared or not: no
-  secret is substituted there.
+- **`env_key` and MCP `bearer_token_env_var`.** A bare variable name is a reference at these paths only
+  (`ReferenceVariable`). It is kept when a user-scope secret covers the host and the `authorization` header, or limits
+  no header. A secret for another host or header is `credential-conflict`; for another header the refusal names the one
+  to cover. An undeclared name is `dependency-missing`; the refusal names variable, host and `env.secret.yaml` when the
+  name is upper-case words joined by `_`, and only such a name gets the [secret offer](secret-offer.md). A value that is
+  no variable name or looks like a key is refused unshown. codex hooks holding the trimmed host value of a variable the
+  config references (`transfer.ReferencedVariables`: `env_key`, `bearer_token_env_var`, `env_http_headers` and
+  `{env:NAME}`), in any spelling but a system name, are left out. For a local host every `env_key` and
+  `bearer_token_env_var` refuses like a literal token, declared or not: no secret is substituted there.
+- **MCP servers.** A `mcp_servers.<id>` entry with exactly a fixed `url` and a `bearer_token_env_var` is reviewed and
+  shown in the summary with its `url`, recommended for taking over, since the URL path may hold a token. `url` is
+  `https` with a plain DNS host named literally: no userinfo, query, fragment, reference form or `$` expansion.
+  `bearer_token_env_var` names the variable codex reads and sends as `Authorization: Bearer <token>` (source read at
+  rust-v0.180.0), so the copy keeps the variable name and the secret binds to the URL host and the `authorization`
+  header. The URL rules apply only where a `bearer_token_env_var` is bound; every other MCP server entry, including
+  one without `bearer_token_env_var` and whatever its `url`, is left to the summary. `http_headers`, `env_http_headers`
+  and `env` of an MCP server refuse whether their values look like credentials or plain configuration.
 - **Dropped without a question.** `[projects]`, `[notice]`, `[tui.model_availability_nux]` and
   `tui.screen_reader_detection_done` are codex's records of its
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
   nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).
   A file with nothing left installs and refuses nothing.
-- **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>` are taken over or
-  left out in the [import summary](#import-summary).
+- **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and every MCP server entry are shown, taken
+  over or left out in the [import summary](#import-summary); a reviewed `url` and `bearer_token_env_var` server names
+  its URL and is recommended for taking over, every other server entry is the user's choice.
 - **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
   `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings,
   `features.shell_tool`, and the reviewed security values: `sandbox_mode` with its three values,
@@ -945,7 +975,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `granular` table, refuse. Removing `sandbox_mode`, `approval_policy` or `web_search` refuses the whole save. Size
   limits and other reviewed `features` are named and left out. A setting's removal is not written. Every other
   reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry, or another fixed row
-  refuses the whole save. An admitted `model_providers.<id>.query_params` is part of its entry's fixed group: the
+  refuses the whole save. A reviewed MCP server's `url` and `bearer_token_env_var` are fixed rows. An admitted
+  `model_providers.<id>.query_params` is part of its entry's fixed group: the
   session takes it over unchanged, a member that is not `api-version` refuses the unit, and a table the session changed
   or added refuses the whole save at the entry, as any other change to an existing provider does. A new provider — its
   id absent from the baseline and the current launch config — is asked
@@ -1098,9 +1129,9 @@ is not migrated: the recorded spike shows that route delivers the placeholder un
 could never authenticate there. A user-declared reference stays the user's choice.
 
 The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. The
-opencode2 and codex policies refuse a provider key, a codex provider token or `env_key`, or an MCP credential header
-whose endpoint names such a port as `credential-endpoint-port`: a literal is not stored, and an undeclared reference
-gets no secret offer. A declared reference stays the user's choice here too, and an MCP server can still be left out
+opencode2 and codex policies refuse a provider key, a codex provider token, `env_key` or MCP `bearer_token_env_var`,
+or an MCP credential header whose endpoint names such a port as `credential-endpoint-port`: a literal is not stored, and
+an undeclared reference gets no secret offer. A declared reference stays the user's choice here too, and an MCP server can still be left out
 as a whole. `:443` and no port are the same endpoint. A local host is exempt, since port 443 would not help there. The
 write-back refuses a new or changed literal credential on such a port as the seed does, and exempts only a credential
 unchanged from the baseline, so a literal the user keeps in the managed config must not block saving an unrelated

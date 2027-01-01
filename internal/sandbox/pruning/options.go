@@ -16,4 +16,8 @@ type PruneOptions struct {
 	Age    time.Duration
 	DryRun bool
 	Retain []state.Key
+	// VerboseInUseDockerImages logs a Docker removal conflict (the image is
+	// still in use) verbosely instead of warning. AutoPrune sets it for its
+	// expected-skip context; an explicit prune keeps the warning.
+	VerboseInUseDockerImages bool
 }

@@ -32,9 +32,7 @@ pins the order). The launcher offers a new volume on any home volume it cannot p
 previous cell's stop-persisted VM and its home volume, whose state ran with that cell's temporary home: the offer
 names the actual earlier cell's volume and never a copy the journey itself made, so the journey answers no
 (settles and keeps it). When the launcher does not ask, the step waits until the launcher reaches its harness —
-the readiness or setup-screen marker the spec names, the harness's own env-key dialog (claude-code's imported
-key puts its first-launch key question up before its splash, and the approval steps after the offer answer it),
-or a full-screen TUI when the spec names none (the signal
+the readiness or setup-screen marker the spec names, or a full-screen TUI when the spec names none (the signal
 `driver.WaitReady` blocks on) — so a prompt the launcher shows later is never mistaken for the offer. The step's
 unit scripts drive `sh`, which the CI runner executes as dash: its `printf` prints a `\xHH` escape literally, so
 they draw terminal sequences with printf's octal escape and shrink the step budgets through the suite's timeout
@@ -86,14 +84,13 @@ factor, whose full minutes belong only to real launches.
   `primaryApiKey` (what the follow-up's `/logout` leaves) and points claude-code at the stub through the env file
   with no credential of its own. The learned secret is scoped to `api.anthropic.com` while the stub's host is not,
   so the turn also proves the blanket placeholder passthrough: msb forwards the placeholder to the stub instead of
-  blocking the turn. On the next `run` claude-code asks once
-  whether to use the `ANTHROPIC_API_KEY` it found ("Detected a custom API key in your environment", "No"
-  preselected); the journey accepts and requires every turn to carry the learned secret's placeholder
-  `${ANTHROPIC_API_KEY}` in `x-api-key`. Only the turn shows that the key was taken: the start screen reads "API
-  Usage Billing" even with no credential at all. It runs on its own project under `public,host`. The approval is
-  remembered in `customApiKeyResponses` by the key's last 20 characters, so the constant placeholder is approved
-  once per home volume; the journey cannot show that, because its `home:` seed rewrites `~/.claude.json` on every
-  start.
+  blocking the turn. On the next `run` claude-code takes the key without asking: agents-sandbox pre-approves the
+  `ANTHROPIC_API_KEY` placeholder unconditionally in `customApiKeyResponses` — the only value that variable takes in
+  the VM, and one no real key can match, where the key question (otherwise asked once, with "No" preselected) used to
+  store a rejection — and it does so only while the file holds no `customApiKeyResponses`, so an answer already on the
+  volume, a stored "No" included, stays byte-for-byte. The check after the start requires every turn to carry the
+  learned secret's placeholder `${ANTHROPIC_API_KEY}` in `x-api-key`, and the pre-approval to keep the question away,
+  so a launcher that stopped pre-approving fails the journey. It runs on its own project under `public,host`.
 
 **codex.** The `home:` key refuses `~/.codex/config.toml`, so a journey without host config (UC1, `config learn`)
 writes the provider config inside the VM with a startup hook that leaves an existing file alone

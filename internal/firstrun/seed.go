@@ -55,7 +55,24 @@ const managedConfigMode = 0o644
 // the user did not accept, a symlink leaving the home, and the files past the seed cap are skipped and
 // reported. A nil error therefore means every candidate was seeded or silently
 // skipped.
+//
+// A claude-code import names the user-scope and this-checkout local-scope MCP
+// servers of its host state file `~/.claude.json` (under the host's
+// CLAUDE_CONFIG_DIR when the host sets it) as not imported, reading only their
+// names; an import that returns an error reports no note, since it names its
+// own outcome.
 func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
+	result, err := seedFromHost(f, paths, hostHome, opts)
+	if f.Agent == claudeCodeName && err == nil {
+		result.NotImported = append(result.NotImported, claudeMCPNote(
+			hostHome, claudeConfigDirFromHost(opts.LookupEnv), paths.WorkspaceRoot())...)
+	}
+	return result, err
+}
+
+// seedFromHost is SeedFromHost's import itself; the exported entry appends
+// claude-code's state-file note while the import reports no error.
+func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	if f.Slug == "" {
 		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")
 	}
@@ -157,11 +174,20 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	// hooks are written after it.
 	codexHooks = run.installCodexHooks(hostHome, policy, codexHooks)
 	result.ProjectReferenceWarnings = run.projectReferenceWarnings(declaredBefore)
-	result.CodexHooks = codexHooks.outcome
-	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
-	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
+	run.addCodexHooks(&result, codexHooks)
 	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
 	return result, skips.err()
+}
+
+// addCodexHooks records the import of the hooks codex keeps apart from its
+// config.
+func (run seedRun) addCodexHooks(result *SeedResult, hooks codexHookChoice) {
+	result.CodexHooks = hooks.outcome
+	result.LeftOutHooks = append(result.LeftOutHooks, hooks.selected.leftOut...)
+	result.NodeHooks = append(result.NodeHooks, hooks.selected.nodeHooks...)
+	result.NotImported = append(result.NotImported, inManagedDir(
+		run.targetDir, notImportedHooks(hooks.selected.report, codexHooksPath),
+	)...)
 }
 
 // joinSetupSnippets reads, for a reopened setup with a config to import, the
@@ -272,6 +298,7 @@ func (run seedRun) seedHeuristic(
 		LeftOutHooks:           nil,
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         nil,
+		NotImported:            nil,
 		NodeHooks:              nil,
 		NodeSettings:           nil,
 		CreatedSecrets:         nil,
@@ -313,6 +340,7 @@ func (run seedRun) seedStrict(
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins, nodeSettings []string
+	var notImported []NotImported
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -357,6 +385,7 @@ func (run seedRun) seedStrict(
 			if len(admitted) > 0 {
 				nodeHooks, nodeSettings = decl.nodeHooks, decl.nodeSettings
 			}
+			notImported = run.notImportedParts(unit, decl)
 			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
@@ -376,6 +405,7 @@ func (run seedRun) seedStrict(
 		LeftOutHooks:           leftOutHooks,
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         leftOutPlugins,
+		NotImported:            notImported,
 		NodeHooks:              nodeHooks,
 		NodeSettings:           nodeSettings,
 		InstructionFiles:       instructions.copied,
@@ -388,6 +418,17 @@ func (run seedRun) seedStrict(
 		ProjectReferenceWarnings: nil,
 	}
 	return result, skips, nil
+}
+
+// notImportedParts are the parts of the config unit its import leaves out. A
+// refused or declined unit has none, as nothing of it was imported; an imported
+// one can install no file, when nothing of it remains.
+func (run seedRun) notImportedParts(unit transferUnit, decl declarations) []NotImported {
+	if len(unit.refusals) > 0 || decl.importNothing {
+		return nil
+	}
+	return inManagedDir(run.targetDir, decl.leftOutSettings, decl.leftOutCommands,
+		decl.leftOutHookParts, decl.leftOutPluginParts)
 }
 
 // transferUnitRefusal returns why the strict transfer unit must be refused
@@ -685,6 +726,10 @@ type SeedResult struct {
 	CodexHooks HookImport
 	// LeftOutPlugins are the plugins the user left out of the import.
 	LeftOutPlugins []string
+	// NotImported is everything of the imported config files that stays on the
+	// host, plus claude-code's state-file MCP servers, in the order the report
+	// lists it.
+	NotImported []NotImported
 	// CreatedSecrets names the secrets the seed created from host environment
 	// variables the user accepted.
 	CreatedSecrets   []string

@@ -139,6 +139,45 @@ func TestSelectHooksApprovesEveryChosenUnsureScript(t *testing.T) {
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "two.sh", Interpreter: "sh"}))
 }
 
+func TestUnchosenHooksNamesTheRunnableHooksTheUserDidNotChoose(t *testing.T) {
+	t.Parallel()
+	first := transfer.Hook{Event: "Stop", Command: "echo one"}
+	second := transfer.Hook{Event: "Stop", Command: "echo two"}
+	declined := transfer.Hook{Event: "Stop", Command: "echo three"}
+	offer := HookOffer{
+		Runnable:       []transfer.Hook{first, second, declined},
+		DeclinedUnsure: map[transfer.Hook]bool{declined: true},
+	}
+
+	unchosen := unchosenHooks(offer, []transfer.Hook{first}, true)
+
+	// The chosen hook and the declined one stay out on their own answers; only
+	// the unchosen hook is named here.
+	if diff := cmp.Diff(
+		[]transfer.Hook{{Event: "Stop", Command: "echo two", Reason: notSelectedReason}},
+		unchosen,
+	); diff != "" {
+		t.Errorf("unchosen (-want +got):\n%s", diff)
+	}
+}
+
+func TestUnchosenHooksNamesChosenHooksTooWhenTheOfferIsNotAccepted(t *testing.T) {
+	t.Parallel()
+	first := transfer.Hook{Event: "Stop", Command: "echo one"}
+	second := transfer.Hook{Event: "Stop", Command: "echo two"}
+	offer := HookOffer{Runnable: []transfer.Hook{first, second}}
+
+	unchosen := unchosenHooks(offer, []transfer.Hook{first}, false)
+
+	// Nothing was accepted, so even the chosen hook stays on the host.
+	if diff := cmp.Diff([]transfer.Hook{
+		{Event: "Stop", Command: "echo one", Reason: notSelectedReason},
+		{Event: "Stop", Command: "echo two", Reason: notSelectedReason},
+	}, unchosen); diff != "" {
+		t.Errorf("unchosen (-want +got):\n%s", diff)
+	}
+}
+
 const fallbackHookScript = "#!/bin/sh\n" +
 	`echo "${API_TOKEN:-$(cat secrets-v2/token)}"` + "\n"
 

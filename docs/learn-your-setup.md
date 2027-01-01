@@ -239,6 +239,39 @@ repeated in the summary. Your host files are never edited.
 A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
 entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
 
+### What was not imported
+
+When the import finishes, one list shows the host-config parts that stay on your host, each with its reason; after your
+session ends, it is shown again, because the session scrolled the setup away. It covers settings you left out or that
+cannot be taken over (MCP servers and plugins among them), hooks, and skills:
+
+```text
+These parts of your host config were not imported:
+  /home/you/.config/agents-sandbox/<repo-slug>/claude/settings.json
+    apiKeyHelper: cannot be taken over: it holds a credential
+    statusLine: you left it out (runs a program; agents-sandbox has not reviewed it)
+    Stop hook: say drives the host desktop
+To add one, edit the file it is listed under, unless its line already says how; for a skill or local plugin, copy it into the listed directory.
+Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, then run `agents-sandbox run --agent claude-code --setup`.
+```
+
+Hooks are listed by event and reason, without their commands; several hooks of one event and one reason share a counted
+line (`Notification hooks (2)`). Each file is the managed copy in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). `<repo-slug>` is this checkout's repo
+slug; `agents-sandbox config paths` prints the concrete directory. Create the file if it does not exist; the launcher
+copies this directory into the VM, so a file you add there is what the agent uses. For a skill, the path the item is
+listed under is the directory to copy the host skill into, and for a local plugin it is the `plugins/` directory to copy its file
+into. A line that already says how to add its part stands for that instruction, and the footer's edit applies where a
+line names none. A long list is cut off per file. The list is not saved to a file.
+
+claude-code: the list also covers the MCP servers of `~/.claude.json`, the file a host `CLAUDE_CONFIG_DIR` moves; a
+relative one resolves against the directory you start agents-sandbox in. One line names each server Claude Code holds
+there in user scope, and the ones it holds for this checkout in local scope; a name that looks like a secret is
+withheld, and such a server's line names no server. To add one in the sandbox, run `claude mcp add --scope user`
+there. Only the server names are read out of the file; a file agents-sandbox cannot read — unreadable, over its size
+bound, or not JSON — adds only a line that says that, with no names, and an import that reports an error adds no
+line.
+
 ### Settings that run a program
 
 A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
@@ -251,7 +284,8 @@ are missing. Define needed values in the launcher's `env` or secret files; see
 [Secrets]({% link configuration/secrets.md %}).
 
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
-  as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out. If the
+  as [for hooks](#claude-code-hooks). The offered lines install the Node 24 of pi's image; when the build needs an extra CA (`build-ca-certificates`,
+  or a sandbox's proxy CA) they install Debian's Node `20.x`, which may be too old for current npm tools. Answer no and the settings that need Node stay out. If the
   import asked you about Node for your hooks, that answer applies and you are not asked again.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
@@ -416,9 +450,16 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   reviewed.
 - What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`, `tui.screen_reader_detection_done`) is left out, and the
   import says so. Your `hooks` have [their own import](#codex-hooks).
-- Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
-  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
-  [env secret]({% link configuration/secrets.md %}), which you add by hand.
+- A remote MCP server with exactly a fixed `url` and `bearer_token_env_var` is reviewed and shown in the
+  [import summary](#choosing-what-to-import) with its `url`, recommended for taking over; you can leave it out there.
+  The `url` must be `https` with a plain host named literally (no variable or `${…}` expansion, userinfo, query or
+  fragment); the variable must be declared as an [env secret]({% link configuration/secrets.md %}) for the URL's host,
+  with no `header_fields` or one that includes `authorization`. An undeclared variable set on your host is offered as a
+  secret like a provider's `env_key`, scoped to that host and the `authorization` header; a local host, the host
+  gateway (`host.microsandbox.internal`), or a port other than 443 refuses. Every
+  other MCP server (whatever its `url`), `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
+  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server's `http_headers`,
+  `env_http_headers` and `env` stay refused.
 - Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string
   `approval_policy`, including a `granular` table, refuses the import.
 - `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
@@ -435,7 +476,7 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
   with no `header_fields` or a list that includes `authorization`. A declaration in the project's
   `.agents-sandbox/env.secret.yaml` does not count.
 - If nothing declares the variable and it is set on your host, an interactive import offers to create the secret from
-  it. The prompt names the variable and the provider's host, never the value. The secret goes into the
+  it. The prompt names the variable and the provider's host, never the value, and Enter accepts it. The secret goes into the
   `env.secret.yaml` your user config keeps for this project, is sent only to that host in the `authorization` header,
   and the sandbox sees a placeholder. The name must be upper-case words joined by `_`, such as `CORP_API_KEY`, and the
   provider must use port 443.
@@ -664,7 +705,7 @@ skill with a file other than Markdown that is not text, such as an image, becaus
 use a skipped skill, copy it yourself or use
 [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
-Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
+Codex's `env_key` or `bearer_token_env_var`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
 checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. If the path to
 the per-repository agent config directory goes through a symlink, the host import is refused before its import
@@ -991,8 +1032,11 @@ startup, so the placeholder store is not written. The report then tells you to a
 no other client is attached, so the next VM applies it; in that VM, set `OPENAI_API_KEY` in `~/.codex/auth.json` to the
 output of `printenv OPENAI_API_KEY`, keep its other fields, and start again. The current VM may predate the secret, so
 its `OPENAI_API_KEY` can still be empty; removing the field instead would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
-so it drops the stored key. On its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer
-**Yes**. Its preselected **No** leaves the secret unused.
+so it drops the stored key. On its next start claude-code takes the key without asking: agents-sandbox pre-approves the
+`${ANTHROPIC_API_KEY}` placeholder in `~/.claude.json` (`customApiKeyResponses`), because the placeholder is the only
+value that variable takes in the VM and no real key can match it. The approval is written only while `~/.claude.json`
+holds no `customApiKeyResponses` yet, so an answer you already stored there — a stored **No** included — stays as it
+is, and a key you set another way still asks.
 
 pi's `/login` stores a pasted API key in `~/.pi/agent/auth.json`, which names no endpoint. agents-sandbox doesn't guess
 the provider's host. It learns the host from the session: when the session sent the key to exactly one host in one

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -37,6 +38,7 @@ var refusingRows = map[string][]string{
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.openai_base_url|chatgpt_base_url",
 		"mcp_servers.*.headers_helper|http_headers_helper",
+		"mcp_servers.*.http_headers|env_http_headers|env",
 		"otel.headers_helper|http_headers_helper",
 		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper",
 		"profiles.*.otel.headers_helper|http_headers_helper",
@@ -66,6 +68,15 @@ var refusingRows = map[string][]string{
 		"npmCommand|selfUpdateCommand",
 		"prompts",
 		"themes",
+		"providers.*.headers",
+		"providers.*.compat",
+		"providers.*.oauth",
+		"providers.*.modelOverrides|imageModelOverrides|classifierModelOverrides",
+		"providers.*.models.baseUrl",
+		"providers.*.models.headers",
+		"providers.*.models.compat",
+		"providers.*.models.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.models.cost.tiers",
 	},
 }
 
@@ -211,6 +222,17 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		},
 		"codex telemetry": {
 			codexPolicyName, `{"otel":{}}`, []string{"otel"}, EffectUndecided, AdviseNothing,
+		},
+		"codex reviewed MCP server": {
+			codexPolicyName,
+			`{"mcp_servers":{"remote":{"url":"https://mcp.example.com/mcp","bearer_token_env_var":"MCP_TOKEN"}}}`,
+			[]string{"mcp_servers", "remote"},
+			EffectLoosens, AdviseTakeOver,
+		},
+		"codex command MCP server": {
+			codexPolicyName, `{"mcp_servers":{"docs":{"command":"docs"}}}`,
+			[]string{"mcp_servers", "docs"},
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"codex granular approvals": {
 			codexPolicyName, `{"approval_policy":{"granular":{}}}`,
@@ -594,6 +616,31 @@ func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
 			require.Equal(t, test.kind, effect.kind)
 			require.Equal(t, test.ask, effect.askAlways)
 			require.Equal(t, test.value, effect.withholdsValue)
+		})
+	}
+}
+
+// TestLoopbackEndpointHostStatesTheLoopbackHosts pins the host check behind the
+// loopback clause of the endpoint warning: the DNS name localhost, loopback IPs
+// spelled with or without brackets and a port, and no other host.
+func TestLoopbackEndpointHostStatesTheLoopbackHosts(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]bool{
+		"localhost":      true,
+		"127.0.0.1":      true,
+		"::1":            true,
+		"[::1]":          true,
+		"localhost:8080": true,
+		"127.0.0.1:443":  true,
+		"[::1]:8080":     true,
+		"93.184.216.34":  false,
+		"example.com":    false,
+	} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(want, loopbackEndpointHost(host)); diff != "" {
+				t.Errorf("loopbackEndpointHost(%q) (-want +got):\n%s", host, diff)
+			}
 		})
 	}
 }

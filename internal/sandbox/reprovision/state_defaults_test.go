@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -160,6 +162,112 @@ func TestLoadConfigFilesCarriesTheAgentsStateDefaults(t *testing.T) {
 	}
 }
 
+// TestMergeStateDefaultsKeepsStoredEnvKeyAnswers: claude-code's answer about
+// the env key sits in customApiKeyResponses, and the launcher's approval is
+// declared as a whole value that fills a missing key only: whatever claude-code
+// recorded there — a rejection, an approval of another key, or an empty table —
+// is kept byte-for-byte through the merge, and only a file without the object
+// gains the pre-approval. The trust default fills its missing key regardless.
+func TestMergeStateDefaultsKeepsStoredEnvKeyAnswers(t *testing.T) {
+	const answeredElsewhere = "claude0000answer0012"
+	a, _ := agent.Lookup("claude-code")
+	defaults := stateDefaultsFor(a, "/home/dev")
+	if len(defaults) != 1 {
+		t.Fatalf("stateDefaultsFor = %+v, want one default for .claude.json", defaults)
+	}
+	acceptedTrust := `"projects":{"/workspace":{"hasTrustDialogAccepted":true}}`
+	cases := map[string]struct {
+		content     string
+		wantChanged bool
+		responses   map[string]any
+	}{
+		// A state file without customApiKeyResponses gains the pre-approval.
+		"a state file without the object gains the approval": {
+			`{"numStartups":3}`,
+			true,
+			map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}", "SB_ANTHROPIC_API_KEY"}},
+		},
+		"a stored answer survives the merge of an otherwise changed file": {
+			`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"],"approved":["` +
+				answeredElsewhere + `"]}}`,
+			true,
+			map[string]any{
+				"approved": []any{answeredElsewhere},
+				"rejected": []any{"${ANTHROPIC_API_KEY}"},
+			},
+		},
+		// The answer is kept byte-for-byte: with the trust already accepted
+		// nothing is missing, so the merge changes nothing and rewrites no file.
+		"a stored rejection of the placeholder is left alone": {
+			`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+		"a stored approval of another key is left alone": {
+			`{"customApiKeyResponses":{"approved":["` + answeredElsewhere + `"]},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+		"an empty object is left alone": {
+			`{"customApiKeyResponses":{},` + acceptedTrust + `}`,
+			false,
+			nil,
+		},
+	}
+	for name, tc := range cases {
+		merged, changed, ok := mergeStateDefaults([]byte(tc.content), defaults[0].Keys)
+		if changed != tc.wantChanged || !ok {
+			t.Errorf("%s: changed, ok = %v, %v; want %v, true", name, changed, ok, tc.wantChanged)
+			continue
+		}
+		if !changed {
+			if tc.responses != nil {
+				t.Fatalf("%s: nothing was merged, want %v evaluated", name, tc.responses)
+			}
+			continue
+		}
+		var document map[string]any
+		if err := json.Unmarshal(merged, &document); err != nil {
+			t.Fatalf("%s: merged is not JSON: %v", name, err)
+		}
+		projects, _ := document["projects"].(map[string]any)
+		workspace, _ := projects["/workspace"].(map[string]any)
+		if workspace["hasTrustDialogAccepted"] != true {
+			t.Errorf("%s: merged = %s, want the trust accepted", name, merged)
+		}
+		if diff := cmp.Diff(tc.responses, document["customApiKeyResponses"]); diff != "" {
+			t.Errorf("%s: customApiKeyResponses (-want +got):\n%s", name, diff)
+		}
+	}
+}
+
+// TestProvisionNeverRewritesAStoredEnvKeyAnswer: a settled claude-code state
+// file holds both the accepted trust and the key answer it recorded; provisioning
+// must leave exactly that file on disk, byte-for-byte.
+func TestProvisionNeverRewritesAStoredEnvKeyAnswer(t *testing.T) {
+	a, _ := agent.Lookup("claude-code")
+	stateDefaults := stateDefaultsFor(a, "/home/dev")
+	settled := []byte(`{"customApiKeyResponses":{"rejected":["${ANTHROPIC_API_KEY}"]},` +
+		`"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}`)
+	cf := &ConfigFiles{StateDefaults: stateDefaults}
+	fs := newProvisionTestFS(map[string][]byte{claudeState: settled})
+	if _, err := Provision(
+		context.Background(),
+		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
+		cf,
+		testLogger(t),
+	); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if _, written := fs.Writes[claudeState+stateTempSuffix]; written {
+		t.Errorf("a settled state file with a stored answer was rewritten")
+	}
+	if content, err := fs.Read(context.Background(), claudeState); err != nil ||
+		!bytes.Equal(content, settled) {
+		t.Errorf("the stored answer changed: %q, %v", content, err)
+	}
+}
+
 func TestMaterializeAppliesStateDefaults(t *testing.T) {
 	target := t.TempDir()
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
@@ -179,6 +287,65 @@ func TestSetKeysSetsEveryKey(t *testing.T) {
 	if !setKeys(document, map[string]any{"a": 9, "b": 2, "c": 3}) || document["a"] != 1 || document["b"] != 2 ||
 		document["c"] != 3 {
 		t.Errorf("document = %v, want every missing key set and the present one kept", document)
+	}
+}
+
+// TestSetKeysIfAbsentFillIsAChange pins the changed flag on a merge whose only
+// fill is an agent.IfAbsent: the flag must rise for the IfAbsent alone, not
+// ride on a plain key beside it.
+func TestSetKeysIfAbsentFillIsAChange(t *testing.T) {
+	document := map[string]any{}
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+	}
+	if !setKeys(document, keys) {
+		t.Fatal("setKeys = false, want the IfAbsent fill reported as a change")
+	}
+	want := map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}}
+	if diff := cmp.Diff(want, document["customApiKeyResponses"]); diff != "" {
+		t.Errorf("customApiKeyResponses (-want +got):\n%s", diff)
+	}
+}
+
+// TestSetKeysKeepsAStoredIfAbsent pins the other side of the whole-value
+// contract: a value the agent recorded under an IfAbsent key is kept
+// byte-for-byte, and a merge that only finds it there changes nothing.
+func TestSetKeysKeepsAStoredIfAbsent(t *testing.T) {
+	recorded := map[string]any{"rejected": []any{"${ANTHROPIC_API_KEY}"}}
+	document := map[string]any{"customApiKeyResponses": recorded}
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+	}
+	if setKeys(document, keys) {
+		t.Error("setKeys = true, want the stored answer left alone")
+	}
+	if diff := cmp.Diff(recorded, document["customApiKeyResponses"]); diff != "" {
+		t.Errorf("customApiKeyResponses (-want +got):\n%s", diff)
+	}
+}
+
+// TestSetKeysIfAbsentDoesNotStopTheLoop: map iteration order is random, so a
+// break where the contract is continue drops the keys after an IfAbsent on some
+// runs; repeated merges catch the orders where the IfAbsent comes first.
+func TestSetKeysIfAbsentDoesNotStopTheLoop(t *testing.T) {
+	keys := map[string]any{
+		"customApiKeyResponses": agent.IfAbsent{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+		"tip":                   "hello",
+		"projects":              map[string]any{"/workspace": map[string]any{"hasTrustDialogAccepted": true}},
+	}
+	want := map[string]any{
+		"customApiKeyResponses": map[string]any{"approved": []any{"${ANTHROPIC_API_KEY}"}},
+		"tip":                   "hello",
+		"projects":              map[string]any{"/workspace": map[string]any{"hasTrustDialogAccepted": true}},
+	}
+	for range 50 {
+		document := map[string]any{}
+		if !setKeys(document, keys) {
+			t.Fatal("setKeys = false, want the fill reported as a change")
+		}
+		if diff := cmp.Diff(want, document); diff != "" {
+			t.Fatalf("document (-want +got):\n%s", diff)
+		}
 	}
 }
 

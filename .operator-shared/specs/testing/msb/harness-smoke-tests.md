@@ -161,7 +161,7 @@ coverage.
 | `pi` | `0x04` (Ctrl-D) | documented `app.exit`; leaves on the first tap |
 | `oh-my-pi` | `0x04` (Ctrl-D) | documented `app.exit`, inherited from pi, which it forks; readied on its no-model startup warning |
 | `claude-code` | `0x03` (Ctrl-C) | seeded past its first-run onboarding (below), it lands on its prompt; repeated presses leave it — its screen announces "Press Ctrl-C again to exit", and three is what a user found; readied on its startup-splash marker |
-| `codex` | `0x03` (Ctrl-C) | quits on Ctrl-C; its TUI uses the alternate screen, so readiness is the alternate-screen marker |
+| `codex` | `0x04` (Ctrl-D) | Ctrl-C only interrupts a running turn (codex 0.180) and Ctrl-D leaves; its TUI uses the alternate screen, so readiness is the alternate-screen marker |
 | `hermes` | `0x04` (Ctrl-D) | its classic CLI's REPL exits on Ctrl-D; readied on its banner marker and seeded (below) so it starts the REPL instead of its first-run setup guard |
 | `kimi-code` | `0x04` (Ctrl-D) | its TUI renders in the normal buffer; seeded past its workspace-trust dialog it lands at the prompt, and Ctrl-D exits on a second press, which the repeated tap covers; readied on its welcome banner |
 | `grok-build` | `0x03` (Ctrl-C) | quits on Ctrl-C; with no credential it comes up on its device-code sign-in screen, which is its alternate-screen TUI |
