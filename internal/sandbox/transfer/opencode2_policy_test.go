@@ -279,6 +279,7 @@ func TestOpencode2PermissionRules(t *testing.T) {
 	} {
 		require.Empty(t, v2(rule(action, "*", "allow")).Refusals, action)
 		require.Empty(t, opencode2Seed(t, `{"permission":{"`+action+`":"allow"}}`).Refusals, action)
+		require.Empty(t, opencode2Seed(t, `{"permission":{"`+action+`":{"*":"ask"}}}`).Refusals, action)
 	}
 	for _, action := range []string{"mcp.use", "plugin.use", "integration.connect", "made_up", "bash"} {
 		require.Equal(
