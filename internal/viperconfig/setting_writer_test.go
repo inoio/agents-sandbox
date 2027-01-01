@@ -1420,6 +1420,61 @@ func TestRemoveSettingForTargetRejectsGroupConfigSymlinkTarget(t *testing.T) {
 	})
 }
 
+// TestGuardedEditsRejectSymlinkToUnapprovedGroupConfig pins that the group
+// write guard still sees a group excluded by the approval filter: a per-slug
+// config symlinked to an unapproved group's config file is refused by every
+// guarded write, validation, and removal path, leaving the shared group file
+// unchanged. Read filtering keeps using approved groups only.
+func TestGuardedEditsRejectSymlinkToUnapprovedGroupConfig(t *testing.T) {
+	setup := func(t *testing.T) (paths configpaths.ConfigPaths, dir, groupConfig, original string) {
+		t.Helper()
+		groupDir, _ := withGroupLauncherConfig(t)
+		cp := configpaths.Get()
+		paths = configpaths.WithApprovedGroupDirs(cp, func(string) bool { return false })
+		groupConfig = filepath.Join(groupDir, "config.yaml")
+		original = "memory: 4G\n"
+		testutil.WriteFile(t, groupDir, "config.yaml", original)
+		dir = cp.UserSlugConfigDir(settingSlug)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+		if err := os.Symlink(groupConfig, filepath.Join(dir, "config.yaml")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		return paths, dir, groupConfig, original
+	}
+	assertRefused := func(t *testing.T, err error, groupConfig, original string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "group config") {
+			t.Fatalf("error = %v, want a group-config refusal", err)
+		}
+		if got := readTestFile(t, groupConfig); got != original {
+			t.Errorf("group config = %q, want unchanged %q", got, original)
+		}
+	}
+
+	t.Run("key write is refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		err := WriteSettingForTarget(paths, settingSlug, dir, "memory", "6144M")
+		assertRefused(t, err, groupConfig, original)
+	})
+
+	t.Run("segment write and validation are refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		keyPath := []string{"memory"}
+		err := ValidateSettingAtForTarget(paths, settingSlug, dir, keyPath, "6144M")
+		assertRefused(t, err, groupConfig, original)
+		err = WriteSettingAtForTarget(paths, settingSlug, dir, keyPath, "6144M")
+		assertRefused(t, err, groupConfig, original)
+	})
+
+	t.Run("removal is refused", func(t *testing.T) {
+		paths, dir, groupConfig, original := setup(t)
+		err := RemoveSettingForTarget(paths, settingSlug, dir, "memory")
+		assertRefused(t, err, groupConfig, original)
+	})
+}
+
 // TestWriteSettingAtForTargetReportsPrepareError pins that a segment-keyed
 // guarded write surfaces a document-edit prepare error before any write.
 func TestWriteSettingAtForTargetReportsPrepareError(t *testing.T) {
