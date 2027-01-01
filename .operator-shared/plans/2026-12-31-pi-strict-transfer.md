@@ -206,10 +206,11 @@ Files and behaviour:
   `Did not save changed %s: the strict transfer for %s does not save changes yet. Set them in your agents-sandbox config instead.`
   (changed member paths joined `", "`, then `f.Agent`) and return no findings. Never enter the heuristic loop. No
   baseline is recorded because baseline capture gates on `WriteBackPolicyFor`. The harness's own state is no change
-  (#1799): both copies of a changed member drop it (the write-back's `DropState`) before comparison, and the member's
-  state-free fingerprint is compared against the per-slug managed copy the seed wrote; only a difference beyond the
-  state warns. A member the comparison cannot judge (unreadable, unparseable, no per-slug managed copy) warns as the
-  digest change does.
+  (#1799): the read-back hashes pi's settings state-free at both points — over the content without the keys in
+  `readback.PiSettingsStateKeys`, which the pi walk's `DropState` shares — so pi's own state-only rewrite of the merged
+  file (the generic, per-slug, project, and sibling sources the home starts with) is no change at all, and only a
+  difference beyond pi's own state warns. A rewrite the settings parser cannot read keeps the plain digest, which
+  warns as the digest change always does.
 - `internal/firstrun/host.go` needs no PR 1 change: `settings.json` is already a provision rule; `models.json`/`mcp.json`
   join strict unit discovery in PR 2/4. A models-only host therefore has no host-seed offer until PR 2.
 

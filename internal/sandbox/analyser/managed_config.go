@@ -152,13 +152,7 @@ func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 // strictSeedOnlyFindings reports a strict transfer whose reviewed policy holds
 // no write-back policy: a changed unit member is named once and moved to the
 // launcher's own config, and no heuristic copy covers what the seed declined to
-// install, so no baseline is recorded and no findings are proposed. The
-// harness's own state is no change: both copies drop it before the comparison,
-// as the write-back's unit comparison drops it from baseline and candidate, so
-// a session that only recorded the changelog, device, or tracking state stays
-// quiet, while a member whose setting changed warns. A member the comparison
-// cannot judge — unreadable, unparseable, or without a per-slug managed copy —
-// keeps the warning every digest change brings.
+// install, so no baseline is recorded and no findings are proposed.
 func strictSeedOnlyFindings(f ManagedConfigFacts, policy transfer.TransferPolicy) ([]Finding, error) {
 	var changed []string
 	for _, configPath := range f.ReadBack.Changed {
@@ -169,93 +163,12 @@ func strictSeedOnlyFindings(f ManagedConfigFacts, policy transfer.TransferPolicy
 	if len(changed) == 0 {
 		return nil, nil
 	}
-	changed = slices.DeleteFunc(changed, func(configPath string) bool {
-		return !f.sessionChangedSettings(policy, configPath)
-	})
-	if len(changed) == 0 {
-		return nil, nil
-	}
 	f.warnf(
 		"Did not save changed %s: the strict transfer for %s does not save changes yet. "+
 			"Set them in your agents-sandbox config instead.",
 		strings.Join(changed, ", "), f.Agent,
 	)
 	return nil, nil
-}
-
-// sessionChangedSettings reports whether the session's change at configPath
-// changed a setting: the session member's state-free fingerprint is compared
-// with the per-slug managed copy the launcher provisioned. A member only one
-// copy of is comparable — unreadable, unparseable, or no per-slug managed file —
-// keeps the change, so the warning stays the shape every digest change brings.
-func (f ManagedConfigFacts) sessionChangedSettings(policy transfer.TransferPolicy, configPath string) bool {
-	sessionEffect, judgeable := f.sessionMemberEffect(policy, configPath)
-	if !judgeable {
-		return true
-	}
-	provisionedEffect, judgeable := f.provisionedMemberEffect(policy, configPath)
-	if !judgeable {
-		return true
-	}
-	return !sessionEffect.Equal(provisionedEffect)
-}
-
-// sessionMemberEffect fingerprints the home's copy of the unit member with the
-// harness's own state dropped; false for a member it cannot read.
-func (f ManagedConfigFacts) sessionMemberEffect(
-	policy transfer.TransferPolicy, configPath string,
-) (transfer.EffectFingerprint, bool) {
-	content, readable := readback.ReadHomeFile(f.Home, configPath, readback.MaxHashedBytes)
-	if !readable {
-		return nil, false
-	}
-	return stateFreeMemberEffect(policy, configPath, content)
-}
-
-// provisionedMemberEffect fingerprints the per-slug managed copy of the unit
-// member with the harness's own state dropped; false for one it cannot resolve,
-// read, or judge, which keeps the change.
-func (f ManagedConfigFacts) provisionedMemberEffect(
-	policy transfer.TransferPolicy, configPath string,
-) (transfer.EffectFingerprint, bool) {
-	perSlugFile, resolved := f.provisionedMemberFile(configPath)
-	if !resolved {
-		return nil, false
-	}
-	content, readable, err := ReadManagedFile(perSlugFile)
-	if err != nil || !readable {
-		return nil, false
-	}
-	return stateFreeMemberEffect(policy, configPath, content)
-}
-
-// stateFreeMemberEffect parses content as the unit member, drops the harness's
-// own state, and fingerprints the merged effect, the shape the write-back
-// compares its baseline with. false for a member that is not a parseable
-// object.
-func stateFreeMemberEffect(
-	policy transfer.TransferPolicy, configPath string, content []byte,
-) (transfer.EffectFingerprint, bool) {
-	effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{Path: configPath, Content: content}})
-	if refusal != nil {
-		return nil, false
-	}
-	// A member the walk parsed always encodes, so the fingerprint has no error path.
-	fingerprint, _ := transfer.FingerprintEffect(policy, effect)
-	return fingerprint, true
-}
-
-// provisionedMemberFile returns the launcher-side file of the unit member: the
-// per-slug managed copy the seed imported wrote. false without a per-slug
-// scope, where no managed copy exists to compare against. The policy's own unit
-// lookup required this profile, so it is known here.
-func (f ManagedConfigFacts) provisionedMemberFile(configPath string) (string, bool) {
-	if f.Paths == nil || f.Slug == "" {
-		return "", false
-	}
-	profile, _ := agent.Lookup(f.Agent)
-	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: f.Paths.UserSlugConfigDir(f.Slug)}
-	return filepath.Join(scope.AgentConfigDir(profile.ConfigDirName()), filepath.Base(configPath)), true
 }
 
 // stringSet indexes values for membership, or an empty set when none are given.

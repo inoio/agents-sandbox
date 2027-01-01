@@ -12,6 +12,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer/versions"
 )
 
@@ -68,11 +69,6 @@ var (
 	// TOOL_SEARCH_TOOL_NAME (dist/extensions/tool-search/tool.js), sorted.
 	piBuiltInToolNames = []string{
 		piToolBash, piToolCodemode, "edit", "find", "grep", "ls", "powershell", "read", piToolSearch, "write",
-	}
-	// piState is what pi records in its settings about its own use, which the
-	// walk removes from the unit before it decides anything.
-	piState = [][]string{
-		{"lastChangelogVersion"}, {"radiusIntroShown"}, {"extensionChangelogVersions"}, {"deviceId"}, {"trackingId"},
 	}
 )
 
@@ -718,13 +714,15 @@ func (piPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx 
 
 // DropState removes pi's analytics and state from the unit first and reports
 // the state the walk dropped; the schema link stays off the copy without being
-// reported, since it is no setting pi reads.
+// reported, since it is no setting pi reads. The state keys are the read-back's
+// PiSettingsStateKeys, so the seed's copy and the digest that judges the
+// session hold one idea of pi's bookkeeping.
 func (piPolicy) DropState(document *configdecode.TransferDocument) [][]string {
 	removeMember(document, []string{keySchema})
 	var dropped [][]string
-	for _, path := range piState {
-		if removeMember(document, path) {
-			dropped = append(dropped, path)
+	for _, key := range readback.PiSettingsStateKeys {
+		if removeMember(document, []string{key}) {
+			dropped = append(dropped, []string{key})
 		}
 	}
 	return dropped

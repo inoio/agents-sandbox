@@ -1,8 +1,6 @@
 package readback
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"sort"
@@ -230,14 +228,15 @@ func appendUnreadableGlob(manifest *Manifest, declaredPath string) {
 }
 
 // describeFile records a home file's size and mtime under its home-relative
-// key, and hashes its content when it was read.
+// key, and hashes its content when it was read. pi's settings entry hashes the
+// state-free encoding (piStateFreeHash), so pi's own rewrites of the file are
+// no content change.
 func describeFile(key string, file homeFile) ManifestEntry {
 	entry := ManifestEntry{Key: key, Size: file.size, ModTime: file.modTime, Hash: ""}
 	if file.data == nil {
 		return entry
 	}
-	digest := sha256.Sum256(file.data)
-	entry.Hash = hex.EncodeToString(digest[:])
+	entry.Hash = piStateFreeHash(key, file.data)
 	return entry
 }
 
@@ -316,15 +315,25 @@ func indexEntries(entries []ManifestEntry) map[string]ManifestEntry {
 }
 
 // differs reports whether the current entry's size, mtime, or hash differs from
-// the previous one. A probe entry is compared on its hash alone.
+// the previous one. A probe entry is compared on its hash alone, and so is pi's
+// settings entry: its digest is the state-free encoding of the content (see
+// piStateFreeHash), and every rewrite of pi's own save moves the file's size and
+// mtime without a change, so the state-free content alone decides.
 func differs(current, previous ManifestEntry) bool {
 	if current.Hash != previous.Hash {
 		return true
 	}
-	if isProbe(current) {
+	if isProbe(current) || isPiSettingsDigest(current) {
 		return false
 	}
 	return current.Size != previous.Size || !current.ModTime.Equal(previous.ModTime)
+}
+
+// isPiSettingsDigest reports whether the entry is a pi settings digest, taken
+// over the content without pi's own state. An opaque entry (no digest was
+// taken) compares by its metadata like any other file.
+func isPiSettingsDigest(entry ManifestEntry) bool {
+	return entry.Hash != "" && entry.Key == piSettingsKey
 }
 
 // sortEntries orders entries by key, so a manifest is deterministic.
