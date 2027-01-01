@@ -372,21 +372,16 @@ var claudeDefaultModeEffects = func() map[string]settingEffect {
 // the import installed would drop the restriction the baseline holds, and the
 // save refuses rather than leaving the word to the user tier.
 func claudeDefaultModeDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if node.Kind == configdecode.TransferString && slices.Contains(claudeDefaultModes, node.Scalar) {
-		return allow()
-	}
-	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
-		return refuseNonString(node)
-	}
-	if ctx == nil || !ctx.Baseline.Holds(keyPath) {
-		return unreviewed()
+	verdict := wordIn(node, slices.Contains(claudeDefaultModes, node.Scalar))
+	if verdict.Disposition != Unreviewed || ctx == nil || !ctx.Baseline.Holds(keyPath) {
+		return verdict
 	}
 	if comparison, _ := ctx.Baseline.Compare(keyPath, node); comparison == NodeEqual {
-		return unreviewed()
+		return verdict
 	}
-	decision := refuse(ReasonValueOutsideDomain)
-	decision.Meaning = "claude-code reads an unknown permission mode as its default"
-	return decision
+	verdict = refuse(ReasonValueOutsideDomain)
+	verdict.Meaning = "claude-code reads an unknown permission mode as its default"
+	return verdict
 }
 
 // importOnlySettings names the permission modes that only the choice of an
