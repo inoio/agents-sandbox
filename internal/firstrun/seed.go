@@ -59,10 +59,11 @@ const managedConfigMode = 0o644
 // A claude-code import names the user-scope and this-checkout local-scope MCP
 // servers of its host state file `~/.claude.json` (under the host's
 // CLAUDE_CONFIG_DIR when the host sets it) as not imported, reading only their
-// names.
+// names; an import that returns an error reports no note, since it names its
+// own outcome.
 func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	result, err := seedFromHost(f, paths, hostHome, opts)
-	if f.Agent == claudeCodeName {
+	if f.Agent == claudeCodeName && err == nil {
 		result.NotImported = append(result.NotImported, claudeMCPNote(
 			hostHome, claudeConfigDirFromHost(opts.LookupEnv), paths.WorkspaceRoot())...)
 	}
@@ -70,7 +71,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 }
 
 // seedFromHost is SeedFromHost's import itself; the exported entry appends
-// claude-code's state-file note.
+// claude-code's state-file note while the import reports no error.
 func seedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	if f.Slug == "" {
 		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")

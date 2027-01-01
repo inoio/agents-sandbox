@@ -43,25 +43,33 @@ func claudeStateNoteText(notes []NotImported) string {
 	return strings.Join(lines, "\n")
 }
 
-// TestClaudeMCPNoteNamesUserAndCheckoutLocalServers pins the note for servers
-// of both scopes: sorted, foreign projects' servers out, and nothing of the
-// file's other content read out of it.
-func TestClaudeMCPNoteNamesUserAndCheckoutLocalServers(t *testing.T) {
+// claudeNoteWants is the note of every server a state file holds: one entry per
+// name, the reason and the file the same across them.
+func claudeNoteWants(item, file string) NotImported {
+	return NotImported{
+		Item:   item,
+		Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+		File:   file,
+	}
+}
+
+// TestClaudeMCPNoteNamesEachServerOnItsOwnLine pins the note for servers of
+// both scopes: one entry per name in sorted order, foreign projects' servers
+// out, and nothing of the file's other content read out of it.
+func TestClaudeMCPNoteNamesEachServerOnItsOwnLine(t *testing.T) {
 	t.Parallel()
 	hostHome := t.TempDir()
 	projectRoot := filepath.Join(hostHome, "work", "widget")
 	writeClaudeState(t, hostHome, claudeStateWithServers(projectRoot))
+	hostFile := filepath.Join(hostHome, claudeStateFile)
 
 	note := claudeMCPNote(hostHome, "", projectRoot)
 
-	require.Empty(t, cmp.Diff(
-		[]NotImported{{
-			Item:   "MCP servers `checkout-db`, `docs-mcp`, `github-mcp`",
-			Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
-			File:   filepath.Join(hostHome, claudeStateFile),
-		}},
-		note,
-	))
+	require.Empty(t, cmp.Diff([]NotImported{
+		claudeNoteWants("MCP server `checkout-db`", hostFile),
+		claudeNoteWants("MCP server `docs-mcp`", hostFile),
+		claudeNoteWants("MCP server `github-mcp`", hostFile),
+	}, note))
 	notShown := claudeStateNoteText(note)
 	for _, hidden := range []string{
 		"sk-untold-value", "beta-token-store", "beta-credentials.example",
@@ -69,6 +77,25 @@ func TestClaudeMCPNoteNamesUserAndCheckoutLocalServers(t *testing.T) {
 	} {
 		require.NotContains(t, notShown, hidden)
 	}
+}
+
+// TestClaudeMCPNoteWithholdsASecretShapedServerName pins that a server whose
+// name looks like a secret is reported without its name: the entry stands, so
+// the per-file bound still counts it, and its name never reaches the report.
+func TestClaudeMCPNoteWithholdsASecretShapedServerName(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{`+
+		`"github-mcp":{"command":"npx"},"AKIA0123456789ABCDEF":{"command":"npx"}}}`)
+	hostFile := filepath.Join(hostHome, claudeStateFile)
+
+	note := claudeMCPNote(hostHome, "", "")
+
+	require.Empty(t, cmp.Diff([]NotImported{
+		claudeNoteWants("an MCP server", hostFile),
+		claudeNoteWants("MCP server `github-mcp`", hostFile),
+	}, note))
+	require.NotContains(t, claudeStateNoteText(note), "AKIA0123456789ABCDEF")
 }
 
 // TestClaudeMCPNoteIsSilentWhenThereIsNothingToReport: a missing state file, one
@@ -96,12 +123,14 @@ func TestClaudeMCPNoteIsSilentWhenThereIsNothingToReport(t *testing.T) {
 }
 
 // TestClaudeMCPNoteSaysOnlyThatTheFileCouldNotBeRead: a state file the import
-// cannot read — invalid JSON, or over the size bound — yields the
-// could-not-be-read note alone, with no name of its hidden content.
+// cannot read — invalid JSON, JSON5 syntax the strict decoder refuses, or over
+// the size bound — yields the could-not-be-read note alone, with no name of its
+// hidden content.
 func TestClaudeMCPNoteSaysOnlyThatTheFileCouldNotBeRead(t *testing.T) {
 	t.Parallel()
 	for name, content := range map[string]string{
 		"invalid JSON": `{"mcpServers":{"tell-tale-server":{"command":"cat /etc/secret"},"trailing`,
+		"JSON5 syntax": `{mcpServers:{tell-tale-server:{command:"npx"}}}`,
 		"over the cap": `{"mcpServers":{"big-server":{"command":"npx","env":{"KEY":"sk-untold-value"}},"fill":"` +
 			strings.Repeat("b", claudeStateReadCap) + `"}}`,
 	} {
@@ -124,67 +153,113 @@ func TestClaudeMCPNoteSaysOnlyThatTheFileCouldNotBeRead(t *testing.T) {
 	}
 }
 
-// TestClaudeMCPNoteRefusesALinkOutOfTheHome: a state file reached through a
-// link out of the home is refused like any out-of-home read.
-func TestClaudeMCPNoteRefusesALinkOutOfTheHome(t *testing.T) {
+// TestClaudeMCPNoteNamesNoServerOfABrokenCheckoutEntry pins that a local-scope
+// project entry the decoder cannot read leaves the whole note at the
+// could-not-be-read one, user-scope names included: the file names no server it
+// cannot read.
+func TestClaudeMCPNoteNamesNoServerOfABrokenCheckoutEntry(t *testing.T) {
 	t.Parallel()
 	hostHome := t.TempDir()
-	require.NoError(t, os.Symlink("/etc/os-release", filepath.Join(hostHome, claudeStateFile)))
+	projectRoot := filepath.Join(hostHome, "work", "widget")
+	writeClaudeState(t, hostHome, `{"mcpServers":{"github-mcp":{"command":"npx"}},`+
+		`"projects":{"`+projectRoot+`":"oops"}}`)
 
 	require.Empty(t, cmp.Diff([]NotImported{{
 		Item:   "MCP servers",
 		Reason: "the file could not be read, so its servers were not copied",
 		File:   filepath.Join(hostHome, claudeStateFile),
-	}},
-		claudeMCPNote(hostHome, "", "")))
-	require.NotContains(t,
-		claudeStateNoteText(claudeMCPNote(hostHome, "", "")), "PRETTY_NAME")
+	}}, claudeMCPNote(hostHome, "", projectRoot)))
 }
 
-// TestClaudeMCPNoteRefusesAConfigDirOutOfTheHome: a CLAUDE_CONFIG_DIR outside
-// the home is refused like a link out of it, and its path is still named.
-func TestClaudeMCPNoteRefusesAConfigDirOutOfTheHome(t *testing.T) {
+// TestClaudeMCPNoteFollowsALinkedStateFile pins that the read follows the path
+// like every other host-seed read: a link to a JSON state file names its
+// servers, and a link to a file whose content is not JSON says only that the
+// file could not be read.
+func TestClaudeMCPNoteFollowsALinkedStateFile(t *testing.T) {
 	t.Parallel()
-	hostHome := t.TempDir()
+	for name, test := range map[string]struct {
+		content string
+		want    []NotImported
+	}{
+		"a JSON state file": {
+			`{"mcpServers":{"linked":{"command":"npx"}}}`,
+			[]NotImported{{
+				Item:   "MCP server `linked`",
+				Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+				File:   filepath.Join("home", claudeStateFile),
+			}},
+		},
+		"non-JSON content": {"PRETTY_NAME=not json\n", []NotImported{{
+			Item:   "MCP servers",
+			Reason: "the file could not be read, so its servers were not copied",
+			File:   filepath.Join("home", claudeStateFile),
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hostRoot := t.TempDir()
+			hostHome := filepath.Join(hostRoot, "home")
+			hosted := filepath.Join(hostRoot, "hosted-file")
+			require.NoError(t, os.MkdirAll(hostHome, 0o750))
+			require.NoError(t, os.WriteFile(hosted, []byte(test.content), 0o600))
+			require.NoError(t, os.Symlink(hosted, filepath.Join(hostHome, claudeStateFile)))
 
-	require.Empty(t, cmp.Diff([]NotImported{{
-		Item:   "MCP servers",
-		Reason: "the file could not be read, so its servers were not copied",
-		File:   "/customers/beta/.claude.json",
-	}},
-		claudeMCPNote(hostHome, "/customers/beta", "")))
+			test.want[0].File = filepath.Join(hostHome, claudeStateFile)
+			require.Empty(t, cmp.Diff(test.want, claudeMCPNote(hostHome, "", "")))
+		})
+	}
 }
 
-// TestClaudeMCPNoteReadsTheStateFileUnderCLAUDECONFIGDIR: an absolute config
-// dir inside the home and a relative one hosted there both move the read, and
-// the report names the moved path.
-func TestClaudeMCPNoteReadsTheStateFileUnderCLAUDECONFIGDIR(t *testing.T) {
+// TestClaudeMCPNoteReadsTheStateFileWhereverTheConfigDirPoints: a
+// CLAUDE_CONFIG_DIR outside the home is read where it points like any host
+// path, and a state file missing there reads as no note at all.
+func TestClaudeMCPNoteReadsTheStateFileWhereverTheConfigDirPoints(t *testing.T) {
 	t.Parallel()
-	for name, configDir := range map[string]string{
-		"absolute inside the home": "",
-		"relative":                 "claude-meta",
+	for name, test := range map[string]struct{ withServers bool }{
+		"a missing state file": {},
+		"one with servers":     {withServers: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			hostHome := t.TempDir()
-			if configDir == "" {
-				configDir = filepath.Join(hostHome, "claude-home")
+			configDir := filepath.Join(hostHome, "..", "outside-the-home", "beta")
+			var want []NotImported
+			if test.withServers {
+				require.NoError(t, os.MkdirAll(configDir, 0o750))
+				require.NoError(t, os.WriteFile(
+					filepath.Join(configDir, claudeStateFile),
+					[]byte(`{"mcpServers":{"guest-mcp":{"command":"npx"}}}`), 0o600))
+				want = []NotImported{claudeNoteWants(
+					"MCP server `guest-mcp`", filepath.Join(configDir, claudeStateFile))}
 			}
-			writeClaudeStateUnder(t, hostHome, configDir, claudeStateWithServers(""))
 
-			fileWant := claudeStateHostPath(hostHome, configDir)
-			if !filepath.IsAbs(fileWant) {
-				t.Fatalf("the host path is not absolute: %q", fileWant)
-			}
-
-			require.Empty(t, cmp.Diff(
-				[]NotImported{{
-					Item:   "MCP server `github-mcp`",
-					Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
-					File:   fileWant,
-				}},
-				claudeMCPNote(hostHome, configDir, ""),
-			))
+			require.Empty(t, cmp.Diff(want, claudeMCPNote(hostHome, configDir, "")))
 		})
 	}
+}
+
+// TestClaudeMCPNoteReadsTheStateFileUnderCLAUDECONFIGDIR: an absolute config
+// dir inside the home moves the read and the report names the moved path.
+func TestClaudeMCPNoteReadsTheStateFileUnderCLAUDECONFIGDIR(t *testing.T) {
+	t.Parallel()
+	hostHome := t.TempDir()
+	configDir := filepath.Join(hostHome, "claude-home")
+	writeClaudeStateUnder(t, hostHome, configDir, claudeStateWithServers(""))
+
+	require.Empty(t, cmp.Diff([]NotImported{
+		claudeNoteWants("MCP server `github-mcp`", filepath.Join(configDir, claudeStateFile)),
+	}, claudeMCPNote(hostHome, configDir, "")))
+}
+
+// TestClaudeMCPNoteResolvesARelativeConfigDirFromTheLaunchDir pins that a
+// relative CLAUDE_CONFIG_DIR resolves against the directory agents-sandbox was
+// launched in, as Claude Code resolves it there, not against the home.
+func TestClaudeMCPNoteResolvesARelativeConfigDirFromTheLaunchDir(t *testing.T) {
+	hostHome := t.TempDir()
+	t.Chdir(t.TempDir())
+	writeClaudeStateUnder(t, hostHome, "claude-meta", claudeStateWithServers(""))
+
+	require.Empty(t, cmp.Diff([]NotImported{
+		claudeNoteWants("MCP server `github-mcp`", filepath.Join("claude-meta", claudeStateFile)),
+	}, claudeMCPNote(hostHome, "claude-meta", "")))
 }

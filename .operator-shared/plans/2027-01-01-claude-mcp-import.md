@@ -50,8 +50,10 @@ accepts only HTTP/SSE servers without `${VAR}`.
 ## Security rules
 
 - Only those two `mcpServers` objects leave the file; no other project's entry is read into the projection. Nothing else is copied, logged, shown or hashed.
-- The file is read through the in-home symlink rule with a size bound of its own (project history makes it larger than
-  `readback.MaxHashedBytes`). An unreadable or invalid file imports no server and says so.
+- The file is read with a plain host read that follows the path, size-bounded to the untrusted-config bound (project
+  history makes the file larger than `readback.MaxHashedBytes`). A missing file reads as nothing, wherever
+  `CLAUDE_CONFIG_DIR` points; a relative one resolves against the directory agents-sandbox was launched in, as Claude
+  Code does, not against the home. An unreadable, over-bound or not-JSON file imports no server and says so.
 - `~/.claude.json` never becomes a read-back or write-back path.
 - Each server is taken over or left out in the import summary. A `command` runs a program and is never preselected.
 - Admitted members are `type`, `command`, `args`, `env`, `url`, `headers`. A server with any other member
@@ -80,7 +82,8 @@ accepts only HTTP/SSE servers without `${VAR}`.
 1. **Say it is not copied.** When a claude-code host import runs and `~/.claude.json` has user- or local-scope servers, the report
    says: "Your MCP servers in ~/.claude.json were not copied. To add one, run `claude mcp add --scope user` in the
    sandbox." Tests: present, absent, invalid file, no other content of the file in the output. (Done on this branch;
-   the message is a line of the not-imported list naming the servers.)
+   the message is one line per server, a secret-shaped name withheld, and an import that returns an error reports no
+   line.)
 2. **Launcher `mcp.json`.** Scope merge, write into `~/.claude.json`, base and removal, no mirroring; usable by hand,
    with docs. Tests: unit tests of the merge (foreign keys, numbers, replace, remove, invalid file, no change no write),
    a flow test of provisioning, and one `msb` check that `claude mcp list` shows a server.
@@ -108,3 +111,13 @@ switch.
 - Local-scope servers of this project are imported.
 - No import with `strict-config-transfer` off; the step-1 message stays.
 - A stdio server with a literal `env` credential is left out.
+
+## Decisions (review of step 1, 2027-01-01)
+
+- The state file is read with a plain host read that follows the path, not the in-home `os.Root` read; only a missing
+  file reads as silence.
+- The decode is the standard library's strict JSON into the two tables, server values kept as raw JSON.
+- The note is one entry per server name, so the report's per-file bound applies; a name that looks like a secret is
+  withheld.
+- The not-imported report's footer yields to a line's own advice ("unless its line already says how").
+- An import that returns an error reports no state-file note.

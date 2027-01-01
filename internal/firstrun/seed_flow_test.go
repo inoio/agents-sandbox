@@ -80,22 +80,21 @@ type claudeMCPPaths struct {
 func (p claudeMCPPaths) WorkspaceRoot() string { return p.root }
 
 // TestSeedFromHostReportsClaudeMCPServersNotCopied drives the state-file note
-// through the host import: a claude-code import names the servers of both
-// scopes, also when no config was imported at all, any other agent stays
-// silent, and a missing state file reports nothing.
+// through the host import: a claude-code import names each server of both
+// scopes on its own line, also when no config was imported at all, any other
+// agent stays silent, a missing state file reports nothing, and an errored
+// import reports no note at all.
 func TestSeedFromHostReportsClaudeMCPServersNotCopied(t *testing.T) {
 	for name, test := range map[string]struct {
 		agentName   string
 		configDir   string
+		launchDir   bool
 		projectRoot bool
 		withServers bool
-		// wantItem is the item an expected note names, empty when the import
-		// reports no note.
-		wantItem string
+		seedError   bool
 	}{
 		"claude-code": {
 			agentName: claudeCodeName, projectRoot: true, withServers: true,
-			wantItem: "MCP servers `checkout-db`, `github-mcp`, `value-store`",
 		},
 		"another agent": {
 			agentName: "hermes", withServers: true,
@@ -104,13 +103,21 @@ func TestSeedFromHostReportsClaudeMCPServersNotCopied(t *testing.T) {
 			agentName: claudeCodeName, projectRoot: true, withServers: false,
 		},
 		"claude config dir": {
-			agentName: claudeCodeName, configDir: "claude-meta", projectRoot: true, withServers: true,
-			wantItem: "MCP servers `checkout-db`, `github-mcp`, `value-store`",
+			agentName: claudeCodeName, configDir: "claude-meta", launchDir: true, projectRoot: true, withServers: true,
+		},
+		"seed error": {
+			agentName: claudeCodeName, projectRoot: true, withServers: true, seedError: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			hostHome := t.TempDir()
+			if test.launchDir {
+				// A relative config dir resolves against the directory the
+				// launcher runs in, so the test moves there to write and read
+				// the moved file.
+				t.Chdir(t.TempDir())
+			}
 			projectRoot := filepath.Join(hostHome, "work", "widget")
 			if test.withServers {
 				// The value rows of the file stay in it: the note can carry
@@ -141,22 +148,44 @@ func TestSeedFromHostReportsClaudeMCPServersNotCopied(t *testing.T) {
 			} else {
 				options.LookupEnv = func(string) (string, bool) { return "", false }
 			}
+			facts := Facts{Agent: test.agentName, Slug: "widget-abc"}
+			if test.seedError {
+				facts.Slug = ""
+			}
 
-			result, err := SeedFromHost(
-				Facts{Agent: test.agentName, Slug: "widget-abc"}, paths, hostHome, options)
+			result, err := SeedFromHost(facts, paths, hostHome, options)
 
-			require.NoError(t, err)
-			if test.wantItem == "" {
+			if test.seedError {
+				require.Error(t, err)
 				require.Empty(t, result.NotImported)
 				return
 			}
-			want := []NotImported{{
-				Item:   test.wantItem,
-				Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
-				File:   claudeStateHostPath(hostHome, test.configDir),
-			}}
+			require.NoError(t, err)
+			hostFile := claudeStateHostPath(hostHome, test.configDir)
+			want := []NotImported(nil)
+			if test.agentName == claudeCodeName && test.withServers {
+				want = []NotImported{
+					{
+						Item:   "MCP server `checkout-db`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+					{
+						Item:   "MCP server `github-mcp`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+					{
+						Item:   "MCP server `value-store`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+				}
+			}
 			require.Empty(t, cmp.Diff(want, result.NotImported))
-			require.NotContains(t, claudeStateNoteText(result.NotImported), "sk-untold-value")
+			if len(want) > 0 {
+				require.NotContains(t, claudeStateNoteText(result.NotImported), "sk-untold-value")
+			}
 		})
 	}
 }
