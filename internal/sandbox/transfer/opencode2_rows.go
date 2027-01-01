@@ -71,9 +71,17 @@ var opencode2FormatterEffects = map[string]settingEffect{
 		otherwise("no formatter runs unless another config switches them on"),
 }
 
-// opencode2Rows is the reviewed opencode2 policy, checked against v2.2.5: the
-// first row that matches a path decides it, and a path no row matches is
-// unreviewed.
+// opencode2AutomationEffects: automations default to on; false switches them
+// off, and true runs prompts, shell commands or code on timers or MCP events.
+var opencode2AutomationEffects = map[string]settingEffect{
+	jsonTrue: runsProgram("runs prompts, shell commands or code on timers or MCP events"),
+	jsonFalse: restricts("switches automations off").
+		otherwise("automations run unless another config switches them off"),
+}
+
+// opencode2Rows is the reviewed opencode2 policy, checked against v2.2.5 plus
+// the reviewed v2.7.0 permission actions and automations row: the first row
+// that matches a path decides it, and a path no row matches is unreviewed.
 var opencode2Rows = func() []policyRow {
 	provider := named(providerKey())
 	options := []segment{provider, anyKey, named(keyOptions)}
@@ -204,6 +212,10 @@ var opencode2Rows = func() []policyRow {
 			named(keyFormatter),
 		).comparingBelow(CompareExact).
 			havingByValue(opencode2FormatterEffects, undecided).leftOutWarning(leftOutFormatters),
+		rowAndBelow(
+			boolRow,
+			named(keyAutomations),
+		).comparingBelow(CompareExact).havingByValue(opencode2AutomationEffects, undecided),
 		// opencode2 reads share and lsp and does nothing with them (v2.2.5).
 		rowAndBelow(
 			boolRow,

@@ -465,6 +465,7 @@ var pinnedRows = map[string][]string{
 		"compaction.reserved|buffer: saved",
 		"snapshot|snapshots: saved",
 		"formatter: fixed, exact below",
+		"automations: fixed, exact below",
 		"lsp: left out",
 		"mcp: fixed, exact below",
 		"mcp.servers: fixed",

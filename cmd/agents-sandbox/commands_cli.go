@@ -27,7 +27,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
-	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -170,9 +169,6 @@ func runSetupMenu(
 	return reservation, nil
 }
 
-// discoversBuildCA is a seam: tests must not read the CA of the machine they run on.
-var discoversBuildCA = image.DiscoversBuildCA
-
 func seedSetupFromHost(
 	ui loggerPrompterUI,
 	facts firstrun.Facts,
@@ -181,7 +177,6 @@ func seedSetupFromHost(
 	opts options.RunOptions,
 ) string {
 	node := newNodeAddition(paths)
-	node.buildCA = len(opts.BuildCACertificates) > 0 || discoversBuildCA()
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:
@@ -786,10 +781,11 @@ func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bo
 		lines = append(lines, line)
 	}
 	lines = append(lines,
-		"Create them from the environment variables of the same name? They are stored as secrets for this "+
-			"repository and sent only to the named host; the value is never copied into the VM, but a "+
-			"variable of that name exists there holding a placeholder, so other tools reading it see the "+
-			"placeholder. Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
+		"Create them from the environment variables of the same name?",
+		"They are stored as secrets for this repository and sent only to the named host; the value is never "+
+			"copied into the VM.",
+		"A variable of that name exists there holding a placeholder, so other tools reading it see the placeholder.",
+		"Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
 	return err == nil && accepted
 }

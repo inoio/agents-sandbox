@@ -53,8 +53,8 @@ type parsedProjectDockerfile struct {
 	// dockerBase reports whether the final stage's base is the managed docker
 	// base.
 	dockerBase bool
-	// marker is the first recognized top-level marker in body (dockerMarker or
-	// dockerComposeMarker), or "" when none.
+	// marker is the first recognized top-level docker/compose marker in body
+	// (dockerMarker or dockerComposeMarker), or "" when none.
 	marker string
 	// hasDockerMarker and hasComposeMarker report whether the final stage's
 	// body carries each recognized marker kind.
@@ -62,6 +62,11 @@ type parsedProjectDockerfile struct {
 	hasComposeMarker bool
 	// markerAt is the index in bodyLines of marker, or -1.
 	markerAt int
+	// hasNodeMarker reports whether the final stage's body carries the node
+	// marker; nodeMarkerAt is the index in bodyLines of its first line, or -1.
+	hasNodeMarker bool
+	// nodeMarkerAt is the index in bodyLines of the first node marker, or -1.
+	nodeMarkerAt int
 }
 
 // parseProjectDockerfile lexes the project Dockerfile once and derives every
@@ -121,9 +126,11 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 		// start the scan at the end of the file, where nothing qualifies.
 		bodyStart = len(p.lines)
 	}
-	p.markerAt, p.hasDockerMarker, p.hasComposeMarker = finalStageMarkers(p.lines, p.topLevelLines, bodyStart)
+	found := scanFinalMarkers(p.lines, p.topLevelLines, bodyStart)
+	p.markerAt, p.hasDockerMarker, p.hasComposeMarker = found.dockerAt, found.hasDocker, found.hasCompose
+	p.nodeMarkerAt, p.hasNodeMarker = found.nodeAt, found.hasNode
 	if p.markerAt >= 0 {
-		p.marker, _ = dockerMarkerKind(lineText(p.bodyLines[p.markerAt]))
+		p.marker, _ = markerKind(lineText(p.bodyLines[p.markerAt]))
 	}
 	return p
 }
@@ -296,17 +303,13 @@ func (p parsedProjectDockerfile) markerDiagnosticMessages() []string {
 	var messages []string
 	for _, i := range p.topLevelLines {
 		text := strings.TrimSpace(lineText(p.lines[i]))
-		if marker, ok := dockerMarkerKind(text); ok {
+		if marker, ok := markerKind(text); ok {
 			// The FROM line is not a marker line, so i == lastFrom never occurs.
 			// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="a marker line is never the final FROM line, so i == lastFrom is unreachable"
 			if i <= p.lastFrom {
-				capability := "docker"
-				if marker == dockerComposeMarker {
-					capability = "docker-compose"
-				}
 				messages = append(messages, fmt.Sprintf(
 					"project Dockerfile has a %s marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
-					capability,
+					markerCapability(marker),
 				))
 			}
 			continue
@@ -324,6 +327,18 @@ func (p parsedProjectDockerfile) markerDiagnosticMessages() []string {
 		}
 	}
 	return messages
+}
+
+// markerCapability is the name a marker carries in a diagnostic message.
+func markerCapability(marker string) string {
+	switch marker {
+	case dockerComposeMarker:
+		return "docker-compose"
+	case NodeMarker:
+		return "node"
+	default:
+		return "docker"
+	}
 }
 
 // reservedAliasError rejects a project Dockerfile that declares one of the
@@ -525,7 +540,18 @@ func (p parsedProjectDockerfile) renderValid(
 		baseStage, baseAlias = customBaseStage(p.finalBase)
 	}
 
-	body, dockerInjected := injectDockerBlock(p.bodyLines, p.markerAt, dockerEnabled, composeEnabled)
+	// The docker block follows the same injector the node marker uses, so both
+	// markers keep the marker line's place in the body: an explicit-off docker
+	// setting leaves the body untouched, and a node marker whose image already
+	// builds node through the agent still copies its tree at the marker.
+	bodyLines, dockerInjected := injectMarkerBlock(
+		p.bodyLines,
+		p.markerAt,
+		dockerMergeBlock(composeEnabled),
+		dockerEnabled,
+	)
+	bodyLines, _ = injectMarkerBlock(bodyLines, p.nodeMarkerAt, nodeMergeBlock(), true)
+	body := string(bytes.Join(bodyLines, nil))
 
 	// Resolve the profile's capabilities once for the whole render, so the
 	// block builders read them instead of each re-asserting an interface.
@@ -537,8 +563,10 @@ func (p parsedProjectDockerfile) renderValid(
 	blocks = append(blocks, p.earlier, toolbaseStage())
 	agentParent := toolbaseStageAlias
 	if resolved.Profile.ImageSpec().RequiresNode {
-		blocks = append(blocks, nodeStage())
 		agentParent = nodeStageAlias
+	}
+	if agentParent == nodeStageAlias || p.hasNodeMarker {
+		blocks = append(blocks, nodeStage())
 	}
 	blocks = append(blocks, agentStage(a, agentParent, agentVersion))
 	if dockerEnabled {

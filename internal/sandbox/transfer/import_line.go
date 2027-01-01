@@ -347,7 +347,7 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 			text, whole = t.plain(node)
 		}
 		if !whole {
-			text = describeType(node)
+			text = t.shownType(node)
 		}
 		texts = append(texts, text)
 	}
@@ -500,6 +500,38 @@ func settingTypeText(setting unitSetting) string {
 		texts = append(texts, describeType(node))
 	}
 	return strings.Join(texts, ", ")
+}
+
+// maxShownEntries is the most entry names a type text names; a wider table
+// keeps the counted form.
+const maxShownEntries = 3
+
+// shownType is describeType for a line that cannot show the value: a table
+// whose entries are few names its entries, which is where a plugin's package or
+// a server's name stands, while an entry name that is no plain word or holds a
+// recognised secret keeps the type counted.
+func (t *lineTexts) shownType(node *configdecode.TransferValue) string {
+	if node.Kind == configdecode.TransferObject {
+		if text, ok := t.tableTypeText(node); ok {
+			return text
+		}
+	}
+	return describeType(node)
+}
+
+func (t *lineTexts) tableTypeText(node *configdecode.TransferValue) (string, bool) {
+	if len(node.Members) == 0 || len(node.Members) > maxShownEntries {
+		return "", false
+	}
+	names := make([]string, 0, len(node.Members))
+	for _, member := range node.Members {
+		if !PrintableName(member.Key) || t.hides(member.Key) {
+			return "", false
+		}
+		names = append(names, "`"+member.Key+"`")
+	}
+	text := "a table with " + entries(len(names)) + ": " + strings.Join(names, ", ")
+	return text, t.showable(text)
 }
 
 // describeType says what kind of value node is, without any of it.
