@@ -301,6 +301,12 @@ func TestPiBaseURLRowJudgesTheEndpoints(t *testing.T) {
 				"VM pi runs in, not at your host; use an explicit " +
 				"http://host.microsandbox.internal:<port> URL if you meant the host"},
 		},
+		"so is the VM's IPv6 loopback": {
+			document: `{"providers":{"corp":{"baseUrl":"https://[::1]:11434/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: the URL points at the sandbox " +
+				"VM pi runs in, not at your host; use an explicit " +
+				"http://host.microsandbox.internal:<port> URL if you meant the host"},
+		},
 		"a remote http endpoint sends the conversation unencrypted": {
 			document: `{"providers":{"corp":{"baseUrl":"http://llm.example.net/v1"}}}`,
 			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends the conversation " +
