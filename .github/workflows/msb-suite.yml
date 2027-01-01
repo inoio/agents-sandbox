@@ -71,8 +71,9 @@ jobs:
       # image (test/msb/driver/buildcache.go). The ref is the suite's own
       # (`:msb-buildcache`, distinct from the integration `:buildcache`), so a
       # run restores the layers the previous one exported; the first run is
-      # cold. An empty ref crosses nothing, which is how a fork PR runs (its
-      # read-only token has no `packages` scope, so the login would fail).
+      # cold. A fork PR still passes the ref and imports the public package
+      # anonymously without login; an empty ref (a dispatch without cache)
+      # crosses nothing and skips the store setup.
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: ${{ inputs.cache-ref != '' && format('type=registry,ref={0}', inputs.cache-ref) || '' }}
       # Only the nightly caller passes cache-write, and only a run on
       # `refs/heads/main` exports (`integration-cache-writer`'s single-writer
@@ -109,10 +110,11 @@ jobs:
       # worker, so the store is enabled here explicitly rather than by picking
       # a newer image (ubuntu-latest has no KVM device at all).
       #
-      # Only a run that carries a cache ref needs this: an uncached run (a fork
-      # PR, whose read-only token cannot read the cache) passes no spec at all,
-      # so the runner's default worker builds fine and no Docker restart sits
-      # between it and the suite.
+      # Every run with a cache ref needs this, forks included: their anonymous
+      # registry cache import uses the registry exporter too. Only a run with no
+      # cache ref at all (a dispatch without cache) passes no spec, so the
+      # runner's default worker builds fine and no Docker restart sits between
+      # it and the suite.
       - name: Enable the containerd image store for the cache exporter
         if: ${{ inputs.cache-ref != '' }}
         run: |
@@ -213,7 +215,9 @@ jobs:
       # DOCKER_CONFIG, and both the docker login and the launcher's BuildKit
       # session read the credential from there.
       - name: Log in to GHCR for the BuildKit cache
-        if: ${{ inputs.cache-ref != '' }}
+        # A fork PR has no `packages` scope, so it skips the login and imports
+        # the public package anonymously; only a same-repo run authenticates.
+        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_ACTOR: ${{ github.actor }}

@@ -1093,6 +1093,30 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "release-push clause is missing")
 	})
 
+	t.Run("ci integration excluding forks from cache-from", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"startsWith(github.ref, 'refs/tags/'))) && 'type=registry",
+			"startsWith(github.ref, 'refs/tags/'))) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=registry",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache-from line")
+	})
+
+	t.Run("ci integration dropping the same-repo login guard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration",
+			"\n        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'integration' cache login")
+	})
+
 	t.Run("msb workflow running on a pull request", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1284,6 +1308,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required")
 	})
 
+	t.Run("msb-pr restricting cache-ref to same-repo", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache",
+			"cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: cache-ref")
+	})
+
 	t.Run("msb PR workflow running the suite on a merge group", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1293,6 +1328,17 @@ func TestCIGuards(t *testing.T) {
 			"if: ${{ needs.harness.outputs.required == 'true' }}",
 		)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the msb job does not skip a merge_group")
+	})
+
+	t.Run("msb-suite logging in on a fork", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+			"if: ${{ inputs.cache-ref != '' }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: GHCR cache login")
 	})
 
 	t.Run("msb PR workflow granting packages: write", func(t *testing.T) {
@@ -2012,6 +2058,7 @@ jobs:
     with:
       suite: ${{ matrix.suite }}
       shard: ${{ matrix.shard }}
+      cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: false
 `
 
@@ -2026,6 +2073,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - name: Enable the containerd image store for the cache exporter
+        if: ${{ inputs.cache-ref != '' }}
+        run: echo enable-store
+      - name: Log in to GHCR for the BuildKit cache
+        if: ${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: echo login
       - name: Harness journeys
         env:
           SHARD: ${{ inputs.shard }}
@@ -2207,8 +2260,14 @@ jobs:
       (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}
+      AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
     steps:
       - uses: actions/checkout@v7
+      - name: Log in to GHCR for the registry build cache
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - run: make test-integration
 
   integration-cache-writer:

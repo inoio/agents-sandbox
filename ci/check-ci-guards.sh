@@ -1208,6 +1208,42 @@ if [[ -f "$MSB_SUITE_YML" ]]; then
     || report "msb-suite.yml: the journeys step does not forward the shard to make"
 fi
 
+# The GHCR build-cache package is publicly readable, so a fork PR passes the
+# cache ref and imports it anonymously with no token. Only the login is
+# same-repo scoped: a fork's read-only token has no `packages` scope. The
+# containerd image store still enables whenever a cache ref is passed, because
+# a fork needs it for registry cache import too.
+integration_cache_from="AGENTS_SANDBOX_IMAGE_CACHE_FROM: \${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}"
+contains_trimmed_line_job() {
+  local block="$1" want="$2" line
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ "$line" == "$want" ]] && return 0
+  done <<<"$block"
+  return 1
+}
+integration_block="$(job_block integration)"
+contains_trimmed_line_job "$integration_block" "$integration_cache_from" \
+  || report "ci.yml: 'integration' cache-from line must pass the public cache for fork PRs with no same-repo exclusion"
+has_token "$integration_block" "if: \${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}" \
+  "ci.yml: 'integration' cache login must keep the same-repo guard (a fork PR has no packages scope)"
+if [[ -f "$MSB_PR_YML" ]]; then
+  msb_pr_cache_ref_lines="$(matching_lines "$(<"$MSB_PR_YML")" '^[[:space:]]*cache-ref:' || true)"
+  if [[ "$msb_pr_cache_ref_lines" != *"cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache"* ]]; then
+    report "msb-pr.yml: cache-ref must pass ghcr.io/inoio/agents-sandbox:msb-buildcache unconditionally (forks import the public cache anonymously)"
+  fi
+  if [[ "$msb_pr_cache_ref_lines" == *"github.event.pull_request.head.repo"* ]]; then
+    report "msb-pr.yml: cache-ref must not restrict forks to same-repo (a fork passes the ref and imports anonymously)"
+  fi
+fi
+if [[ -f "$MSB_SUITE_YML" ]]; then
+  has_token "$(<"$MSB_SUITE_YML")" "if: \${{ inputs.cache-ref != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" \
+    "msb-suite.yml: GHCR cache login must require inputs.cache-ref != '' and a same-repo PR (forks import anonymously)"
+  contains_trimmed_line "$MSB_SUITE_YML" "if: \${{ inputs.cache-ref != '' }}" \
+    || report "msb-suite.yml: containerd image store must enable whenever inputs.cache-ref != '' (forks need it for registry import)"
+fi
+
 # Exactly one cache writer: a ref wider than main lets a release push or tag
 # clobber the shared GHCR tag a main push owns.
 has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/main'" \

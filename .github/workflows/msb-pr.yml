@@ -14,9 +14,9 @@ name: msb (pull request)
 # ran the suite on its own head). The ruleset entry is added after that merge —
 # adding it earlier would block the queue, because the old workflow has no
 # `merge_group` trigger and would never report there. The workflow holds no write scope: it may only read the
-# suite's BuildKit cache, and that only for a same-repo PR (a fork's read-only
-# token has no `packages` scope, so such a run is uncached instead of failing the
-# login). `ci/check-ci-guards.sh` pins the read-only split and the gate.
+# suite's BuildKit cache. The package is publicly readable, so a fork PR passes
+# the cache ref and imports anonymously with no token; only the login is
+# same-repo scoped. `ci/check-ci-guards.sh` pins the read-only split and the gate.
 on:
   pull_request:
     # Declaring types replaces the default set, so the defaults repeat and
@@ -96,5 +96,5 @@ jobs:
     with:
       suite: ${{ matrix.suite }}
       shard: ${{ matrix.shard }}
-      cache-ref: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'ghcr.io/inoio/agents-sandbox:msb-buildcache' || '' }}
+      cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: false
