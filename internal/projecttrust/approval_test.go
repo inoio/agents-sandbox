@@ -980,6 +980,19 @@ func TestGroupApprovalRemedyNamesAProjectInsideTheParent(t *testing.T) {
 	require.NotContains(t, err.Error(), "interactively under "+groupDir)
 }
 
+// TestLoadGroupApprovalsWithoutRecordedApprovalsReportsNotFound pins that a
+// group with neither shared nor workspace-only approvals reports not found.
+func TestLoadGroupApprovalsWithoutRecordedApprovalsReportsNotFound(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	workspaceRoot := t.TempDir()
+
+	approval, found, err := LoadGroupApprovals(groupDir, workspaceRoot)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, approval.Digest)
+}
+
 // TestApproveGroupForWorkspaceSplitsApprovalByWorkspace pins that approving a
 // group with a workspace-only home source records the shared part under the
 // group dir and the workspace-only part under the group-dir/workspace-root
