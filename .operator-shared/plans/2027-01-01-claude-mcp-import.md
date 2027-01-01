@@ -90,6 +90,10 @@ accepts only HTTP/SSE servers without `${VAR}`.
 4. **Header tokens.** Literal and `${NAME}` headers become scoped secrets. An `msb` journey checks that the VM holds
    only the placeholder and that the request header is substituted after Claude Code's expansion.
 
+Step 3 extracts the URL check of `codexMCPServerURL` into a shared `remoteMCPHost` for codex and claude-code: https,
+a literal DNS name, no userinfo, query, fragment or dollar expansion. Claude-code adds only its own handling of
+`${NAME}`. No further shared MCP abstraction before this second case shows what is common.
+
 Each PR carries its changelog fragment and `docs/` change. Step 3 folds the contract into `config-transfer.md`; the last
 step deletes this plan.
 
