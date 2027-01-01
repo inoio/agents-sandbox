@@ -112,6 +112,16 @@ func TestPiMCPSeedImportsAServerWithOnlyItsURL(t *testing.T) {
 	require.JSONEq(t, document, string(result.Content))
 }
 
+func TestPiMCPSeedImportsAServerWithAnEmptyHeaderTable(t *testing.T) {
+	t.Parallel()
+
+	const document = `{"mcpServers":{"docs":{"url":"https://mcp.example.com/mcp","headers":{}}}}`
+	result := piMCPSeed(t, document)
+
+	require.Empty(t, piRefusalTexts(result))
+	require.JSONEq(t, document, string(result.Content))
+}
+
 // TestPiMCPSeedJudgesTheServerURLs pins the reused pi endpoint rules on an MCP
 // server's url: https on a reviewed host imports, while loopback, plaintext,
 // unreadable hosts, userinfo, query, fragment, and unreviewed paths refuse,

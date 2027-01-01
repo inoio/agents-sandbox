@@ -154,6 +154,15 @@ func piMCPEndpointOf(ctx *PolicyContext, server string) (piCredentialEndpoint, *
 	return piCredentialEndpoint{url: endpoint, kind: kind}, nil
 }
 
+// piMCPHeadersDecision admits a server's header table, an empty one included;
+// each header is decided by its own row.
+func piMCPHeadersDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferObject && len(node.Members) == 0 {
+		return allow()
+	}
+	return mcpHeadersDecision(node)
+}
+
 // piMCPRows are the rows for pi's mcp.json file: each server is one part whose
 // reviewed fields travel, its credential headers store as header-scoped
 // secrets, and the fields that start a program or send credentials to an
@@ -166,7 +175,7 @@ var piMCPRows = []policyRow{
 		havingEffect(piMCPTypeEffect),
 	row(pathRow(piBaseURLDecision), named(piMCPServersKey), piMCPServerKeySegment, named(piMCPEndpointKey)).
 		havingEffect(piBaseURLEffect),
-	row(valueRow(mcpHeadersDecision), named(piMCPServersKey), piMCPServerKeySegment, named("headers")).
+	row(valueRow(piMCPHeadersDecision), named(piMCPServersKey), piMCPServerKeySegment, named("headers")).
 		having(harmless),
 	row(pathRow(piProviderHeaderDecision), named(piMCPServersKey), piMCPServerKeySegment,
 		named("headers"), headerKey).having(harmless),
