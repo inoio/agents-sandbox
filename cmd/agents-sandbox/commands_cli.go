@@ -300,7 +300,7 @@ func seedOptions(
 	}
 	if ui.IsInteractive() {
 		options.ChooseSettings = func(offer firstrun.SummaryOffer) firstrun.SummaryAnswer {
-			offer.NodeAddOffered = node.willOfferAddNode()
+			offer.NodeAddState = node.nodeAddState()
 			return chooseImportSettings(ui, offer)
 		}
 		options.ImportNodeHooks = func(hooks []transfer.Hook) bool {
@@ -310,11 +310,11 @@ func seedOptions(
 			return node.offerSettings(ui, settings)
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
-			offer.NodeAddOffered = node.willOfferAddNode()
+			offer.NodeAddState = node.nodeAddState()
 			return selectRunnableHooks(ui, offer)
 		}
 		options.SelectCommands = func(offer firstrun.CommandOffer) ([]transfer.Command, bool) {
-			offer.NodeAddOffered = node.willOfferAddNode()
+			offer.NodeAddState = node.nodeAddState()
 			return selectRunnableCommands(ui, offer)
 		}
 		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
@@ -449,7 +449,7 @@ func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]
 	}
 	lines = append(lines, "These can run there:")
 	for _, command := range offer.Runnable {
-		lines = append(lines, runnableCommandLines(command, offer.NodeAddOffered)...)
+		lines = append(lines, runnableCommandLines(command, offer.NodeAddState)...)
 	}
 	if slices.ContainsFunc(offer.Runnable, func(command transfer.Command) bool { return command.Disabled }) {
 		lines = append(lines, "An imported command marked as switched off stays off in the config, but another "+
@@ -484,7 +484,7 @@ func commandSources(offer firstrun.CommandOffer) string {
 func chooseEachCommand(ui termio.Confirmer, offer firstrun.CommandOffer) []transfer.Command {
 	var chosen []transfer.Command
 	for _, command := range offer.Runnable {
-		lines := append([]string{"Import this command?"}, runnableCommandLines(command, offer.NodeAddOffered)...)
+		lines := append([]string{"Import this command?"}, runnableCommandLines(command, offer.NodeAddState)...)
 		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		if err != nil {
 			return nil
@@ -504,16 +504,16 @@ func commandLine(command transfer.Command) string {
 	return line
 }
 
-func runnableCommandLines(command transfer.Command, nodeAddOffered bool) []string {
+func runnableCommandLines(command transfer.Command, nodeAddState firstrun.NodeAddState) []string {
 	lines := []string{"  " + commandLine(command)}
 	if command.NeedsNode {
-		lines = append(lines, "    "+nodeCommandNeedLine(command, nodeAddOffered))
+		lines = append(lines, "    "+nodeCommandNeedLine(command, nodeAddState))
 	}
 	return lines
 }
 
-func nodeCommandNeedLine(command transfer.Command, nodeAddOffered bool) string {
-	base := nodeNeedLine(nodeAddOffered)
+func nodeCommandNeedLine(command transfer.Command, nodeAddState firstrun.NodeAddState) string {
+	base := nodeNeedLine(nodeAddState)
 	switch command.Program {
 	case "npx":
 		return base + "; an npm package installs there when the server connects"
@@ -727,7 +727,7 @@ func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
 	}
 	if slices.Contains(offer.NeedsNode, hook) {
-		lines = append(lines, "    "+nodeNeedLine(offer.NodeAddOffered))
+		lines = append(lines, "    "+nodeNeedLine(offer.NodeAddState))
 	}
 	return lines
 }

@@ -29,10 +29,10 @@ type HookOffer struct {
 	// NeedsNode are the runnable hooks that need node, which the default image
 	// lacks.
 	NeedsNode []transfer.Hook
-	// NodeAddOffered reports that the launcher asks next whether to add node to
-	// the project Dockerfile, which the hooks prompt names.
+	// NodeAddState reports whether the launcher can add node to the project
+	// Dockerfile and where its question stands, which the hooks prompt names.
 	//exhaustruct:optional
-	NodeAddOffered bool
+	NodeAddState NodeAddState
 	// TurnedOffOnHost reports that the host turns some hook off, which the
 	// import does not keep.
 	TurnedOffOnHost bool

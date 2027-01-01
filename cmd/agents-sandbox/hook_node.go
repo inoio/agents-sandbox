@@ -42,23 +42,38 @@ func newNodeAddition(paths configpaths.ConfigPaths) *nodeAddition {
 const (
 	nodeNeedBase      = "needs node, which the default sandbox image lacks"
 	nodeNeedAskedNext = nodeNeedBase + " – you are asked next whether to add it to .agents-sandbox/Dockerfile"
+	nodeNeedAgreed    = nodeNeedBase + " – agents-sandbox adds it to .agents-sandbox/Dockerfile"
+	nodeNeedDeclined  = nodeNeedBase + " – left out, you declined adding it"
 	nodeNeedUserAdds  = nodeNeedBase + " – make sure your .agents-sandbox/Dockerfile installs it"
 )
 
-// nodeNeedLine says where node comes from: the launcher asks next to add it to
-// the project Dockerfile where it may create one, else the user adds it.
-func nodeNeedLine(nodeAddOffered bool) string {
-	if nodeAddOffered {
-		return nodeNeedAskedNext
-	}
-	return nodeNeedUserAdds
+var nodeNeedLines = map[firstrun.NodeAddState]string{
+	firstrun.NodeAddUserAdds: nodeNeedUserAdds,
+	firstrun.NodeAddAsksNext: nodeNeedAskedNext,
+	firstrun.NodeAddAgreed:   nodeNeedAgreed,
+	firstrun.NodeAddDeclined: nodeNeedDeclined,
 }
 
-// willOfferAddNode reports whether the launcher can ask next to write the
-// project Dockerfile adding node.
-func (n *nodeAddition) willOfferAddNode() bool {
-	_, ok := n.creatable()
-	return ok
+// nodeNeedLine says where node comes from, following whether the launcher can
+// create the project Dockerfile and the answer to its question.
+func nodeNeedLine(state firstrun.NodeAddState) string {
+	return nodeNeedLines[state]
+}
+
+// nodeAddState reports whether the launcher can create the project Dockerfile
+// and where its question stands.
+func (n *nodeAddition) nodeAddState() firstrun.NodeAddState {
+	if _, ok := n.creatable(); !ok {
+		return firstrun.NodeAddUserAdds
+	}
+	switch {
+	case !n.asked:
+		return firstrun.NodeAddAsksNext
+	case n.agreed:
+		return firstrun.NodeAddAgreed
+	default:
+		return firstrun.NodeAddDeclined
+	}
 }
 
 // creatable returns the project Dockerfile the launcher may create, or ok false

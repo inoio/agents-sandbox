@@ -2191,16 +2191,27 @@ func TestSeedOptionsWiresTheCommandQuestionWhenInteractive(t *testing.T) {
 }
 
 func TestSelectRunnableCommandsNodeWordingFollowsTheProgram(t *testing.T) {
-	const askedNext = "needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
-		".agents-sandbox/Dockerfile"
-	const userAdds = "needs node, which the default sandbox image lacks – make sure your .agents-sandbox/Dockerfile " +
-		"installs it"
+	const base = "needs node, which the default sandbox image lacks – "
 	for name, test := range map[string]struct {
-		nodeAddOffered bool
-		need           string
+		nodeAddState firstrun.NodeAddState
+		need         string
 	}{
-		"asks next": {nodeAddOffered: true, need: askedNext},
-		"user adds": {nodeAddOffered: false, need: userAdds},
+		"asks next": {
+			nodeAddState: firstrun.NodeAddAsksNext,
+			need:         base + "you are asked next whether to add it to .agents-sandbox/Dockerfile",
+		},
+		"agreed": {
+			nodeAddState: firstrun.NodeAddAgreed,
+			need:         base + "agents-sandbox adds it to .agents-sandbox/Dockerfile",
+		},
+		"declined": {
+			nodeAddState: firstrun.NodeAddDeclined,
+			need:         base + "left out, you declined adding it",
+		},
+		"user adds": {
+			nodeAddState: firstrun.NodeAddUserAdds,
+			need:         base + "make sure your .agents-sandbox/Dockerfile installs it",
+		},
 	} {
 		for program, want := range map[string]string{
 			"npx":  "; an npm package installs there when the server connects",
@@ -2213,7 +2224,7 @@ func TestSelectRunnableCommandsNodeWordingFollowsTheProgram(t *testing.T) {
 				}
 				prompt := commandOfferPrompt(t, firstrun.CommandOffer{
 					Agent: "opencode2", Runnable: []transfer.Command{command},
-					NodeAddOffered: test.nodeAddOffered,
+					NodeAddState: test.nodeAddState,
 				})
 				if !strings.Contains(prompt, "    "+test.need+want) {
 					t.Errorf("prompt = %q, want the %s need line %q", prompt, program, test.need+want)
@@ -2482,23 +2493,35 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 }
 
 func TestSelectRunnableHooksOffersTheNodeDockerfileQuestionInTheNeedLine(t *testing.T) {
-	const asked = "    needs node, which the default sandbox image lacks – you are asked next whether to add it to " +
-		".agents-sandbox/Dockerfile"
+	const base = "    needs node, which the default sandbox image lacks – "
 	hook := transfer.Hook{Event: "Stop", Shown: "node check.js"}
 	for name, test := range map[string]struct {
-		nodeAddOffered bool
-		want           string
+		nodeAddState firstrun.NodeAddState
+		want         string
 	}{
-		"asks next": {nodeAddOffered: true, want: asked},
-		"user adds": {nodeAddOffered: false, want: "    needs node, which the default sandbox image lacks – make sure " +
-			"your .agents-sandbox/Dockerfile installs it"},
+		"asks next": {
+			nodeAddState: firstrun.NodeAddAsksNext,
+			want:         base + "you are asked next whether to add it to .agents-sandbox/Dockerfile",
+		},
+		"agreed": {
+			nodeAddState: firstrun.NodeAddAgreed,
+			want:         base + "agents-sandbox adds it to .agents-sandbox/Dockerfile",
+		},
+		"declined": {
+			nodeAddState: firstrun.NodeAddDeclined,
+			want:         base + "left out, you declined adding it",
+		},
+		"user adds": {
+			nodeAddState: firstrun.NodeAddUserAdds,
+			want:         base + "make sure your .agents-sandbox/Dockerfile installs it",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var prompts []string
 			ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, importNoHooks)}
 			selectRunnableHooks(ui, firstrun.HookOffer{
 				Agent: "claude-code", Runnable: []transfer.Hook{hook}, NeedsNode: []transfer.Hook{hook},
-				NodeAddOffered: test.nodeAddOffered,
+				NodeAddState: test.nodeAddState,
 			})
 			if len(prompts) != 1 || !strings.Contains(prompts[0], test.want) {
 				t.Errorf("prompt = %q, want %q", prompts, test.want)
