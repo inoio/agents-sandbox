@@ -37,6 +37,47 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "mutation.yml")
 	})
 
+	t.Run("ci.yml reintroducing a schedule", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"  workflow_dispatch:\n",
+			"  workflow_dispatch:\n  schedule:\n    - cron: \"43 2 * * *\"\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)")
+	})
+
+	t.Run("nightly.yml missing a job", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		content := f.contents(".github/workflows/nightly.yml")
+		start := strings.Index(content, "\n  vulncheck:\n")
+		if start < 0 {
+			t.Fatal("nightly fixture has no vulncheck job")
+		}
+		f.write(".github/workflows/nightly.yml", content[:start]+"\n")
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' job is missing")
+	})
+
+	t.Run("nightly.yml setting continue-on-error", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    continue-on-error: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
+	t.Run("nightly job missing a timeout", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/nightly.yml", "    timeout-minutes: 15\n", "")
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' is missing a job-level timeout-minutes")
+	})
+
 	t.Run("codeql.yml adding an entry", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -1403,6 +1444,7 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	f.write("internal/devtool/classify/rules.go", ciGuardsRulesContent)
 	f.write("internal/devtool/classify/classify.go", ciGuardsClassifyGoContent)
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
+	f.write(".github/workflows/nightly.yml", ciGuardsNightlyContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
@@ -1732,8 +1774,6 @@ const ciGuardsCIContent = `on:
     types: [opened, synchronize, reopened, labeled]
   merge_group:
   workflow_dispatch:
-  schedule:
-    - cron: "43 2 * * *"
 
 jobs:
   changes:
@@ -1901,15 +1941,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: make test-integration
 
-  integration-fresh:
-    name: integration (docker build, fresh)
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: make test-integration
-
   hermetic:
     name: hermetic
     needs: [changes]
@@ -2020,6 +2051,46 @@ const ciGuardsMutationContent = `on:
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
+`
+
+// ciGuardsNightlyContent is the fixture nightly.yml with the four scheduled jobs.
+const ciGuardsNightlyContent = `name: nightly
+
+on:
+  schedule:
+    - cron: "43 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  integration-fresh:
+    name: integration (docker build, fresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - run: make test-integration
+
+  integration-podman:
+    name: integration (podman build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: make test-integration
+
+  reviewed-releases:
+    name: reviewed releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: make reviewed-releases
+
+  vulncheck:
+    name: vulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: make vulncheck
 `
 
 // ciGuardsCodeQLContent is the fixture codeql.yml, carrying the same list under

@@ -951,6 +951,30 @@ top_level_on_block() {
   ' "$1"
 }
 
+# --- Triggers and the nightly workflow. ----------------------------------------
+
+# Scheduled work lives in nightly.yml, never in ci.yml.
+if block_matches "$(top_level_on_block "$CI_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+  report "ci.yml: declares a schedule trigger (scheduled work lives in nightly.yml)"
+fi
+
+NIGHTLY_YML="$ROOT/.github/workflows/nightly.yml"
+if [[ ! -f "$NIGHTLY_YML" ]]; then
+  report "nightly.yml: missing (scheduled validations live there)"
+else
+  if ! block_matches "$(top_level_on_block "$NIGHTLY_YML")" "^[[:space:]]*[\"']?schedule[\"']?[[:space:]]*:"; then
+    report "nightly.yml: missing a schedule trigger"
+  fi
+  for job in integration-fresh integration-podman reviewed-releases vulncheck; do
+    if [[ -z "$(workflow_job_block "$NIGHTLY_YML" "$job")" ]]; then
+      report "nightly.yml: '$job' job is missing"
+    fi
+  done
+  if block_matches "$(<"$NIGHTLY_YML")" '^[[:space:]]*continue-on-error:[[:space:]]*true[[:space:]]*$'; then
+    report "nightly.yml: sets continue-on-error (a failed job must fail the run)"
+  fi
+fi
+
 # --- The hosted msb workflows. -------------------------------------------------
 #
 # The KVM-only suites are one body (`msb-suite.yml`) shared by two callers that
