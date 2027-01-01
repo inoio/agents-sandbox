@@ -571,12 +571,13 @@ func (r *runner) readWatchHead(pr int) (string, bool) {
 		return "", false
 	}
 	if err != nil {
-		if temporarySnapshotReadError(err) {
-			writeCommandStderr(r.stderr, err)
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
-			return "", false
-		}
-		return "", true
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return "", false
+	}
+	if head == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return "", false
 	}
 	return head, true
 }
@@ -1532,20 +1533,6 @@ func (r *runner) readNativeStackBase(stackNumber int) (string, error) {
 		return *stack.Base.Ref, nil
 	}
 	return "", nil
-}
-
-func (r *runner) nativeStackBase(stackNumber int) (string, bool) {
-	base, err := r.readNativeStackBase(stackNumber)
-	if err != nil {
-		writeCommandStderr(r.stderr, err)
-		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
-		return "", false
-	}
-	if base == "" {
-		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its trunk base\n", stackNumber)
-		return "", false
-	}
-	return base, true
 }
 
 func (r *runner) verifyNativeStackBase(stackNumber int, base string) watchRefsAction {
