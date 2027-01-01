@@ -745,18 +745,21 @@ func TestGroupGuardLayerIncludesEnvAndSecretFilesInExactFileRoots(t *testing.T) 
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	require.NoError(t, os.MkdirAll(groupDir, 0o750))
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
+	homeSource := filepath.Join(groupDir, "home.sh")
 	want := append(
 		configpaths.ConfigFileCandidates(groupDir),
 		scope.EnvFile(),
 		scope.EnvSecretFile(),
 		scope.EnvSecretYAMLFile(),
+		homeSource,
 	)
 	var wantRoots []string
 	for _, name := range agent.RegisteredConfigDirNames() {
 		wantRoots = append(wantRoots, scope.AgentConfigDir(name))
 	}
 
-	layer := GroupGuardLayer(groupDir, Projection{})
+	projection := Projection{groupHomeSources: []string{homeSource}}
+	layer := GroupGuardLayer(groupDir, projection)
 	require.Equal(t, want, layer.ExactFileRoots)
 	require.Equal(t, wantRoots, layer.Roots)
 }

@@ -387,8 +387,8 @@ func isSecretHomeSource(source string, secretFiles ...string) bool {
 			return true
 		}
 		if sourceInfo, err := os.Stat(source); err == nil {
-			if secretInfo, secretErr := os.Stat(secret); secretErr == nil &&
-				os.SameFile(sourceInfo, secretInfo) {
+			secretInfo, _ := os.Stat(secret)
+			if os.SameFile(sourceInfo, secretInfo) {
 				return true
 			}
 		}
@@ -556,10 +556,6 @@ func resolveSymlinks(path string, depth int) (string, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	info, lstatErr := lstatPath(path)
-	if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-		return followSymlink(path, depth)
-	}
 	dir, name := filepath.Dir(path), filepath.Base(path)
 	if dir == path {
 		return "", err
@@ -569,7 +565,7 @@ func resolveSymlinks(path string, depth int) (string, error) {
 		return "", dirErr
 	}
 	candidate := filepath.Join(resolvedDir, name)
-	info, lstatErr = lstatPath(candidate)
+	info, lstatErr := lstatPath(candidate)
 	if lstatErr != nil {
 		if errors.Is(lstatErr, fs.ErrNotExist) {
 			return candidate, nil

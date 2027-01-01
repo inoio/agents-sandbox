@@ -126,9 +126,8 @@ func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 		}
 		groupLocations = []projectguard.GroupDir{*identity}
 	}
-	names := agent.RegisteredConfigDirNames()
-	roots := make([]string, 0, len(names))
-	for _, name := range names {
+	var roots []string
+	for _, name := range agent.RegisteredConfigDirNames() {
 		roots = append(roots, scope.AgentConfigDir(name))
 	}
 	exactFileRoots := configpaths.ConfigFileCandidates(scope.Dir)

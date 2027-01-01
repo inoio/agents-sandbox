@@ -732,6 +732,79 @@ func TestReadFileRefusesARelinkedExactFileRoot(t *testing.T) {
 	}
 }
 
+// TestReadFileReadsAnApprovedExactFileRoot pins that an unchanged exact-file
+// root passes its recorded location check and returns the approved bytes.
+func TestReadFileReadsAnApprovedExactFileRoot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	env := filepath.Join(base, "env")
+	write(t, env, "A=1\n")
+	reads := map[string]Approval{env: ApprovalOf([]byte("A=1\n"))}
+	t.Cleanup(InstallWithGroups(nil, []string{env}, nil, reads))
+
+	data, err := ReadFile(env, os.ReadFile)
+	require.NoError(t, err)
+	require.Equal(t, "A=1\n", string(data))
+	require.NoError(t, Violation())
+}
+
+// TestReadFileRefusesARelinkedExactFileRootBorrowingAnotherApproval pins that
+// every exact-file root's recorded location is checked: replacing a root's
+// directory with a link to another approved exact-file root must not load that
+// root's approved bytes, whichever position the root holds.
+func TestReadFileRefusesARelinkedExactFileRootBorrowingAnotherApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		roots func(target, keeper string) []string
+	}{
+		{"first exact root", func(target, keeper string) []string { return []string{target, keeper} }},
+		{"second exact root", func(target, keeper string) []string { return []string{keeper, target} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			keeperDir := filepath.Join(base, "keeper")
+			targetDir := filepath.Join(base, "target")
+			keeperEnv := filepath.Join(keeperDir, "env")
+			targetEnv := filepath.Join(targetDir, "env")
+			write(t, keeperEnv, "GROUP=shared\n")
+			write(t, targetEnv, "GROUP=shared\n")
+			reads := map[string]Approval{
+				keeperEnv: ApprovalOf([]byte("GROUP=shared\n")),
+				targetEnv: ApprovalOf([]byte("GROUP=shared\n")),
+			}
+			t.Cleanup(InstallWithGroups(nil, tc.roots(targetEnv, keeperEnv), nil, reads))
+
+			require.NoError(t, os.RemoveAll(targetDir))
+			require.NoError(t, os.Symlink(keeperDir, targetDir))
+
+			data, err := ReadFile(targetEnv, os.ReadFile)
+			require.ErrorIs(t, err, ErrNotApproved)
+			require.Contains(t, err.Error(), "changed location")
+			if data != nil {
+				t.Errorf("ReadFile(relinked exact root) = %q, want no data", data)
+			}
+			require.ErrorIs(t, Violation(), ErrNotApproved)
+		})
+	}
+}
+
+// TestReadFileRefusesAnExactFileRootCreatedAfterInstall pins that an exact-file
+// root that was missing when the guard was installed records no location, so a
+// file created later is refused as unapproved rather than as relocated.
+func TestReadFileRefusesAnExactFileRootCreatedAfterInstall(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	env := filepath.Join(base, "env")
+	t.Cleanup(InstallWithGroups(nil, []string{env}, nil, nil))
+
+	write(t, env, "A=1\n")
+	_, err = ReadFile(env, os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+	require.Contains(t, err.Error(), "not part of the approved project config")
+	require.NotContains(t, err.Error(), "changed location")
+}
+
 // TestReadFileReadsTheOuterGroupAfterTheInnerRelinked pins that the outer
 // approval remains usable: only the relinked inner path is refused.
 func TestReadFileReadsTheOuterGroupAfterTheInnerRelinked(t *testing.T) {

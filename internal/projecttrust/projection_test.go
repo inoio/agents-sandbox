@@ -2,6 +2,7 @@ package projecttrust
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -457,6 +458,19 @@ func TestComputeHomeSourcesAreGatedByTheirResolvedPath(t *testing.T) {
 	}
 }
 
+// TestIsSecretHomeSourceMatchesSpellingAndIdentity pins that a secret source is
+// recognized by its spelling even when it is missing, and that an existing
+// source does not match a missing secret file.
+func TestIsSecretHomeSourceMatchesSpellingAndIdentity(t *testing.T) {
+	base := t.TempDir()
+	secret := filepath.Join(base, "env.secret.yaml")
+	require.True(t, isSecretHomeSource(secret, secret))
+
+	source := filepath.Join(base, "source.sh")
+	require.NoError(t, os.WriteFile(source, []byte("echo hi\n"), 0o600))
+	require.False(t, isSecretHomeSource(source, filepath.Join(base, "missing.secret.yaml")))
+}
+
 // TestComputeHomeSourceReadTwoWaysKeepsBothChecks pins that a project file read
 // as an env file and copied by home: is gated in both forms, and that a secret
 // file copied by home: is gated by digest only.
@@ -847,10 +861,62 @@ func TestWithResolvedStopsOnASymlinkLoop(t *testing.T) {
 }
 
 // TestResolveSymlinksReportsTooManyLevels pins that the recursive fallback is
-// bounded.
+// bounded at depth 40, accepting the boundary and refusing one step past it.
 func TestResolveSymlinksReportsTooManyLevels(t *testing.T) {
-	_, err := resolveSymlinks("/p/path", maxSymlinkDepth+1)
-	require.EqualError(t, err, "resolve /p/path: too many levels of symbolic links")
+	path := t.TempDir()
+	resolved, err := resolveSymlinks(path, 40)
+	require.NoError(t, err)
+	require.Equal(t, resolvedPath(path), resolved)
+	_, err = resolveSymlinks(path, 41)
+	require.EqualError(t, err, "resolve "+path+": too many levels of symbolic links")
+}
+
+// TestWithResolvedFollowsADanglingSymlinkChainUpToTheDepthBound pins that the
+// depth budget starts at zero and advances by one per followed link: a chain of
+// 40 links resolves, while a chain of 41 is refused.
+func TestWithResolvedFollowsADanglingSymlinkChainUpToTheDepthBound(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		links int
+		want  bool
+	}{
+		{"at the bound", 40, true},
+		{"past the bound", 41, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			target := filepath.Join(base, "missing-target")
+			linkNames := make([]string, tc.links)
+			for index := range linkNames {
+				linkNames[index] = filepath.Join(base, fmt.Sprintf("link-%d", index))
+			}
+			next := target
+			for _, linkName := range slices.Backward(linkNames) {
+				require.NoError(t, os.Symlink(next, linkName))
+				next = linkName
+			}
+			chain := map[string]bool{target: true}
+			for _, link := range linkNames {
+				chain[link] = true
+			}
+			original := evalSymlinks
+			evalSymlinks = func(requested string) (string, error) {
+				if chain[requested] {
+					return "", fs.ErrNotExist
+				}
+				return original(requested)
+			}
+			t.Cleanup(func() { evalSymlinks = original })
+
+			got := withResolved(linkNames[0])
+			if tc.want {
+				require.Equal(t, []string{linkNames[0], filepath.Join(base, "missing-target")}, got)
+			} else {
+				require.Equal(t, []string{linkNames[0]}, got)
+			}
+		})
+	}
 }
 
 // TestResolveSymlinksFollowsRelativeDanglingLink pins that a dangling symlink
