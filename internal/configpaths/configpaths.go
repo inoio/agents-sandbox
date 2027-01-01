@@ -80,10 +80,9 @@ func MSBHome() string {
 	if os.Getenv("XDG_DATA_HOME") != "" {
 		return standardHome
 	}
-	home, err := os.UserHomeDir()
-	// On Unix os.UserHomeDir fails exactly when $HOME is unset, so err already
-	// covers an empty home.
-	if err != nil || dataDir != filepath.Join(home, ".local", "share", pathPrefix) {
+	// An unset HOME yields "", which no absolute data dir matches.
+	home, _ := os.UserHomeDir()
+	if dataDir != filepath.Join(home, ".local", "share", pathPrefix) {
 		return standardHome
 	}
 	if !SocketPathTooLong(standardHome) {
