@@ -1164,3 +1164,15 @@ func TestClaudeCodeDefaultModeOffersAnOffListWord(t *testing.T) {
 		})
 	}
 }
+
+// Only the refusal of the entries claude-code does not read may be left out
+// without asking.
+func TestNotReadMarksOnlyTheUnreadEntriesRefusal(t *testing.T) {
+	unread := TransferRefusal{Meaning: claudeMCPServersNotReadMeaning}
+	if !unread.NotRead() {
+		t.Error("the unread entries' refusal is not marked as not read")
+	}
+	if FileRefusal(ReasonValueOutsideDomain).NotRead() {
+		t.Error("another refusal is marked as not read")
+	}
+}
