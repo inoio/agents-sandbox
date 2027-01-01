@@ -189,7 +189,8 @@ func (run seedRun) offerLaterDeclarations(
 		run.offerHooks(collected, policy, members, opts)
 	}
 	run.hooks = collected.hooks
-	if opts.SelectPlugin != nil {
+	// A dry run after the plugin question keeps the answers it carries.
+	if opts.SelectPlugin != nil && collected.plugins == nil {
 		run.offerPlugins(collected, policy, members, declared, opts)
 	}
 	run.plugins = collected.plugins
