@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -523,6 +524,37 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 	}
 }
 
+// TestWalkSkipsUnsupportedEntryTypes pins that runtime leftovers the manifest
+// cannot describe (FIFOs, sockets, devices) do not fail the image-build walk.
+func TestWalkSkipsUnsupportedEntryTypes(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "keep.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	listener, err := net.Listen(
+		"unix",
+		filepath.Join(root, "agent.sock"),
+	) //testenv:allow creates the socket fixture under the test's temp root
+	if err != nil {
+		t.Fatalf("listen unix socket: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	manifest, err := Walk(root)
+	if err != nil {
+		t.Fatalf("Walk error = %v, want unsupported entries skipped", err)
+	}
+	paths := make([]string, len(manifest.Entries))
+	for index, entry := range manifest.Entries {
+		paths[index] = entry.Path
+	}
+	if !reflect.DeepEqual(paths, []string{"keep.txt"}) {
+		t.Fatalf("Walk entries = %v, want only keep.txt", paths)
+	}
+}
+
 func TestParseMalformedJSONWrapsSyntaxError(t *testing.T) {
 	_, err := Parse([]byte(`{`))
 	if err == nil || !strings.Contains(err.Error(), "parse home manifest") {
@@ -599,16 +631,6 @@ func TestWalkPropagatesFilesystemErrors(t *testing.T) {
 		); err == nil || !strings.Contains(err.Error(), "read directory") ||
 			!errors.Is(err, cause) {
 			t.Fatalf("Walk error = %v, want wrapped nested read directory failure", err)
-		}
-	})
-
-	t.Run("unsupported entry type", func(t *testing.T) {
-		root := t.TempDir()
-		if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
-			t.Skipf("mkfifo unsupported: %v", err)
-		}
-		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "unsupported file type") {
-			t.Fatalf("Walk error = %v, want unsupported type failure", err)
 		}
 	})
 

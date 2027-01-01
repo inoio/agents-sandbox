@@ -61,7 +61,9 @@ type Manifest struct {
 }
 
 // Walk builds a manifest of root's contents without following symlinks. The
-// root must be a directory and is excluded from the result.
+// root must be a directory and is excluded from the result. Entries the
+// manifest cannot describe (FIFOs, sockets, and devices) are skipped, so
+// runtime leftovers in a home tree never fail the walk.
 func Walk(root string) (Manifest, error) {
 	info, err := lstatPath(root)
 	if err != nil {
@@ -103,9 +105,12 @@ func walkDirectory(root, relative string, entries *[]Entry) error {
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", childPath, err)
 		}
-		entry, err := describeEntry(childPath, fullPath, info)
+		entry, described, err := describeEntry(childPath, fullPath, info)
 		if err != nil {
 			return err
+		}
+		if !described {
+			continue
 		}
 		*entries = append(*entries, entry)
 		if entry.Kind == KindDir {
@@ -117,7 +122,7 @@ func walkDirectory(root, relative string, entries *[]Entry) error {
 	return nil
 }
 
-func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) {
+func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, bool, error) {
 	entry := Entry{
 		Path:          childPath,
 		Kind:          "",
@@ -131,7 +136,7 @@ func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) 
 	case mode.IsRegular():
 		digest, err := fileDigest(fullPath)
 		if err != nil {
-			return Entry{}, err
+			return Entry{}, false, err
 		}
 		entry.Kind = KindFile
 		entry.Size = info.Size()
@@ -142,17 +147,17 @@ func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) 
 	case mode&os.ModeSymlink != 0:
 		target, err := readlinkPath(fullPath)
 		if err != nil {
-			return Entry{}, fmt.Errorf("read symlink %s: %w", childPath, err)
+			return Entry{}, false, fmt.Errorf("read symlink %s: %w", childPath, err)
 		}
 		if err := validateSymlinkTarget(childPath, target); err != nil {
-			return Entry{}, err
+			return Entry{}, false, err
 		}
 		entry.Kind = KindSymlink
 		entry.Target = target
 	default:
-		return Entry{}, fmt.Errorf("unsupported file type at %s: %s", childPath, mode.Type())
+		return Entry{}, false, nil
 	}
-	return entry, nil
+	return entry, true, nil
 }
 
 func fileDigest(filePath string) (string, error) {

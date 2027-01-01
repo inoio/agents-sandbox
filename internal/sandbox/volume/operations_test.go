@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -1404,6 +1406,125 @@ func TestAcquireWritableSourceLeaseReleasesProjectVMLockWhenSourceLeaseFails(t *
 		t.Fatal("project-VM lifecycle lock still held after the source lease failed")
 	}
 	release()
+}
+
+func TestAcquireWritableSourceLeaseProjectLockWaitIsCancellable(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-cancelLock", Agent: "opencode"}
+
+	held, err := state.AcquireProjectVMLock(k)
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLock: %v", err)
+	}
+	heldReleased := false
+	t.Cleanup(func() {
+		if !heldReleased {
+			held()
+		}
+	})
+	volumeLockAttempted := false
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		context.Context, string, func(),
+	) (func(), error) {
+		volumeLockAttempted = true
+		return func() {}, nil
+	}
+
+	contended := make(chan struct{}, 1)
+	previousHook := hostlock.SetWaitAttemptHookForTest(func() {
+		select {
+		case contended <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() { hostlock.SetWaitAttemptHookForTest(previousHook) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		lease, leaseErr := acquireWritableSourceLease(
+			ctx, mock, k, "", "old-vol",
+			func() (*state.HomeState, error) {
+				return &state.HomeState{HomeVolume: "old-vol"}, nil
+			},
+			false, ui,
+		)
+		if leaseErr == nil {
+			lease.release()
+		}
+		result <- leaseErr
+	}()
+	select {
+	case <-contended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter never reached project-VM lock contention")
+	}
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquireWritableSourceLease error = %v, want context.Canceled", err)
+		}
+		if !strings.Contains(err.Error(), "acquire project-VM lock for volume edit") {
+			t.Errorf("acquireWritableSourceLease error = %v, want it to name the project-VM lock", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling the context did not stop the project-VM lock wait")
+	}
+	if volumeLockAttempted {
+		t.Error("volume write lock was attempted while the project-VM lock was held")
+	}
+
+	held()
+	heldReleased = true
+	release, ok, probeErr := state.TryProjectVMLock(k)
+	if probeErr != nil || !ok {
+		t.Fatalf("project-VM lock after the cancelled wait = (ok %v, %v), want free", ok, probeErr)
+	}
+	release()
+}
+
+func TestAcquireWritableSourceLeaseTakesProjectLockBeforeVolumeLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-lockOrder", Agent: "opencode"}
+
+	var events []string
+	originalProject := acquireProjectVMLock
+	originalVolume := acquireVolumeWriteLock
+	t.Cleanup(func() {
+		acquireProjectVMLock = originalProject
+		acquireVolumeWriteLock = originalVolume
+	})
+	acquireProjectVMLock = func(context.Context, state.Key) (func(), error) {
+		events = append(events, "project")
+		return func() { events = append(events, "release-project") }, nil
+	}
+	acquireVolumeWriteLock = func(
+		context.Context, string, func(),
+	) (func(), error) {
+		events = append(events, "volume")
+		return func() { events = append(events, "release-volume") }, nil
+	}
+
+	lease, err := acquireWritableSourceLease(
+		context.Background(), mock, k, "", "old-vol",
+		func() (*state.HomeState, error) {
+			return &state.HomeState{HomeVolume: "old-vol"}, nil
+		},
+		false, ui,
+	)
+	if err != nil {
+		t.Fatalf("acquireWritableSourceLease: %v", err)
+	}
+	lease.release()
+
+	want := []string{"project", "volume", "release-volume", "release-project"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("lock events = %v, want %v", events, want)
+	}
 }
 
 func TestAcquireSourceVolumeLeaseReleasesLockBeforeRetryingNewSource(t *testing.T) {

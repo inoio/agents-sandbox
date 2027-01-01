@@ -314,6 +314,7 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// destroy keeps context.Background() — a cancelled run must not leave a
 	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
 	// the launcher never re-looks-up the name to adopt a replacement.
+	applyHomeAction := false
 	if found {
 		outcome, err := recreateHeldVM(ctx, &creation, name, fallbackFailure)
 		if err != nil {
@@ -324,9 +325,11 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 			return outcome.sb, outcome.boot, nil
 		}
 		name = outcome.name
+	} else {
+		applyHomeAction = true
 	}
 
-	return createOrAttachAfterLock(ctx, creation, name)
+	return createOrAttachAfterLock(ctx, &creation, name, applyHomeAction)
 }
 
 // maybeApplyLiveModify runs the requested live modification under the
@@ -619,12 +622,15 @@ func stopSpinnerError(spin termio.Spinner, err error) {
 }
 
 // createOrAttachAfterLock re-checks for the VM after the flock was acquired,
-// attaching to one another invocation created, or creating it under the name
-// EnsureProjectVM decided.
+// attaching to one invocation created, or creating it under the name
+// EnsureProjectVM decided. When applyHomeAction is set and this run creates
+// the VM, the home action runs under the project-VM lock first and its
+// returned volume becomes the new VM's home mount.
 func createOrAttachAfterLock(
 	ctx context.Context,
-	creation ProjectVMCreation,
+	creation *ProjectVMCreation,
 	name string,
+	applyHomeAction bool,
 ) (msb.Sandbox, VMBoot, error) {
 	handle, err := creation.Client.GetSandbox(ctx, name)
 	if err == nil {
@@ -633,8 +639,15 @@ func createOrAttachAfterLock(
 	if !msb.IsNotFound(err) {
 		return nil, VMBootConnected, fmt.Errorf("re-check sandbox %q: %w", name, err)
 	}
+	if applyHomeAction && creation.ApplyHomeAction != nil {
+		homeVolume, applyErr := creation.ApplyHomeAction(ctx)
+		if applyErr != nil {
+			return nil, VMBootConnected, applyErr
+		}
+		creation.HomeVolume = homeVolume
+	}
 
-	sb, err := createProjectVM(ctx, creation, name)
+	sb, err := createProjectVM(ctx, *creation, name)
 	if err != nil {
 		return nil, VMBootConnected, err
 	}

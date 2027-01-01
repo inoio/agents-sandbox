@@ -909,7 +909,7 @@ func recordImageUse(
 		return
 	}
 	persistAgentVersion(k, info.AgentVersion, ui)
-	if !skipVM && assessment.live.handle == nil {
+	if !skipVM && home.freshState && assessment.live.handle == nil {
 		alignFreshHomeImage(k, info.Digest, home, ui)
 	}
 }

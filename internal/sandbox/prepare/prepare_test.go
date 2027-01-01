@@ -3924,7 +3924,7 @@ func TestMaterializeImageDecisionFreshHomeAlignmentConditions(t *testing.T) {
 	}{
 		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
 		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
-		{name: "existing vmless state aligns", fresh: false, wantAlign: true},
+		{name: "existing state does not align", fresh: false, wantAlign: false},
 		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
 	}
 	for _, tc := range cases {
@@ -4389,8 +4389,8 @@ func TestRecordImageUsePersistsVersionAndAlignsFreshHome(t *testing.T) {
 			skipVM: true, freshState: true, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
 		},
 		{
-			name:       "existing vmless state aligns",
-			freshState: false, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:new",
+			name:       "existing state persists version without aligning",
+			freshState: false, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
 		},
 		{
 			name:       "live handle persists version without aligning",
@@ -4522,7 +4522,7 @@ func TestMaterializeImageDecisionBuildPathAlignmentConditions(t *testing.T) {
 	}{
 		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
 		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
-		{name: "existing vmless state aligns", fresh: false, wantAlign: true},
+		{name: "existing state does not align", fresh: false, wantAlign: false},
 		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
 	}
 	for _, tc := range cases {
@@ -5716,8 +5716,12 @@ func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hs.AgentVersion != "2.0.0" || hs.ImageDigest != "sha256:new" {
-		t.Errorf("HomeState version/digest = (%q, %q), want (2.0.0, sha256:new)", hs.AgentVersion, hs.ImageDigest)
+	if hs.AgentVersion != "2.0.0" || hs.ImageDigest != "sha256:old" {
+		t.Errorf(
+			"HomeState version/digest = (%q, %q), want (2.0.0, sha256:old): the digest advances only with the home action",
+			hs.AgentVersion,
+			hs.ImageDigest,
+		)
 	}
 	if len(ui.VerboseCalls) == 0 {
 		t.Error("VerboseCalls empty, want Using image log")
@@ -5930,6 +5934,168 @@ func TestEnsureVMStopsProjectVMBeforeKeepMerge(t *testing.T) {
 	}
 	if st.ImageDigest != "sha256:new" || st.HomeManifest != string(setup.theirsEncoded) {
 		t.Errorf("state digest/manifest = %q/%q, want recorded new image", st.ImageDigest, st.HomeManifest)
+	}
+}
+
+type flowHomeMergeSandbox struct {
+	*msbtest.MockSandbox
+
+	onMerge func(msb.ExecRequest) msb.ShellResult
+}
+
+func (s *flowHomeMergeSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "home-merge" {
+		return s.onMerge(req), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+// TestPrepareSandboxNoVMKeepMergeAppliesHomeActionBeforeCreate pins the
+// missing-VM case end to end: an existing home volume over a changed image with
+// no project VM runs the keep merge under the project-VM lock before creating
+// the new VM, records the new digest and manifest only on success, and leaves
+// state unchanged and creates no VM when the merge fails.
+func TestPrepareSandboxNoVMKeepMergeAppliesHomeActionBeforeCreate(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		mergeResult msb.ShellResult
+		wantErr     string
+	}{
+		{
+			name:        "merge succeeds",
+			mergeResult: msbtest.NewTestResult(true, 0, `{"conflicts":[],"kept":0}`, "", nil),
+		},
+		{
+			name:        "merge fails leaves digest unadvanced",
+			mergeResult: msbtest.NewTestResult(false, 1, "", "merge boom", nil),
+			wantErr:     "home merge failed (exit 1): merge boom",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			t.Chdir(testutil.InitRepo(t))
+			withMockAgentLatestVersion(t, "1.5.0")
+
+			key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+			baseEncoded, err := (homemanifest.Manifest{Version: homemanifest.Version}).Encode()
+			require.NoError(t, err)
+			theirs := homemanifest.Manifest{
+				Version: homemanifest.Version,
+				Entries: []homemanifest.Entry{{
+					Path: "new.txt", Kind: homemanifest.KindFile, Mode: 0o644,
+					Size: 1, MtimeUnixNano: 1, Digest: strings.Repeat("a", 64),
+				}},
+			}
+			theirsEncoded, err := theirs.Encode()
+			require.NoError(t, err)
+			require.NoError(t, seedHomeState(key, state.HomeState{
+				HomeVolume:   "home-vol",
+				ImageDigest:  "sha256:old",
+				HomeManifest: string(baseEncoded),
+				AgentVersion: "1.5.0",
+				AgentSource:  state.AgentSourceTool,
+			}))
+
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+					return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+				},
+				ImageInspectFn: func(
+					_ context.Context, _ string, _ ...client.ImageInspectOption,
+				) (client.ImageInspectResult, error) {
+					return client.ImageInspectResult{
+						ID:     "sha256:abc123",
+						Config: opencodeImageConfig("PATH=/usr/bin"),
+					}, nil
+				},
+				ReadImageFileFn: func(_ context.Context, _, path string) ([]byte, error) {
+					if path != image.HomeManifestPath {
+						t.Errorf("ReadImageFile path = %q, want %q", path, image.HomeManifestPath)
+					}
+					return theirsEncoded, nil
+				},
+			})
+
+			createdSandbox := &msbtest.MockSandbox{
+				Name_:    vm.ProjectVMName(key),
+				FSValue_: newPrepareTestFS(nil),
+				ShellOut: map[string]msb.ShellResult{
+					dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+				},
+			}
+			lockHeld := false
+			lockCalls := 0
+			mergeRuns := 0
+			mergeRanUnderLock := false
+			mergeRanAsRoot := false
+			mergeSandbox := &flowHomeMergeSandbox{
+				MockSandbox: &msbtest.MockSandbox{Name_: "merge"},
+				onMerge: func(req msb.ExecRequest) msb.ShellResult {
+					mergeRuns++
+					mergeRanUnderLock = lockHeld
+					mergeRanAsRoot = req.User == guest.RootUser
+					return testCase.mergeResult
+				},
+			}
+
+			mock := preparedImageMsbMock()
+			mock.CreateSandboxFn = func(
+				_ context.Context, _ string, spec msb.SandboxSpec,
+			) (msb.Sandbox, error) {
+				if _, ok := spec.Mounts["/mnt/home"]; ok {
+					return mergeSandbox, nil
+				}
+				return createdSandbox, nil
+			}
+			msbtest.WithMsbMock(t, mock)
+
+			opts := sandboxRunOptions(t, options.RunOptions{
+				Agent:                   "opencode2",
+				HomeVolumeOnImageChange: "keep",
+			})
+			opts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+				lockCalls++
+				lockHeld = true
+				return func() { lockHeld = false }, nil
+			}
+			ui := termiotest.NewTestMock(t)
+			sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, testCase.wantErr)
+				require.Nil(t, sess)
+				require.Equal(t, 1, mergeRuns)
+				require.True(t, mergeRanUnderLock)
+				require.True(t, mergeRanAsRoot)
+				require.NotZero(t, lockCalls)
+				require.Empty(t, createdProjectVMNames(mock))
+				st, readErr := state.ReadState(key)
+				require.NoError(t, readErr)
+				require.Equal(t, "sha256:old", st.ImageDigest)
+				require.Equal(t, string(baseEncoded), st.HomeManifest)
+				return
+			}
+
+			require.NoError(t, err)
+			defer sess.Cleanup()
+			require.Equal(t, 1, mergeRuns)
+			require.True(t, mergeRanUnderLock)
+			require.True(t, mergeRanAsRoot)
+			require.NotZero(t, lockCalls)
+			require.Equal(t, []string{vm.ProjectVMName(key)}, createdProjectVMNames(mock))
+			created := createdProjectVMConfig(t, mock, vm.ProjectVMName(key))
+			require.Equal(t, "home-vol", created.Mounts[mounts.VMHomeDir].Named)
+			st, readErr := state.ReadState(key)
+			require.NoError(t, readErr)
+			require.Equal(t, "sha256:abc123", st.ImageDigest)
+			require.Equal(t, string(theirsEncoded), st.HomeManifest)
+			require.Equal(t, "home-vol", st.HomeVolume)
+			require.False(t, lockHeld)
+		})
 	}
 }
 

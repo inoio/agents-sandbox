@@ -21,7 +21,9 @@ permission mode, and for regular files the size, mtime, and lowercase hex SHA-25
 Root itself is excluded. Paths and symlink targets must be valid UTF-8, so the JSON document encodes them losslessly;
 an invalid byte sequence is rejected rather than silently replaced with U+FFFD (a non-UTF-8 document also fails
 closed). Paths must be clean, relative, NUL-free, and never escape the root, and symlink targets must be non-empty and
-NUL-free; duplicate paths, unknown kinds, invalid modes/digests, or an unsupported version are rejected.
+NUL-free; duplicate paths, unknown kinds, invalid modes/digests, or an unsupported version are rejected. The walk skips
+entries the manifest cannot describe (FIFOs, sockets, and devices), so runtime leftovers such as a GPG agent socket do
+not fail an image build; unsupported kinds in a manifest read back from an image are still rejected.
 
 The launcher reads the manifest through the Docker daemon without a started container or VM: create a stopped
 container from the image reference with a placeholder command (so images with neither CMD nor ENTRYPOINT can be inspected), copy the file out with the container archive API, and remove the container together with any anonymous volumes it created. A
@@ -87,9 +89,14 @@ manifest in state never errors.
 
 When the manifests differ, the merge runs in one throwaway VM mounting the existing home volume at `/mnt/home`, with
 the guest helper's `home-merge /mnt/home` verb receiving `MergeRequest` JSON on stdin and printing `MergeResult` JSON.
+The merge command runs as root, because the manifest was generated as root and the merge must read and chmod ordinary
+image content such as read-only directories and root-owned files.
 The old project VM is stopped under the project-VM lock before a `keep` merge runs against its mounted volume, and
 any stop failure aborts the merge. The VM's status is re-read under the lock, rejecting a replaced sandbox with the
-same name and stopping any VM still active at that point even when planning saw it inactive. The keep merge and a
+same name and stopping any VM still active at that point even when planning saw it inactive. When the project VM was
+removed, an image change over an existing home volume still resolves the configured or asked home action and applies it
+under the same exclusive project-VM lock before the replacement VM is created, mounting the action's returned volume;
+the recorded image digest is not advanced before that action succeeds, so a failed merge retries on the next run. The keep merge and a
 writable `volume edit` session serialize on a per-volume advisory lock keyed by the volume name: `volume edit` holds it
 for the whole operation, including its interactive `/src` session, and the keep merge holds it from state read through
 the final manifest record. A keep merge holds the key's project-VM lock while it takes and holds this lock; a

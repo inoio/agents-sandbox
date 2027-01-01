@@ -262,6 +262,59 @@ func TestEnsureProjectVMRecreateAppliesHomeActionUnderLock(t *testing.T) {
 	}
 }
 
+// TestEnsureProjectVMCreateAppliesHomeActionUnderLock pins that a fresh VM over
+// an existing home applies the home action under the project lock before the VM
+// is created, mounts its returned volume, and creates nothing when it fails.
+func TestEnsureProjectVMCreateAppliesHomeActionUnderLock(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	lock := &lockRecorder{}
+	client := &msbtest.MockMsbClient{}
+	creation := missingVMCreation(t, client, &ui)
+	creation.Seams.ProjectVMLock = lock.acquire
+	creation.ApplyHomeAction = func(context.Context) (string, error) {
+		if !lock.held {
+			t.Error("home action ran outside the exclusive project lock")
+		}
+		if len(client.CreatedSandboxes) != 0 {
+			t.Error("home action ran after the project VM was created")
+		}
+		return "merged-home", nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb == nil || boot != VMBootCreated {
+		t.Errorf("EnsureProjectVM = %v, %v, want a created sandbox", sb, boot)
+	}
+	cfg := createdProjectVMConfig(t, client, ProjectVMName(creation.Key))
+	if mount := cfg.Mounts[mounts.VMHomeDir]; mount.Named != "merged-home" {
+		t.Errorf("created VM home mount = %q, want merged-home", mount.Named)
+	}
+
+	t.Run("failure aborts before creation", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		failure := errors.New("merge failed")
+		creation.ApplyHomeAction = func(context.Context) (string, error) {
+			return "", failure
+		}
+
+		sb, _, err := EnsureProjectVM(context.Background(), creation)
+		if !errors.Is(err, failure) {
+			t.Fatalf("EnsureProjectVM error = %v, want %v", err, failure)
+		}
+		if sb != nil {
+			t.Errorf("EnsureProjectVM returned %v, want no sandbox", sb)
+		}
+		if len(client.CreatedSandboxes) != 0 {
+			t.Errorf("created sandboxes = %v, want none after a failed home action", client.CreatedSandboxes)
+		}
+	})
+}
+
 // TestEnsureProjectVMRecreateAbortsWhenHomeActionFails pins that a failed home
 // action keeps the held VM running and creates no replacement.
 func TestEnsureProjectVMRecreateAbortsWhenHomeActionFails(t *testing.T) {

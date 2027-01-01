@@ -175,6 +175,78 @@ func TestResolveReconfigDecisionNoVMSkipsRecreate(t *testing.T) {
 	}
 }
 
+// TestResolveReconfigDecisionNoVMResolvesHomeActionForExistingVolume pins that
+// an image change over an existing home with no project VM still resolves the
+// home action the new VM's run must apply.
+func TestResolveReconfigDecisionNoVMResolvesHomeActionForExistingVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	mock := &msbtest.MockMsbClient{}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "no VM"}
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	volumes := volume.NewManager(docker.Get())
+	cfs := loadOpencodeConfigFiles(t, &ui)
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		mock,
+		volumes,
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "keep"},
+		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:new"},
+		"vol",
+		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"},
+		cfs,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if decision.Recreate {
+		t.Error("expected no recreate when no VM exists")
+	}
+	if decision.HomeAction == nil || *decision.HomeAction != volume.ActionKeep {
+		t.Fatalf("HomeAction = %v, want keep for the existing home volume", decision.HomeAction)
+	}
+}
+
+// TestResolveReconfigDecisionNoVMDoesNotResolveHomeActionWithoutHome pins that
+// a fresh home (no existing volume) needs no home action when the VM is absent.
+func TestResolveReconfigDecisionNoVMDoesNotResolveHomeActionWithoutHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	mock := &msbtest.MockMsbClient{}
+	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "no VM"}
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	volumes := volume.NewManager(docker.Get())
+	cfs := loadOpencodeConfigFiles(t, &ui)
+	decision, err := readAndResolveReconfigDecision(
+		context.Background(),
+		mock,
+		volumes,
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "keep"},
+		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:new"},
+		"",
+		state.HomeState{ImageDigest: "sha256:old"},
+		cfs,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if decision.HomeAction != nil {
+		t.Fatalf("HomeAction = %v, want nil without an existing home volume", *decision.HomeAction)
+	}
+}
+
 // TestResolveReconfigDecisionNeedsNoVMAccess pins the split of #341: planning
 // works from the facts read up front, so it runs without an msb client at all.
 func TestResolveReconfigDecisionNeedsNoVMAccess(t *testing.T) {

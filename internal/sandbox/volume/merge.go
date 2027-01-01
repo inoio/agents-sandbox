@@ -97,7 +97,11 @@ func (vm *Manager) syncHomeManifestOnKeep(
 		ui.Infof("home file changed in both the image and the volume; kept your version: %s", conflict)
 	}
 	if base == nil && result.Kept > 0 {
-		ui.Infof("merged the image's home into the volume; kept %d existing paths", result.Kept)
+		noun := "paths"
+		if result.Kept == 1 {
+			noun = "path"
+		}
+		ui.Infof("merged the image's home into the volume; kept %d existing %s", result.Kept, noun)
 	}
 	return vm.recordHomeImageAndManifest(k, info.Digest, manifest, oldVolume, st.HomeManifest)
 }
@@ -126,7 +130,7 @@ func (vm *Manager) mergeHomeVolume(
 			ctx,
 			guest.HelperPath,
 			[]string{"home-merge", homeMount},
-			msb.ExecRequest{StdinBytes: request},
+			msb.ExecRequest{User: guest.RootUser, StdinBytes: request},
 		)
 		if execErr != nil {
 			return errors.Join(fmt.Errorf("run home merge: %w", execErr), handPartialMergedHomeToUser(ctx, sb))

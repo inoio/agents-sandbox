@@ -242,6 +242,7 @@ func TestSyncHomeManifestOnKeep_DifferingManifestMergesAndRecords(t *testing.T) 
 	call := sandbox.calls[0]
 	require.Equal(t, guest.HelperPath, call.command)
 	require.Equal(t, []string{"home-merge", homeMount}, call.args)
+	require.Equal(t, guest.RootUser, call.req.User)
 	var request homemanifest.MergeRequest
 	require.NoError(t, json.Unmarshal(call.req.StdinBytes, &request))
 	require.NotNil(t, request.Base)
@@ -438,7 +439,7 @@ func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *test
 			"merged the image's home into the volume; kept 3 existing paths",
 		}},
 		{name: "one kept entry summarized", kept: 1, wantInfos: []string{
-			"merged the image's home into the volume; kept 1 existing paths",
+			"merged the image's home into the volume; kept 1 existing path",
 		}},
 		{name: "nothing kept is silent", kept: 0, wantInfos: nil},
 	} {

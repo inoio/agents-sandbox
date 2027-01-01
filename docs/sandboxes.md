@@ -274,7 +274,8 @@ after your answer it offers to save it in the user config file that sets `ask`. 
 because it is shared with your team: if `.agents-sandbox/config.yaml` sets `ask`, change it there. Under `ask`, a
 non-interactive run keeps the existing home volume and tells you the image changed, and `--dry-run-vm` saves nothing.
 A rebuild that is deferred — the VM keeps running on the current image — skips the question. The old volume is always kept, and the state file is
-only updated once the chosen action has actually executed.
+only updated once the chosen action has actually executed. This also applies after the sandbox was removed: the next
+launch applies the chosen action to the existing home volume before creating a new sandbox.
 
 ### Changes to the image's home directory
 

@@ -53,8 +53,9 @@ type reconfigDecision struct {
 	// reachable serve binding — it publishes none, or its config could not be
 	// read — so the agent server is unreachable until the VM is recreated.
 	ServePortDeferred bool
-	// HomeAction is the resolved home-volume disposition when the VM is
-	// recreated for a changed image digest; nil when no home action applies.
+	// HomeAction is the resolved home-volume disposition when the image
+	// digest changed and the VM is recreated or will be created fresh over an
+	// existing home volume; nil when no home action applies.
 	// applyReconfigHomeAction applies it.
 	HomeAction    *volume.VolumeAction
 	ServeHostPort int
@@ -281,8 +282,11 @@ func resolveReconfigDecision(
 	// The home-volume question only matters when we are actually switching to
 	// the new image, so it is asked after the rebuild decision instead of up
 	// front. When the rebuild is deferred (keep current VM) or no state exists
-	// yet (fresh home already created), the prompt is skipped.
-	if decision.Recreate && imageChanged {
+	// yet (fresh home already created), the prompt is skipped. With no project
+	// VM, an existing home volume is still switched to the new image by the VM
+	// created this run, so it takes the same home action.
+	creatingOverExistingHome := live.handle == nil && homeVol != ""
+	if imageChanged && (decision.Recreate || creatingOverExistingHome) {
 		action := volumes.ResolveHomeAction(ui, hs.ImageDigest, imageInfo.Digest, homePolicy)
 		decision.HomeAction = &action
 	}
