@@ -873,7 +873,11 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb nightly matrix dropping the both-suites default", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb.yml", `'["smoke","journeys"]'`, `'["smoke"]'`)
+		f.replace(
+			".github/workflows/msb.yml",
+			`{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}`,
+			`{"include":[{"suite":"smoke","shard":""}]}`,
+		)
 		ciGuardsExpect(t, f.root, 1, "msb.yml: the suite matrix does not pin the fromJSON fan-out")
 	})
 
@@ -882,6 +886,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb.yml", "suite: ${{ matrix.suite }}", "suite: both")
 		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix suite")
+	})
+
+	t.Run("msb nightly dropping the matrix shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb.yml", "shard: ${{ matrix.shard }}", "shard: ''")
+		ciGuardsExpect(t, f.root, 1, "msb.yml: does not forward the matrix shard")
 	})
 
 	t.Run("msb nightly dropping the shared suite call", func(t *testing.T) {
@@ -1002,11 +1013,29 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing fail-fast: false")
 	})
 
-	t.Run("msb PR workflow matrix dropping a suite", func(t *testing.T) {
+	t.Run("msb PR workflow matrix dropping a journeys shard", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-pr.yml", "suite: [smoke, journeys]", "suite: [smoke]")
-		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out")
+		f.replace(".github/workflows/msb-pr.yml", "shard: group-b", "shard: group-c")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the group-b journeys shard")
+	})
+
+	t.Run("msb PR workflow matrix dropping the smoke entry", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"          - suite: smoke\n            shard: \"\"\n",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the suite matrix is missing the smoke entry")
+	})
+
+	t.Run("msb PR workflow smoke entry carrying a shard", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: \"\"", "shard: group-a")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: the smoke entry must carry an empty shard")
 	})
 
 	t.Run("msb PR workflow dropping the matrix suite forwarding", func(t *testing.T) {
@@ -1014,6 +1043,13 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/msb-pr.yml", "suite: ${{ matrix.suite }}", "suite: both")
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix suite")
+	})
+
+	t.Run("msb PR workflow dropping the matrix shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-pr.yml", "shard: ${{ matrix.shard }}", "shard: ''")
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: does not forward the matrix shard")
 	})
 
 	t.Run("msb PR workflow dropping the shared suite call", func(t *testing.T) {
@@ -1051,8 +1087,37 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb shared suite colliding logs artifact names", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(".github/workflows/msb-suite.yml", "name: msb-logs-${{ inputs.suite }}", "name: msb-logs")
-		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the suite logs artifact name does not include the suite")
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}",
+			"name: msb-logs-${{ inputs.suite }}",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the suite logs artifact name does not include the suite and shard")
+	})
+
+	t.Run("msb shared suite colliding journeys report artifact names", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-suite.yml",
+			"name: msb-journeys-report-${{ inputs.shard || 'all' }}",
+			"name: msb-journeys-report",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys report artifact name does not include the shard")
+	})
+
+	t.Run("msb shared suite dropping the shard input", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-suite.yml", "SHARD: ${{ inputs.shard }}", false)
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys step does not receive the shard input")
+	})
+
+	t.Run("msb shared suite dropping the shard forwarding", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(".github/workflows/msb-suite.yml", `SHARD="$SHARD"`, "SHARD=''")
+		ciGuardsExpect(t, f.root, 1, "msb-suite.yml: the journeys step does not forward the shard to make")
 	})
 
 	t.Run("this repository", func(t *testing.T) {
@@ -1726,11 +1791,11 @@ jobs:
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}
+      matrix: ${{ fromJSON(inputs.suite == 'smoke' && '{"include":[{"suite":"smoke","shard":""}]}' || inputs.suite == 'journeys' && '{"include":[{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}' || '{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}') }}
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
       cache-write: ${{ matrix.suite == 'smoke' }}
 `
@@ -1773,13 +1838,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [smoke, journeys]
+        include:
+          - suite: smoke
+            shard: ""
+          - suite: journeys
+            shard: group-a
+          - suite: journeys
+            shard: group-b
     permissions:
       contents: read
       packages: read
     uses: ./.github/workflows/msb-suite.yml
     with:
       suite: ${{ matrix.suite }}
+      shard: ${{ matrix.shard }}
       cache-write: false
 `
 
@@ -1794,9 +1866,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - name: Harness journeys
+        env:
+          SHARD: ${{ inputs.shard }}
+        run: |
+          make test-msb-journeys SHARD="$SHARD"
       - uses: actions/upload-artifact@v7
         with:
-          name: msb-logs-${{ inputs.suite }}
+          name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: msb-journeys-report-${{ inputs.shard || 'all' }}
 `
 
 // ciGuardsCIContent mirrors the real ci.yml's structure: job keys at two-space

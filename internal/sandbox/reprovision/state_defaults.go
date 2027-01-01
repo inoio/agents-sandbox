@@ -67,10 +67,20 @@ func mergeStateDefaults(content []byte, keys map[string]any) ([]byte, bool, bool
 }
 
 // setKeys sets every key of keys that document lacks, descending into tables,
-// and reports whether anything changed.
+// and reports whether anything changed. A key whose value is an agent.IfAbsent
+// gets its whole value only when it is missing; a value the agent recorded
+// there is kept byte-for-byte, never merged key by key.
 func setKeys(document, keys map[string]any) bool {
 	changed := false
 	for key, value := range keys {
+		whole, setsMissingOnly := value.(agent.IfAbsent)
+		if setsMissingOnly {
+			if _, present := document[key]; !present {
+				document[key] = map[string]any(whole)
+				changed = true
+			}
+			continue
+		}
 		table, isTable := value.(map[string]any)
 		if !isTable {
 			// A default fills a missing key only; a value the agent or the user

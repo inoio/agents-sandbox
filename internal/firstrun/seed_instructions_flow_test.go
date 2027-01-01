@@ -293,7 +293,9 @@ func seedStrictly(
 	require.NoError(t, err)
 	result, err := SeedFromHost(facts, paths, hostHome,
 		SeedOptions{LookupEnv: hostEnvironment(map[string]string{variable: value})})
-	dirName := map[string]string{"opencode2": "opencode2", "claude-code": "claude", "codex": "codex"}[agentName]
+	dirName := map[string]string{
+		"opencode2": "opencode2", "claude-code": "claude", "codex": "codex", "pi": "pi",
+	}[agentName]
 	return filepath.Join(paths.UserSlugConfigDir("widget-abc"), dirName), result, err
 }
 
@@ -354,6 +356,22 @@ func TestCodexSeedCopiesNoInstructionFileHoldingAReferencedValue(t *testing.T) {
 			requireWithheld(t, managed, err, "CORP_KEY", []string{"skills/ok/SKILL.md"}, []string{"AGENTS.md"})
 		})
 	}
+}
+
+// TestPiSeedCopiesNoInstructionFileHoldingAReferencedValue walks pi's bare
+// interpolation into the screen: a host models.json whose apiKey interpolates
+// `$ACME_KEY` spelled bare brings the screen the host variable's value, so an
+// instruction file holding that value is named and withheld as the closed
+// spellings' files are.
+func TestPiSeedCopiesNoInstructionFileHoldingAReferencedValue(t *testing.T) {
+	managed, _, err := seedStrictly(t, "pi", "ACME_KEY", " "+referencedValue+"\n", map[string]string{
+		".pi/agent/models.json": `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1",` +
+			`"apiKey":"$ACME_KEY"}}}`,
+		".pi/agent/AGENTS.MD":       "use " + referencedValue + " by hand\n",
+		".pi/agent/skills/api/x.md": "plain\n",
+	})
+
+	requireWithheld(t, managed, err, "ACME_KEY", []string{"skills/api/x.md"}, []string{"AGENTS.MD"})
 }
 
 func TestStrictSeedCopiesNoInstructionFileHoldingACredentialOfTheConfig(t *testing.T) {

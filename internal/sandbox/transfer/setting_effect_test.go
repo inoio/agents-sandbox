@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -66,6 +67,15 @@ var refusingRows = map[string][]string{
 		"npmCommand|selfUpdateCommand",
 		"prompts",
 		"themes",
+		"providers.*.headers",
+		"providers.*.compat",
+		"providers.*.oauth",
+		"providers.*.modelOverrides|imageModelOverrides|classifierModelOverrides",
+		"providers.*.models.baseUrl",
+		"providers.*.models.headers",
+		"providers.*.models.compat",
+		"providers.*.models.samplingParams|samplingParamsByThinkingLevel",
+		"providers.*.models.cost.tiers",
 	},
 }
 
@@ -594,6 +604,31 @@ func TestAVocabularyRowKeepsKnownEffectsAndAsksForAnOffListWord(t *testing.T) {
 			require.Equal(t, test.kind, effect.kind)
 			require.Equal(t, test.ask, effect.askAlways)
 			require.Equal(t, test.value, effect.withholdsValue)
+		})
+	}
+}
+
+// TestLoopbackEndpointHostStatesTheLoopbackHosts pins the host check behind the
+// loopback clause of the endpoint warning: the DNS name localhost, loopback IPs
+// spelled with or without brackets and a port, and no other host.
+func TestLoopbackEndpointHostStatesTheLoopbackHosts(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]bool{
+		"localhost":      true,
+		"127.0.0.1":      true,
+		"::1":            true,
+		"[::1]":          true,
+		"localhost:8080": true,
+		"127.0.0.1:443":  true,
+		"[::1]:8080":     true,
+		"93.184.216.34":  false,
+		"example.com":    false,
+	} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(want, loopbackEndpointHost(host)); diff != "" {
+				t.Errorf("loopbackEndpointHost(%q) (-want +got):\n%s", host, diff)
+			}
 		})
 	}
 }

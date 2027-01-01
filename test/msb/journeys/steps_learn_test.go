@@ -821,6 +821,15 @@ func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.
 			t.Fatalf("waitForSaveSelection: %v", err)
 		}
 	})
+
+	t.Run("finds the prompt behind the reap", func(t *testing.T) {
+		t.Parallel()
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
+			"trap '' HUP; ( sleep 0.1; printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" ) & exit 0")
+		if err := waitForSaveSelection(ses, 1, nil, 5*time.Second); err != nil {
+			t.Errorf("waitForSaveSelection: %v; want the prompt the reap nearly hid", err)
+		}
+	})
 }
 
 func TestWaitForLauncherExitReportsTimeoutAndNonZeroExit(t *testing.T) {
@@ -1515,6 +1524,45 @@ func TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion(t *testing.T) {
 	}
 }
 
+// TestStepAnswerHomeVolumeOfferFindsTheSettleMarkerBehindTheReap pins the
+// settle wait against a reap that lands before the pty read loop has taken the
+// launcher's last output: the waiting poll then sees the exited child and
+// still-empty output, which a CI runner whose reader lagged turned into
+// `the session exited before any of ["Keeping home volume"]`. The fake's
+// settle marker is printed by a grandchild that outlives the launcher, so the
+// exit is already reaped while the marker is still pending, and the wait must
+// drain it before reporting the exit. The HUP ignore precedes the fork, so
+// the subshell survives the pty session leader's exit deterministically.
+func TestStepAnswerHomeVolumeOfferFindsTheSettleMarkerBehindTheReap(t *testing.T) {
+	t.Parallel()
+	script := "trap '' HUP; echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; " +
+		"( sleep 0.1; echo 'Keeping home volume \"vol-real\".' ) & exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
+		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
+	}
+	code, err := ses.WaitExit(2 * time.Second)
+	if err != nil || code != 0 {
+		t.Fatalf("child exited %d (%v). the step must see the settle marker the reap nearly hid", code, err)
+	}
+}
+
+// TestWaitOfferProgressFindsTheOfferQuestionBehindTheReap pins the race wait
+// the same way: a launcher that dies immediately while its offer question is
+// still pending in the pty looks like an early exit, but the question is
+// evidence the launcher asked, so the wait drains before it reports an exit.
+// The HUP ignore precedes the fork, so the grandchild survives the pty
+// session leader's exit deterministically.
+func TestWaitOfferProgressFindsTheOfferQuestionBehindTheReap(t *testing.T) {
+	t.Parallel()
+	script := "trap '' HUP; ( sleep 0.1; echo 'Start with a new home volume? [y/N]: ' ) & exit 0"
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	winner, err := waitOfferProgress(ses, &Context{TB: t, Session: ses, Spec: driver.Spec{}}, 5*time.Second)
+	if err != nil || winner != 0 {
+		t.Fatalf("waitOfferProgress = winner %d, err %v; want the deferred question found", winner, err)
+	}
+}
+
 // TestStepAnswerHomeVolumeOfferSurfacesAWriteFailure pins the answering step's
 // own write failure: a closed session refuses the write, and the step names the
 // failed answer with its cause rather than falling through to a wait the
@@ -1573,28 +1621,30 @@ func TestStepAnswerHomeVolumeOfferRacesTheTUIPastADelayedReadinessMarker(t *test
 	}
 }
 
-// TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog pins the harness-dialog
-// shape between the offer and the ready marker: claude-code launched with an
-// imported env key asks about the key before its splash, so the step treats the
-// dialog as the launch's own progress instead of waiting the budget out, and
-// answers nothing that belongs to the approval step after it.
-func TestStepAnswerHomeVolumeOfferRacesTheEnvKeyDialog(t *testing.T) {
+// TestStepAnswerHomeVolumeOfferWaitsPastTheEnvKeyDialog pins the imported-key
+// shape: claude-code no longer asks about the key agents-sandbox pre-approved,
+// so the question's marker is not among the race markers and the step keeps
+// waiting for the harness's own readiness signal before it resolves.
+func TestStepAnswerHomeVolumeOfferWaitsPastTheEnvKeyDialog(t *testing.T) {
 	t.Parallel()
-	script := "echo 'Detected a custom API key in your environment'; read marker; exit 5"
+	script := "echo 'Detected a custom API key in your environment'; sleep 0.15; echo '📁 /workspace'; read marker; exit 5"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	c := &Context{
 		TB:            t,
 		Session:       ses,
 		Agent:         claudeCodeAgentName,
 		Harness:       Harnesses[claudeCodeAgentName],
-		Spec:          driver.Spec{ReadyMarker: "Claude Code"},
+		Spec:          driver.Spec{ReadyMarker: "📁 /workspace"},
 		TimeoutFactor: shortStepBudget(t),
 	}
 	if err := StepAnswerHomeVolumeOffer().Run(c); err != nil {
 		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
 	}
-	if ses.HasExited() {
-		t.Fatalf("child exited although the step raced the env-key dialog and wrote nothing")
+	if !strings.Contains(driver.StripANSI(ses.Output()), "📁 /workspace") {
+		t.Fatalf(
+			"the step returned at the env-key question instead of the harness marker:\n%s",
+			driver.StripANSI(ses.Output()),
+		)
 	}
 }
 

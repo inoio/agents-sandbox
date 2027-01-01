@@ -143,8 +143,10 @@ at the provider. opencode2 imports a literal `provider.anthropic` key and claude
   observation proxy replaces the configured outbound proxy, so the journey quits it, stops the VM, and runs again
   under the `public` profile.
 - **The harness's state is seeded once.** The startup smoke's seeds are `home:` files, which the launcher writes again
-  for every client that attaches. Before the later run the journey drops them: otherwise a `shell` beside claude-code
-  overwrites `~/.claude.json`, and with it the approval of the key, and the turn answers `Not logged in`.
+  for every client that attaches. Before the later run the journey drops them, so the launcher's provisioning cannot
+  overwrite what the harness recorded in its own state file since. The key's approval does not ride on those seeds:
+  the launcher pre-approves the placeholder unconditionally in its own provisioning of claude-code's state file, and
+  it never rewrites an answer claude-code stored there.
 - **Evidence.** The VM's variable does not hold the key; the managed config the harness reads names it by reference
   (the placeholder, for codex the variable's name), and the post-turn closing check finds no raw host key in the VM's
   home volume or environment. The earlier config check also covers the VM's system config. Credential-bearing shell
