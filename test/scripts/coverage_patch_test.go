@@ -10,7 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
-func TestCoveragePatchScript(t *testing.T) {
+func TestCoveragePatch(t *testing.T) {
 	t.Parallel()
 
 	runCoveragePatch := func(

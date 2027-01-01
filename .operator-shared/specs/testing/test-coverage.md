@@ -107,26 +107,24 @@ remote exists and fetched first (explicit `origin/...` refs are fetched
 too; a full commit SHA, another remote's ref, or a `refs/...` ref is used as given without fetching it, so fetch that
 remote first, and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
 the default `make coverage`
-profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
-computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds.
-`COVERAGE_PATCH_HELPER` names a prebuilt `coveragepatch` helper to run instead of building one with `go` (a value
-without a slash is resolved relative to the working directory rather than `PATH`; a path that is not an executable
-file exits 2); the test suite builds the helper once and passes it through this override for every case. Before fetching
-an `origin/` base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully
-qualified tracking ref printed by `devtool fetch-base` is used for the merge-base and diff so a tag or local branch named like
-`origin/<base>` cannot shadow it. The script also runs directly
-against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
-origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`
-(exit 2), including ignored matches, because the profile, config, and go.mod are read from the working tree while the
-diff is committed `BASE...HEAD`; commit those changes first. That cleanliness probe disables optional index locks,
-uses an empty hooks path, sets `core.fsmonitor=false`, and clears inherited pathspec-mode variables, so it neither
-writes the index nor runs a repository hook or fsmonitor command; the script also checks cleanliness before
-`--check-clean` returns. Run this check only in a checkout whose Git configuration you trust: its Git commands honor
-repository-local configuration. The diff is taken with plumbing `git diff-tree -M` between the merge-base and `HEAD`, so renames are matched
-instead of reported as delete-plus-add, and `.gitattributes` diff drivers (textconv or binary), external-diff
-configuration, color, and path-prefix settings cannot alter or hide added lines.
+profile (per-package, never `-coverpkg`), then `scripts/devtool.sh coverage-patch --profile coverage.out --base
+<BASE>` computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. Before fetching an
+`origin/` base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully
+qualified tracking ref printed by `devtool fetch-base` is used for the merge-base and diff so a tag or local branch
+named like `origin/<base>` cannot shadow it. The command also runs directly against an existing `coverage.out`, for
+example `scripts/devtool.sh coverage-patch --profile coverage.out --base origin/main`, without rerunning the suite.
+It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod` (exit 2), including ignored matches, because
+the profile, config, and go.mod are read from the working tree while the diff is committed `BASE...HEAD`; commit
+those changes first. Its Git commands go through `basefetch.Runner` (stripping inherited Git location/pathspec
+variables), and that cleanliness probe disables optional index locks, uses an empty hooks path, and sets
+`core.fsmonitor=false`, so it neither writes the index nor runs a repository hook or fsmonitor command; the command
+also checks cleanliness before `--check-clean` returns. Run this check only in a checkout whose Git configuration you
+trust: its Git commands honor repository-local configuration. The diff is taken with plumbing `git diff-tree -M`
+between the merge-base and `HEAD`, so renames are matched instead of reported as delete-plus-add, and `.gitattributes`
+diff drivers (textconv or binary), external-diff configuration, color, and path-prefix settings cannot alter or hide
+added lines.
 
-The helper reads the top-level `ignore` globs from `.codecov.yml` (including the `**` path semantics used by
+The command reads the top-level `ignore` globs from `.codecov.yml` (including the `**` path semantics used by
 its patterns), ignores non-Go files and `_test.go` lines (they never appear in the profile), and omits added
 lines outside every statement block, such as blank lines and comments. A production `.go` file absent from the
 profile has no statement blocks and therefore contributes no coverable added lines; keep the profile fresh relative
@@ -146,7 +144,8 @@ package by its own tests only, so a line only another package's tests execute is
 ## Base fetch and resolution
 
 `internal/devtool/basefetch` behind `devtool fetch-base` owns the hooks-disabled fetch and base-name
-resolution shared by `coverage-patch` and `check-base-merge`. `devtool fetch-base [--repo DIR] <remote> <branch>`
+resolution shared by `devtool coverage-patch` and `check-base-merge`; `devtool coverage-patch` calls it
+in-process rather than spawning another devtool command. `devtool fetch-base [--repo DIR] <remote> <branch>`
 resolves the repository (default CWD), verifies it is a Git repository, fetches `refs/heads/<branch>` from
 `<remote>` into `refs/remotes/<remote>/<branch>` with an empty temporary `core.hooksPath` and
 `--no-auto-maintenance`, then prints `refs/remotes/<remote>/<branch>`. Every helper Git command strips inherited
