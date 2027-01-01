@@ -499,10 +499,15 @@ v2.7.0 (source checked at tag v2.7.0) builds on this table: `providers.<id>.iden
 credential, and request headers may carry the placeholder `{identity:<id>}` for it
 (`packages/core/src/identity.ts`, schema `src/config/provider.ts` and `src/mcp.ts`). Both fields and the placeholder
 refuse as this section's helpers and references do: the identity settings refuse like the `identities` table wherever
-they appear, and `{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
+they appear — the v1 `provider.<id>` table's `identity` and the native `providers.<id>.identity` alike — and
+`{identity:` is a reference form no declaration covers, so a header or key value holding it refuses —
 an MCP credential header behind a kept scheme prefix as `mcp-header-unsupported`, a provider key as
-`unauthorized-reference` — in the seed and the write-back alike. The reviewed version stays v2.2.5; the other 2.7.0 changes in scope are
-the permission action names and the `automations` row below.
+`unauthorized-reference` — in the seed and the write-back alike. v2.7.0 sends only the native spelling: its legacy
+`provider` table migrates to `providers` field by field with no step for `identity`, the v1 provider schema does not
+declare the key, and decoding ignores excess properties (`packages/core/src/v1/config/migrate.ts`,
+`packages/core/src/config/normalize.ts` at tag v2.7.0), so a legacy identity is dropped without a diagnostic. The
+reviewed version stays v2.2.5; the other 2.7.0 changes in scope are the permission action names, the `automations`
+row below, and the project overlay below.
 
 ### OpenCode 2 permission actions and automations
 
@@ -521,6 +526,22 @@ reviewed row admits a boolean and holds it fixed on write-back: `false` restrict
 automations off") and is recommended for taking over, so a host that disabled automations keeps them
 off in the sandbox; `true` has the `runs a program` effect and is only imported when the user
 explicitly switches it on in the import summary. The reviewed version stays v2.2.5.
+
+### OpenCode 2 project overlay
+
+v2.7.0 (source checked at tag v2.7.0) reads a config layer at `~/.config/opencode/project/<project-id>/`: while the
+`experimental.project_overlay` flag resolves on, its `opencode.json(c)` is loaded like a project directory that ranks
+above the repo's own files (`packages/schema/src/config/flag.ts`, `packages/core/src/config/discovery.ts` and
+`config.ts`). Registry flags default on only in local and dev builds and off in releases, a release build embedding the
+`latest` channel (`packages/core/src/flag/resolve.ts`, `packages/cli/script/build.ts`), so the overlay is off by default
+in a release; the flag is not `optInOnly`, so `OPENCODE_FLAGS=all` or `experimental.all_flags: true` still enables it
+there. v2.2.5 declares no flag table and reads no overlay.
+
+The policy has no row, so a host value of either boolean decides unreviewed: the seed refuses with `unsupported-path`
+and names the path as an offered declaration, and the write-back drops a changed value. A host that named `true` and an
+authorized import turn the layer on in the sandbox; a `false` that is never imported holds nothing, the flag's value
+resting with the release the sandbox boots rather than with the review. The overlay's files lie under the
+reviewed config dir but outside the unit, so neither the seed's review nor the write-back comparison reaches them.
 
 ### Provider key headers
 
