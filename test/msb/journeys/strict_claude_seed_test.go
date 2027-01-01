@@ -68,11 +68,19 @@ func TestClaudeSubscriptionHostHoldsALoginStoreWithTokens(t *testing.T) {
 	}
 }
 
-func TestClaudeKeyApprovalIsTheEnvRouteDialog(t *testing.T) {
+// TestClaudeEnvRouteNamesTheKeyQuestion pins the dialog the harness used to
+// paint for the key it found in its environment: agents-sandbox pre-approves
+// the ${ANTHROPIC_API_KEY} placeholder, so the assert step only needs the
+// question's marker to notice the dialog coming back.
+func TestClaudeEnvRouteNamesTheKeyQuestion(t *testing.T) {
 	t.Parallel()
-	approval := claudeKeyApproval()
-	if approval.Marker == "" || len(approval.SelectKeys) == 0 || len(approval.ConfirmKeys) == 0 {
-		t.Errorf("approval = %+v, want the marker and both key sequences", approval)
+	route, err := envRoute(&Context{Agent: claudeCodeAgentName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const keyQuestion = "Detected a custom API key in your environment"
+	if route.Approval.Marker != keyQuestion {
+		t.Errorf("approval marker = %q, want %q", route.Approval.Marker, keyQuestion)
 	}
 }
 

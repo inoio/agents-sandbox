@@ -992,8 +992,11 @@ startup, so the placeholder store is not written. The report then tells you to a
 no other client is attached, so the next VM applies it; in that VM, set `OPENAI_API_KEY` in `~/.codex/auth.json` to the
 output of `printenv OPENAI_API_KEY`, keep its other fields, and start again. The current VM may predate the secret, so
 its `OPENAI_API_KEY` can still be empty; removing the field instead would leave nothing for the secret to replace. claude-code reads the key from the secret; run `/logout` in it once
-so it drops the stored key. On its next start claude-code asks whether to use the `ANTHROPIC_API_KEY` it found: answer
-**Yes**. Its preselected **No** leaves the secret unused.
+so it drops the stored key. On its next start claude-code takes the key without asking: agents-sandbox pre-approves the
+`${ANTHROPIC_API_KEY}` placeholder in `~/.claude.json` (`customApiKeyResponses`), because the placeholder is the only
+value that variable takes in the VM and no real key can match it. The approval is written only while `~/.claude.json`
+holds no `customApiKeyResponses` yet, so an answer you already stored there — a stored **No** included — stays as it
+is, and a key you set another way still asks.
 
 pi's `/login` stores a pasted API key in `~/.pi/agent/auth.json`, which names no endpoint. agents-sandbox doesn't guess
 the provider's host. It learns the host from the session: when the session sent the key to exactly one host in one
