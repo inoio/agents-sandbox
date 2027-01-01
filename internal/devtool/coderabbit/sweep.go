@@ -785,10 +785,6 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 	return head
 }
 
-func reliableStackBaseline(previous sweepContribution) bool {
-	return previous.baseCommit != "" && previous.baseCommit == previous.mergeBaseCommit
-}
-
 func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
 	score := sweepScore{
 		stack:      stackScore(candidate.depth),
@@ -817,7 +813,10 @@ func (r *sweepRun) fillPreference(candidate *sweepCandidate, functional bool) {
 		candidate.score = score
 		return
 	}
-	if candidate.depth > 0 && !reliableStackBaseline(previous) {
+	// A stacked PR's review-time base was another PR's branch, which may have
+	// been rebased or reset since, so the historical compare cannot reconstruct
+	// what the review covered. Leave the since-review components neutral.
+	if candidate.depth > 0 {
 		candidate.score = score
 		return
 	}

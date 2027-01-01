@@ -203,6 +203,19 @@ func TestCompareContributionChangedSince(t *testing.T) {
 		}
 	})
 
+	t.Run("reordered changed lines count as changed", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 2, "+a", "+b"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 2, "+b", "+a"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
+
 	t.Run("duplicate changed lines use per-line counts", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{
 			"a.go": file("fp1", 3, "+same", "+same", "+old"),

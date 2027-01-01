@@ -122,10 +122,8 @@ type sweepFileContribution struct {
 }
 
 type sweepContribution struct {
-	totalLines      int
-	baseCommit      string
-	mergeBaseCommit string
-	files           map[string]sweepFileContribution
+	totalLines int
+	files      map[string]sweepFileContribution
 }
 
 func compareContribution(
@@ -139,12 +137,6 @@ func compareContribution(
 		return sweepContribution{}, err
 	}
 	var payload struct {
-		BaseCommit struct {
-			SHA string `json:"sha"`
-		} `json:"base_commit"`
-		MergeBaseCommit struct {
-			SHA string `json:"sha"`
-		} `json:"merge_base_commit"`
 		Files []struct {
 			Filename         string `json:"filename"`
 			PreviousFilename string `json:"previous_filename"`
@@ -159,10 +151,8 @@ func compareContribution(
 		return sweepContribution{}, decodeErr
 	}
 	contribution := sweepContribution{
-		totalLines:      0,
-		baseCommit:      payload.BaseCommit.SHA,
-		mergeBaseCommit: payload.MergeBaseCommit.SHA,
-		files:           make(map[string]sweepFileContribution, len(payload.Files)),
+		totalLines: 0,
+		files:      make(map[string]sweepFileContribution, len(payload.Files)),
 	}
 	for _, file := range payload.Files {
 		lines := file.Additions + file.Deletions
@@ -203,26 +193,27 @@ func patchChangedLines(patch string) []string {
 	return changed
 }
 
-func symmetricLineDifference(previous, current []string) int {
-	counts := make(map[string]int, len(previous))
-	for _, line := range previous {
-		counts[line]++
-	}
-	common := 0
-	for _, line := range current {
-		if counts[line] > 0 {
-			counts[line]--
-			common++
+func orderedLineDifference(previous, current []string) int {
+	previousLCS := make([]int, len(current)+1)
+	for _, previousLine := range previous {
+		currentLCS := make([]int, len(current)+1)
+		for index, currentLine := range current {
+			if previousLine == currentLine {
+				currentLCS[index+1] = previousLCS[index] + 1
+			} else {
+				currentLCS[index+1] = max(previousLCS[index+1], currentLCS[index])
+			}
 		}
+		previousLCS = currentLCS
 	}
-	return len(previous) + len(current) - 2*common
+	return len(previous) + len(current) - 2*previousLCS[len(current)]
 }
 
 func changedFileLines(oldFile, file sweepFileContribution) int {
 	if len(oldFile.changed) == 0 || len(file.changed) == 0 {
 		return max(file.lines, oldFile.lines)
 	}
-	return symmetricLineDifference(oldFile.changed, file.changed)
+	return orderedLineDifference(oldFile.changed, file.changed)
 }
 
 func matchStoredRenameSource(

@@ -2624,16 +2624,7 @@ func evaluateCandidateScore(t *testing.T, h *sweepHarness) sweepScore {
 }
 
 func sweepComparePayload(lines int, patch string) map[string]any {
-	return sweepComparePayloadWithCommits(lines, patch, "base-sha", "base-sha")
-}
-
-func sweepComparePayloadWithCommits(
-	lines int,
-	patch string,
-	baseCommit string,
-	mergeBaseCommit string,
-) map[string]any {
-	payload := map[string]any{
+	return map[string]any{
 		"files": []any{map[string]any{
 			"filename":  "internal/foo.go",
 			"status":    "modified",
@@ -2642,13 +2633,6 @@ func sweepComparePayloadWithCommits(
 			"patch":     patch,
 		}},
 	}
-	if baseCommit != "" {
-		payload["base_commit"] = map[string]any{"sha": baseCommit}
-	}
-	if mergeBaseCommit != "" {
-		payload["merge_base_commit"] = map[string]any{"sha": mergeBaseCommit}
-	}
-	return payload
 }
 
 func TestRequestCoderabbitReviewPreferenceDiscoveryDepth(t *testing.T) {
@@ -2868,28 +2852,24 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		}
 	})
 
-	t.Run("unstacked rewritten baseline still scores changes", func(t *testing.T) {
+	t.Run("unstacked base advanced still scores changes", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 42, head: "new", files: []string{"internal/foo.go"}})
 		h.setReviews(42, review)
 		h.setCompare(
 			"main",
 			"old",
-			sweepComparePayloadWithCommits(
+			sweepComparePayload(
 				10,
 				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
-				"main-new",
-				"main-old",
 			),
 		)
 		h.setCompare(
 			"main",
 			"new",
-			sweepComparePayloadWithCommits(
+			sweepComparePayload(
 				7,
 				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
-				"main-new",
-				"main-new",
 			),
 		)
 
@@ -2922,8 +2902,6 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		})
 		h.setReviews(42, review)
 		h.setCompare("lower", "old", map[string]any{
-			"base_commit":       map[string]any{"sha": "old-base"},
-			"merge_base_commit": map[string]any{"sha": "old-merge-base"},
 			"files": []any{map[string]any{
 				"filename":  "internal/parent.go",
 				"status":    "modified",
@@ -2935,7 +2913,7 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		h.setCompare(
 			"lower",
 			"new",
-			sweepComparePayloadWithCommits(7, "@@ -0,0 +1,7 @@\n+child", "new-base", "new-base"),
+			sweepComparePayload(7, "@@ -0,0 +1,7 @@\n+child"),
 		)
 
 		score := evaluateCandidateScore(t, h)
@@ -2946,71 +2924,40 @@ func TestRequestCoderabbitReviewPreferenceSemanticAndDiff(t *testing.T) {
 		}
 	})
 
-	t.Run("stacked unchanged parent baseline scores changes normally", func(t *testing.T) {
+	t.Run("stacked parent reset leaves semantic and diff neutral", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
 		h.addPR(sweepPRFixture{
 			number: 42, head: "new", branch: "upper", base: "lower",
-			files: []string{"internal/foo.go"},
+			files: []string{"internal/child.go"},
 		})
 		h.setReviews(42, review)
-		h.setCompare(
-			"lower",
-			"old",
-			sweepComparePayloadWithCommits(
-				10,
-				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
-				"lower-sha",
-				"lower-sha",
-			),
-		)
-		h.setCompare(
-			"lower",
-			"new",
-			sweepComparePayloadWithCommits(
-				7,
-				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
-				"lower-sha",
-				"lower-sha",
-			),
-		)
-
-		score := evaluateCandidateScore(t, h)
-
-		want := sweepScore{stack: -2, functional: 4, semantic: 3, diff: 1}
-		if score != want {
-			t.Fatalf("score = %+v, want %+v", score, want)
-		}
-	})
-
-	t.Run("stacked missing commit SHAs leaves semantic and diff neutral", func(t *testing.T) {
-		h := newSweepHarness(t)
-		h.addPR(sweepPRFixture{number: 1, head: "parent", branch: "lower", draft: true})
-		h.addPR(sweepPRFixture{
-			number: 42, head: "new", branch: "upper", base: "lower",
-			files: []string{"internal/foo.go"},
+		// The parent reset from P to ancestor B and the child restacked onto B:
+		// base and merge base are both B, the historical compare still carries
+		// P's old parent-only change while the current compare holds only the
+		// child's change.
+		h.setCompare("lower", "old", map[string]any{
+			"base_commit":       map[string]any{"sha": "ancestor-b"},
+			"merge_base_commit": map[string]any{"sha": "ancestor-b"},
+			"files": []any{map[string]any{
+				"filename":  "internal/parent.go",
+				"status":    "modified",
+				"additions": 120,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,120 @@\n+parent",
+			}},
 		})
-		h.setReviews(42, review)
-		h.setCompare(
-			"lower",
-			"old",
-			sweepComparePayloadWithCommits(
-				10,
-				"@@ -0,0 +1,10 @@\n"+strings.Repeat("+same\n", 10),
-				"",
-				"",
-			),
-		)
-		h.setCompare(
-			"lower",
-			"new",
-			sweepComparePayloadWithCommits(
-				7,
-				"@@ -0,0 +1,7 @@\n"+strings.Repeat("+same\n", 7),
-				"lower-sha",
-				"lower-sha",
-			),
-		)
+		h.setCompare("lower", "new", map[string]any{
+			"base_commit":       map[string]any{"sha": "ancestor-b"},
+			"merge_base_commit": map[string]any{"sha": "ancestor-b"},
+			"files": []any{map[string]any{
+				"filename":  "internal/child.go",
+				"status":    "modified",
+				"additions": 7,
+				"deletions": 0,
+				"patch":     "@@ -0,0 +1,7 @@\n+child",
+			}},
+		})
 
 		score := evaluateCandidateScore(t, h)
 
