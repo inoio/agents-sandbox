@@ -93,6 +93,14 @@ type declarations struct {
 	// leftOutNames what the report calls them.
 	leftOut      map[string][][]string
 	leftOutNames []string
+	// leftOutReasons says per summary index why the setting is left out.
+	leftOutReasons map[int]string
+	// leftOutSettings, leftOutCommands, leftOutHookParts and leftOutPluginParts
+	// are what stays on the host, each with its reason and host file.
+	leftOutSettings    []NotImported
+	leftOutCommands    []NotImported
+	leftOutHookParts   []NotImported
+	leftOutPluginParts []NotImported
 	// seen fingerprints the unit's files as the questions read them, nil when the
 	// import stopped before the settings.
 	seen map[string][sha256.Size]byte

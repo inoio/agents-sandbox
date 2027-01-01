@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -158,7 +159,7 @@ func runSetupMenu(
 		return learn.SetupReservation{}, err
 	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seedSetupFromHost(ui, facts, paths, hostHome, *opts)
+		opts.NotImportedReport = seedSetupFromHost(ui, facts, paths, hostHome, *opts)
 	}
 	if err := outcome.Apply(opts, slug, key.Agent); err != nil {
 		if !state.WriteInstalled(err) {
@@ -170,14 +171,18 @@ func runSetupMenu(
 	return reservation, nil
 }
 
+// discoversBuildCA is a seam: tests must not read the CA of the machine they run on.
+var discoversBuildCA = image.DiscoversBuildCA
+
 func seedSetupFromHost(
 	ui loggerPrompterUI,
 	facts firstrun.Facts,
 	paths configpaths.ConfigPaths,
 	hostHome string,
 	opts options.RunOptions,
-) {
+) string {
 	node := newNodeAddition(paths)
+	node.buildCA = len(opts.BuildCACertificates) > 0 || discoversBuildCA()
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:
@@ -200,13 +205,7 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: left out what %s recorded about its own use on your host: %s",
 			facts.Agent, strings.Join(seeded.DroppedState, ", "))
 	}
-	for _, hook := range seeded.LeftOutHooks {
-		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
-	}
 	reportCodexHooks(ui, seeded.CodexHooks)
-	for _, plugin := range seeded.LeftOutPlugins {
-		ui.Infof("first-run setup: left out the plugin `%s`", plugin)
-	}
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
 	}
@@ -233,20 +232,20 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: agents-sandbox did not copy the host instruction file or skill to %s because its "+
 			"managed destination path goes through a symlink", termio.EscapeControl(path))
 	}
-	for _, skill := range seeded.DeclinedSkills {
-		ui.Infof("first-run setup: left out the skill `%s`; it stays on your host", termio.EscapeControl(skill))
-	}
 	for _, file := range seeded.UnreviewedInstructions {
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
 	}
+	// Last, so that it is what stands on screen when the session starts.
+	report := notImportedReport(facts.Agent, seeded)
+	if report != "" {
+		ui.Info(report)
+	}
+	return report
 }
 
-// reportLeftOutSettings names what of the host config the user left out.
+// reportLeftOutSettings notes what the user's choices on the import mean.
 func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seeded firstrun.SeedResult) {
-	for _, setting := range seeded.LeftOutSettings {
-		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import", setting)
-	}
 	for _, provider := range seeded.PlainTextProviders {
 		ui.Infof("first-run setup: %s", transfer.ProviderNameNote(provider))
 	}
@@ -388,19 +387,20 @@ func pluginRefusal(offer firstrun.PluginOffer) (string, string) {
 	byHand := fmt.Sprintf("To use it, add it to `%s` yourself after the import; "+
 		"learn mode then refuses to save changes to that file",
 		filepath.Join(offer.ScopeDir, filepath.Base(offer.HostPath)))
+	reason := firstrun.PluginKindReason(offer.Plugin.Kind)
 	switch offer.Plugin.Kind {
 	case transfer.PluginLocalPath:
-		return "it is a local path, and only the config is imported, not the plugin's file",
-			fmt.Sprintf("To use it, copy the plugin file or directory into `%s/` on your host; that directory is "+
-				"copied into the sandbox, where opencode2 loads it.", filepath.Join(offer.ScopeDir, "plugins"))
+		return reason, fmt.Sprintf(
+			"To use it, copy the plugin file or directory into `%s/` on your host; that directory is "+
+				"copied into the sandbox, where opencode2 loads it.",
+			filepath.Join(offer.ScopeDir, "plugins"),
+		)
 	case transfer.PluginWithOptions:
-		return "it carries options, which are not imported", byHand + "."
+		return reason, byHand + "."
 	case transfer.PluginImportable, transfer.PluginOtherSource:
 		fallthrough
 	default:
-		return "only a package name or an exact version such as `name@1.2.3` is imported, " +
-				"and none that is very long or looks like a secret",
-			byHand + "; a plain package name needs `" + offer.Plugin.List + ".**` in `learn.safe-key-patterns`."
+		return reason, byHand + "; a plain package name needs `" + offer.Plugin.List + ".**` in `learn.safe-key-patterns`."
 	}
 }
 
@@ -981,8 +981,17 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			if group.Started() {
 				showRuntimeNotice(ui)
 			}
+			repeatNotImported(ui, opts.NotImportedReport)
 		}
 		return runErr
+	}
+}
+
+// repeatNotImported shows the first-run list again, which the session has
+// scrolled away.
+func repeatNotImported(ui termio.Logger, report string) {
+	if report != "" {
+		ui.Info(report)
 	}
 }
 

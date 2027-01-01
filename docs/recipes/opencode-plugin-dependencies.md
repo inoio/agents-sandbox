@@ -62,6 +62,28 @@ The `opencode2` image contains no node or npm. Add them in your project's `.agen
 ```dockerfile
 # .agents-sandbox/Dockerfile
 FROM agents-sandbox/runner-base:latest
+RUN command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/null || { \
+    NODE_VERSION=v24.24.0; \
+    case "$(uname -m)" in \
+      x86_64) NODE_ARCH=x64 ;; \
+      aarch64) NODE_ARCH=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" \
+      | tar -xz -C /usr/local --strip-components=1; }
+```
+
+This installs Node `v24.24.0` from nodejs.org, unless the image already has `node`, `npm`, and `npx`. The download
+uses HTTPS, and your Dockerfile's final stage does not trust the CA of a TLS-intercepting proxy by itself; see
+[Trust the Sandbox CA in Docker]({% link recipes/docker-ca-trust.md %}).
+
+The download uses HTTPS, which your Dockerfile does not trust behind a TLS-intercepting proxy. If you set
+`build-ca-certificates` (see [Launcher configuration]({% link configuration/launcher.md %})), use Debian's older Node
+`20.x` instead, which apt fetches over plain HTTP:
+
+```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
 ```
 

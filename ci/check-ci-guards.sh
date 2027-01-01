@@ -936,9 +936,10 @@ top_level_on_block() {
 # only writer of the suite's BuildKit cache ref (`:msb-buildcache`), so it raises
 # `packages: write` and must stay off the pull_request event, or a PR would run
 # behind the write token; it must also keep a schedule or a manual trigger.
-# Both callers fan the two suites out as a pinned `smoke`/`journeys` matrix with
-# `fail-fast: false`, so one suite's failure does not cancel the other, and
-# forward the selected cell through `suite: ${{ matrix.suite }}`. Only the
+# Both callers fan out a pinned `smoke` job and two journeys harness-group
+# shards (`group-a`, `group-b`) with `fail-fast: false`, so one job's failure
+# does not cancel the others, and forward the selected cell through
+# `suite: ${{ matrix.suite }}` and `shard: ${{ matrix.shard }}`. Only the
 # nightly's smoke entry writes the cache (`matrix.suite == 'smoke'`), keeping
 # exactly one writer. `msb-pr.yml` is the path-scoped PR signal: it must keep
 # its pull_request trigger, gate the suite on the classifier's `harness` output,
@@ -947,7 +948,8 @@ top_level_on_block() {
 # `cache-write: false`. `msb-suite.yml` must declare no permissions block,
 # because a called workflow can only reduce the caller's grants, so one there
 # would either strip the nightly's export or grant it to the PR caller; its
-# logs artifact name includes the suite so parallel jobs do not collide.
+# logs and report artifact names include the suite and shard so parallel jobs
+# do not collide.
 # Checkouts without a file are not checked.
 MSB_YML="$ROOT/.github/workflows/msb.yml"
 MSB_PR_YML="$ROOT/.github/workflows/msb-pr.yml"
@@ -968,10 +970,12 @@ if [[ -f "$MSB_YML" ]]; then
     || report "msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)"
   contains_trimmed_line "$MSB_YML" 'fail-fast: false' \
     || report "msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
-  contains_trimmed_line "$MSB_YML" "suite: \${{ fromJSON(inputs.suite == 'smoke' && '[\"smoke\"]' || inputs.suite == 'journeys' && '[\"journeys\"]' || '[\"smoke\",\"journeys\"]') }}" \
-    || report "msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)"
+  contains_trimmed_line "$MSB_YML" "matrix: \${{ fromJSON(inputs.suite == 'smoke' && '{\"include\":[{\"suite\":\"smoke\",\"shard\":\"\"}]}' || inputs.suite == 'journeys' && '{\"include\":[{\"suite\":\"journeys\",\"shard\":\"group-a\"},{\"suite\":\"journeys\",\"shard\":\"group-b\"}]}' || '{\"include\":[{\"suite\":\"smoke\",\"shard\":\"\"},{\"suite\":\"journeys\",\"shard\":\"group-a\"},{\"suite\":\"journeys\",\"shard\":\"group-b\"}]}') }}" \
+    || report "msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run smoke and both journeys harness-group shards)"
   contains_trimmed_line "$MSB_YML" "suite: \${{ matrix.suite }}" \
     || report "msb.yml: does not forward the matrix suite (suite: \${{ matrix.suite }} is missing)"
+  contains_trimmed_line "$MSB_YML" "shard: \${{ matrix.shard }}" \
+    || report "msb.yml: does not forward the matrix shard (shard: \${{ matrix.shard }} is missing)"
   contains_trimmed_line "$MSB_YML" "cache-write: \${{ matrix.suite == 'smoke' }}" \
     || report "msb.yml: does not export the msb build cache from exactly one suite (cache-write: \${{ matrix.suite == 'smoke' }} is missing)"
 fi
@@ -1002,11 +1006,19 @@ if [[ -f "$MSB_PR_YML" ]]; then
     report "msb-pr.yml: the msb job does not skip a merge_group (the queue must not run the suite)"
   fi
   contains_trimmed_line "$MSB_PR_YML" 'fail-fast: false' \
-    || report "msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)"
-  contains_trimmed_line "$MSB_PR_YML" 'suite: [smoke, journeys]' \
-    || report "msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)"
+    || report "msb-pr.yml: the suite matrix is missing fail-fast: false (one job's failure must not cancel the others)"
+  contains_trimmed_line "$MSB_PR_YML" 'shard: group-a' \
+    || report "msb-pr.yml: the suite matrix is missing the group-a journeys shard"
+  contains_trimmed_line "$MSB_PR_YML" 'shard: group-b' \
+    || report "msb-pr.yml: the suite matrix is missing the group-b journeys shard"
+  contains_trimmed_line "$MSB_PR_YML" '- suite: smoke' \
+    || report "msb-pr.yml: the suite matrix is missing the smoke entry (the PR signal must run the smoke suite as well)"
+  contains_trimmed_line "$MSB_PR_YML" 'shard: ""' \
+    || report "msb-pr.yml: the smoke entry must carry an empty shard (shard: \"\" is missing)"
   contains_trimmed_line "$MSB_PR_YML" "suite: \${{ matrix.suite }}" \
     || report "msb-pr.yml: does not forward the matrix suite (suite: \${{ matrix.suite }} is missing)"
+  contains_trimmed_line "$MSB_PR_YML" "shard: \${{ matrix.shard }}" \
+    || report "msb-pr.yml: does not forward the matrix shard (shard: \${{ matrix.shard }} is missing)"
   if block_matches "$msb_pr_yml" '^[[:space:]]*[A-Za-z-]+:[[:space:]]*write[[:space:]]*$' \
     || block_matches "$msb_pr_yml" '^[[:space:]]*permissions:[[:space:]]*write-all[[:space:]]*$'; then
     report "msb-pr.yml: grants a write scope (the write token must not reach PR code)"
@@ -1023,9 +1035,16 @@ if [[ -f "$MSB_SUITE_YML" ]]; then
   if block_matches "$(<"$MSB_SUITE_YML")" '^[[:space:]]*permissions:'; then
     report "msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)"
   fi
-  if ! block_matches_fixed "$(<"$MSB_SUITE_YML")" "name: msb-logs-\${{ inputs.suite }}"; then
-    report "msb-suite.yml: the suite logs artifact name does not include the suite (parallel jobs would collide)"
+  if ! block_matches_fixed "$(<"$MSB_SUITE_YML")" "name: msb-logs-\${{ inputs.suite }}\${{ inputs.shard && format('-{0}', inputs.shard) || '' }}"; then
+    report "msb-suite.yml: the suite logs artifact name does not include the suite and shard (parallel jobs would collide)"
   fi
+  if ! block_matches_fixed "$(<"$MSB_SUITE_YML")" "name: msb-journeys-report-\${{ inputs.shard || 'all' }}"; then
+    report "msb-suite.yml: the journeys report artifact name does not include the shard (parallel jobs would collide)"
+  fi
+  block_matches_fixed "$(<"$MSB_SUITE_YML")" "SHARD: \${{ inputs.shard }}" \
+    || report "msb-suite.yml: the journeys step does not receive the shard input"
+  block_matches_fixed "$(<"$MSB_SUITE_YML")" "SHARD=\"\$SHARD\"" \
+    || report "msb-suite.yml: the journeys step does not forward the shard to make"
 fi
 
 # Exactly one cache writer: a ref wider than main lets a release push or tag

@@ -710,6 +710,24 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over and approves every plain-text collision, so a setting is not dropped merely because nobody was asked.
 
+### Not-imported list
+
+The first-run report ends with one list (`SeedResult.NotImported`, plus the declined skills) of what of the config files
+stays on the host: settings the summary left out, MCP server commands, hooks and plugins, each once, with its reason,
+under the managed file it can be added to by hand (a local plugin or skill: the directory to copy it into). It is
+repeated after the session, which scrolls the setup away, and is not persisted. A setting's reason is the summary's
+(`SummaryAnswer.Reasons`). Hooks name no command: hooks of one event and one reason share a line, `<Event> hook: <reason>`,
+and several count theirs, `<Event> hooks (2): <reason>`, with the reason agreeing ("you left it out" becomes "you left
+them out"). No value is shown: a command or setting value holding a config credential is withheld, and no hook reason
+repeats a command either — it is one of the reasons the hooks question states, none of which holds more than a plain
+program name, a script's line, or a variable's name. Host strings are escaped, and both the lines per file and their
+length are bounded.
+
+The config's parts are listed only when the unit imported, also when nothing of it remained to install, never after
+"Import nothing" or a refusal. Codex's hooks are apart from the unit: a refused install lists them too, while a case
+that keeps them from being reviewed at all (a managed `hooks.json`, unreadable configs or secret files) reports only its
+problem line. State the agent recorded about itself keeps its own line and is not listed.
+
 ### Removed credentials
 
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` reports when a possible
@@ -823,7 +841,8 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
   approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
   lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
-  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). The file is written only after the seed admitted the hooks,
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). With `build-ca-certificates`
+  configured or a CA discovered (`image.DiscoversBuildCA`) both are the Debian variants (`image.DebianNodeBlock`/`DebianNodeDockerfile`), with a line saying why. The file is written only after the seed admitted the hooks,
   created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
