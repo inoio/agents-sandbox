@@ -14,8 +14,8 @@ name: msb (pull request)
 # ran the suite on its own head). The ruleset entry is added after that merge —
 # adding it earlier would block the queue, because the old workflow has no
 # `merge_group` trigger and would never report there. The workflow holds no write scope: it may only read the
-# suite's BuildKit cache. The package is publicly readable, so a fork PR passes
-# the cache ref and imports anonymously with no token; only the login is
+# suite's BuildKit cache. A fork PR passes the cache ref and imports anonymously
+# with no token (the package must be publicly readable); only the login is
 # same-repo scoped. `ci/check-ci-guards.sh` pins the read-only split and the gate.
 on:
   pull_request:

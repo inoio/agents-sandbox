@@ -71,9 +71,9 @@ jobs:
       # image (test/msb/driver/buildcache.go). The ref is the suite's own
       # (`:msb-buildcache`, distinct from the integration `:buildcache`), so a
       # run restores the layers the previous one exported; the first run is
-      # cold. A fork PR still passes the ref and imports the public package
-      # anonymously without login; an empty ref (a dispatch without cache)
-      # crosses nothing and skips the store setup.
+      # cold. A fork PR still passes the ref and imports anonymously without
+      # login (the package must be publicly readable); an empty ref (a dispatch
+      # without cache) crosses nothing and skips the store setup.
       AGENTS_SANDBOX_MSB_IMAGE_CACHE_FROM: ${{ inputs.cache-ref != '' && format('type=registry,ref={0}', inputs.cache-ref) || '' }}
       # Only the nightly caller passes cache-write, and only a run on
       # `refs/heads/main` exports (`integration-cache-writer`'s single-writer

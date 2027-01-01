@@ -486,8 +486,8 @@ jobs:
       # Credentials reach the daemon's BuildKit through the session, from the
       # `docker login` step below.
       #
-      # The package is publicly readable, so a fork PR still imports the cache
-      # anonymously with no token; it stays read-only with no write capability.
+      # A fork PR imports the cache anonymously with no token (the package must
+      # be publicly readable); it stays read-only with no write capability.
       AGENTS_SANDBOX_IMAGE_CACHE_FROM: ${{ !(github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) && 'type=registry,ref=ghcr.io/inoio/agents-sandbox:buildcache' || '' }}
       AGENTS_SANDBOX_IMAGE_CACHE_TO: ''
       # The integration suite writes the steps each build served from the
