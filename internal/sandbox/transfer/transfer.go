@@ -598,7 +598,7 @@ func Transfer(req TransferRequest) TransferResult {
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNamesExcept(req.Policy, nil, walk.document.Root)
-	// ReferenceNames does not know a bare variable name, such as codex's env_key
+	// ReferenceNamesExcept does not know a bare variable name, such as codex's env_key
 	// or an opencode2 env list entry, as a reference.
 	for _, reference := range walk.references {
 		if reference.EnvVar != "" {
@@ -1122,14 +1122,9 @@ type sandboxReferencePolicy interface {
 	sandboxReference(keyPath []string, value string) bool
 }
 
-// ReferenceNames returns the env-var names every ${NAME} and {env:NAME}
-// reference in the tree names, sorted and unique.
-func ReferenceNames(node *configdecode.TransferValue) []string {
-	return ReferenceNamesExcept(nil, nil, node)
-}
-
-// ReferenceNamesExcept is ReferenceNames for the value at keyPath, leaving out
-// references the policy says resolve from the sandbox's environment.
+// ReferenceNamesExcept returns the env-var names every ${NAME} and {env:NAME}
+// reference in the value at keyPath names, sorted and unique, leaving out those
+// the policy says resolve from the sandbox's environment.
 func ReferenceNamesExcept(
 	policy TransferPolicy, keyPath []string, node *configdecode.TransferValue,
 ) []string {
