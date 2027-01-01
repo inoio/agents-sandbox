@@ -1429,7 +1429,7 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 		`"jira":{"type":"remote","url":"https://jira.example.com/m","headers":{"Cookie":"session-AAAAAAAA"}},` +
 		`"docs":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 		`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}},` +
-		`"srv":{"type":"local","command":["npx","server"],"cwd":"."}}}}`
+		`"srv":{"type":"local","command":["npx","server"],"pool":"x"}}}}`
 	for name, test := range map[string]struct {
 		answers     []string
 		numbers     string
@@ -3550,5 +3550,50 @@ func TestSelectRunnableCommandsChooseEachErrorDiscardsChosenCommands(t *testing.
 
 	if accepted || len(chosen) != 0 {
 		t.Fatalf("accepted = %v, chosen = %v, want the error to discard the chosen command", accepted, chosen)
+	}
+}
+
+func TestSelectRunnableCommandsShowsAdmittedCwdAndEnvironment(t *testing.T) {
+	command := transfer.Command{
+		Slot: "mcp.servers.everything", Shown: "echo ok", Program: "echo",
+		Detail: "cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY}",
+	}
+
+	prompt := commandOfferPrompt(t, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	const detail = "    cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY}\n"
+	if !strings.Contains(prompt, detail) {
+		t.Errorf("prompt = %q, want detail line %q", prompt, detail)
+	}
+}
+
+func TestSelectRunnableCommandsChooseEachShowsTheDetail(t *testing.T) {
+	command := transfer.Command{
+		Slot: "mcp.servers.everything", Shown: "echo ok", Program: "echo",
+		Detail: "cwd: .; environment: LOG_LEVEL=info",
+	}
+	var prompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(&prompts, chooseCommands),
+		ConfirmFn: func(prompt string) bool {
+			prompts = append(prompts, prompt)
+			return true
+		},
+	}
+
+	_, _ = selectRunnableCommands(ui, firstrun.CommandOffer{
+		Agent: "opencode2", Runnable: []transfer.Command{command},
+	})
+
+	if len(prompts) != 2 {
+		t.Fatalf("prompts = %q, want the select and confirm prompts", prompts)
+	}
+	for index, prompt := range prompts {
+		if !strings.Contains(prompt, "    cwd: .; environment: LOG_LEVEL=info") {
+			t.Errorf("prompt %d = %q, want the detail line", index, prompt)
+		}
 	}
 }

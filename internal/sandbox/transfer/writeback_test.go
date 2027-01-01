@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -334,7 +335,7 @@ func TestWriteBackLeavesNoTableEmptiedByAnUnreviewedServer(t *testing.T) {
 	t.Parallel()
 
 	result := writeBackOf(t,
-		`{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"],"cwd":"."}}}}`,
+		`{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"],"pool":"x"}}}}`,
 		"mcp.servers.docs.**")
 
 	require.Empty(t, result.Refusals)
@@ -2043,4 +2044,117 @@ func TestConsentedIntegrationMatchesEveryIntegrationConsentKind(t *testing.T) {
 		require.True(t, comparison.consentedIntegration([]string{"a"}), kind)
 		require.False(t, comparison.consentedIntegration([]string{"b"}), kind)
 	}
+}
+
+func TestWriteBackLocalMCPCwdAndEnvironmentConsentAndRefusals(t *testing.T) {
+	t.Parallel()
+	const server = `{"type":"local","command":["echo","ok"],"cwd":".",` +
+		`"environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}`
+	const document = `{"mcp":{"servers":{"tool":` + server + `}}}`
+	added := writeBackOf(t, `{}`, document)
+	require.Empty(t, added.Refusals)
+	require.Equal(t, [][]string{{"mcp"}}, added.Changes)
+	require.Equal(t, []Consent{{
+		Kind: ConsentMCPCommand, Provider: "", Host: "", EnvVar: "",
+		Integration: "echo ok (cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})",
+	}}, added.Consents)
+
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"added environment entry": {
+			document,
+			strings.Replace(document, `"LOG_LEVEL":"info"`, `"LOG_LEVEL":"info","EXTRA":"/opt/lib"`, 1),
+		},
+		"changed environment value": {
+			document,
+			strings.Replace(document, `"LOG_LEVEL":"info"`, `"LOG_LEVEL":"debug"`, 1),
+		},
+		"removed environment entry": {
+			document,
+			strings.Replace(document, `"LOG_LEVEL":"info",`, ``, 1),
+		},
+		"removed environment table": {
+			document,
+			strings.Replace(document, `,"environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}`, ``, 1),
+		},
+		"changed cwd": {
+			document,
+			strings.Replace(document, `"cwd":"."`, `"cwd":"./sub"`, 1),
+		},
+		"removed cwd": {
+			document,
+			strings.Replace(document, `"cwd":".",`, ``, 1),
+		},
+		"added cwd": {
+			`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","ok"]}}}}`,
+			`{"mcp":{"servers":{"tool":{"type":"local","command":["echo","ok"],"cwd":"."}}}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, test.baseline, test.candidate)
+			require.Contains(t, refusalReasons(result), ReasonWriteBackChanged)
+			require.Empty(t, result.Consents)
+			require.Empty(t, writtenEffect(t, result))
+		})
+	}
+}
+
+func TestWriteBackRefusesALocalMCPCwdOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+	for _, cwd := range []string{"..", "x/..", "/tmp/x", "~", "$HOME/x", "/etc"} {
+		candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"cwd":` +
+			strconv.Quote(cwd) + `}}}}`
+		result := writeBackOf(t, `{}`, candidate)
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, refusalReasons(result), cwd)
+		require.Equal(t, "names a file outside the sandbox", result.Refusals[0].Refusal.Meaning, cwd)
+		require.Empty(t, result.Consents, cwd)
+	}
+}
+
+func TestWriteBackRefusesALocalMCPDollarEnvironmentReference(t *testing.T) {
+	t.Parallel()
+	candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"LOG_LEVEL":"${LOG_LEVEL}"}}}}}`
+	result := writeBackOf(t, `{}`, candidate)
+
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, refusalReasons(result))
+	require.Contains(t, result.Refusals[0].Refusal.Meaning, "`{env:NAME}`")
+	require.Empty(t, result.Consents)
+	require.Empty(t, writtenEffect(t, result))
+}
+
+func TestWriteBackRefusesALocalMCPEnvironmentCredentialAndNeverPrintsIt(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-live-abc123def456"
+	candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"MCP_API_KEY":"` + secret + `"}}}}}`
+	result := writeBackOf(t, `{}`, candidate)
+
+	require.Contains(t, refusalReasons(result), ReasonExcludedPath)
+	require.Empty(t, result.Consents)
+	require.NotContains(t, writtenEffect(t, result), secret)
+	require.NotContains(t, strings.Join(result.LeftOut, " "), secret)
+	for _, setting := range result.Settings {
+		require.NotContains(t, setting.Shown+setting.Value, secret)
+	}
+	require.NotContains(t, transferRefusalText(result.Refusals), secret)
+}
+
+func TestWriteBackRefusesALocalMCPEnvironmentDetailItCannotShowWhole(t *testing.T) {
+	t.Parallel()
+	candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"SERVICE_URL":"https://example.com/` + strings.Repeat("x", 201) + `"}}}}}`
+	result := writeBackOf(t, `{}`, candidate)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+	require.Empty(t, result.Consents)
+	require.Empty(t, writtenEffect(t, result))
+}
+
+func transferRefusalText(refusals []UnitRefusal) string {
+	var parts []string
+	for _, refusal := range refusals {
+		parts = append(parts, Render(refusal.File, "opencode2", TransferWriteBack, []TransferRefusal{refusal.Refusal}))
+	}
+	return strings.Join(parts, "\n")
 }

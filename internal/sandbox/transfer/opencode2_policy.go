@@ -850,17 +850,9 @@ func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
 	for _, member := range reviewedMCPMembers(node) {
 		if reviewedLocalMCPServer(member.Value) {
 			hasLocal = true
-			argv := localMCPServerArgv(member.Value)
-			if shownArgv(argv) == hiddenHook {
+			command, ok := localMCPCommandLine(member.Value)
+			if !ok {
 				return "", false
-			}
-			quoted := make([]string, 0)
-			for _, word := range argv {
-				quoted = append(quoted, quoteArgument(word))
-			}
-			command := strings.Join(quoted, " ")
-			if localMCPServerDisabled(member.Value) {
-				command += " (" + mcpSwitchedOffConsent + ")"
 			}
 			commands = append(commands, command)
 			continue
@@ -877,6 +869,33 @@ func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
 		commands = append(commands, endpoints)
 	}
 	return strings.Join(commands, ", "), true
+}
+
+// localMCPCommandLine renders one reviewed local server for the write-back
+// consent: its quoted argv, admitted cwd and environment detail, and
+// switched-off warning. ok is false when any of it cannot be shown whole.
+func localMCPCommandLine(node *configdecode.TransferValue) (string, bool) {
+	argv := localMCPServerArgv(node)
+	cwd, cwdSet, environment, _, detailOK := localMCPServerDetail(node)
+	if !detailOK {
+		return "", false
+	}
+	quoted := make([]string, 0, len(argv))
+	for _, word := range argv {
+		quoted = append(quoted, quoteArgument(word))
+	}
+	command := strings.Join(quoted, " ")
+	if detail := localMCPServerDetailText(cwd, cwdSet, environment); detail != "" {
+		command += " (" + detail + ")"
+	}
+	if localMCPServerDisabled(node) {
+		command += " (" + mcpSwitchedOffConsent + ")"
+	}
+	command = shownText(command)
+	if command == hiddenHook {
+		return "", false
+	}
+	return command, true
 }
 
 // pluginConsent is the consent an addition of the plugin list needs.

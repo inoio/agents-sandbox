@@ -125,7 +125,7 @@ func TestSeedSavesSiblingsSharingAPrefixSeparately(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 		{
 			"opencode.json",
-			`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."},"srv-other":{"type":"local","command":["x"],"cwd":"."}}}`,
+			`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"},"srv-other":{"type":"local","command":["x"],"pool":"x"}}}`,
 		},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
@@ -593,7 +593,7 @@ func TestSeedLeavesOutAKeyNoPatternCanSpell(t *testing.T) {
 
 func TestSeedSavesThePatternOfATakenOverUnreviewedSetting(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"],"cwd":"."}}}`,
+		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"],"pool":"x"}}}`,
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -690,7 +690,7 @@ func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
 	require.NoError(
 		t,
-		os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}}}`), 0o600),
+		os.WriteFile(hostFile, []byte(`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`), 0o600),
 	)
 
 	_, err := SeedFromHost(
@@ -940,7 +940,7 @@ func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 
 func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}},"theme":"x"}`},
+		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}},"theme":"x"}`},
 	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
@@ -1513,7 +1513,7 @@ func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingD
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
-		`{"mcp":{"srv":{"type":"local","command":["x"],"cwd":"."}}}`)
+		`{"mcp":{"srv":{"type":"local","command":["x"],"pool":"x"}}}`)
 	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
 	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 	if existingDir {

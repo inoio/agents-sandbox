@@ -378,7 +378,7 @@ Scenario: strict-opencode2-commands
   # check
   And opencode2 lists the accepted local MCP servers in /api/mcp
   # check
-  And the imported sleep command runs in the VM
+  And the imported sleep command runs in the VM with its cwd and environment
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   And the per-slug scope is recorded before the learning write

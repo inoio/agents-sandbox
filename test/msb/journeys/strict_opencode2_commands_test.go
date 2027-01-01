@@ -36,6 +36,11 @@ func TestOpencode2CommandsHostConfigHoldsTheOfferedEntries(t *testing.T) {
 		review.Blocked[0].Reason != "deno is not in the sandbox image" {
 		t.Errorf("blocked = %+v, want only mcp.servers.fixall", review.Blocked)
 	}
+	for _, runnable := range review.Runnable {
+		if runnable.Slot == opencode2CommandsSleepSlot && runnable.Detail != opencode2CommandsSleepDetail {
+			t.Errorf("sleep detail = %q, want %q", runnable.Detail, opencode2CommandsSleepDetail)
+		}
+	}
 }
 
 func TestCommandOfferProblemRequiresBlockedReasonAndEveryRunnableEntry(t *testing.T) {
@@ -43,6 +48,7 @@ func TestCommandOfferProblemRequiresBlockedReasonAndEveryRunnableEntry(t *testin
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:\n  " + opencode2CommandsBlockedLine + "\n"
 		runnable = "These can run there:\n  " + opencode2CommandsSleepSlot + ": " + opencode2CommandsSleepCommand +
+			"\n    " + opencode2CommandsSleepDetail +
 			"\n  " + opencode2CommandsKeepSlot + ": " + opencode2CommandsKeepCommand +
 			"\n  " + opencode2CommandsDeclinedSlot + ": echo declined\n  " + opencode2CommandQuestion
 		complete = leftOut + runnable
@@ -56,6 +62,7 @@ func TestCommandOfferProblemRequiresBlockedReasonAndEveryRunnableEntry(t *testin
 		"no blocked heading": strings.ReplaceAll(complete,
 			"These cannot run in the sandbox and are left out:\n", ""),
 		"runnable missing":   strings.ReplaceAll(complete, opencode2CommandsKeepSlot+": "+opencode2CommandsKeepCommand, ""),
+		"detail missing":     strings.ReplaceAll(complete, "    "+opencode2CommandsSleepDetail, ""),
 		"declined missing":   strings.ReplaceAll(complete, opencode2CommandsDeclinedSlot+": echo declined", ""),
 		"no command heading": strings.ReplaceAll(complete, "These can run there:", ""),
 		"no question":        strings.ReplaceAll(complete, opencode2CommandQuestion, ""),

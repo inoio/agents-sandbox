@@ -154,7 +154,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	if !ok {
 		return nil
 	}
-	requires := referencedNames(write.written)
+	requires := referencedNames(policy, write.changes, write.written)
 	for _, credential := range write.credentials {
 		requires = append(requires, credential.EnvVar)
 	}
@@ -494,11 +494,14 @@ func effectAt(effect *configdecode.TransferDocument, changes [][]string) []*conf
 }
 
 // referencedNames returns the env-var names the written values reference, so
-// the apply step checks again that a secret declares each.
-func referencedNames(written []*configdecode.TransferValue) []string {
+// the apply step checks again that a secret declares each. A sandbox
+// environment entry is not such a dependency.
+func referencedNames(
+	policy transfer.WriteBackPolicy, changes [][]string, written []*configdecode.TransferValue,
+) []string {
 	var names []string
-	for _, value := range written {
-		names = append(names, transfer.ReferenceNames(value)...)
+	for index, value := range written {
+		names = append(names, transfer.ReferenceNamesExcept(policy, changes[index], value)...)
 	}
 	return names
 }
