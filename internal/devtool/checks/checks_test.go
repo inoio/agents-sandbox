@@ -790,8 +790,10 @@ func TestReadRefErrorPropagation(t *testing.T) {
 
 func TestChecksVerdictReadErrors(t *testing.T) {
 	deadline := poll.NewDeadline(nil, time.Minute)
-	monitor := NewMonitor(&fakeGH{checksFallback: &ghReply{err: errors.New("gh read failed")},
-		rulesFallback: &ghReply{stdout: rulesReplyFor("lint").stdout}})
+	monitor := NewMonitor(&fakeGH{
+		checksFallback: &ghReply{err: errors.New("gh read failed")},
+		rulesFallback:  &ghReply{stdout: rulesReplyFor("lint").stdout},
+	})
 	got := checksVerdict(
 		context.Background(),
 		Options{PullRequest: 42},

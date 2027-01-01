@@ -30,7 +30,7 @@ func TestWaitForChecks(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 		assertNotContains(t, "argv", h.argv(), "--watch")
-		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid")
+		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid,baseRefName")
 		if got := h.plainReads(); got != 1 {
 			t.Errorf("plain reads = %d, want 1", got)
 		}
@@ -52,18 +52,18 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("required mode reads only required checks and skips advisory waits", func(t *testing.T) {
+	t.Run("required mode reads all checks and skips advisory waits", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
-		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRules("lint")
 		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"mutation (changed lines)","bucket":"pending"}]`)
 
 		result := h.run("42", head, "--required")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --json name,bucket,startedAt")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
+		assertNotContains(t, "argv", h.argv(), "--required")
 		assertNotContains(t, "stdout", result.Stdout, "advisory:")
 	})
 
@@ -84,8 +84,8 @@ func TestWaitForChecks(t *testing.T) {
 	t.Run("an advisory failure does not fail the required checks", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
+		h.writeRules("lint")
 		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"codecov/patch","bucket":"fail"}]`)
-		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
 
 		result := h.run("42", head)
 
@@ -98,6 +98,7 @@ func TestWaitForChecks(t *testing.T) {
 	t.Run("a superseded canceled run is ignored in favor of the newer check", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
+		h.writeRules("lint")
 		h.writeRead(1, `[
 			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
 			{"name":"lint","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}
@@ -197,6 +198,33 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("waits for a missing ruleset required context", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRules("lint", "test", "race", "deadcode", "changelog", "integration (docker build)", "hermetic")
+		h.writeRead(1, `[{"name":"changelog","bucket":"pass"}]`)
+		h.writeRead(2, `[
+			{"name":"changelog","bucket":"pass"},
+			{"name":"lint","bucket":"pass"},
+			{"name":"test","bucket":"pass"},
+			{"name":"race","bucket":"pass"},
+			{"name":"deadcode","bucket":"pass"},
+			{"name":"integration (docker build)","bucket":"pass"},
+			{"name":"hermetic","bucket":"skipping"}
+		]`)
+
+		result := h.run("42", head, "--required", "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "checks pending; retrying in 1s")
+		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/rules/branches/main")
+		if got := h.plainReads(); got != 2 {
+			t.Errorf("checks reads = %d, want 2", got)
+		}
+		assertNotContains(t, "argv", h.argv(), "--required")
+	})
+
 	t.Run("-h prints usage", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -285,9 +313,18 @@ func (h *waitForChecksHarness) writeRead(attempt int, body string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "read-"+itoa(attempt)+".json"), body+"\n")
 }
 
-func (h *waitForChecksHarness) writeRequiredRead(attempt int, body string) {
+func (h *waitForChecksHarness) writeRules(contexts ...string) {
 	h.t.Helper()
-	writeDoc(h.t, filepath.Join(h.dataDir, "required-"+itoa(attempt)+".json"), body+"\n")
+	entries := make([]string, len(contexts))
+	for index, context := range contexts {
+		entries[index] = `{"context":` + strconv.Quote(context) + `}`
+	}
+	writeDoc(
+		h.t,
+		filepath.Join(h.dataDir, "rules.json"),
+		`[{"type":"required_status_checks","parameters":{"required_status_checks":[`+
+			strings.Join(entries, ",")+`]}}]`+"\n",
+	)
 }
 
 func (h *waitForChecksHarness) writeReadFailing(attempt int, message string) {
@@ -318,10 +355,16 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 	if envOption("WAIT_FOR_CHECKS_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
 	}
+	dir := envOption("WAIT_FOR_CHECKS_DIR")
+	if args[0] == "api" && strings.Contains(args[1], "/rules/branches/") {
+		if body, ok := waitForChecksReadFixture(filepath.Join(dir, "rules.json")); ok {
+			return true, body, "", 0
+		}
+		return true, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]` + "\n", "", 0
+	}
 	if args[0] != "pr" {
 		return false, "", "", 0
 	}
-	dir := envOption("WAIT_FOR_CHECKS_DIR")
 	if args[1] == "view" {
 		return waitForChecksHeadResponse(dir)
 	}
@@ -395,9 +438,9 @@ func waitForChecksHeadResponse(dir string) (bool, string, string, int) {
 		if status := waitForChecksReadStatus(path + ".status"); status != 0 {
 			return true, "", head, status
 		}
-		return true, `{"headRefOid":"` + strings.TrimSpace(head) + `"}` + "\n", "", 0
+		return true, `{"headRefOid":"` + strings.TrimSpace(head) + `","baseRefName":"main"}` + "\n", "", 0
 	}
-	return true, `{"headRefOid":"` + defaultWaitForChecksHead + `"}` + "\n", "", 0
+	return true, `{"headRefOid":"` + defaultWaitForChecksHead + `","baseRefName":"main"}` + "\n", "", 0
 }
 
 const defaultWaitForChecksHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

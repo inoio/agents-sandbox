@@ -13,33 +13,37 @@ import (
 
 const waitForChecksHelp = `devtool wait-for-checks - wait for a pull request's checks, retrying transient API failures until the timeout.
 
-Polls gh pr checks instead of gh pr checks --watch so a transient API failure
-does not end the wait mid-flight. Pending checks retry at --interval; a failed
-or unreadable checks read retries with exponential backoff starting at
---interval, capped at 120 seconds, and overridable with
-WAIT_FOR_CHECKS_MAX_BACKOFF until --timeout. Pending checks never consume a
-retry budget, only the deadline does.
+Polls gh pr checks and reads all checks instead of using gh pr checks --watch
+or --required, so a transient API failure does not end the wait and required
+contexts that have not reported yet still count. The expected contexts come
+from the base branch's effective rulesets (GET repos/{owner}/{repo}/rules/
+branches/<base>); a required context with no reported check, or a pending
+bucket, retries at --interval. A failed or unreadable checks/rules read retries
+with exponential backoff starting at --interval, capped at 120 seconds, and
+overridable with WAIT_FOR_CHECKS_MAX_BACKOFF until --timeout. Pending checks
+never consume a retry budget, only the deadline does.
 
 The verdict is scoped to the PR's required checks: a required fail or cancel
-bucket ends the wait as red, a pending check retries, and an advisory fail or
-cancel does not fail the wait. The latest check per name wins, and a check
-without startedAt is treated as newer than a dated one. With the default scope
-the wait also waits for advisory checks to settle and names any advisory
-failures on the success line; --required reads only the required checks,
-skipping advisory waits and output. An empty required set, an unrecognized
-bucket in the payload, or a failed read is an error that retries.
+bucket ends the wait as red, and an advisory fail or cancel does not fail the
+wait. The latest check per name wins, and a check without startedAt is treated
+as newer than a dated one. With the default scope the wait also waits for
+advisory checks to settle and names any advisory failures on the success line;
+--required ignores advisory pending checks and output. An empty required set,
+an unrecognized bucket in the payload, or a failed read is an error that
+retries.
 
-HEAD_SHA is the pushed commit being checked. The PR head is compared with it
-before every checks read and again, with retries, before a pass or failure is
-reported, so a lagging headRefOid or a head that moves during the wait is
-refused rather than certified. The success line names the bound head:
-checks: all pass at <sha> (or checks: required checks pass at <sha>).
+HEAD_SHA is the pushed commit being checked. The PR head and base branch are
+compared before every checks read and again, with retries, before a pass or
+failure is reported, so a lagging headRefOid, a head or base that moves during
+the wait, or a failed read is refused rather than certified. The success line
+names the bound head: checks: all pass at <sha> (or checks: required checks
+pass at <sha>).
 
 Usage:
   devtool wait-for-checks <PR> <HEAD_SHA> [--required] [--timeout <SECONDS>] [--interval <SECONDS>]
 
 Options:
-  --required          Read only the required checks and skip advisory waits.
+  --required          Ignore advisory pending checks and advisory output.
   --timeout SECONDS   Give up after this many seconds (default: 3600).
   --interval SECONDS  Retry pending checks after this many seconds (default: 30).
   -h, --help          Show this help.

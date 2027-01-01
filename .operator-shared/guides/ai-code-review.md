@@ -264,8 +264,9 @@ fixes.
 `scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing; its columns,
 `--attention`, `--mine`, `--search`, `--no-gate`, and the `checks` array are specified in
 [Enforcement](../specs/ci/review-gate.md#enforcement). Read `review_body` and `--attention` before reporting
-a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`'s
-`gh pr checks --required` read is the authoritative merge preflight. Required-check settlement does not
+a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`
+and `scripts/devtool.sh wait-for-checks` — which resolve the base branch's effective ruleset contexts and treat
+unreported required contexts as pending — are the authoritative merge preflight. Required-check settlement does not
 cover the advisory `codecov/patch` result or the mutation sweep; `pr-review-gate` prints a fail-open warning
 when `codecov/patch` at the head is failing, pending, or missing, and `make check-branch-changes` prints a
 `make coverage-patch` reminder after a passing selection, so inspect both for the head as

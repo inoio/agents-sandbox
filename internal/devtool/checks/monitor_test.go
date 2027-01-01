@@ -71,7 +71,10 @@ func rulesReply(contexts ...string) monitorReply {
 func TestMonitorSnapshot(t *testing.T) {
 	t.Run("reported required subset leaves missing contexts pending", func(t *testing.T) {
 		fake := newMonitorFake()
-		fake.setRules("main", rulesReply("lint", "test", "race", "deadcode", "changelog", "integration (docker build)", "hermetic"))
+		fake.setRules(
+			"main",
+			rulesReply("lint", "test", "race", "deadcode", "changelog", "integration (docker build)", "hermetic"),
+		)
 		fake.checks = []monitorReply{{stdout: checksJSON(checkEntry("changelog", "pass", ""))}}
 		monitor := NewMonitor(fake)
 

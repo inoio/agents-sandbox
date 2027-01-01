@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +28,10 @@ func TestEnqueuePr(t *testing.T) {
 		result := h.run(`{"state":"OPEN","id":"PR_2","headRefOid":"abc123"}`, nil, nil, "42")
 
 		assertStatus(t, result, 0)
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch --fail-fast")
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/rules/branches/main")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
+		assertNotContains(t, "argv", h.argv(), "--required")
+		assertNotContains(t, "argv", h.argv(), "--watch")
 		assertContains(t, "argv", h.argv(), "api -X PUT repos/{owner}/{repo}/pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "-H X-GitHub-Api-Version: 2026-03-10")
 		assertContains(t, "argv", h.argv(), "-f merge_action=merge_queue")
@@ -48,7 +50,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
 		assertContains(t, "argv", h.argv(), "pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "sha=forced-head")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/")
 	})
 
 	t.Run("checks not yet registered retry then enqueue", func(t *testing.T) {
@@ -77,15 +79,18 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
-	t.Run("checks pending", func(t *testing.T) {
+	t.Run("checks pending wait then enqueue", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
-		result := h.run(`{"state":"OPEN","id":"PR_4"}`, nil, map[string]string{"GH_CHECKS_EXIT": "8"}, "42")
+		result := h.run(`{"state":"OPEN","id":"PR_4"}`, nil, map[string]string{
+			"GH_CHECKS_PENDING_READS": "2",
+			"GH_CHECKS_WATCHES_FILE":  filepath.Join(h.workDir, "pending_reads"),
+		}, "42")
 
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "checks are still pending")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
+		assertContains(t, "argv", h.argv(), "merge-async")
 	})
 
 	t.Run("merge conflict refuses before checks and enqueue", func(t *testing.T) {
@@ -102,7 +107,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "merge conflicts")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/")
 	})
 
 	t.Run("a conflict that appears while checks register is fatal", func(t *testing.T) {
@@ -121,7 +126,7 @@ func TestEnqueuePr(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "merge conflicts")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "--watch")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -154,8 +159,8 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "its head moved to new-head")
 		assertContains(t, "argv", h.argv(), "sha=new-head")
-		if watches := strings.Count(h.argv(), "pr checks 42 --required --watch --fail-fast"); watches != 2 {
-			t.Errorf("watched %d times, want 2", watches)
+		if watches := strings.Count(h.argv(), "pr checks 42 --json name,bucket,startedAt"); watches < 3 {
+			t.Errorf("checks reads = %d, want at least 3 (gate and two watches)", watches)
 		}
 	})
 
@@ -200,6 +205,21 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "closed while waiting")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("waits for an unreported ruleset required context", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_30","headRefOid":"same-head"}`, nil, map[string]string{
+			"GH_CHECKS_MISSING_READS": "2",
+			"GH_CHECKS_WATCHES_FILE":  filepath.Join(h.workDir, "missing_reads"),
+		}, "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/rules/branches/main")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
+		assertContains(t, "argv", h.argv(), "merge-async")
 	})
 
 	t.Run("already merged", func(t *testing.T) {
@@ -318,7 +338,7 @@ func TestEnqueuePr(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -332,14 +352,17 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
 		assertContains(t, "stderr", result.Stderr, "the review gate names what is missing")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
 	t.Run("a passing review gate's warning is surfaced on stderr", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
-		h.writeChecks(gateCheck{Name: "codecov/patch", Bucket: "fail"})
+		h.writeChecks(
+			gateCheck{Name: "lint", Bucket: "pass"},
+			gateCheck{Name: "codecov/patch", Bucket: "fail"},
+		)
 
 		result := h.run(
 			`{"state":"OPEN","id":"PR_26","headRefOid":"`+h.head.String()+`"}`,
@@ -666,7 +689,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
 		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
 		assertContains(t, "argv", h.argv(), "sha=a41")
-		assertNotContains(t, "argv", h.argv(), "pr checks 41 --required")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/")
 	})
 
 	t.Run("native stack waits while only the top holds the queue entry", func(t *testing.T) {
@@ -765,7 +788,7 @@ func TestEnqueuePr(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "has merge conflicts")
-		assertNotContains(t, "argv", h.argv(), "pr checks 41 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
@@ -1219,9 +1242,6 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 		waitForReviewBlockUntilKilled(ticks)
 		return true, "", "", 1
 	}
-	if args[0] == "pr" && args[1] == "checks" && containsArg(args, "--json") {
-		return false, "", "", 0
-	}
 	if handled, stdout := enqueuePrGateHead(args); handled {
 		return true, stdout, "", 0
 	}
@@ -1270,6 +1290,8 @@ func enqueuePrDispatch(args []string) (bool, string, string, int) {
 	case args[0] == "issue" && args[1] == "view":
 		stdout, stderr, status := enqueuePrIssueView(args)
 		return true, stdout, stderr, status
+	case args[0] == "api" && strings.Contains(joined, "/rules/branches/"):
+		return true, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]` + "\n", "", 0
 	case args[0] == "api" && strings.Contains(joined, "/merge-async"):
 		stdout, stderr, status := enqueuePrMergeAsync(args)
 		return true, stdout, stderr, status
@@ -1363,7 +1385,7 @@ func enqueuePrView(args []string) (string, string, int) {
 		if index < len(entries) {
 			doc = string(entries[index])
 		} else {
-			doc = "null"
+			doc = string(entries[len(entries)-1])
 		}
 	}
 	return serveDocument(args, enqueuePrEnsureHead(args, doc))
@@ -1373,17 +1395,26 @@ func enqueuePrView(args []string) (string, string, int) {
 // payload omits the field, as a real `gh pr view --json headRefOid` always
 // returns one.
 func enqueuePrEnsureHead(args []string, doc string) string {
-	if !requestsJSONField(args, "headRefOid") {
+	if !requestsJSONField(args, "headRefOid") && !requestsJSONField(args, "baseRefName") {
 		return doc
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(doc), &fields); err != nil {
 		return doc
 	}
-	if _, present := fields["headRefOid"]; present {
-		return doc
+	if fields == nil {
+		fields = make(map[string]json.RawMessage)
 	}
-	fields["headRefOid"] = json.RawMessage(`"same-head"`)
+	if requestsJSONField(args, "headRefOid") {
+		if _, present := fields["headRefOid"]; !present {
+			fields["headRefOid"] = json.RawMessage(`"same-head"`)
+		}
+	}
+	if requestsJSONField(args, "baseRefName") {
+		if _, present := fields["baseRefName"]; !present {
+			fields["baseRefName"] = json.RawMessage(`"main"`)
+		}
+	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return doc
@@ -1567,6 +1598,13 @@ func enqueuePrMovingHead(args []string, moves int) (string, string, int) {
 // checks reported" and exits 1; otherwise it prints a passing check line and
 // exits GH_CHECKS_EXIT.
 func enqueuePrChecks(args []string) (string, string, int) {
+	if dir := envOption("PR_REVIEW_GATE_DIR"); dir != "" {
+		path := filepath.Join(dir, "checks.json")
+		if _, err := os.Stat(path); err == nil {
+			_, stdout, stderr, status := prReviewGateServe(args, path)
+			return stdout, stderr, status
+		}
+	}
 	if threshold := enqueuePrEnvInt("GH_CHECKS_NOREPORT"); threshold > 0 {
 		path := envOption("GH_CHECKS_NOREPORT_FILE")
 		count := enqueuePrReadCount(path)
@@ -1575,18 +1613,27 @@ func enqueuePrChecks(args []string) (string, string, int) {
 			return "", "no checks reported on the 'x' branch\n", 1
 		}
 	}
-	if slices.Contains(args, "--watch") {
-		path := envOption("GH_CHECKS_WATCHES_FILE")
-		watches := enqueuePrReadCount(path)
-		_ = enqueuePrWriteCount(path, watches+1)
-		if threshold := enqueuePrEnvInt("GH_CHECKS_FAIL_WATCHES"); threshold > 0 {
-			if watches < threshold {
-				return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
-			}
-			return "fake-tests\tpass\tpass\t1m\thttps://example.test/checks\n", "", 0
-		}
+	reads := 0
+	if path := envOption("GH_CHECKS_WATCHES_FILE"); path != "" {
+		reads = enqueuePrReadCount(path)
+		_ = enqueuePrWriteCount(path, reads+1)
 	}
-	return "fake-tests\tpass\tpass\t1m\thttps://example.test/checks\n", "", enqueuePrEnvInt("GH_CHECKS_EXIT")
+	if threshold := enqueuePrEnvInt("GH_CHECKS_PENDING_READS"); threshold > 0 && reads < threshold {
+		return `[{"name":"lint","bucket":"pending"}]` + "\n", "", 0
+	}
+	if threshold := enqueuePrEnvInt("GH_CHECKS_MISSING_READS"); threshold > 0 && reads < threshold {
+		return `[{"name":"changelog","bucket":"pass"}]` + "\n", "", 0
+	}
+	if threshold := enqueuePrEnvInt("GH_CHECKS_FAIL_WATCHES"); threshold > 0 && reads <= threshold && reads%2 == 1 {
+		return `[{"name":"lint","bucket":"fail"}]` + "\n", "", 0
+	}
+	switch enqueuePrEnvInt("GH_CHECKS_EXIT") {
+	case 1:
+		return `[{"name":"lint","bucket":"fail"}]` + "\n", "", 0
+	case 8:
+		return `[{"name":"lint","bucket":"pending"}]` + "\n", "", 0
+	}
+	return `[{"name":"lint","bucket":"pass"}]` + "\n", "", 0
 }
 
 // enqueuePrIssueView serves `gh issue view <n> --json labels` from GH_ISSUE_LABELS,
