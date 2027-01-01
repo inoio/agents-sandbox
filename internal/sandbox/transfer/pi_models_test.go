@@ -1,0 +1,1293 @@
+package transfer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+)
+
+// piModelSeed walks one provider document the way the host seed does.
+func piModelSeed(t *testing.T, document string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path: piModelsPath, Content: []byte(document), Policy: piTransferPolicy(),
+		Direction: TransferSeed,
+	})
+}
+
+// piModelSeedDeclared walks one provider document with a declared secret.
+func piModelSeedDeclared(t *testing.T, document string, declared map[string][]string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path: piModelsPath, Content: []byte(document), Policy: piTransferPolicy(),
+		Direction: TransferSeed, DeclaredEnvVars: declared,
+	})
+}
+
+// piCorpProviderDocument is the provider file the import reviews: one provider
+// with its key as a literal and one chat model beside it.
+func piCorpProviderDocument() string {
+	return piCorpProviderDocumentBase("sk-corp-host-key")
+}
+
+// piCorpProviderDocumentBase renders the reviewed provider with the apiKey
+// spelling given, so a test can pin what the value carries and what the copy
+// holds beside it.
+func piCorpProviderDocumentBase(apiKey string) string {
+	return `{
+	"providers": {
+		"corp": {
+			"name": "Corp",
+			"baseUrl": "https://llm.example.net/v1",
+			"api": "openai-completions",
+			"apiKey": "` + apiKey + `",
+			"authHeader": true,
+			"models": [{
+				"id": "corp-chat",
+				"name": "Corp Chat",
+				"type": "chat",
+				"api": "openai-completions",
+				"input": ["text", "image"],
+				"cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+				"contextWindow": 128000,
+				"maxTokens": 16384,
+				"reasoning": true,
+				"thinkingLevelMap": {"high": "enabled_budget"},
+				"promptCache": {"short": 300, "long": 3600},
+				"inputLimits": {
+					"maxRequestBytes": 33554432,
+					"images": {
+						"maxPerMessage": 8,
+						"maxPerRequest": 16,
+						"resize": {"maxWidth": 2000, "maxHeight": 2000, "maxBytes": 4718592, "jpegQuality": 80}
+					}
+				}
+			}]
+		}
+	}
+}`
+}
+
+// piGatewayDocument is a provider on the explicit host-gateway endpoint, whose
+// apiKey spelling is the test's subject.
+func piGatewayDocument(apiKey string) string {
+	return `{"providers":{"ollama-host":{"baseUrl":"http://host.microsandbox.internal:11434/v1",` +
+		`"api":"openai-completions","apiKey":"` + apiKey + `","models":[{"id":"smollm2"}]}}}`
+}
+
+// piLoopbackDocument is the canonical Ollama example of pi 1.12.0
+// docs/models.md: the endpoint on the VM itself.
+const piLoopbackDocument = `{"providers":{"ollama":{"baseUrl":"http://localhost:11434/v1",` +
+	`"api":"openai-completions","apiKey":"ollama","models":[{"id":"qwen2.5-coder:7b"}]}}}`
+
+// TestPiModelSeedImportsTheProvidersItReviews walks a provider file past the
+// reviewed pi custom provider: the entry and its chat model install, the key
+// becomes the placeholder of its secret, and the raw value reaches no config
+// file. pi-ai sends the resolved key on its API's own header beside any
+// authHeader setting, so the secret keeps an unlimited scope.
+func TestPiModelSeedImportsTheProvidersItReviews(t *testing.T) {
+	t.Parallel()
+
+	result := piModelSeed(t, piCorpProviderDocument())
+
+	require.Empty(t, result.Refusals, piRefusalTexts(result))
+	require.Empty(t, result.DroppedState)
+	require.Empty(t, result.Missing)
+	require.JSONEq(t,
+		piCorpProviderDocumentBase("${CORP_API_KEY}"), string(result.Content))
+	require.Len(t, result.Credentials, 1)
+	credential := result.Credentials[0]
+	require.Equal(t, "CORP_API_KEY", credential.EnvVar)
+	require.Equal(t, "sk-corp-host-key", credential.Value)
+	require.Equal(t, []string{"llm.example.net"}, credential.Hosts)
+	require.Nil(t, credential.HeaderFields, "pi sends its key on any header, so the secret stays unlimited")
+}
+
+// TestPiModelSeedDropsTheSchemaLikeTheSettings pins that the schema link pi
+// writes in its provider file leaves the copy without being reported: no
+// setting pi reads, as for the settings file.
+func TestPiModelSeedDropsTheSchemaLikeTheSettings(t *testing.T) {
+	t.Parallel()
+
+	result := piModelSeed(t, `{"$schema":"https://pi.dev/schemas/models.schema.json","providers":{}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.DroppedState)
+	require.JSONEq(t, `{"providers":{}}`, string(result.Content))
+}
+
+// TestPiModelSeedRefusesTheValuesItDoesNotReview pins what the provider file
+// holds that the import leaves out with its reason: wrong kinds, unknown
+// members, and the fields pi composes or routes around.
+func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		refusals []string
+	}{
+		"headers": {
+			document: `{"providers":{"corp":{"headers":{"X-Title":"journeys"}}}}`,
+			refusals: []string{"providers.corp.headers: value-outside-domain: moves host request headers; " +
+				"configure them in the sandbox"},
+		},
+		"compat": {
+			document: `{"providers":{"corp":{"compat":{"imageInput":"images"}}}}`,
+			refusals: []string{"providers.corp.compat: value-outside-domain: compatibility overrides " +
+				"nobody reviewed; add them in the sandbox"},
+		},
+		"oauth": {
+			document: `{"providers":{"corp":{"oauth":"radius"}}}`,
+			refusals: []string{"providers.corp.oauth: value-outside-domain: logs in through pi's Radius; " +
+				"sign in inside the sandbox"},
+		},
+		"modelOverrides": {
+			document: `{"providers":{"corp":{"modelOverrides":{"m":{"name":"M"}}}}}`,
+			refusals: []string{"providers.corp.modelOverrides: value-outside-domain: changes the metadata of " +
+				"models the entry does not declare; declare the models you use in the sandbox"},
+		},
+		"an image model entered": {
+			document: `{"providers":{"corp":{"models":[{"id":"irq","type":"image"}]}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain: image and decision models " +
+				"are not reviewed; declare them in the sandbox"},
+		},
+		"a classifier model entered": {
+			document: `{"providers":{"corp":{"models":[{"id":"irq","type":"classifier","contextWindow":8000}]}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain: image and decision models " +
+				"are not reviewed; declare them in the sandbox"},
+		},
+		"a per-model baseUrl": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","baseUrl":"https://other.example.net"}]}}}`,
+			refusals: []string{"providers.corp.models.baseUrl: value-outside-domain: routes that one model " +
+				"to a URL nobody reviewed; give it a provider of its own"},
+		},
+		"a per-model headers table": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","headers":{"Authorization":"Bearer x"}}]}}}`,
+			refusals: []string{"providers.corp.models.headers: value-outside-domain: sends request headers " +
+				"for that model; configure them in the sandbox"},
+		},
+		"a per-model compat": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","compat":{"supportsStrictMode":true}}]}}}`,
+			refusals: []string{"providers.corp.models.compat: value-outside-domain: compatibility overrides " +
+				"nobody reviewed; add them in the sandbox"},
+		},
+		"samplingParams": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","samplingParams":{"temperature":0.5}}]}}}`,
+			refusals: []string{"providers.corp.models.samplingParams: value-outside-domain: sets sampling " +
+				"values nobody reviewed; configure the model in the sandbox"},
+		},
+		"price tiers": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","cost":{"input":0,"output":0,"cacheRead":` +
+				`0,"cacheWrite":0,"tiers":[{"inputTokensAbove":1}]}}]}}}`,
+			refusals: []string{"providers.corp.models.cost.tiers: value-outside-domain: prices each request " +
+				"size; agents-sandbox copies one price"},
+		},
+		"a wrong display name kind": {
+			document: `{"providers":{"corp":{"name":7}}}`,
+			refusals: []string{"providers.corp.name: value-outside-domain"},
+		},
+		"a wrong apiKey kind": {
+			document: `{"providers":{"corp":{"apiKey":7}}}`,
+			refusals: []string{"providers.corp.apiKey: value-outside-domain"},
+		},
+		"an apiKey of no value": {
+			document: `{"providers":{"corp":{"apiKey":""}}}`,
+			refusals: []string{"providers.corp.apiKey: value-outside-domain"},
+		},
+		"an apiKey that runs a command": {
+			document: `{"providers":{"corp":{"apiKey":"!pass show corp"}}}`,
+			refusals: []string{"providers.corp.apiKey: value-outside-domain: pi runs the value as a shell " +
+				"command where it loads it"},
+		},
+		"an api of the wrong kind": {
+			document: `{"providers":{"corp":{"api":7}}}`,
+			refusals: []string{"providers.corp.api: value-outside-domain"},
+		},
+		"a chat model that spells no id": {
+			document: `{"providers":{"corp":{"models":[{"name":"M"}]}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain: a chat model carries no id; " +
+				"name one in the sandbox"},
+		},
+		"a token-shaped model id": {
+			document: `{"providers":{"corp":{"models":[{"id":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}]}}}`,
+			refusals: []string{"providers.corp.models.id: value-outside-domain"},
+		},
+		"a provider entry that is not an object": {
+			document: `{"providers":{"corp":"oops"}}`,
+			refusals: []string{"providers.corp: value-outside-domain"},
+		},
+		"a token run behind a hyphen inside a model id": {
+			document: `{"providers":{"corp":{"models":[{"id":"llama-0123456789abcdef0123456789abcdef"}]}}}`,
+			refusals: []string{"providers.corp.models.id: value-outside-domain"},
+		},
+		"a reference in a model id": {
+			document: `{"providers":{"corp":{"models":[{"id":"${CORP}"}]}}}`,
+			refusals: []string{"providers.corp.models.id: value-outside-domain"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+			if diff := cmp.Diff(test.refusals, piRefusalTexts(result)); diff != "" {
+				t.Errorf("refusals (-want +got):\n%s", diff)
+			}
+			require.Empty(t, result.Content, "nothing of a refused file installs")
+		})
+	}
+}
+
+// TestPiModelSeedRefusesAProviderWhoseIdBonksTheGrammar pins the provider id
+// row: pi's own spellings fit, camel case and token runs refuse, and a
+// hyphenated id reviews.
+func TestPiModelSeedRefusesAProviderWhoseIdBonksTheGrammar(t *testing.T) {
+	t.Parallel()
+	for name, id := range map[string]string{
+		"a camel-case spelling":        "MyCorp",
+		"a dot spelling":               "my.corp",
+		"a run that reads as a token":  strings.Repeat("a1", 20),
+		"a token run behind a hyphen":  "sk-0123456789abcdef0123456789abcdef",
+		"a token run behind no hyphen": "corp0123456789abcdef4321abcdef",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, `{"providers":{"`+id+`":{"api":"openai-completions"}}}`)
+			require.Len(t, result.Refusals, 1, piRefusalTexts(result))
+			require.Equal(t, ReasonValueOutsideDomain, result.Refusals[0].Reason)
+		})
+	}
+	t.Run("a hyphenated id reviews", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"my-corp_2":{"api":"openai-completions"}}}`)
+		require.Empty(t, result.Refusals, piRefusalTexts(result))
+	})
+}
+
+// TestPiModelSeedAsksAboutTheValuesNobodyReviewed walks the values agents-sandbox
+// has not reviewed, which the import asks about and the user decides one by
+// one: without a pattern or a terminal, each refuses the walk.
+func TestPiModelSeedAsksAboutTheValuesNobodyReviewed(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"an off-list api":      `{"providers":{"corp":{"api":"azure-openai-responses"}}}`,
+		"an off-list chat api": `{"providers":{"corp":{"models":[{"id":"m","api":"bedrock-converse-stream"}]}}}`,
+		"an unknown member":    `{"providers":{"corp":{"refreshModels":true}}}`,
+		"a model type pi does not review": `{"providers":{"corp":{"models":[{` +
+			`"id":"m","type":"mystery"}]}}}`,
+		"a thinking level pi's map does not carry": `{"providers":{"corp":{"models":[{` +
+			`"id":"m","thinkingLevelMap":{"supermax":"on"}}]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, document)
+			for _, refusal := range result.Refusals {
+				require.Equal(t, ReasonUnsupportedPath, refusal.Reason, piRefusalTexts(result))
+			}
+			require.Empty(t, result.Content, document)
+			require.NotEmpty(t, result.Declarable, document)
+		})
+	}
+}
+
+// TestPiBaseURLRowJudgesTheEndpoints pins the endpoint rules of a provider's
+// baseUrl: what the parsed URL names decides, and a local route or an
+// unreviewed spelling refuses with its reason.
+func TestPiBaseURLRowJudgesTheEndpoints(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		refusals []string
+	}{
+		"the VM loopback is left out whole": {
+			document: `{"providers":{"corp":{"baseUrl":"http://localhost:11434/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: the URL points at the sandbox " +
+				"VM pi runs in, not at your host; use an explicit " +
+				"http://host.microsandbox.internal:<port> URL if you meant the host"},
+		},
+		"so is a loopback address": {
+			document: `{"providers":{"corp":{"baseUrl":"http://127.0.0.1:8080"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: the URL points at the sandbox " +
+				"VM pi runs in, not at your host; use an explicit " +
+				"http://host.microsandbox.internal:<port> URL if you meant the host"},
+		},
+		"so is the VM's IPv6 loopback": {
+			document: `{"providers":{"corp":{"baseUrl":"https://[::1]:11434/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: the URL points at the sandbox " +
+				"VM pi runs in, not at your host; use an explicit " +
+				"http://host.microsandbox.internal:<port> URL if you meant the host"},
+		},
+		"a remote http endpoint sends the conversation unencrypted": {
+			document: `{"providers":{"corp":{"baseUrl":"http://llm.example.net/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends the conversation " +
+				"unencrypted; use an https:// endpoint"},
+		},
+		"a remote IPv4 endpoint is reviewed": {
+			document: `{"providers":{"corp":{"baseUrl":"https://8.8.8.8/v1"}}}`,
+			refusals: []string{},
+		},
+		"an endpoint without a host refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https:///v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a bare query marker refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1?"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a baseUrl holding a reference refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"${ACME_BASE}"}}}`,
+			refusals: []string{"providers.corp.baseUrl: unauthorized-reference"},
+		},
+		"a root path with its trailing slash is reviewed": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net//"}}}`,
+			refusals: []string{},
+		},
+		"a path with an empty segment refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net//v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint nobody reviewed"},
+		},
+		"a path segment outside the grammar refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1/foo%20bar"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint nobody reviewed"},
+		},
+		"the gateway without a port names nothing": {
+			document: `{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"the https gateway needs no port": {
+			document: `{"providers":{"corp":{"baseUrl":"https://host.microsandbox.internal/v1"}}}`,
+			refusals: []string{},
+		},
+		"the gateway with a token-shaped path refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal:8080/` +
+				`a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint nobody reviewed"},
+		},
+		"the gateway with a plain path and a port is reviewed": {
+			document: `{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal:11434/v1"}}}`,
+			refusals: []string{},
+		},
+		"a token-shaped path on a remote endpoint refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/` +
+				`0a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint nobody reviewed"},
+		},
+		"a wildcard host refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://*.example.net"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a trailing dot refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net.:443/"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a userinfo spelling refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://user:pw@llm.example.net"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a query spelling refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1?x=1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a fragment spelling refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1#read"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a scheme pi does not speak refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"ftp://llm.example.net/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a built-in id on its own host keeps the built-in default reviewed": {
+			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com"}}}`,
+			refusals: []string{},
+		},
+		"a built-in id on another host is a reroute": {
+			document: `{"providers":{"anthropic":{"baseUrl":"https://gateway.example.net/anthropic"}}}`,
+			refusals: []string{"providers.anthropic.baseUrl: value-outside-domain: moves the endpoint of a " +
+				"provider pi builds in; give your service a provider id of its own"},
+		},
+		"a built-in id without a pinned default host refuses its baseUrl": {
+			document: `{"providers":{"openrouter":{"baseUrl":"https://openrouter.example.net/api"}}}`,
+			refusals: []string{"providers.openrouter.baseUrl: value-outside-domain: pi reaches this provider " +
+				"inside its own login, so agents-sandbox cannot review a baseUrl it spells"},
+		},
+		"a custom provider endpoint is reviewed": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1/"}}}`,
+			refusals: []string{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+			if diff := cmp.Diff(test.refusals, piRefusalTexts(result)); diff != "" {
+				t.Errorf("refusals (-want +got):\n%s", diff)
+			}
+			if len(test.refusals) == 0 {
+				require.NotEmpty(t, result.Content, "a reviewed endpoint installs")
+			}
+		})
+	}
+}
+
+// TestPiKeyRowJudgesTheCredentials pins the apiKey rules of pi's provider rows,
+// one case per decision the walk reaches the user with.
+func TestPiKeyRowJudgesTheCredentials(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a literal stores for its endpoint host", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piCorpProviderDocumentBase("sk-corp-host-key"))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "${CORP_API_KEY}")
+		require.NotContains(t, string(result.Content), "sk-corp-host-key")
+		credential := result.Credentials[0]
+		require.Equal(t, "CORP_API_KEY", credential.EnvVar)
+		require.Equal(t, "llm.example.net", credential.Hosts[0])
+		require.Nil(t, credential.HeaderFields, "pi sends its key on any header, so the secret stays unlimited")
+	})
+
+	t.Run("the gateway dummy spelling on a remote route is no plain text", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piCorpProviderDocumentBase("ollama"))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "${CORP_API_KEY}")
+		require.NotContains(t, string(result.Content), `"apiKey": "ollama"`)
+		credential := result.Credentials[0]
+		require.Equal(t, "CORP_API_KEY", credential.EnvVar)
+		require.Equal(t, "ollama", credential.Value)
+		require.Equal(t, []string{"llm.example.net"}, credential.Hosts)
+	})
+
+	t.Run("an escaped literal stores the value pi sends", func(t *testing.T) {
+		t.Parallel()
+		// pi composes `$$sk-key` to `$sk-key`, so the secret holds the composed
+		// value and the install carries only its placeholder.
+		result := piModelSeed(t, piCorpProviderDocumentBase("$$sk-corp-host-key"))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "${CORP_API_KEY}")
+		require.NotContains(t, string(result.Content), "$$sk-corp-host-key")
+		credential := result.Credentials[0]
+		require.Equal(t, "$sk-corp-host-key", credential.Value)
+	})
+
+	t.Run("a declared reference stays in the copy unchanged", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeedDeclared(t, piCorpProviderDocumentBase("$CORP_API_KEY"),
+			map[string][]string{"CORP_API_KEY": {"llm.example.net"}})
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "$CORP_API_KEY")
+		// The host scope pi's declaration covers stays as the walk accepted it.
+		require.Len(t, result.References, 1)
+		reference := result.References[0]
+		require.Equal(t, "CORP_API_KEY", reference.EnvVar)
+		require.Equal(t, "llm.example.net", reference.Host)
+		require.Nil(t, reference.HeaderFields)
+	})
+
+	t.Run("an undeclared reference offers the secret", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piCorpProviderDocumentBase("${CORP_API_KEY}"))
+
+		require.Equal(t, []string{"providers.corp.apiKey: dependency-missing"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+		require.Len(t, result.Missing, 1)
+		missing := result.Missing[0]
+		require.Equal(t, "CORP_API_KEY", missing.EnvVar)
+		require.Equal(t, "llm.example.net", missing.Host)
+		require.Nil(t, missing.HeaderFields)
+	})
+
+	t.Run("a mixed literal and a token piece refuses", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piCorpProviderDocumentBase("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4${CORP_API_KEY}"))
+
+		require.Equal(t, []string{"providers.corp.apiKey: value-outside-domain: pi composes the value " +
+			"from a literal and variables; hold one secret or one reference"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("an ordinary literal API key stores whole", func(t *testing.T) {
+		t.Parallel()
+		// A plain literal is one secret for its endpoint host, whatever token
+		// pieces its spelling carries: the token checks gate a mixed template,
+		// not the whole-value literal pi resolves.
+		const apiKey = "sk-proj-0123456789abcdef0123456789abcdef"
+		result := piModelSeed(t, piCorpProviderDocumentBase(apiKey))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "${CORP_API_KEY}")
+		require.NotContains(t, string(result.Content), apiKey)
+		credential := result.Credentials[0]
+		require.Equal(t, "CORP_API_KEY", credential.EnvVar)
+		require.Equal(t, apiKey, credential.Value)
+		require.Equal(t, []string{"llm.example.net"}, credential.Hosts)
+		require.Nil(t, credential.HeaderFields, "pi sends its key on any header, so the secret stays unlimited")
+	})
+
+	t.Run("a literal beside a reference keeps the template", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeedDeclared(t, piCorpProviderDocumentBase("Bearer ${CORP_API_KEY}"),
+			map[string][]string{"CORP_API_KEY": {"llm.example.net"}})
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Contains(t, string(result.Content), "Bearer ${CORP_API_KEY}")
+	})
+
+	t.Run("two variables compose what nobody holds", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piCorpProviderDocumentBase("${CORP_KEY}${CORP_OTHER}"))
+
+		require.Equal(t, []string{"providers.corp.apiKey: value-outside-domain: pi composes the value " +
+			"from several variables; declare each in the sandbox instead"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a header-scoped declaration refuses an unlimited key", func(t *testing.T) {
+		t.Parallel()
+		result := Transfer(TransferRequest{
+			Path: piModelsPath, Content: []byte(piCorpProviderDocumentBase("$CORP_API_KEY")),
+			Policy:    piTransferPolicy(),
+			Direction: TransferSeed,
+			HeaderScopes: map[string]envsecret.HeaderScope{
+				"CORP_API_KEY": {Hosts: []string{"llm.example.net"}, Fields: []string{"authorization"}},
+			},
+		})
+
+		require.Equal(t, []string{"providers.corp.apiKey: dependency-missing: it references a secret whose " +
+			"`header_fields` must be removed"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+}
+
+// TestPiKeyRowRefusesCredentialsOnLocalRoutes pins the local-route rules: an
+// explicit host-gateway endpoint keeps the exact reviewed dummy literal as
+// plain text and refuses every other credential; the VM loopback has no
+// reviewed endpoint to scope a key to.
+func TestPiKeyRowRefusesCredentialsOnLocalRoutes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the gateway dummy literal is plain text", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piGatewayDocument("ollama"))
+
+		require.Empty(t, piRefusalTexts(result))
+		require.Empty(t, result.Credentials, "the dummy is no secret")
+		require.Contains(t, string(result.Content), `"apiKey": "ollama"`)
+		require.NotContains(t, string(result.Content), "${")
+	})
+
+	t.Run("a real key on the gateway route refuses", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piGatewayDocument("sk-real-key"))
+
+		require.Equal(t, []string{"providers.ollama-host.apiKey: value-outside-domain: your host services " +
+			"get no key copied into the sandbox; declare it yourself or point the provider at an https " +
+			"endpoint"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a reference on the gateway route refuses", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeedDeclared(t, piGatewayDocument("$OLLAMA_API_KEY"),
+			map[string][]string{"OLLAMA_API_KEY": {"host.microsandbox.internal"}})
+
+		require.Equal(t, []string{"providers.ollama-host.apiKey: value-outside-domain: your host services " +
+			"get no key copied into the sandbox; declare it yourself or point the provider at an https " +
+			"endpoint"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a reference beside the dummy literal refuses", func(t *testing.T) {
+		t.Parallel()
+		// The dummy's exception covers the literal standing alone: the literal
+		// piece `ollama` beside a reference is a composed value on a local
+		// route, which the import refuses whatever the declaration holds.
+		for _, apiKey := range []string{"ollama${OLLAMA_KEY}", "${OLLAMA_KEY}ollama"} {
+			result := piModelSeedDeclared(t, piGatewayDocument(apiKey),
+				map[string][]string{"OLLAMA_KEY": {"host.microsandbox.internal"}})
+
+			require.Equal(t, []string{"providers.ollama-host.apiKey: value-outside-domain: " +
+				"your host services get no key copied into the sandbox; declare it yourself or point " +
+				"the provider at an https endpoint"}, piRefusalTexts(result))
+			require.Empty(t, result.Content, apiKey)
+		}
+	})
+
+	t.Run("an escape there refuses as a composed value", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piGatewayDocument("$$ollama"))
+
+		require.Equal(t, []string{"providers.ollama-host.apiKey: value-outside-domain: your host services " +
+			"get no key copied into the sandbox; declare it yourself or point the provider at an https " +
+			"endpoint"}, piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("the Ollama example leaves the URL and its key out", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, piLoopbackDocument)
+
+		require.Equal(t, []string{
+			"providers.<key 1>.baseUrl: value-outside-domain: the URL points at the sandbox VM pi runs in, " +
+				"not at your host; use an explicit http://host.microsandbox.internal:<port> URL if you " +
+				"meant the host",
+			"providers.<key 1>.apiKey: value-outside-domain: there is no endpoint to send it to: pi inside " +
+				"the sandbox cannot reach a localhost service",
+		}, piRefusalTexts(result))
+		// The id hides beside the value the walk refuses: the Ollama example's
+		// key and provider share the dummy literal's spelling.
+		require.Empty(t, result.Content)
+	})
+}
+
+// TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited pins a built-in id
+// with only its key: the entry keeps pi's own default endpoint and stores one
+// unlimited msb secret for it.
+func TestPiModelCredentialsOnTheBuiltinDefaultsAreUnlimited(t *testing.T) {
+	t.Parallel()
+
+	result := piModelSeed(t, `{"providers":{"anthropic":{"apiKey":"sk-anthropic-key"}}}`)
+
+	require.Empty(t, piRefusalTexts(result))
+	require.Contains(t, string(result.Content), "${ANTHROPIC_API_KEY}")
+	credential := result.Credentials[0]
+	require.Equal(t, "ANTHROPIC_API_KEY", credential.EnvVar)
+	require.Equal(t, []string{"api.anthropic.com"}, credential.Hosts)
+	require.Nil(t, credential.HeaderFields)
+}
+
+// TestPiRowsRefuseWrongKindsAndBounds pins the kinds and bounds pi's provider
+// rows refuse: every wrong kind, number, bound, and unknown field, and the
+// refusals two rows name beside one another.
+func TestPiRowsRefuseWrongKindsAndBounds(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		refusals []string
+	}{
+		"a wrong kind of models array": {
+			document: `{"providers":{"corp":{"models":7}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain"},
+		},
+		"a models table instead of a list": {
+			document: `{"providers":{"corp":{"models":{"id":"m"}}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain"},
+		},
+		"a wrong kind of model entry": {
+			document: `{"providers":{"corp":{"models":[5]}}}`,
+			refusals: []string{"providers.corp.models: value-outside-domain"},
+		},
+		"a wrong kind of model id": {
+			document: `{"providers":{"corp":{"models":[{"id":5}]}}}`,
+			refusals: []string{"providers.corp.models.id: value-outside-domain"},
+		},
+		"a wrong kind of input list": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":7}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
+		"a string input instead of a list": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":"text"}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
+		"an input modality pi does not take": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":["audio"]}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
+		"a nested input list": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","input":[["text"]]}]}}}`,
+			refusals: []string{"providers.corp.models.input: value-outside-domain"},
+		},
+		"a wrong kind of authHeader": {
+			document: `{"providers":{"corp":{"authHeader":7}}}`,
+			refusals: []string{"providers.corp.authHeader: value-outside-domain"},
+		},
+		"a wrong kind of baseUrl": {
+			document: `{"providers":{"corp":{"baseUrl":7}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain"},
+		},
+		"a token-shaped level value": {
+			document: `{"providers":{"corp":{"models":[{"id":"m",` +
+				`"thinkingLevelMap":{"high":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}]}}}`,
+			refusals: []string{"providers.corp.models.thinkingLevelMap.high: value-outside-domain"},
+		},
+		"a wrong kind of level value": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","thinkingLevelMap":{"high":5}}]}}}`,
+			refusals: []string{"providers.corp.models.thinkingLevelMap.high: value-outside-domain"},
+		},
+		"a null level value hides the level and travels": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","thinkingLevelMap":{"high":null}}]}}}`,
+			refusals: []string{},
+		},
+		"a wrong kind of model count": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","contextWindow":"x"}]}}}`,
+			refusals: []string{"providers.corp.models.contextWindow: value-outside-domain"},
+		},
+		"chat-model metadata numbers carry no reviewed range": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","maxTokens":0,` +
+				`"contextWindow":9007199254740992,"promptCache":{"short":0},` +
+				`"inputLimits":{"maxRequestBytes":0,"images":{"maxPerMessage":0,"maxPerRequest":0,` +
+				`"resize":{"maxWidth":0,"maxHeight":0,"maxBytes":0,"jpegQuality":101}}}}]}}}`,
+			refusals: []string{},
+		},
+		"a wrong kind of resized limit": {
+			document: `{"providers":{"corp":{"models":[{"id":"m",` +
+				`"inputLimits":{"maxRequestBytes":"x"}}]}}}`,
+			refusals: []string{"providers.corp.models.inputLimits.maxRequestBytes: value-outside-domain"},
+		},
+		"a wrong kind of cache seconds": {
+			document: `{"providers":{"corp":{"models":[{"id":"m","promptCache":{"short":"300"}}]}}}`,
+			refusals: []string{"providers.corp.models.promptCache.short: value-outside-domain"},
+		},
+		"a display name of no value": {
+			document: `{"providers":{"corp":{"name":""}}}`,
+			refusals: []string{"providers.corp.name: value-outside-domain"},
+		},
+		"an apiKey beside a URL pi cannot spell remotely": {
+			document: `{"providers":{"corp":{"baseUrl":"https://[bad::1888","apiKey":"sk-key-1"}}}`,
+			refusals: []string{
+				"providers.corp.baseUrl: value-outside-domain: sends requests and any key to an endpoint " +
+					"whose host cannot be read",
+				"providers.corp.apiKey: value-outside-domain: sends requests and any key to an endpoint " +
+					"whose host cannot be read",
+			},
+		},
+		"two ids that derive one secret name": {
+			document: `{"providers":{"acme_v1":{"api":"openai-completions"},"acme-v1":{"api":"openai-completions"}}}`,
+			refusals: []string{
+				"providers.acme_v1: credential-conflict",
+				"providers.acme-v1: credential-conflict",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+			if diff := cmp.Diff(test.refusals, piRefusalTexts(result)); diff != "" {
+				t.Errorf("refusals (-want +got):\n%s", diff)
+			}
+			if len(test.refusals) == 0 {
+				require.NotEmpty(t, result.Content, "a reviewed value installs")
+			}
+		})
+	}
+}
+
+// TestPiModelRowsRefuseTheKeyBothRowsName pins what a reroute refuses beside
+// it: the baseUrl row names the moved endpoint, and the apiKey row refuses,
+// with or without a key standing beside it, whatever else the entry holds.
+func TestPiModelRowsRefuseTheKeyBothRowsName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a reroute off a pinned host, with and without its key", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"anthropic":`+
+			`{"baseUrl":"https://gateway.example.net/anthropic"},"openai":{"baseUrl":`+
+			`"https://gateway.example.net"}}}`)
+
+		require.Len(t, result.Refusals, 2, piRefusalTexts(result))
+		for index, id := range []string{"anthropic", "openai"} {
+			require.Contains(t, piRefusalTexts(result)[index], "providers."+id+".baseUrl")
+		}
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a key beside a reroute off a pinned host refuses with it", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"anthropic":`+
+			`{"baseUrl":"https://gateway.example.net/anthropic","apiKey":"sk-anthropic-key"}}}`)
+
+		require.Len(t, result.Refusals, 2, piRefusalTexts(result))
+		require.Contains(t, piRefusalTexts(result)[0], "providers.anthropic.baseUrl")
+		require.Equal(t, "providers.anthropic.apiKey: value-outside-domain: moves the endpoint of a "+
+			"provider pi builds in; give your service a provider id of its own", piRefusalTexts(result)[1])
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a reroute on a provider pi's login reaches, with a key", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"openrouter":{"baseUrl":`+
+			`"https://openrouter.example.net/api","apiKey":"sk-openrouter-host"}}}`)
+
+		require.Len(t, result.Refusals, 2, piRefusalTexts(result))
+		require.Equal(t, "providers.openrouter.baseUrl: value-outside-domain: pi reaches this provider "+
+			"inside its own login, so agents-sandbox cannot review a baseUrl it spells",
+			piRefusalTexts(result)[0])
+		require.Equal(t, "providers.openrouter.apiKey: value-outside-domain: moves the endpoint of a "+
+			"provider pi builds in; give your service a provider id of its own",
+			piRefusalTexts(result)[1])
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a key on a provider pi's login reaches, without a baseUrl", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"openrouter":{"apiKey":"sk-openrouter-host"}}}`)
+
+		require.Equal(t, []string{"providers.openrouter.apiKey: value-outside-domain: pi reaches this " +
+			"provider inside its own login, so agents-sandbox cannot review a baseUrl it spells"},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a key on a provider pi builds in, with a loopback baseUrl", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"anthropic":{"baseUrl":"http://localhost:11434/v1",`+
+			`"apiKey":"sk-anthropic-key"}}}`)
+
+		require.Len(t, result.Refusals, 2, piRefusalTexts(result))
+		require.Contains(t, piRefusalTexts(result)[0],
+			"providers.anthropic.baseUrl: value-outside-domain: the URL points at the sandbox VM")
+		require.Contains(t, piRefusalTexts(result)[1],
+			"providers.anthropic.apiKey: value-outside-domain: there is no endpoint to send it to")
+		require.Empty(t, result.Content)
+	})
+
+	t.Run("a same-host reroute keeps the built-in default reviewed with its key", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com",`+
+			`"apiKey":"sk-anthropic-key"}}}`)
+
+		require.Empty(t, piRefusalTexts(result))
+		require.NotContains(t, string(result.Content), "sk-anthropic-key")
+		credential := result.Credentials[0]
+		require.Equal(t, "ANTHROPIC_API_KEY", credential.EnvVar)
+		require.Equal(t, []string{"api.anthropic.com"}, credential.Hosts)
+	})
+
+	t.Run("a key on a custom provider without its endpoint", func(t *testing.T) {
+		t.Parallel()
+		result := piModelSeed(t, `{"providers":{"acme":{"apiKey":"sk-acme-key-9881"}}}`)
+
+		require.Equal(t, []string{"providers.acme.apiKey: credential-unclassified: pi registers the " +
+			"provider only beside its baseUrl, so agents-sandbox stores its key for no endpoint"},
+			piRefusalTexts(result))
+		require.Empty(t, result.Content)
+	})
+}
+
+// TestPiEndpointsOnRemotePortsRefuseTheirCredential pins the port rules a
+// credential takes on a remote endpoint: a literal always, an undeclared
+// reference beside it, never one a declaration covers.
+func TestPiEndpointsOnRemotePortsRefuseTheirCredential(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		declared map[string][]string
+		refusals []string
+	}{
+		"a literal on a port above 443 refuses": {
+			document: piCorpProviderDocumentBase("sk-corp-host-key"),
+			refusals: []string{"providers.corp.apiKey: credential-endpoint-port"},
+		},
+		"an undeclared reference on a port above 443 refuses": {
+			document: piCorpProviderDocumentBase("$CORP_API_KEY"),
+			refusals: []string{"providers.corp.apiKey: credential-endpoint-port"},
+		},
+		"a declared reference on a port above 443 travels": {
+			document: piCorpProviderDocumentBase("$CORP_API_KEY"),
+			declared: map[string][]string{"CORP_API_KEY": {"llm.example.net"}},
+			refusals: []string{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := strings.Replace(
+				test.document,
+				"https://llm.example.net/v1",
+				"https://llm.example.net:8443/v1",
+				1,
+			)
+			result := piModelSeedDeclared(t, document, test.declared)
+			if diff := cmp.Diff(test.refusals, piRefusalTexts(result)); diff != "" {
+				t.Errorf("refusals (-want +got):\n%s", diff)
+			}
+			if len(test.refusals) == 0 {
+				require.NotEmpty(t, result.Content, "a covered reference travels")
+			}
+		})
+	}
+}
+
+// piSelectorDocuments renders pi's settings beside a models file with a
+// provider id declared for the cross-file selector checks.
+func piSelectorDocuments(
+	t *testing.T, settings, models string,
+) (*configdecode.TransferDocument, []*configdecode.TransferDocument) {
+	t.Helper()
+	settingsDocument := piDocument(t, settings)
+	modelsDocument := piDocument(t, models)
+	return settingsDocument, []*configdecode.TransferDocument{modelsDocument}
+}
+
+// TestPiSelectorsFollowTheProvidersTheUnitTakesOver pins the cross-file checks
+// of pi's selectors: a provider pi does not build in is a selector's own to
+// take over exactly when the provider file imports it, and otherwise the
+// import asks, naming the provider.
+func TestPiSelectorsFollowTheProvidersTheUnitTakesOver(t *testing.T) {
+	t.Parallel()
+	const modelsDocument = `{"providers":{"corp":{"api":"openai-completions","baseUrl":` +
+		`"https://llm.example.net/v1"}}}`
+	for name, test := range map[string]struct {
+		settings string
+		path     []string
+		element  string
+		with     Decision
+		without  Decision
+	}{
+		"defaultProvider": {
+			settings: `{"defaultProvider":"corp"}`, path: []string{"defaultProvider"},
+			with: allow(), without: unreviewed(),
+		},
+		"modelThinkingLevels": {
+			settings: `{"modelThinkingLevels":{"corp/model":"high"}}`,
+			path:     []string{"modelThinkingLevels", "corp/model"},
+			with:     allow(), without: unreviewed(),
+		},
+		"enabledModels entry": {
+			settings: `{"enabledModels":["corp/model"]}`, element: "corp/model",
+			path: []string{"enabledModels"},
+			with: allow(), without: unreviewed(),
+		},
+		"defaultModel of a colon id": {
+			settings: `{"defaultProvider":"corp","defaultModel":"qwen3:8b"}`, path: []string{"defaultModel"},
+			with: allow(), without: unreviewed(),
+		},
+		"modelThinkingLevels of a colon id": {
+			settings: `{"modelThinkingLevels":{"corp/qwen3:8b":"high"}}`,
+			path:     []string{"modelThinkingLevels", "corp/qwen3:8b"},
+			with:     allow(), without: unreviewed(),
+		},
+		"enabledModels entry of a colon id": {
+			settings: `{"enabledModels":["corp/qwen3:8b"]}`, element: "corp/qwen3:8b",
+			path: []string{"enabledModels"},
+			with: allow(), without: unreviewed(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			settingsDocument, withModels := piSelectorDocuments(t, test.settings, modelsDocument)
+			if test.element != "" {
+				// An element shares its list's path, so the row decides what the
+				// walk hands it.
+				element := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: test.element}
+				with := piTable.decide(test.path, element,
+					&PolicyContext{Direction: TransferSeed, Document: settingsDocument, UnitDocuments: withModels})
+				without := piTable.decide(test.path, element,
+					&PolicyContext{Direction: TransferSeed, Document: settingsDocument})
+				require.Equal(t, test.with, with, "the provider the file imports counts")
+				require.Equal(t, test.without, without, "a provider nobody imports asks")
+				return
+			}
+			node := lookupMember(settingsDocument, test.path...)
+			require.NotNil(t, node)
+
+			with := piTable.decide(test.path, node,
+				&PolicyContext{Direction: TransferSeed, Document: settingsDocument, UnitDocuments: withModels})
+			without := piTable.decide(test.path, node,
+				&PolicyContext{Direction: TransferSeed, Document: settingsDocument})
+
+			require.Equal(t, test.with, with, "the provider the file imports counts")
+			require.Equal(t, test.without, without, "a provider nobody imports asks")
+		})
+	}
+
+	t.Run("defaultModel beside a declared provider", func(t *testing.T) {
+		t.Parallel()
+		settingsDocument, withModels := piSelectorDocuments(t,
+			`{"defaultProvider":"corp","defaultModel":"corp-chat"}`, modelsDocument)
+		node := lookupMember(settingsDocument, "defaultModel")
+
+		with := piTable.decide([]string{"defaultModel"}, node,
+			&PolicyContext{Direction: TransferSeed, Document: settingsDocument, UnitDocuments: withModels})
+		without := piTable.decide([]string{"defaultModel"}, node,
+			&PolicyContext{Direction: TransferSeed, Document: settingsDocument})
+
+		require.Equal(t, allow(), with)
+		require.Equal(t, unreviewed(), without)
+	})
+}
+
+// TestPiModelThinkingKeyEffectStatesItsDoc pins the effects of a per-model
+// thinking key, judged against the merged document the effect sees: the
+// provider the import takes over stays harmless, a value nobody reviewed asks
+// with its name withheld, a provider the import never adds is named, and a
+// wrong kind stays undecided.
+func TestPiModelThinkingKeyEffectStatesItsDoc(t *testing.T) {
+	t.Parallel()
+	modelsDocument := piDocument(t, piCorpProviderDocument())
+	settingsDocument := piDocument(t, `{"modelThinkingLevels":{"corp/model":"high",`+
+		`"model":"high","corp/called":"mega","corp/studio":5,"anthropic/claude-max":"low"}}`)
+	withoutImported := piDocument(t, `{"modelThinkingLevels":{"corp/model":"high"}}`)
+	for name, test := range map[string]struct {
+		keyPath    []string
+		effect     EffectKind
+		askAlways  bool
+		withholds  bool
+		reasonPart string
+	}{
+		"the provider the import takes over": {
+			keyPath: []string{"modelThinkingLevels", "corp/model"}, effect: EffectHarmless,
+		},
+		"an unqualified key with a reviewed level": {
+			keyPath: []string{"modelThinkingLevels", "model"}, effect: EffectHarmless,
+		},
+		"a value nobody reviewed": {
+			keyPath: []string{"modelThinkingLevels", "corp/called"},
+			effect:  EffectUndecided, askAlways: true, withholds: true,
+			reasonPart: "uses a value agents-sandbox has not reviewed",
+		},
+		"a provider the import never adds": {
+			keyPath: []string{"modelThinkingLevels", "corp/model"},
+			effect:  EffectUndecided, askAlways: true,
+			reasonPart: "names a provider pi does not build in and the models import never adds",
+		},
+		"a wrong kind of thinking value": {
+			keyPath: []string{"modelThinkingLevels", "corp/studio"},
+		},
+	} {
+		document := modelsDocument
+		if test.keyPath[1] == "corp/model" &&
+			test.reasonPart == "names a provider pi does not build in and the models import never adds" {
+			document = withoutImported
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			node := lookupMember(settingsDocument, test.keyPath...)
+			require.NotNil(t, node, test.keyPath)
+			effect := piTable.effectOf(test.keyPath, node, document)
+			require.Equal(t, test.effect, effect.kind)
+			require.Equal(t, test.askAlways, effect.askAlways, effect.reason)
+			require.Equal(t, test.withholds, effect.withholdsValue)
+			if test.reasonPart != "" {
+				require.Contains(t, effect.reason, test.reasonPart)
+			}
+		})
+	}
+}
+
+// TestPiModelRowsStateTheirEffects pins what the import says about the
+// provider rows it reviews: an unreviewed remote endpoint asks at every import
+// and names the host, a host-gateway endpoint carries the network note, and a
+// value nobody reviewed hides its own spelling.
+func TestPiModelRowsStateTheirEffects(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document   string
+		keyPath    []string
+		effect     EffectKind
+		askAlways  bool
+		reasonPart string
+	}{
+		"a custom remote endpoint": {
+			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "baseUrl"},
+			askAlways: true, effect: EffectUndecided,
+			reasonPart: "a host nobody reviewed for this provider",
+		},
+		"a host-gateway endpoint": {
+			document:  `{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal:11434/v1"}}}`,
+			keyPath:   []string{"providers", "corp", "baseUrl"},
+			askAlways: true, effect: EffectUndecided,
+			reasonPart: "network.profile: [public, host]",
+		},
+		"an api the reviewed list does not carry": {
+			document:  `{"providers":{"corp":{"api":"azure-openai-responses"}}}`,
+			keyPath:   []string{"providers", "corp", "api"},
+			askAlways: true, effect: EffectUndecided,
+			reasonPart: "uses a value agents-sandbox has not reviewed",
+		},
+		"a provider name": {
+			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "name"},
+			effect: EffectHarmless,
+		},
+		"a stored credential": {
+			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "apiKey"},
+			effect: EffectHarmless,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := settingEffectAt(t, piPolicyName, test.document, test.keyPath...)
+			require.Equal(t, test.effect, effect.kind)
+			require.Equal(t, test.askAlways, effect.askAlways, effect.reason)
+			if test.reasonPart != "" {
+				require.Contains(t, effect.reason, test.reasonPart)
+			}
+			if test.effect == EffectHarmless {
+				require.Empty(t, effect.reason)
+			}
+		})
+	}
+}
+
+// TestPiEndpointEffectsStateWhatTheImportAsks pins the effects the import
+// summary states for a reviewed endpoint row: an unreviewed remote host asks
+// at every import with its host, a host-gateway endpoint carries the network
+// note, a value nobody reviewed hides its spelling, and the undecided
+// branches behind refusals and same-host reroutes stay theirs.
+func TestPiEndpointEffectsStateWhatTheImportAsks(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document   string
+		keyPath    []string
+		effect     EffectKind
+		askAlways  bool
+		reasonPart string
+	}{
+		"a custom remote endpoint": {
+			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "baseUrl"},
+			askAlways: true, effect: EffectUndecided,
+			reasonPart: "a host nobody reviewed for this provider",
+		},
+		"a same-host built-in endpoint": {
+			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com"}}}`,
+			keyPath:  []string{"providers", "anthropic", "baseUrl"},
+			effect:   EffectHarmless,
+		},
+		"an unreviewed path on a reviewed host": {
+			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com/` +
+				`a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}}`,
+			keyPath:    []string{"providers", "anthropic", "baseUrl"},
+			askAlways:  true,
+			effect:     EffectUndecided,
+			reasonPart: "at an unreviewed URL path",
+		},
+		"a wrong kind of endpoint": {
+			document: `{"providers":{"corp":{"baseUrl":7}}}`, keyPath: []string{"providers", "corp", "baseUrl"},
+		},
+		"a URL pi cannot spell remotely": {
+			document: `{"providers":{"corp":{"baseUrl":"https://[bad::1888"}}}`,
+			keyPath:  []string{"providers", "corp", "baseUrl"},
+		},
+		"the VM loopback": {
+			document: `{"providers":{"corp":{"baseUrl":"http://localhost:11434/v1"}}}`,
+			keyPath:  []string{"providers", "corp", "baseUrl"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := settingEffectAt(t, piPolicyName, test.document, test.keyPath...)
+			require.Equal(t, test.effect, effect.kind)
+			require.Equal(t, test.askAlways, effect.askAlways, effect.reason)
+			if test.reasonPart != "" {
+				require.Contains(t, effect.reason, test.reasonPart)
+			}
+			if test.effect == EffectHarmless {
+				require.Empty(t, effect.reason)
+			}
+		})
+	}
+
+	t.Run("the host-gateway effect quotes the endpoint host", func(t *testing.T) {
+		t.Parallel()
+		effect := settingEffectAt(t, piPolicyName,
+			`{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal:11434/v1"}}}`,
+			"providers", "corp", "baseUrl")
+		require.Equal(t, "host.microsandbox.internal:11434", effect.quoted)
+	})
+}
+
+// TestPiBuiltinAPIHostsPinTheirFirstAndUnknownIds pins the pinned host lookup
+// at both edges: the first entry resolves by its id and an unknown id names no
+// host.
+func TestPiBuiltinAPIHostsPinTheirFirstAndUnknownIds(t *testing.T) {
+	t.Parallel()
+	host, pinned := piBuiltinAPIHostOf("ant-ling")
+	require.True(t, pinned)
+	require.Equal(t, "api.ant-ling.com", host)
+	host, pinned = piBuiltinAPIHostOf("no-such-provider")
+	require.False(t, pinned)
+	require.Empty(t, host)
+}
+
+// TestPiModelInputsDecisionRefusesAWrongKindElement pins the kind check on a
+// list element the walk hands beside the input member, and a document whose
+// provider declares no models list.
+func TestPiModelInputsDecisionRefusesAWrongKindElement(t *testing.T) {
+	t.Parallel()
+	wrongKind := &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "text"}
+	document := piDocument(t, `{"providers":{"corp":{"models":[]}}}`)
+	require.Equal(t, refuse(ReasonValueOutsideDomain), piModelInputsDecision(
+		[]string{"providers", "corp", "models", "input"}, wrongKind,
+		&PolicyContext{Direction: TransferSeed, Document: document}))
+
+	missingModels := piDocument(t, `{"providers":{"corp":{}}}`)
+	text := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "text"}
+	require.Equal(t, allow(), piModelInputsDecision(
+		[]string{"providers", "corp", "models", "input"}, text,
+		&PolicyContext{Direction: TransferSeed, Document: missingModels}))
+}
+
+// TestPiBaseURLEffectIgnoresANonStringEndpoint pins the kind guard of the
+// endpoint effect: a non-string value stays undecided whatever its scalar
+// spells.
+func TestPiBaseURLEffectIgnoresANonStringEndpoint(t *testing.T) {
+	t.Parallel()
+	effect := piBaseURLEffect(
+		[]string{"providers", "corp", piModelsEndpointKey},
+		&configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "https://llm.example.net"},
+		nil,
+	)
+	require.Equal(t, undecided, effect)
+}
+
+// TestPiBuiltinRerouteKeyJudgesOnlyRemoteEndpoints pins the reroute refusal's
+// endpoint guard: an unparsable URL or a local endpoint is no reroute, a
+// different host on a pinned built-in id is one, and an unpinned built-in id
+// refuses every remote host.
+func TestPiBuiltinRerouteKeyJudgesOnlyRemoteEndpoints(t *testing.T) {
+	t.Parallel()
+	_, refused := piBuiltinRerouteKey("anthropic", true, "https://[bad::1888")
+	require.False(t, refused)
+	_, refused = piBuiltinRerouteKey("anthropic", true, "https://api.anthropic.com")
+	require.False(t, refused)
+	decision, refused := piBuiltinRerouteKey("anthropic", true, "https://gateway.example.net")
+	require.True(t, refused)
+	require.Equal(t, refuseOutsideDomain(piReroutedBuiltin), decision)
+	_, refused = piBuiltinRerouteKey("openrouter", true, "https://gateway.example.net")
+	require.True(t, refused)
+	_, refused = piBuiltinRerouteKey("anthropic", false, "https://gateway.example.net")
+	require.False(t, refused)
+}
+
+// TestPiKeyEndpointReportsNoEndpointBesideARerouteRefusal pins the pair the
+// key row reads: a reroute refusal carries no reviewed endpoint.
+func TestPiKeyEndpointReportsNoEndpointBesideARerouteRefusal(t *testing.T) {
+	t.Parallel()
+	document := piDocument(t, `{"providers":{"anthropic":{"baseUrl":"https://gateway.example.net"}}}`)
+	endpoint, refusal, ok := piKeyEndpoint(
+		&PolicyContext{Direction: TransferSeed, Document: document}, "anthropic")
+	require.NotNil(t, refusal)
+	require.False(t, ok)
+	require.Equal(t, piCredentialEndpoint{}, endpoint)
+}
+
+// TestPiPortRefusalLeavesANonSeedReferenceToTheWriteBack pins the direction
+// guard of the reference port refusal: only the seed refuses an undeclared
+// reference on an unintercepted port.
+func TestPiPortRefusalLeavesANonSeedReferenceToTheWriteBack(t *testing.T) {
+	t.Parallel()
+	document := piDocument(t, `{"providers":{"corp":{"baseUrl":"https://llm.example.net:8443/v1"}}}`)
+	reference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "$CORP_API_KEY"}
+	decision, refused := piPortRefusal(
+		&PolicyContext{Direction: TransferWriteBack, Document: document},
+		[]string{"providers", "corp", "apiKey"}, reference)
+	require.False(t, refused)
+	require.Equal(t, Decision{}, decision)
+}

@@ -575,19 +575,22 @@ func (c *checker) checkNightlyMSB() {
 	}
 	if !containsTrimmedLine(path, "fail-fast: false") {
 		c.report(
-			"msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)",
+			"msb.yml: the suite matrix is missing fail-fast: false (one job's failure must not cancel the others)",
 		)
 	}
 	if !containsTrimmedLine(
 		path,
-		`suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}`,
+		`matrix: ${{ fromJSON(inputs.suite == 'smoke' && '{"include":[{"suite":"smoke","shard":""}]}' || inputs.suite == 'journeys' && '{"include":[{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}' || '{"include":[{"suite":"smoke","shard":""},{"suite":"journeys","shard":"group-a"},{"suite":"journeys","shard":"group-b"}]}') }}`,
 	) {
 		c.report(
-			"msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)",
+			"msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run smoke and both journeys harness-group shards)",
 		)
 	}
 	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
 		c.report("msb.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")
+	}
+	if !containsTrimmedLine(path, "shard: ${{ matrix.shard }}") {
+		c.report("msb.yml: does not forward the matrix shard (shard: ${{ matrix.shard }} is missing)")
 	}
 	if !containsTrimmedLine(path, "cache-write: ${{ matrix.suite == 'smoke' }}") {
 		c.report(
@@ -615,16 +618,28 @@ func (c *checker) checkPullRequestMSB() {
 	c.checkMSBPRScope(content)
 	if !containsTrimmedLine(path, "fail-fast: false") {
 		c.report(
-			"msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)",
+			"msb-pr.yml: the suite matrix is missing fail-fast: false (one job's failure must not cancel the others)",
 		)
 	}
-	if !containsTrimmedLine(path, "suite: [smoke, journeys]") {
+	if !containsTrimmedLine(path, "shard: group-a") {
+		c.report("msb-pr.yml: the suite matrix is missing the group-a journeys shard")
+	}
+	if !containsTrimmedLine(path, "shard: group-b") {
+		c.report("msb-pr.yml: the suite matrix is missing the group-b journeys shard")
+	}
+	if !containsTrimmedLine(path, "- suite: smoke") {
 		c.report(
-			"msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)",
+			"msb-pr.yml: the suite matrix is missing the smoke entry (the PR signal must run the smoke suite as well)",
 		)
+	}
+	if !containsTrimmedLine(path, `shard: ""`) {
+		c.report(`msb-pr.yml: the smoke entry must carry an empty shard (shard: "" is missing)`)
 	}
 	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
 		c.report("msb-pr.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")
+	}
+	if !containsTrimmedLine(path, "shard: ${{ matrix.shard }}") {
+		c.report("msb-pr.yml: does not forward the matrix shard (shard: ${{ matrix.shard }} is missing)")
 	}
 }
 
@@ -677,8 +692,24 @@ func (c *checker) checkSharedMSBSuite() {
 	if blockMatches(content, workflowPermissionsPattern) {
 		c.report("msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)")
 	}
-	if !blockMatchesFixed(content, "name: msb-logs-${{ inputs.suite }}") {
-		c.report("msb-suite.yml: the suite logs artifact name does not include the suite (parallel jobs would collide)")
+	if !blockMatchesFixed(
+		content,
+		"name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}",
+	) {
+		c.report(
+			"msb-suite.yml: the suite logs artifact name does not include the suite and shard (parallel jobs would collide)",
+		)
+	}
+	if !blockMatchesFixed(content, "name: msb-journeys-report-${{ inputs.shard || 'all' }}") {
+		c.report(
+			"msb-suite.yml: the journeys report artifact name does not include the shard (parallel jobs would collide)",
+		)
+	}
+	if !blockMatchesFixed(content, "SHARD: ${{ inputs.shard }}") {
+		c.report("msb-suite.yml: the journeys step does not receive the shard input")
+	}
+	if !blockMatchesFixed(content, `SHARD="$SHARD"`) {
+		c.report("msb-suite.yml: the journeys step does not forward the shard to make")
 	}
 }
 

@@ -107,19 +107,23 @@ func (piProfile) AttachCommand(_ string, args []string) string {
 }
 
 // piConfigUnit is the config pi reads together from its agent directory, in
-// load order. models.json and mcp.json join the unit when the reviewed
-// transfer policies for them land; auth.json is pi's login store and stays
-// outside the unit on every path.
+// load order. mcp.json joins the unit when its reviewed transfer policy lands;
+// auth.json is pi's login store and stays outside the unit on every path.
 var piConfigUnit = ConfigUnit{
 	Dir:              piAgentDir,
-	Files:            []string{settingsFileName},
+	Files:            []string{settingsFileName, modelsFileName},
 	Managed:          settingsFileName,
 	ProviderKey:      "providers",
 	CredentialStores: []string{piAgentDir + "/" + piLoginFileName},
 	Retired:          nil,
 }
 
-// ConfigUnit returns the files pi reads together: its settings file.
+// modelsFileName is pi's provider file inside its agent dir.
+const modelsFileName = "models.json"
+
+// ConfigUnit returns the files pi reads together: its settings file and its
+// provider file. The models file holds no state pi writes back, so the managed
+// file stays the settings file.
 func (piProfile) ConfigUnit() ConfigUnit { return piConfigUnit }
 
 func (piProfile) VersionCmd() string { return "pi --version" }
