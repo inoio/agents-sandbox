@@ -161,6 +161,47 @@ func TestRunCIGuardsWorkingDirectoryFailure(t *testing.T) {
 	}
 }
 
+func TestRegisteredCIGuardsCommand(t *testing.T) {
+	var entry *command
+	for index := range commands {
+		if commands[index].name == "ci-guards" {
+			entry = &commands[index]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatal("ci-guards command is not registered")
+	}
+	var capturedRoot string
+	previousCheck := ciGuards
+	ciGuards = func(_ context.Context, _ devtoolgit.Runner, root string) []string {
+		capturedRoot = root
+		return nil
+	}
+	t.Cleanup(func() { ciGuards = previousCheck })
+	previousWorkingDirectory := workingDirectory
+	workingDirectory = func() (string, error) { return "/registered-root", nil }
+	t.Cleanup(func() { workingDirectory = previousWorkingDirectory })
+
+	var stdout, stderr bytes.Buffer
+	status := entry.run(commandContext{
+		ctx:    context.Background(),
+		args:   nil,
+		stdout: &stdout,
+		stderr: &stderr,
+		getenv: envMap(),
+	})
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	if capturedRoot != "/registered-root" {
+		t.Fatalf("checked root = %q, want /registered-root", capturedRoot)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+	}
+}
+
 func TestRunCIGuardsViolations(t *testing.T) {
 	cases := []struct {
 		name       string

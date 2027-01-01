@@ -878,6 +878,7 @@ ci-guards-check:
 
 # Test the guards checker itself (fixtures plus a self-check of this repo).
 ci-guards-check-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/ciguards/...
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CIGuards
 
 # Test the shell-portability checker itself (fixtures only: never touches this repo).
