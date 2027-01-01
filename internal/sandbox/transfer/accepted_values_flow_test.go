@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -152,13 +153,34 @@ func TestAnEndpointWarningNamesTheHost(t *testing.T) {
 	}
 }
 
+// TestAnEndpointOnALoopbackHostSaysItIsLocal pins that the loopback clause of
+// the endpoint warning states the local address as the cause: in the sandbox a
+// localhost address reaches the VM, not the host, so it asks the same way as
+// any unreviewed endpoint but names that instead.
+func TestAnEndpointOnALoopbackHostSaysItIsLocal(t *testing.T) {
+	t.Parallel()
+	for name, baseURL := range map[string]string{
+		"localhost":     "http://localhost:1234/v1",
+		"loopback ipv4": "http://127.0.0.1:1234/v1",
+		"loopback ipv6": "http://[::1]:1234/v1",
+	} {
+		endpoint, err := url.Parse(baseURL)
+		require.NoError(t, err, name)
+		result := review(t, opencode2TransferPolicy(), opencode2Endpoint("anthropic", baseURL))
+
+		require.Empty(t, result.Refusals, name)
+		require.Equal(t, AdviseNothing, result.Settings[0].Advice, name)
+		require.Equal(t, localEndpointWarning(endpoint.Host), result.Settings[0].Warning, name)
+	}
+}
+
 func TestOpencode2NamesAModelTheCatalogueDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	result := review(t, opencode2TransferPolicy(), opencode2Files(`{"model":"anthropic/claude-next-9-20990101"}`))
 
 	model := result.Settings[0]
 	require.Equal(t, AdviseTakeOver, model.Advice)
-	require.Equal(t, "a model the built-in catalogue does not list", model.Reason)
+	require.Equal(t, "a model not listed for this provider", model.Reason)
 	require.Equal(t, "anthropic/claude-next-9-20990101", model.Shown)
 }
 
@@ -489,13 +511,20 @@ func TestOpencode2DoesNotPrintADeclaredModelThatMayBeAToken(t *testing.T) {
 		setting := namedSetting(t, result, key)
 		require.Nil(t, setting.Refusal, key)
 		require.Equal(t, AdviseTakeOver, setting.Advice, key)
-		require.Equal(t, "a model the built-in catalogue does not list", setting.Reason, key)
+		require.Equal(t, "a model not listed for this provider", setting.Reason, key)
 		require.Empty(t, setting.Shown, key)
 	}
 }
 
 func foreignHostWarning(host string) string {
 	return "sends requests and any key to " + host + ", a host nobody reviewed for this provider"
+}
+
+// localEndpointWarning is the warning for an endpoint on a loopback host: in
+// the sandbox it reaches the VM, not the host.
+func localEndpointWarning(host string) string {
+	return "sends requests and any key to " +
+		host + ", a local address that in the sandbox does not reach the host"
 }
 
 func opencode2Endpoint(provider, baseURL string) []UnitFile {
@@ -597,29 +626,31 @@ func TestAnEndpointOnTheHostReviewedForItsProviderCarriesNoWarning(t *testing.T)
 func TestEveryHostOfAProviderWithoutAKnownHostIsUnreviewed(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		policy TransferPolicy
-		files  []UnitFile
-		host   string
+		policy  TransferPolicy
+		files   []UnitFile
+		host    string
+		warning func(host string) string
 	}{
 		"custom provider": {
 			opencode2TransferPolicy(), opencode2Endpoint("acme", "https://api.anthropic.com/v1"),
-			"api.anthropic.com",
+			"api.anthropic.com", foreignHostWarning,
 		},
 		"per-resource host": {
 			opencode2TransferPolicy(), opencode2Endpoint("azure", "https://acme.openai.azure.com/openai/v1"),
-			"acme.openai.azure.com",
+			"acme.openai.azure.com", foreignHostWarning,
 		},
 		"local endpoint": {
-			codexTransferPolicy(), codexEndpointFile("local", "http://localhost:11434/v1"), "localhost:11434",
+			codexTransferPolicy(), codexEndpointFile("local", "http://localhost:11434/v1"),
+			"localhost:11434", localEndpointWarning,
 		},
 		"another provider's host": {
 			opencode2TransferPolicy(), opencode2Endpoint("anthropic", "https://api.openai.com/v1"),
-			"api.openai.com",
+			"api.openai.com", foreignHostWarning,
 		},
 	} {
 		result := review(t, test.policy, test.files)
 
-		require.Equal(t, foreignHostWarning(test.host), result.Settings[0].Warning, name)
+		require.Equal(t, test.warning(test.host), result.Settings[0].Warning, name)
 		require.Equal(t, AdviseNothing, result.Settings[0].Advice, name)
 	}
 }

@@ -3,6 +3,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -261,11 +262,16 @@ func (r policyRow) havingWordValues(effects map[string]settingEffect, otherwise 
 
 // unreviewedEndpoint is the effect of an endpoint whose host nobody reviewed for
 // its provider, or whose path nobody reviewed. The host is written in ASCII, so
-// that no character hides another.
+// that no character hides another. A loopback host is stated as what it is: in
+// the sandbox it reaches the VM, not the host.
 func unreviewedEndpoint(host string, hostReviewed, pathReviewed bool) settingEffect {
 	warning := "sends requests and any key to " + inASCII(host)
 	if !hostReviewed {
-		warning += ", a host nobody reviewed for this provider"
+		if loopbackEndpointHost(host) {
+			warning += ", a local address that in the sandbox does not reach the host"
+		} else {
+			warning += ", a host nobody reviewed for this provider"
+		}
 	}
 	if !pathReviewed {
 		warning += ", at an unreviewed URL path"
@@ -273,6 +279,21 @@ func unreviewedEndpoint(host string, hostReviewed, pathReviewed bool) settingEff
 	effect := chosenEveryTime(warning)
 	effect.quoted = host
 	return effect
+}
+
+// loopbackEndpointHost reports whether the endpoint host is the DNS name
+// localhost or a loopback IP, spelled with or without a port.
+func loopbackEndpointHost(host string) bool {
+	name := host
+	if hostOnly, _, err := net.SplitHostPort(host); err == nil {
+		name = hostOnly
+	}
+	name = strings.Trim(name, "[]")
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	address := net.ParseIP(name)
+	return address != nil && address.IsLoopback()
 }
 
 // inASCII is text with every other character escaped.
