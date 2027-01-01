@@ -113,6 +113,11 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   `internal/git`, `lastPathSegment`'s `://` strip, its `>= 0` bounds, and its `+3` arithmetic are all masked by the
   following `LastIndex("/")` strip: for any URL containing `://` the scheme is discarded either way, so those mutants
   are equivalent and recorded, not killed. Check whether a subsequent operation already throws the mutated value away.
+- **`net/url` refuses only ASCII control characters, so a control-character guard beside `url.Parse` stays killable
+  in the C1 range.** `codexMCPServerURL`'s `IsSpace || IsControl` filter looked covered by its `\x7f` case, but
+  `url.Parse` already refuses every ASCII control, so the `IsControl` removal survived on U+0092: it parses, and
+  only the control check refuses. Kill the removal with a non-ASCII control character in the URL path — one that
+  is not `unicode.IsSpace`, since U+0085 NEL dies in the space sibling first.
 - **A stdlib guarantee can make one operand of a condition redundant; delete it, do not record it.** `strings.CutLast`
   returns an empty `name` whenever the separator is absent, so `if !found || name == "" || strings.Contains(name, "/")`
   is exactly `if name == "" || strings.Contains(name, "/")`. A line-scoped `disable` for the `!found` operand would also
