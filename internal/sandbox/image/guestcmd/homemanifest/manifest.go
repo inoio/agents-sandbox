@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Version is the manifest format version carried in the encoded document.
@@ -94,6 +95,9 @@ func walkDirectory(root, relative string, entries *[]Entry) error {
 		if relative != "" {
 			childPath = relative + "/" + child.Name()
 		}
+		if !utf8.ValidString(child.Name()) {
+			return fmt.Errorf("home manifest path %q is not valid UTF-8", childPath)
+		}
 		fullPath := filepath.Join(directory, child.Name())
 		info, err := lstatPath(fullPath)
 		if err != nil {
@@ -140,6 +144,9 @@ func describeEntry(childPath, fullPath string, info fs.FileInfo) (Entry, error) 
 		if err != nil {
 			return Entry{}, fmt.Errorf("read symlink %s: %w", childPath, err)
 		}
+		if err := validateSymlinkTarget(childPath, target); err != nil {
+			return Entry{}, err
+		}
 		entry.Kind = KindSymlink
 		entry.Target = target
 	default:
@@ -165,6 +172,9 @@ func fileDigest(filePath string) (string, error) {
 // Parse decodes and validates a manifest document, failing closed on any
 // malformed, unsafe, or unsupported content.
 func Parse(data []byte) (Manifest, error) {
+	if !utf8.Valid(data) {
+		return Manifest{}, errors.New("parse home manifest: document is not valid UTF-8")
+	}
 	var manifest Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("parse home manifest: %w", err)
@@ -237,8 +247,8 @@ func (e Entry) validate() error {
 			return fmt.Errorf("home manifest directory %q has a size", e.Path)
 		}
 	case KindSymlink:
-		if e.Target == "" {
-			return fmt.Errorf("home manifest symlink %q has no target", e.Path)
+		if err := validateSymlinkTarget(e.Path, e.Target); err != nil {
+			return err
 		}
 		if e.Digest != "" {
 			return fmt.Errorf("home manifest symlink %q has a digest", e.Path)
@@ -250,6 +260,19 @@ func (e Entry) validate() error {
 		return fmt.Errorf("home manifest entry %q has unknown kind %q", e.Path, e.Kind)
 	default:
 		return fmt.Errorf("home manifest entry %q has unknown kind %q", e.Path, e.Kind)
+	}
+	return nil
+}
+
+func validateSymlinkTarget(entryPath, target string) error {
+	if target == "" {
+		return fmt.Errorf("home manifest symlink %q has no target", entryPath)
+	}
+	if strings.ContainsRune(target, '\x00') {
+		return fmt.Errorf("home manifest symlink %q has a NUL byte in its target", entryPath)
+	}
+	if !utf8.ValidString(target) {
+		return fmt.Errorf("home manifest symlink %q has a target that is not valid UTF-8", entryPath)
 	}
 	return nil
 }
@@ -266,6 +289,9 @@ func validatePath(entryPath string) error {
 	}
 	if strings.ContainsRune(entryPath, '\x00') {
 		return fmt.Errorf("home manifest path %q contains a NUL byte", entryPath)
+	}
+	if !utf8.ValidString(entryPath) {
+		return fmt.Errorf("home manifest path %q is not valid UTF-8", entryPath)
 	}
 	for segment := range strings.SplitSeq(entryPath, "/") {
 		if segment == ".." {

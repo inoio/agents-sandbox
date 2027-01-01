@@ -585,8 +585,9 @@ func TestRealClientReadImageFileMissingImage(t *testing.T) {
 }
 
 // TestRealClientReadImageFileRemoveSurvivesContextCancel pins that the deferred
-// container removal uses a non-cancelled bounded context, so cancelling the
-// read does not leak the temporary container.
+// container removal attempt uses a non-cancelled bounded context, so cancelling
+// the read still attempts to remove the temporary container (the attempt is
+// best-effort, and its error is discarded).
 func TestRealClientReadImageFileRemoveSurvivesContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -618,6 +619,42 @@ func TestRealClientReadImageFileRemoveSurvivesContextCancel(t *testing.T) {
 	case <-removed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("temporary container was not removed after context cancellation")
+	}
+}
+
+// TestRealClientReadImageFileDiscardsRemoveError pins that the best-effort
+// container cleanup discards a daemon removal failure and still returns the
+// file bytes.
+func TestRealClientReadImageFileDiscardsRemoveError(t *testing.T) {
+	const wantData = `{"v":1}`
+	useMobyStubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.57/containers/create":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Id":"container-123"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.57/containers/container-123/archive":
+			w.Header().Set("X-Docker-Container-Path-Stat", "e30=")
+			w.Header().Set("Content-Type", "application/x-tar")
+			_, _ = w.Write(tarWithFile(t, "home-manifest.json", []byte(wantData)))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.57/containers/container-123":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"remove failed"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	got, err := (realDockerClient{}).ReadImageFile(
+		context.Background(),
+		"agents-sandbox/example:latest",
+		"/etc/agents-sandbox/home-manifest.json",
+	)
+	if err != nil {
+		t.Fatalf("ReadImageFile: %v", err)
+	}
+	if string(got) != wantData {
+		t.Errorf("ReadImageFile = %q, want %q", got, wantData)
 	}
 }
 

@@ -144,6 +144,28 @@ func TestWalkRejectsNonDirectoryRoot(t *testing.T) {
 	}
 }
 
+func TestWalkRejectsInvalidUTF8PathAndSymlinkTarget(t *testing.T) {
+	t.Run("path", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "x\xff"), []byte("x"), 0o600); err != nil {
+			t.Skipf("filesystem rejects invalid UTF-8 names: %v", err)
+		}
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("Walk error = %v, want invalid UTF-8 path error", err)
+		}
+	})
+
+	t.Run("symlink target", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Symlink("x\xff", filepath.Join(root, "link")); err != nil {
+			t.Skipf("filesystem rejects invalid UTF-8 symlink targets: %v", err)
+		}
+		if _, err := Walk(root); err == nil || !strings.Contains(err.Error(), "not valid UTF-8") {
+			t.Fatalf("Walk error = %v, want invalid UTF-8 symlink target error", err)
+		}
+	})
+}
+
 func TestEncodeIsCanonical(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	manifest := Manifest{
@@ -197,6 +219,24 @@ func TestEncodeIsCanonical(t *testing.T) {
 	}
 }
 
+func TestEncodeRoundTripsValidUTF8PathAndTarget(t *testing.T) {
+	manifest := Manifest{Version: Version, Entries: []Entry{
+		{Path: "caf\u00e9", Kind: KindDir, Mode: 0o755},
+		{Path: "caf\u00e9/l\u00eenk", Kind: KindSymlink, Mode: 0o777, Target: "../t\u00e4rget"},
+	}}
+	encoded, err := manifest.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !reflect.DeepEqual(parsed, manifest) {
+		t.Fatalf("Parse(Encode()) = %#v, want %#v", parsed, manifest)
+	}
+}
+
 func TestEncodeRejectsInvalidManifest(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -221,6 +261,24 @@ func TestEncodeRejectsInvalidManifest(t *testing.T) {
 			manifest: Manifest{Version: 1, Entries: []Entry{
 				{Path: "a", Kind: KindDir, Mode: 0o755},
 				{Path: "a", Kind: KindDir, Mode: 0o755},
+			}},
+		},
+		{
+			name: "invalid UTF-8 path",
+			manifest: Manifest{Version: 1, Entries: []Entry{
+				{Path: "x\xff", Kind: KindDir, Mode: 0o755},
+			}},
+		},
+		{
+			name: "invalid UTF-8 symlink target",
+			manifest: Manifest{Version: 1, Entries: []Entry{
+				{Path: "link", Kind: KindSymlink, Mode: 0o777, Target: "x\xff"},
+			}},
+		},
+		{
+			name: "NUL symlink target",
+			manifest: Manifest{Version: 1, Entries: []Entry{
+				{Path: "link", Kind: KindSymlink, Mode: 0o777, Target: "x\x00y"},
 			}},
 		},
 	}
@@ -393,6 +451,14 @@ func TestParseRejectsUnsafePath(t *testing.T) {
 			data: marshal(t, Manifest{Version: 1, Entries: []Entry{
 				{Path: "a\x00b", Kind: KindDir, Mode: 0o755},
 			}}),
+		},
+		{
+			name: "symlink target with NUL byte",
+			data: []byte(`{"v":1,"e":[{"p":"link","k":"symlink","m":511,"l":"x\u0000y"}]}`),
+		},
+		{
+			name: "document with invalid UTF-8",
+			data: []byte("{\"v\":1,\"e\":[{\"p\":\"x\xff\",\"k\":\"dir\",\"m\":493}]}"),
 		},
 		{
 			name: "malformed json",

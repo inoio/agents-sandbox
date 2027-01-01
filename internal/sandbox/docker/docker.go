@@ -167,15 +167,19 @@ func (realDockerClient) ImagePull(
 	return mobyClient.ImagePull(ctx, ref, opts)
 }
 
-// containerRemoveTimeout bounds the best-effort cleanup of the temporary
-// container ReadImageFile creates, so a cancelled read does not leak it.
+// containerRemoveTimeout bounds the best-effort removal attempt for the
+// temporary container ReadImageFile creates. A daemon error or timeout can
+// still leave the container behind; ReadImageFile discards the removal error.
 const containerRemoveTimeout = 10 * time.Second
 
 // ReadImageFile reads one regular file from the image's filesystem without
 // starting a container. It creates a stopped container from the image, copies
-// the file out as a tar archive, and force-removes the container even when the
-// read's context is cancelled. A missing file reports a Docker not-found error;
-// an absent image wraps ErrImageNotFound alongside Docker's not-found error.
+// the file out as a tar archive, and makes a bounded, best-effort attempt to
+// force-remove the container under a context detached from the caller, so
+// removal still runs when the read's context is cancelled; a removal failure
+// can leave the container behind and is discarded. A missing file reports a
+// Docker not-found error; an absent image wraps ErrImageNotFound alongside
+// Docker's not-found error.
 func (realDockerClient) ReadImageFile(
 	ctx context.Context,
 	imageRef, filePath string,
