@@ -1470,7 +1470,7 @@ func gitRun(tb testing.TB, dir string, args ...string) {
 	_ = testutil.RunGit(tb, dir, args...) //testenv:allow the ci-guards fixture stages a real git checkout
 }
 
-// ciGuardsFixture is a throwaway root whose four exempt-path sites agree.
+// ciGuardsFixture is a throwaway root whose three exempt-path sites agree.
 type ciGuardsFixture struct {
 	t    *testing.T
 	root string

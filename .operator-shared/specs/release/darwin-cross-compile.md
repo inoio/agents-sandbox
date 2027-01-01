@@ -79,7 +79,7 @@ neutral path — the project Dockerfile would still need a zig-dependent `RUN` t
 and that step misbehaves on any base image that does not ship zig (an empty `which zig` makes `$(dirname …)` resolve
 to `.`). It would also put the stubs in every user's runner-image context and fold them into `computeDockerfileID`,
 invalidating all cached runner images once and rebuilding every image on any future stub edit. A CI drift guard
-(a `ci/check-stubs.sh` + test pair, like `check-changelog.sh`) was considered and judged not worth it for three stable
+(a `ci/check-stubs.sh` + test pair, like the changelog check) was considered and judged not worth it for three stable
 files. The duplication is accepted; keep the two copies in sync by hand when a stub changes.
 
 Note the launcher's own build-context assets (`agents-sandbox-path.sh`, `msb-trust.sh`, `msb-trust.LICENSE`) *do*

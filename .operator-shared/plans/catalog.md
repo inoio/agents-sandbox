@@ -41,6 +41,3 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-31-opencode2-commands.md`
   - Description: Plan for #1407: opencode2 local MCP commands first, `cwd`/`environment` right after so the docs example imports, `formatter` entries next, scripts import last.
   - Read If: #1407 or #1458 step M; opencode2 strict-transfer `mcp`/`formatter` rows; the command offer; a per-profile hookcheck agent.
-- `plans/2027-01-01-check-changelog-devtool.md`, `plans/2027-01-01-check-changelog-devtool-plan.md`
-  - Description: Design and TDD plan for porting ci/check-changelog.sh to devtool check-changelog over internal/devtool/changelog.
-  - Read If: Porting check-changelog; changelog fragment shape, presence, slug, changed-status, dependency-bot exemption, or ci-guards exempt-set consolidation.

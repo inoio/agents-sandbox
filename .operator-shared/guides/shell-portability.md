@@ -28,7 +28,7 @@ different flag meaning, or a syntax error the review sees one round at a time.
   availability, and everything here is executed as bash, so it adds nothing.
 - **Semgrep / ast-grep** can encode the same patterns as custom rules, but either is a new build dependency for a
   short, curated list, and neither is present in CI (ast-grep happens to be in the dev image, not on the runner).
-  A small script in the style of `ci/check-changelog.sh` is cheaper, testable offline, and runs anywhere `git` and
+  A small script in the style of `ci/check-shell-portability.sh` is cheaper, testable offline, and runs anywhere `git` and
   `awk` do.
 - **actionlint** shellchecks each workflow `run:` block. Those blocks run on the Linux runner only, so workflow
   shell is out of scope here.
