@@ -237,9 +237,6 @@ func (collected *declarations) leaveOutNotRead(review transfer.ImportReview) {
 			Item: setting.Name, Reason: setting.Refusal.Explanation(), File: setting.File,
 		})
 	}
-	if len(names) == 0 {
-		return
-	}
 	collected.leftOut = review.LeftOutPaths
 	collected.leftOutNames = append(collected.leftOutNames, names...)
 	collected.leftOutSettings = append(collected.leftOutSettings, entries...)
