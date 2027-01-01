@@ -426,9 +426,9 @@ The default sandbox image has no Node.js. Hooks that call a Node script or a Nod
 your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one with
 the `# agents-sandbox:node` marker, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
-project, so if you commit it, your team gets Node in the image too. The next build copies the Node 24 of the pi image
-in at the marker; with `--no-rebuild` the hooks fail until you rebuild. Answer no and those hooks stay out, while the
-other chosen hooks are imported.
+project, so if you commit it, your team gets Node in the image too. The next build copies Node 24 from the
+`agents-sandbox-node` tool stage into the image at the marker; with `--no-rebuild` the hooks fail until you rebuild. Answer
+no and those hooks stay out, while the other chosen hooks are imported.
 
 The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
 checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
