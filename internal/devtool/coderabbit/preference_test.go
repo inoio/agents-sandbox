@@ -2,6 +2,7 @@ package coderabbit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestStackDepth(t *testing.T) {
 }
 
 func TestScoreBuckets(t *testing.T) {
-	stackCases := map[int]int{0: 0, 1: -2, 2: -4, 3: -6, 9: -6}
+	stackCases := map[int]int{-5: 0, -1: 0, 0: 0, 1: -2, 2: -4, 3: -6, 9: -6}
 	for depth, want := range stackCases {
 		if got := stackScore(depth); got != want {
 			t.Errorf("stackScore(%d) = %d, want %d", depth, got, want)
@@ -79,6 +80,10 @@ func TestFunctionalPaths(t *testing.T) {
 		"internal/devtool/coderabbit/sweep_test.go",
 		"test/helper.go",
 		"tests/helper.go",
+		"testdata/fixture.json",
+		"internal/component/test/helper.go",
+		"internal/component/tests/helper.go",
+		"internal/component/testdata/fixture.json",
 		"internal/testdata/fixture.json",
 		"web/foo.test.ts",
 		"web/foo.spec.ts",
@@ -88,11 +93,20 @@ func TestFunctionalPaths(t *testing.T) {
 			t.Errorf("isTestPath(%q) = false, want true", path)
 		}
 	}
-	if isTestPath("internal/devtool/coderabbit/sweep.go") {
-		t.Error("isTestPath(production file) = true, want false")
+	productionPaths := []string{
+		"internal/devtool/coderabbit/sweep.go",
+		"internal/contest/file.go",
+		"dir.test./file.go",
+		"main.go",
+	}
+	for _, path := range productionPaths {
+		if isTestPath(path) {
+			t.Errorf("isTestPath(%q) = true, want false", path)
+		}
 	}
 	got := functionalPaths([]string{
 		"internal/devtool/coderabbit/sweep_test.go",
+		"internal/component/tests/helper.go",
 		"internal/devtool/coderabbit/sweep.go",
 		"docs/guide.md",
 	})
@@ -128,12 +142,30 @@ func TestCompareContributionChangedSince(t *testing.T) {
 		}
 	})
 
-	t.Run("changed file counts its current lines", func(t *testing.T) {
+	t.Run("shrunk file counts only reverted lines", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
 		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 7)})
 		lines, semantic := current.changedSince(previous)
-		if lines != 7 || !semantic {
-			t.Fatalf("changedSince() = %d/%v, want 7/true", lines, semantic)
+		if lines != 3 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
+		}
+	})
+
+	t.Run("grown file counts only added lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 7)})
+		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 10)})
+		lines, semantic := current.changedSince(previous)
+		if lines != 3 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 3/true", lines, semantic)
+		}
+	})
+
+	t.Run("changed file with unchanged line count is semantic with zero delta", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
+		current := contribution(map[string]sweepFileContribution{"a.go": file("fp2", 10)})
+		lines, semantic := current.changedSince(previous)
+		if lines != 0 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
 		}
 	})
 
@@ -149,15 +181,66 @@ func TestCompareContributionChangedSince(t *testing.T) {
 		}
 	})
 
-	t.Run("removed file is semantic with zero added lines", func(t *testing.T) {
+	t.Run("added file with empty fingerprint counts its lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 10),
+			"b.go": file("", 4),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 4 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 4/true", lines, semantic)
+		}
+	})
+
+	t.Run("removed file counts reverted lines", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{
 			"a.go": file("fp1", 10),
 			"b.go": file("fp3", 4),
 		})
 		current := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
 		lines, semantic := current.changedSince(previous)
-		if lines != 0 || !semantic {
-			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		if lines != 4 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 4/true", lines, semantic)
+		}
+	})
+
+	t.Run("multiple changed files sum their deltas", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 10),
+			"b.go": file("fp1", 5),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 13),
+			"b.go": file("fp2", 8),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 6 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 6/true", lines, semantic)
+		}
+	})
+
+	t.Run("multiple added files sum their lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": file("fp3", 3),
+			"c.go": file("fp4", 3),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 6 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 6/true", lines, semantic)
+		}
+	})
+
+	t.Run("multiple removed files sum their lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"b.go": file("fp3", 3),
+			"c.go": file("fp4", 3),
+		})
+		current := contribution(map[string]sweepFileContribution{})
+		lines, semantic := current.changedSince(previous)
+		if lines != 6 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 6/true", lines, semantic)
 		}
 	})
 }
@@ -198,12 +281,122 @@ func TestCompareContributionAPI(t *testing.T) {
 		t.Fatal("distinct files should have distinct fingerprints")
 	}
 
-	failing := &compareFakeRunner{err: errors.New("compare failed")}
-	if _, err := compareContribution(context.Background(), failing, "main", "head"); err == nil {
-		t.Fatal("compareContribution() error = nil, want runner failure")
+	runnerError := errors.New("compare failed")
+	failing := &compareFakeRunner{err: runnerError}
+	if _, err := compareContribution(context.Background(), failing, "main", "head"); !errors.Is(err, runnerError) {
+		t.Fatalf("compareContribution() error = %v, want runner failure", err)
 	}
 	malformed := &compareFakeRunner{out: "not json"}
 	if _, err := compareContribution(context.Background(), malformed, "main", "head"); err == nil {
 		t.Fatal("compareContribution() error = nil, want malformed JSON failure")
 	}
+}
+
+func compareContributionPayload(t *testing.T, payload string) sweepContribution {
+	t.Helper()
+	contribution, err := compareContribution(
+		context.Background(),
+		&compareFakeRunner{out: payload},
+		"main",
+		"head",
+	)
+	if err != nil {
+		t.Fatalf("compareContribution() error = %v", err)
+	}
+	return contribution
+}
+
+func TestCompareContributionFingerprint(t *testing.T) {
+	filePayload := func(status, patch, sha string) string {
+		data, err := json.Marshal(map[string]any{
+			"files": []any{map[string]any{
+				"filename":  "a.go",
+				"status":    status,
+				"additions": 1,
+				"deletions": 1,
+				"patch":     patch,
+				"sha":       sha,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return string(data)
+	}
+
+	t.Run("shifted hunk offsets share a fingerprint", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		shifted := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -20,3 +20,3 @@\n-old\n+new", "sha1"),
+		)
+		if first.files["a.go"].fingerprint != shifted.files["a.go"].fingerprint {
+			t.Fatalf(
+				"fingerprints differ across hunk offsets: %q vs %q",
+				first.files["a.go"].fingerprint,
+				shifted.files["a.go"].fingerprint,
+			)
+		}
+		lines, semantic := shifted.changedSince(first)
+		if lines != 0 || semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/false", lines, semantic)
+		}
+	})
+
+	t.Run("changed added content changes the fingerprint", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		changed := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+other", "sha1"),
+		)
+		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
+			t.Fatal("fingerprints should differ when added content changes")
+		}
+	})
+
+	t.Run("changed status changes the fingerprint", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		changed := compareContributionPayload(
+			t,
+			filePayload("added", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
+			t.Fatal("fingerprints should differ when status changes")
+		}
+	})
+
+	t.Run("binary files without patch compare blob SHA", func(t *testing.T) {
+		first := compareContributionPayload(t, filePayload("modified", "", "sha1"))
+		same := compareContributionPayload(t, filePayload("modified", "", "sha1"))
+		changed := compareContributionPayload(t, filePayload("modified", "", "sha2"))
+		if first.files["a.go"].fingerprint != same.files["a.go"].fingerprint {
+			t.Fatal("identical binary blobs should share a fingerprint")
+		}
+		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
+			t.Fatal("different binary blob SHAs should differ in fingerprint")
+		}
+	})
+
+	t.Run("patch present ignores blob SHA", func(t *testing.T) {
+		first := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -1 +1 @@\n-old\n+new", "sha1"),
+		)
+		changed := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -1 +1 @@\n-old\n+new", "sha2"),
+		)
+		if first.files["a.go"].fingerprint != changed.files["a.go"].fingerprint {
+			t.Fatal("text patch fingerprint should not include the blob SHA")
+		}
+	})
 }

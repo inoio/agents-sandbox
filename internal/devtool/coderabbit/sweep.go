@@ -325,22 +325,15 @@ func (r *sweepRun) discoverCandidates() int {
 			continue
 		}
 		ready := hasLabel(pullRequest.Labels, reviewReadyLabel)
+		//exhaustruct:ignore // unset preference fields keep their zero values
 		r.candidates = append(r.candidates, sweepCandidate{
-			number:           pullRequest.Number,
-			head:             pullRequest.HeadRefOid,
-			base:             pullRequest.BaseRefName,
-			ready:            ready,
-			commentTrigger:   ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
-			changedFiles:     pullRequest.ChangedFiles,
-			depth:            stackDepth(pullRequest.BaseRefName, openBases),
-			lastReviewedHead: "",
-			headEpoch:        0,
-			score: sweepScore{
-				stack:      0,
-				functional: 0,
-				semantic:   0,
-				diff:       0,
-			},
+			number:         pullRequest.Number,
+			head:           pullRequest.HeadRefOid,
+			base:           pullRequest.BaseRefName,
+			ready:          ready,
+			commentTrigger: ready || !sweepBaseAllowsLabel(pullRequest.BaseRefName),
+			changedFiles:   pullRequest.ChangedFiles,
+			depth:          stackDepth(pullRequest.BaseRefName, openBases),
 		})
 	}
 	return 0
@@ -762,6 +755,7 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 			continue
 		}
 		at, err := parseTimestamp(review.SubmittedAt)
+		// gomutants:disable-next-line BRANCH_IF reason="parseTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestEpoch of -1, so letting it fall through selects nothing"
 		if err != nil {
 			continue
 		}
@@ -778,7 +772,8 @@ func latestReviewedHead(reviews []gh.Review, comments []gh.IssueComment) string 
 		if commit == "" {
 			continue
 		}
-		at, err := parseTimestamp(comment.CreatedAt)
+		at, err := commentTimestamp(comment)
+		// gomutants:disable-next-line BRANCH_IF reason="commentTimestamp returns the zero time on error, whose Unix epoch precedes the initial latestEpoch of -1, so letting it fall through selects nothing"
 		if err != nil {
 			continue
 		}

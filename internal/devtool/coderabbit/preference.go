@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -40,22 +39,14 @@ func (score sweepScore) breakdown() string {
 
 func stackDepth(base string, openBases map[string]string) int {
 	depth := 0
-	visited := map[string]bool{}
-	for {
-		if sweepBaseAllowsLabel(base) {
-			return depth
-		}
-		if depth >= sweepStackDepthCap || visited[base] {
+	for !sweepBaseAllowsLabel(base) {
+		if depth >= sweepStackDepthCap {
 			return sweepStackDepthCap
 		}
-		visited[base] = true
-		parent, ok := openBases[base]
-		if !ok {
-			return sweepStackDepthCap
-		}
+		base = openBases[base]
 		depth++
-		base = parent
 	}
+	return depth
 }
 
 func stackScore(depth int) int {
@@ -102,12 +93,13 @@ func isTestPath(path string) bool {
 		strings.Contains(base, ".spec.") {
 		return true
 	}
-	if strings.HasPrefix(path, "test/") ||
-		strings.HasPrefix(path, "tests/") ||
-		strings.HasPrefix(path, "testdata/") {
-		return true
+	for component := range strings.SplitSeq(path, "/") {
+		switch component {
+		case "test", "tests", "testdata":
+			return true
+		}
 	}
-	return slices.Contains(strings.Split(path, "/"), "testdata")
+	return false
 }
 
 func functionalPaths(paths []string) []string {
@@ -147,6 +139,7 @@ func compareContribution(
 			Additions int    `json:"additions"`
 			Deletions int    `json:"deletions"`
 			Patch     string `json:"patch"`
+			SHA       string `json:"sha"`
 		} `json:"files"`
 	}
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
@@ -158,8 +151,12 @@ func compareContribution(
 	}
 	for _, file := range payload.Files {
 		lines := file.Additions + file.Deletions
+		fingerprint := file.Status + "\x00" + normalizedPatch(file.Patch)
+		if file.Patch == "" {
+			fingerprint += "\x00" + file.SHA
+		}
 		contribution.files[file.Filename] = sweepFileContribution{
-			fingerprint: file.Status + "\x00" + file.Patch,
+			fingerprint: fingerprint,
 			lines:       lines,
 		}
 		contribution.totalLines += lines
@@ -167,23 +164,36 @@ func compareContribution(
 	return contribution, nil
 }
 
-func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
-	semantic := len(current.files) != len(previous.files)
-	for filename, file := range current.files {
-		oldFile, ok := previous.files[filename]
-		if !ok || oldFile.fingerprint != file.fingerprint {
-			semantic = true
+func normalizedPatch(patch string) string {
+	lines := strings.Split(patch, "\n")
+	for index, line := range lines {
+		if strings.HasPrefix(line, "@@") {
+			lines[index] = "@@"
 		}
 	}
-	if !semantic {
-		return 0, false
-	}
+	return strings.Join(lines, "\n")
+}
+
+func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
+	semantic := false
 	lines := 0
 	for filename, file := range current.files {
 		oldFile, ok := previous.files[filename]
-		if !ok || oldFile.fingerprint != file.fingerprint {
+		if !ok {
+			semantic = true
 			lines += file.lines
+			continue
+		}
+		if oldFile.fingerprint != file.fingerprint {
+			semantic = true
+			lines += max(file.lines-oldFile.lines, oldFile.lines-file.lines)
 		}
 	}
-	return lines, true
+	for filename, oldFile := range previous.files {
+		if _, ok := current.files[filename]; !ok {
+			semantic = true
+			lines += oldFile.lines
+		}
+	}
+	return lines, semantic
 }
