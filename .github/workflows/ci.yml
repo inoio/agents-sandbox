@@ -50,6 +50,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       harness: ${{ steps.filter.outputs.harness }}
+      image: ${{ steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -72,6 +73,7 @@ jobs:
           set -euo pipefail
           code=false
           harness=false
+          image=false
           # `--no-renames` is load-bearing: git's rename detection is on by
           # default, so without it `--name-only` prints only the destination of
           # a detected rename — `git mv internal/foo/bar.go .agents-sandbox/bar.go`
@@ -88,20 +90,24 @@ jobs:
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
+            image="$(sed -n 's/^image=//p' <<<"$output")"
           else
             # Fail closed: an undecidable base or a failed diff runs everything.
             code=true
             harness=true
+            image=true
           fi
           # A release tag always runs the full set: a force-updated tag can carry
           # a resolvable `before`, and no release may skip a required check's work.
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             harness=true
+            image=true
           fi
           {
             echo "code=$code"
             echo "harness=$harness"
+            echo "image=$image"
           } >> "$GITHUB_OUTPUT"
 
   # Required check. Presence is a pull-request gate: `main` and `release/*`
@@ -507,10 +513,11 @@ jobs:
 
   integration-cache-writer:
     name: integration (docker build, cache writer)
-    # The single writer of the GHCR build cache: a code-affecting main push
-    # imports the previous chain and re-exports only the changed layers; the cold
-    # build is proven by the nightly `integration-fresh` job and the release
-    # tag. It is a separate job so
+    # The single writer of the GHCR build cache: a main push that can change the
+    # rendered image bytes imports the previous chain and re-exports only the
+    # changed layers; a stale cache costs build time, while the nightly
+    # `integration-fresh` job and release tags prove uncached builds. It is a
+    # separate job so
     # `packages: write` is confined here — a PR, tag, or dispatch run gets the
     # read-only `integration` job above and cannot overwrite the shared cache.
     # This job carries the main push's build; the required
@@ -520,7 +527,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.code != 'false'
+      needs.changes.outputs.code != 'false' && needs.changes.outputs.image == 'true'
     permissions:
       contents: read
       packages: write

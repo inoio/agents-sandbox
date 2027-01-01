@@ -403,6 +403,13 @@ fi
 if ! contains_trimmed_line "$CLASSIFY_GO" 'if code || docsPattern.MatchString(path) {'; then
   report "internal/devtool/classify/classify.go: exec derivation line 'if code || docsPattern.MatchString(path) {' is missing"
 fi
+image_pattern="$(raw_constant "$CLASSIFY_RULES" ImagePattern || true)"
+if [[ "$image_pattern" != '^(internal/sandbox/image/|internal/agent/|internal/sandbox/guest/|internal/sandbox/mounts/)' ]]; then
+  report "internal/devtool/classify/rules.go: ImagePattern must be '^(internal/sandbox/image/|internal/agent/|internal/sandbox/guest/|internal/sandbox/mounts/)' (found '${image_pattern}')"
+fi
+if ! contains_trimmed_line "$CLASSIFY_GO" 'if imagePattern.MatchString(path) {'; then
+  report "internal/devtool/classify/classify.go: image derivation line 'if imagePattern.MatchString(path) {' is missing"
+fi
 
 # The changelog rule's extra exemption is easy to drop by accident; keep it.
 changelog_content="$(<"$CHANGELOG_CHECK")"
@@ -491,7 +498,7 @@ fi
 
 # --- Fast-path and fail-closed workflow invariants. ---------------------------
 #
-# The `changes` gate emits two outputs, `code` and `harness`, all derived from the
+# The `changes` gate emits three outputs, `code`, `harness`, and `image`, all derived from the
 # shared `ci/event-base.sh` base and classified by the tested
 # `internal/devtool/classify` package through `devtool classify-changes`: the Go jobs gate on `merge_group || code`, as do the
 # integration jobs. These invariants tie that shape down. A job that re-inlines
@@ -763,7 +770,7 @@ fi
 # `before`, so a diff that looks execution-inert could otherwise skip a required
 # check's work on a release.
 has_token "$changes_block" 'refs/tags/' \
-  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true and harness=true)"
+  "ci.yml: 'changes' is missing the forced-full-set rule refs/tags/ (a release tag must force code=true, harness=true, and image=true)"
 
 # The `harness` output gates the KVM-only msb suite. The gate job must expose it
 # and the classify step must parse it; the msb PR workflow re-runs the same
@@ -773,6 +780,32 @@ has_token "$changes_block" 'harness: ${{ steps.filter.outputs.harness }}' \
   "ci.yml: 'changes' does not expose the harness output"
 has_token "$changes_block" 's/^harness=//p' \
   "ci.yml: 'changes' does not parse the classifier's harness output"
+# shellcheck disable=SC2016 # the workflow expression is literal text, not a shell expansion.
+has_token "$changes_block" 'image: ${{ steps.filter.outputs.image }}' \
+  "ci.yml: 'changes' does not expose the image output"
+has_token "$changes_block" 's/^image=//p' \
+  "ci.yml: 'changes' does not parse the classifier's image output"
+has_token "$changes_block" 'image=false' \
+  "ci.yml: 'changes' does not initialize image=false"
+has_token "$changes_block" 'echo "image=$image"' \
+  "ci.yml: 'changes' does not write the image output"
+changes_fail_closed="$(awk '
+  /if base=.*&&.*git diff/ { in_classify = 1 }
+  in_classify && /^[[:space:]]*else[[:space:]]*$/ { in_else = 1; next }
+  in_else && /^[[:space:]]*fi[[:space:]]*$/ { exit }
+  in_else { print }
+' <<<"$changes_block")"
+if ! block_matches "$changes_fail_closed" '^[[:space:]]*image=true[[:space:]]*$'; then
+  report "ci.yml: 'changes' fail-closed branch is missing image=true"
+fi
+changes_tag_block="$(awk '
+  /refs\/tags\/\*/ && /if \[\[/ { in_tag = 1; next }
+  in_tag && /^[[:space:]]*fi[[:space:]]*$/ { exit }
+  in_tag { print }
+' <<<"$changes_block")"
+if ! block_matches "$changes_tag_block" '^[[:space:]]*image=true[[:space:]]*$'; then
+  report "ci.yml: 'changes' refs/tags/ branch is missing image=true"
+fi
 
 # The four Go jobs depend on the changes gate.
 for job in lint test race deadcode; do
@@ -1146,6 +1179,8 @@ fi
 # clobber the shared GHCR tag a main push owns.
 has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/main'" \
   "ci.yml: 'integration-cache-writer' if: is missing github.ref == 'refs/heads/main' (the build cache must keep exactly one writer, a main push)"
+has_token "$(job_block integration-cache-writer)" "needs.changes.outputs.image == 'true'" \
+  "ci.yml: 'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true' (the build cache writes only image-affecting changes)"
 
 # The reader's release-push clause must carry the same `code` gate as the main
 # push's build, so a docs-only release push skips a build. The whole-block token

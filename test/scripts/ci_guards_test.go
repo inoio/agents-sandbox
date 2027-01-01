@@ -203,6 +203,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "DocsPattern")
 	})
 
+	t.Run("rules.go ImagePattern drifting", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"internal/devtool/classify/rules.go",
+			"internal/sandbox/mounts/",
+			"internal/sandbox/mount/",
+		)
+		ciGuardsExpect(t, f.root, 1, "ImagePattern")
+	})
+
 	t.Run("classify.go exec derivation mutated", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -381,6 +392,27 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/ci.yml", "s/^harness=//p", false)
 		ciGuardsExpect(t, f.root, 1, "does not parse the classifier's harness output")
+	})
+
+	t.Run("changes dropping the image output", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "image: ${{ steps.filter.outputs.image }}", false)
+		ciGuardsExpect(t, f.root, 1, "does not expose the image output")
+	})
+
+	t.Run("changes dropping the image parse", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "s/^image=//p", false)
+		ciGuardsExpect(t, f.root, 1, "does not parse the classifier's image output")
+	})
+
+	t.Run("changes fail-closed not forcing image", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/ci.yml", "image=true", true)
+		ciGuardsExpect(t, f.root, 1, "fail-closed branch is missing image=true")
 	})
 
 	t.Run("changes hiding a failed diff behind || true", func(t *testing.T) {
@@ -943,6 +975,18 @@ func TestCIGuards(t *testing.T) {
 			"startsWith(github.ref, 'refs/heads/')",
 		)
 		ciGuardsExpect(t, f.root, 1, "refs/heads/main")
+	})
+
+	t.Run("cache writer dropping the image gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"integration-cache-writer",
+			" && needs.changes.outputs.image == 'true'",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'integration-cache-writer' if: is missing needs.changes.outputs.image == 'true'")
 	})
 
 	t.Run("release-push clause dropping the code gate", func(t *testing.T) {
@@ -1916,6 +1960,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       harness: ${{ steps.filter.outputs.harness }}
+      image: ${{ steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1933,20 +1978,25 @@ jobs:
           set -euo pipefail
           code=false
           harness=false
+          image=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
             output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
+            image="$(sed -n 's/^image=//p' <<<"$output")"
           else
             code=true
             harness=true
+            image=true
           fi
           if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
             code=true
             harness=true
+            image=true
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "harness=$harness" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   changelog:
     name: changelog
@@ -2067,7 +2117,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.code != 'false'
+      needs.changes.outputs.code != 'false' && needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2146,6 +2196,7 @@ const (
 	InertPattern = ` + "`" + `^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$` + "`" + `
 	DocsPattern = ` + "`" + `^docs/` + "`" + `
 	HarnessPattern = ` + "`" + `^(cmd/agents-sandbox/)|^go\.(mod|sum)$` + "`" + `
+	ImagePattern = ` + "`" + `^(internal/sandbox/image/|internal/agent/|internal/sandbox/guest/|internal/sandbox/mounts/)` + "`" + `
 )
 `
 
@@ -2163,8 +2214,11 @@ func Paths(paths []string) Result {
 		if code || docsPattern.MatchString(path) {
 			exec = true
 		}
+		if imagePattern.MatchString(path) {
+			image = true
+		}
 	}
-	return Result{Code: code, Exec: exec}
+	return Result{Code: code, Exec: exec, Image: image}
 }
 `
 
