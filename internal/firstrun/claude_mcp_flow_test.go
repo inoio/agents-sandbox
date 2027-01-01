@@ -275,3 +275,37 @@ func TestSetupClaudeMCPDocumentReadsTheProjectionAndRejectsBrokenFiles(t *testin
 	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "claude/settings-extra.json", `{"theme":"dark"}`)
 	require.NoError(t, writer.checkSetupSeed(paths, hostHome))
 }
+
+func TestStrictSeedAddsTheStateFileFromTheInjectedEnvironment(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+	configDir := filepath.Join(hostHome, "claude-meta")
+	writeClaudeStateUnder(t, hostHome, configDir,
+		`{"mcpServers":{"docs":{"type":"http","url":"https://docs.example/mcp"}}}`)
+	t.Setenv(claudeConfigDirVar, "")
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome,
+		Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	statePath := filepath.Join(configDir, claudeStateFile)
+	require.NotContains(t, facts.HostFiles, statePath)
+	var offers []SummaryOffer
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			offers = append(offers, offer)
+			return takeEverySetting(offer)
+		},
+		LookupEnv: hostEnvironment(map[string]string{claudeConfigDirVar: configDir}),
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	offered := false
+	for _, setting := range offers[0].Review(nil, nil).Settings {
+		if setting.Name == "mcpServers.docs" {
+			offered = true
+		}
+	}
+	require.True(t, offered, "the summary offers the state file's servers")
+}

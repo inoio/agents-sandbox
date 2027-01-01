@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -143,14 +145,63 @@ func TestAnnotateClaudeMCPScopesNamesEachServerAndItsRefusal(t *testing.T) {
 				},
 				Shown: "x",
 			},
+			{File: "/h/.claude.json", Paths: nil},
+			{File: "/h/.claude.json", Paths: [][]string{{"other", "docs"}}},
 		},
 		LeftOutPaths: nil, Refusals: nil, PlainTextProviders: nil, PlainTextCollisions: nil,
 	}
 	annotated := annotateClaudeMCPScopes(review,
 		map[string]string{"docs": "local", "bad": "user", "bad2": "user"})
 
-	require.Equal(t, "https://docs.example/mcp (local scope)", annotated.Settings[3].Shown)
-	require.Equal(t, "user scope", annotated.Settings[4].Refusal.Meaning)
-	require.Equal(t, "has a member (user scope)", annotated.Settings[5].Refusal.Meaning)
-	require.Equal(t, "x (user scope)", annotated.Settings[5].Shown)
+	require.Equal(t, transfer.ImportReview{
+		Settings: []transfer.ImportSetting{
+			{File: "/other/settings.json", Paths: [][]string{{claudeMCPServersKey, "docs"}}},
+			{File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey}}},
+			{File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "unknown"}}},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "docs"}},
+				Shown: "https://docs.example/mcp (local scope)",
+			},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "bad"}},
+				Shown:   "user scope",
+				Refusal: &transfer.TransferRefusal{Reason: transfer.ReasonValueOutsideDomain, Meaning: "user scope"},
+			},
+			{
+				File: "/h/.claude.json", Paths: [][]string{{claudeMCPServersKey, "bad2"}},
+				Refusal: &transfer.TransferRefusal{
+					Reason: transfer.ReasonValueOutsideDomain, Meaning: "has a member (user scope)",
+				},
+				Shown: "x (user scope)",
+			},
+			{File: "/h/.claude.json", Paths: nil},
+			{File: "/h/.claude.json", Paths: [][]string{{"other", "docs"}}},
+		},
+		LeftOutPaths: nil, Refusals: nil, PlainTextProviders: nil, PlainTextCollisions: nil,
+	}, annotated)
+	require.Equal(t, review, annotateClaudeMCPScopes(review, nil))
+}
+
+func TestClaudeMCPProjectionScopesRequiresEveryGuardAndAServer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+	run := func(agentName string, strict bool, paths configpaths.ConfigPaths, hostHome string) seedRun {
+		return seedRun{agentName: agentName, strict: strict, paths: paths, hostHome: hostHome}
+	}
+
+	require.Equal(
+		t,
+		map[string]string{"docs": "user"},
+		run(claudeCodeName, true, paths, hostHome).claudeMCPProjectionScopes(),
+	)
+	require.Nil(t, run(claudeCodeName, true, paths, t.TempDir()).claudeMCPProjectionScopes())
+	require.Nil(t, run("opencode2", true, paths, hostHome).claudeMCPProjectionScopes())
+	require.Nil(t, run(claudeCodeName, false, paths, hostHome).claudeMCPProjectionScopes())
+	require.Nil(t, run(claudeCodeName, true, nil, hostHome).claudeMCPProjectionScopes())
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	writeClaudeState(t, cwd, `{"mcpServers":{"docs":{"command":"npx"}}}`)
+	require.Nil(t, run(claudeCodeName, true, paths, "").claudeMCPProjectionScopes())
 }

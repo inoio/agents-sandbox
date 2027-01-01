@@ -145,7 +145,6 @@ func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) er
 	for _, path := range f.HostFiles {
 		if f.Agent == claudeCodeName && isClaudeStatePath(hostRelativePath(hostHome, path)) {
 			if document := setupClaudeMCPDocument(path, paths.WorkspaceRoot()); document != nil {
-				transfer.RemoveUntransferred(policy, document)
 				candidates = append(candidates, document)
 			}
 			continue
@@ -310,10 +309,7 @@ func setupGroup(policy transfer.TransferPolicy, key string) string {
 // setupClaudeMCPDocument parses the projected MCP document without reading the
 // rest of the host state file.
 func setupClaudeMCPDocument(hostPath, projectRoot string) *configdecode.TransferDocument {
-	content, ok := claudeMCPProjectionForMember(hostPath, projectRoot)
-	if !ok {
-		return nil
-	}
+	content, _ := claudeMCPProjectionForMember(hostPath, projectRoot)
 	return parseClaudeMCPDocument(content)
 }
 

@@ -140,7 +140,7 @@ func hostFilesForRules(
 func claudeMCPHostFile(hostHome string, paths configpaths.ConfigPaths) (hostFile, bool) {
 	statePath := claudeStateHostPath(hostHome, claudeConfigDirFromHost(nil))
 	projection := readClaudeMCPProjection(statePath, paths.WorkspaceRoot())
-	if projection.serverCount == 0 || projection.unreadable || projection.missing {
+	if projection.serverCount == 0 {
 		return hostFile{}, false
 	}
 	return hostFile{rel: claudeStateFile, path: statePath, data: projection.content}, true

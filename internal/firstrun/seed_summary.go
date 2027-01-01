@@ -308,9 +308,6 @@ func (run seedRun) claudeMCPProjectionScopes() map[string]string {
 // annotateClaudeMCPScopes names each projected MCP server's scope on its
 // summary line and in the refusal shown for a left-out server.
 func annotateClaudeMCPScopes(review transfer.ImportReview, scopes map[string]string) transfer.ImportReview {
-	if len(scopes) == 0 {
-		return review
-	}
 	settings := slices.Clone(review.Settings)
 	for index := range settings {
 		setting := &settings[index]

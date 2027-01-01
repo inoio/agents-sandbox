@@ -641,10 +641,8 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 		if f.StrictTransfer && f.Agent == claudeCodeName && isClaudeStatePath(path) {
 			// The state file is walked as the projected MCP server document;
 			// the rest of it never leaves the host.
-			if _, known := configdecode.FormatFor(path); known {
-				candidates = append(candidates, seedCandidate{hostPath: hostPath, path: path})
-				continue
-			}
+			candidates = append(candidates, seedCandidate{hostPath: hostPath, path: path})
+			continue
 		}
 		if path == codexHooksPath {
 			// The hooks are reviewed apart from the config.

@@ -808,10 +808,7 @@ func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
 	if _, ok := remoteMCPHost(node); !ok {
 		return nil, false
 	}
-	endpoint, err := url.Parse(node.Scalar)
-	if err != nil {
-		return nil, false
-	}
+	endpoint, _ := url.Parse(node.Scalar)
 	return endpoint, true
 }
 

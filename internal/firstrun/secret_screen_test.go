@@ -77,6 +77,95 @@ func TestSecretScreenScreensAResolvedProjectionVariableAndIgnoresAnUnsetRun(t *t
 	require.Empty(t, unreadable)
 	require.Contains(t, screen.variablesIn([]byte("project-token-value")), "PROJECT_TOKEN")
 	require.Equal(t, secretScreen(nil),
-		(seedRun{}).screenClaudeMCPProjection(secretScreen(nil), hostHome, policy),
+		(seedRun{}).screenClaudeMCPProjection(secretScreen(nil), hostHome),
 		"a run without paths screens nothing")
+}
+
+func claudeProjectionScreenRun(agentName string, strict bool, paths configpaths.ConfigPaths, hostHome string) seedRun {
+	return seedRun{
+		agentName: agentName, paths: paths, hostHome: hostHome, strict: strict,
+		profile: nil, slug: "widget-abc", scopeDir: "", targetDir: "", conflicted: nil,
+		reopenSetup: false, managedCopyOf: nil, plannedSources: nil, skillAnswers: nil,
+		setupSnippets: nil, leftOut: nil, hooks: nil, plugins: nil, commands: nil,
+		hookScripts: nil, lookupEnv: nil,
+	}
+}
+
+func TestSecretScreenOfScreensTheClaudeMCPProjectionOnlyForStrictClaude(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	const credential = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hostHome := t.TempDir()
+	writeClaudeState(t, hostHome, `{"mcpServers":{"tools":{"command":"npx",`+
+		`"env":{"GITHUB_TOKEN":"`+credential+`"}}}}`)
+	policy, ok := transfer.PolicyFor("claude-code")
+	require.True(t, ok)
+
+	for name, test := range map[string]struct {
+		agentName string
+		strict    bool
+		want      bool
+	}{
+		"strict claude-code":    {claudeCodeName, true, true},
+		"heuristic claude-code": {claudeCodeName, false, false},
+		"another agent":         {"opencode2", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := claudeProjectionScreenRun(test.agentName, test.strict, paths, hostHome)
+
+			screen, unreadable := run.secretScreenOf(hostHome, policy)
+
+			require.Empty(t, unreadable)
+			require.Equal(t, test.want,
+				len(screen.variablesIn([]byte(credential))) > 0)
+		})
+	}
+}
+
+func TestSecretScreenClaudeMCPProjectionKeepsItsIncomingScreenAndGuards(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	incoming := secretScreen{{variable: "KEEP", value: "keep-value"}}
+
+	require.Equal(t, incoming,
+		(seedRun{}).screenClaudeMCPProjection(incoming, t.TempDir()))
+
+	const credential = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hostHome := t.TempDir()
+	t.Chdir(hostHome)
+	writeClaudeState(t, hostHome, `{"mcpServers":{"tools":{"command":"npx",`+
+		`"env":{"GITHUB_TOKEN":"`+credential+`"}}}}`)
+	run := claudeProjectionScreenRun(claudeCodeName, true, paths, "")
+	require.Equal(t, incoming, run.screenClaudeMCPProjection(incoming, ""))
+}
+
+func TestSecretScreenClaudeMCPProjectionScreensNamedAndSearchedCredentials(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	policy, ok := transfer.PolicyFor("claude-code")
+	require.True(t, ok)
+	for name, test := range map[string]struct {
+		state string
+		value string
+	}{
+		"named value under a secret-shaped key": {
+			`{"mcpServers":{"tools":{"command":"npx","apiKey":{"value":"plainliteralvalue"}}}}`,
+			"plainliteralvalue",
+		},
+		"searched value under a safe env key": {
+			`{"mcpServers":{"tools":{"command":"npx","env":{"FOO":"abcdefgh123"}}}}`,
+			"abcdefgh123",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostHome := t.TempDir()
+			writeClaudeState(t, hostHome, test.state)
+			run := claudeProjectionScreenRun(claudeCodeName, true, paths, hostHome)
+
+			screen, unreadable := run.secretScreenOf(hostHome, policy)
+
+			require.Empty(t, unreadable)
+			require.Contains(t, screen.variablesIn([]byte(test.value)), unnamedSource)
+		})
+	}
 }

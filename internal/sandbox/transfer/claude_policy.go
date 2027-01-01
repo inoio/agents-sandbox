@@ -512,7 +512,7 @@ func claudeMCPServerEntryDecision(node *configdecode.TransferValue) Decision {
 			continue
 		}
 		meaning := "has a member agents-sandbox does not import"
-		if PrintableName(member.Key) && !secretshape.LooksLikeSecretValue(member.Key) {
+		if PrintableName(member.Key) {
 			meaning = fmt.Sprintf("has a member agents-sandbox does not import: `%s`", member.Key)
 		}
 		return claudeMCPRefuse(ReasonValueOutsideDomain, meaning)
@@ -548,7 +548,7 @@ func claudeMCPServerMemberDecision(
 }
 
 func claudeMCPTypeDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind != configdecode.TransferString || !slices.Contains(claudeMCPAllowedTypes, node.Scalar) {
+	if !slices.Contains(claudeMCPAllowedTypes, node.Scalar) {
 		return claudeMCPRefuse(ReasonValueOutsideDomain, "has a type agents-sandbox does not import")
 	}
 	return claudeMCPAllow()
@@ -594,7 +594,7 @@ func claudeMCPArgsDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	if node.Kind == configdecode.TransferString {
-		if ctx.Document != nil && lookupMember(ctx.Document, keyPath...) == node {
+		if lookupMember(ctx.Document, keyPath...) == node {
 			return refuse(ReasonValueOutsideDomain)
 		}
 		return claudeMCPArgDecision(node.Scalar)
@@ -602,7 +602,7 @@ func claudeMCPArgsDecision(
 	if node.Kind != configdecode.TransferArray {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	arguments := make([]any, 0, len(node.Elements))
+	var arguments []any
 	for _, element := range node.Elements {
 		if element.Kind != configdecode.TransferString {
 			return refuse(ReasonValueOutsideDomain)
@@ -648,7 +648,7 @@ func claudeMCPEnvDecision(keyPath []string, node *configdecode.TransferValue) De
 		return refuse(ReasonValueOutsideDomain)
 	}
 	value := node.Scalar
-	if holdsReference(value) || strings.Contains(value, "${") {
+	if holdsReference(value) {
 		if !claudeMCPDollarReferencesOnly(value) {
 			meaning, _ := claudeMCPReferenceMeaning(keyEnv, value)
 			return claudeMCPRefuse(ReasonUnauthorizedReference, meaning)
@@ -741,10 +741,7 @@ func claudeMCPHeadersDecision(keyPath []string, node *configdecode.TransferValue
 		return claudeMCPCredentialHeaderRefusal()
 	}
 	value := node.Scalar
-	if strings.TrimSpace(value) == "" {
-		return claudeMCPAllow()
-	}
-	if claudeMCPTextCredential(value) || holdsReference(value) || strings.Contains(value, "${") {
+	if claudeMCPTextCredential(value) || holdsReference(value) {
 		return claudeMCPCredentialHeaderRefusal()
 	}
 	return claudeMCPAllow()
@@ -789,7 +786,7 @@ func claudeMCPReferenceMeaning(location, value string) (string, bool) {
 		return fmt.Sprintf("uses `{file:...}` in `%s`, which is not imported", location), true
 	case strings.Contains(value, referenceOpenIdentity):
 		return fmt.Sprintf("uses `{identity:...}` in `%s`, which is not imported", location), true
-	case holdsReference(value) || strings.Contains(value, "${"):
+	case holdsReference(value):
 		return fmt.Sprintf("uses `${NAME}` in `%s`, which is not imported", location), true
 	}
 	return "", false

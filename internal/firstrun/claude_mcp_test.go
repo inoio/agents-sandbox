@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
 // claudeStateWithServers is a host state file with servers in user scope and in
@@ -374,4 +377,58 @@ func TestClaudeMCPProjectionForMemberReportsMissingAndUnreadable(t *testing.T) {
 	content, ok := claudeMCPProjectionForMember(filepath.Join(validHome, claudeStateFile), "")
 	require.True(t, ok)
 	require.JSONEq(t, `{"mcpServers":{"docs":{"command":"npx"}}}`, string(content))
+}
+
+// TestCanonicalClaudeMCPServersKeepsExactNumbersAndHTML pins the canonical
+// encoding: a large integer keeps its exact digits and characters JSON would
+// escape by default stay literal.
+func TestCanonicalClaudeMCPServersKeepsExactNumbersAndHTML(t *testing.T) {
+	t.Parallel()
+	content := canonicalClaudeMCPServers(map[string]json.RawMessage{
+		"docs": json.RawMessage(`{"command":"npx","args":["12345678901234567890","a&b<c>"]}`),
+	})
+
+	//nolint:testifylint // exact JSON text pins the number's digits and the unescaped characters
+	require.Equal(t,
+		`{"mcpServers":{"docs":{"args":["12345678901234567890","a&b<c>"],"command":"npx"}}}`,
+		string(content))
+}
+
+func TestClaudeMCPStateMemberAndWithClaudeMCPMember(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: "/home/you/work/widget"}
+	hostHome := t.TempDir()
+
+	for name, test := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"missing state file": {content: "", want: false},
+		"no servers":         {content: `{"projects":{},"primaryApiKey":"k"}`, want: false},
+		"invalid JSON":       {content: `{"mcpServers":{`, want: false},
+		"with servers":       {content: `{"mcpServers":{"docs":{"command":"npx"}}}`, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if test.content != "" {
+				writeClaudeState(t, hostHome, test.content)
+			} else {
+				require.NoError(t, os.RemoveAll(filepath.Join(hostHome, claudeStateFile)))
+			}
+			statePath, ok := claudeMCPStateMember(hostHome, paths, nil)
+			require.Equal(t, test.want, ok)
+			if !test.want {
+				require.Empty(t, statePath)
+				require.Empty(t, withClaudeMCPMember(nil, hostHome, paths, nil))
+				require.Equal(t, []string{"/other"},
+					withClaudeMCPMember([]string{"/other"}, hostHome, paths, nil))
+				return
+			}
+			require.Equal(t, filepath.Join(hostHome, claudeStateFile), statePath)
+			require.Equal(t, []string{statePath}, withClaudeMCPMember(nil, hostHome, paths, nil))
+			require.Equal(t, []string{statePath},
+				withClaudeMCPMember([]string{statePath}, hostHome, paths, nil))
+			require.Equal(t, []string{"/other", statePath},
+				withClaudeMCPMember([]string{"/other"}, hostHome, paths, nil))
+		})
+	}
 }

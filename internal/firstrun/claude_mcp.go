@@ -265,7 +265,7 @@ func claudeMCPStateMember(
 ) (string, bool) {
 	statePath := claudeStateHostPath(hostHome, claudeConfigDirFromHost(lookupEnv))
 	projection := readClaudeMCPProjection(statePath, paths.WorkspaceRoot())
-	if projection.serverCount == 0 || projection.unreadable || projection.missing {
+	if projection.serverCount == 0 {
 		return "", false
 	}
 	return statePath, true
