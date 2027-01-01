@@ -608,10 +608,25 @@ has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
 # GitHub's merge ref for a native-stack member merges the stack base into the
 # trunk before the pull request head, so diffing it against the direct base
 # still carries the trunk's (and lower pull requests') changes. The changelog
-# job must diff the pull request head itself.
+# job must diff the pull request head itself. GitHub Actions ignores attempts to
+# override the default `GITHUB_*` variables in a step's env, so a step-level
+# `GITHUB_SHA` does not replace the merge SHA the shell or `ci/event-base.sh`
+# sees: the job passes the head through `PR_HEAD_SHA` instead, forwards it
+# explicitly as `GITHUB_SHA` to the resolver, and diffs the head itself.
+changelog_job="$(job_block changelog)"
+if block_matches "$changelog_job" '^[[:space:]]*GITHUB_SHA:'; then
+  report "ci.yml: 'changelog' sets a step-level GITHUB_SHA, which GitHub Actions ignores (pass PR_HEAD_SHA instead)"
+fi
 # shellcheck disable=SC2016 # the workflow expression is literal text, not a shell expansion.
-has_token "$(job_block changelog)" 'GITHUB_SHA: ${{ github.event.pull_request.head.sha }}' \
-  "ci.yml: 'changelog' diffs the merge ref instead of the pull request head; a stacked PR would pick up the trunk's changes"
+has_token "$changelog_job" 'PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}' \
+  "ci.yml: 'changelog' does not pass the pull request head as PR_HEAD_SHA; a stacked PR would diff the merge ref and pick up the trunk's changes"
+# shellcheck disable=SC2016 # the command substitution is literal text, not a shell expansion.
+has_token "$changelog_job" 'base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)' \
+  "ci.yml: 'changelog' does not forward PR_HEAD_SHA as GITHUB_SHA to ci/event-base.sh; the resolver would read the merge ref"
+# shellcheck disable=SC2016 # the regex is literal text, not a shell expansion.
+if ! block_matches "$changelog_job" 'git diff[^|]*"\$PR_HEAD_SHA"'; then
+  report "ci.yml: 'changelog' diff does not target PR_HEAD_SHA; a stacked PR would diff the merge ref"
+fi
 
 # Presence is a pull-request gate. `main` and `release/*` accept no change
 # without a pull request (the protect rulesets have no bypass actors), so the

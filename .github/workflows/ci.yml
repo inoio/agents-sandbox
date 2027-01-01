@@ -134,7 +134,9 @@ jobs:
           # Diff the pull request head, not GitHub's merge ref: for a stack
           # member the merge ref merges the stack base into the trunk first, so
           # it carries the trunk's and lower pull requests' changes too.
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          # GitHub ignores step-level overrides of GITHUB_SHA, so pass the head
+          # through PR_HEAD_SHA and forward it explicitly to the resolver.
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
           # A pull request in a stack is evaluated as if it targets the stack
           # base, so GITHUB_BASE_REF carries that trunk; passing the branch it
@@ -150,11 +152,11 @@ jobs:
           # Presence is the only gate on these changes (the queue re-checks shape
           # only), so a failed base or diff must fail the check, not leave an
           # empty list that passes. A transient failure is retried by re-running.
-          base=$(ci/event-base.sh)
+          base=$(GITHUB_SHA="$PR_HEAD_SHA" ci/event-base.sh)
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
           # The status tells an added fragment from an edited one.
-          git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt
+          git diff --no-renames --name-status "$base" "$PR_HEAD_SHA" > /tmp/changed.txt
           args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
