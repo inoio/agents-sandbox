@@ -32,7 +32,6 @@ func TestCommandAdmitsTheNodeFamily(t *testing.T) {
 		`npx prettier --write x`,
 		`npm run build`,
 		`node build.js`,
-		`nodejs build.js`,
 		`echo "$(node -v)"`,
 		`npx x; echo done`,
 	} {
@@ -46,7 +45,7 @@ func TestCallsNodeProgram(t *testing.T) {
 		`npx prettier --write x`: true,
 		`npm run build`:          true,
 		`node build.js`:          true,
-		`nodejs build.js`:        true,
+		`nodejs build.js`:        false,
 		`echo "$(npx -v)"`:       true,
 		`'npx' x`:                true,
 		`git status`:             false,

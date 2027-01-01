@@ -161,6 +161,10 @@ func ExecText(program string, arguments []string) (string, bool) {
 	return strings.Join(quoted, " "), true
 }
 
+// nodeBlockCommands are the programs a shell finds once the offered node block
+// is in the image. It installs no nodejs.
+var nodeBlockCommands = []string{Node, "npm", "npx"}
+
 // CallsNodeProgram reports whether command calls a program of the node family,
 // which the managed base image lacks and the offered node block provides. A
 // command that does not parse calls none.
@@ -179,7 +183,7 @@ func CallsNodeProgram(command string) bool {
 			return true
 		}
 		name, literal := literalText(call.Args[0])
-		found = literal && slices.Contains(nodeCommands, name)
+		found = literal && slices.Contains(nodeBlockCommands, name)
 		return !found
 	})
 	return found
@@ -205,7 +209,7 @@ func call(words []*syntax.Word) string {
 	case slices.Contains(runsOtherCode, name):
 		return called + " runs other code"
 	case !slices.Contains(available, name) && !slices.Contains(shellBuiltins, name) &&
-		!slices.Contains(nodeCommands, name):
+		!slices.Contains(nodeBlockCommands, name):
 		return called + " is not in the sandbox image"
 	}
 	return arguments(name, words[1:])
