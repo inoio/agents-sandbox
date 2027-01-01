@@ -37,6 +37,15 @@ func ParsePiConfigValue(value string) PiConfigValue {
 	if strings.HasPrefix(value, "!") {
 		return PiConfigValue{Command: true, Refs: nil, Literals: nil}
 	}
+	return ParsePiTemplateText(value)
+}
+
+// ParsePiTemplateText lexes text pi holds as one template: a value's leading
+// "!" names a shell command, which only the first character of a whole value
+// marks, so text that follows a prefix the import keeps has no command to
+// name. The `$$`/`$!` escapes and `$NAME`/`${NAME}` interpolations read as
+// ParsePiConfigValue's do, with Command always false.
+func ParsePiTemplateText(value string) PiConfigValue {
 	parsed := PiConfigValue{Command: false, Refs: nil, Literals: nil}
 	position := 0
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="regexp FindAllStringIndex treats any negative limit as every match"

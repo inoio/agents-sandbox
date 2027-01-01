@@ -128,7 +128,16 @@ func TestReviewImportNamesTheSecretsASettingStores(t *testing.T) {
 		`{"env": {"ANTHROPIC_API_KEY": "sk-ant-REDACTED"}, "model": "opus", "apiKeyHelper": "x"}`))
 
 	require.Equal(t,
-		[]HeaderSecret{{Path: []string{"env", "ANTHROPIC_API_KEY"}, Host: claudeCodeAPIHost}},
+		[]HeaderSecret{
+			{
+				Path: []string{
+					"env",
+					"ANTHROPIC_API_KEY",
+				},
+				Host:         claudeCodeAPIHost,
+				HeaderFields: []string{claudeAPIKeyHeader},
+			},
+		},
 		namedSetting(t, result, "env.ANTHROPIC_API_KEY").Secrets)
 	require.Empty(t, namedSetting(t, result, "model").Secrets)
 }

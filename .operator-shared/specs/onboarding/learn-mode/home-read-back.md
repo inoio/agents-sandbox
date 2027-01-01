@@ -249,6 +249,11 @@ nor mtime and is compared on its row digest alone; that digest covers only the r
 store file, so a catalog change does not fire it. The same rule covers a session's large non-config trees: exclude
 codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~/.claude/plugins/`, opencode2's
 `node_modules` and `.npm` cache, and oh-my-pi's `~/.omp/natives/` (~155 MB).
+pi's settings entry is compared on its state-free digest alone (`readback.piStateFreeHash`, #1799): the digest is
+taken over the settings at both points, session start and after-run, without the keys pi writes about its own use
+(`readback.PiSettingsStateKeys`, which the pi walk's `DropState` shares, plus the `$schema` link pi rewrites), and a
+size or mtime difference alone is no change. The file pi starts with is merged from the generic, per-slug, project,
+and sibling snippets, so only its own before-and-after state judges a session.
 
 ## Open validation
 
