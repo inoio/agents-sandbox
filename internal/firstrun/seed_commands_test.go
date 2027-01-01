@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
-	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -56,16 +55,11 @@ func TestSelectCommandsAsksAboutNodeCommandsAndLeavesThemOutOnNo(t *testing.T) {
 	require.Equal(t, needsNodeReason, selected.leftOut[0].Reason)
 }
 
-func TestCommandOfferComputesAdvisoryNeedsAndNode(t *testing.T) {
+func TestCommandOfferComputesWhichCommandsNeedNode(t *testing.T) {
 	t.Parallel()
 	profile, ok := agent.Lookup("opencode2")
 	require.True(t, ok)
-	run := seedRun{
-		profile: profile,
-		hookScripts: newRunHookScripts(
-			hookcheck.OpenCode2, t.TempDir(), t.TempDir(), nil, SeedOptions{},
-		),
-	}
+	run := seedRun{profile: profile}
 	review := transfer.CommandReview{Runnable: []transfer.Command{
 		{
 			Slot: "mcp.servers.x", Shown: "npx -y pkg", Command: "'npx' '-y' 'pkg'",
@@ -80,9 +74,4 @@ func TestCommandOfferComputesAdvisoryNeedsAndNode(t *testing.T) {
 	offer := run.commandOffer("opencode.jsonc", review)
 
 	require.Equal(t, []transfer.Command{review.Runnable[0]}, offer.NeedsNode)
-	needs, found := offer.Needs[review.Runnable[1]]
-	require.True(t, found)
-	require.Equal(t, []string{"deno"}, needs.Programs)
-	_, nodeHadPrograms := offer.Needs[review.Runnable[0]]
-	require.False(t, nodeHadPrograms, "the node family is named by the node line, not as a missing program")
 }

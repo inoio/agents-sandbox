@@ -21,6 +21,9 @@ type Command struct {
 	Position  int
 	Disabled  bool
 	NeedsNode bool
+	// argv are the command's raw words joined with NUL, which the credential
+	// screen compares.
+	argv string
 }
 
 // CommandReview is a config's local MCP server commands, split by whether they
@@ -194,6 +197,7 @@ func reviewCommandEntry(entry mcpServerEntry, position int) Command {
 		Slot: strings.Join(entry.path, "."), Shown: shown, Reason: reason, Command: localMCPServerCommand(argv),
 		Program: argv[0], Position: position,
 		Disabled: localMCPServerDisabled(entry.node), NeedsNode: needsNode && reason == "",
+		argv: strings.Join(argv, "\x00"),
 	}
 }
 
@@ -215,13 +219,13 @@ func (opencode2Policy) reviewCommands(document *configdecode.TransferDocument) (
 	return review, len(review.Runnable)+len(review.Blocked) > 0
 }
 
-// Withholding blocks, without showing them, the commands whose text holds a
+// Withholding blocks, without showing them, the commands whose raw argv holds a
 // credential of the config.
 func (review CommandReview) Withholding(holds func(string) bool) CommandReview {
 	withheld := CommandReview{Runnable: nil, Blocked: nil, Fingerprint: review.Fingerprint}
 	for _, command := range slices.Concat(review.Runnable, review.Blocked) {
 		switch {
-		case holds(command.Shown) || holds(command.Command):
+		case command.holdsRawWord(holds):
 			command.Shown = hiddenHook
 			command.Reason = "holds a credential of your config"
 			command.NeedsNode = false
@@ -234,6 +238,29 @@ func (review CommandReview) Withholding(holds func(string) bool) CommandReview {
 	}
 	slices.SortFunc(withheld.Blocked, func(a, b Command) int { return cmp.Compare(a.Position, b.Position) })
 	return withheld
+}
+
+// holdsRawWord reports whether any raw argv word passes holds.
+func (command Command) holdsRawWord(holds func(string) bool) bool {
+	if command.argv == "" {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(command.argv, "\x00"), holds)
+}
+
+// mcpCommandsReviewable reports whether every local command in the mcp group
+// can be shown whole and holds no withheld credential in a raw argv word.
+func mcpCommandsReviewable(node *configdecode.TransferValue, holds func(string) bool) bool {
+	for _, member := range reviewedMCPMembers(node) {
+		if !isLocalMCPServer(member.Value) || !reviewedLocalMCPServer(member.Value) {
+			continue
+		}
+		argv := localMCPServerArgv(member.Value)
+		if shownArgv(argv) == hiddenHook || slices.ContainsFunc(argv, holds) {
+			return false
+		}
+	}
+	return true
 }
 
 func pruneCommands(document *configdecode.TransferDocument, left []Command) {

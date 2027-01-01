@@ -398,6 +398,44 @@ func TestWriteBackLocalMCPCommandNeedsConsentAndRefusesChanges(t *testing.T) {
 	require.Contains(t, mixed.Consents[0].Integration, "https://mcp.context7.com/mcp")
 }
 
+func TestWriteBackRefusesALocalMCPCommandItCannotShowWhole(t *testing.T) {
+	t.Parallel()
+	for name, command := range map[string]string{
+		"too long":    `["echo","` + strings.Repeat("x", 201) + `"]`,
+		"secret-like": `["echo","https://hooks.slack.com/services/T000/B000/abc"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":` + command + `}}}}`
+
+			result := writeBackOf(t, `{}`, candidate)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Empty(t, result.Consents)
+			require.Empty(t, writtenEffect(t, result))
+		})
+	}
+}
+
+func TestWriteBackSkipsALocalMCPCommandConsentHoldingACredentialOfItsUnit(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baselineDocument := parsedEffect(t, `{}`)
+	fingerprint, err := FingerprintEffect(policy, baselineDocument)
+	require.NoError(t, err)
+	candidate := parsedEffect(t, `{"mcp":{"servers":{"tool":{"type":"local","command":["echo","plainword"]}}}}`)
+	comparison := &writeBackComparison{
+		policy: policy, baseline: fingerprint, effect: candidate,
+		walked: walkedUnit{documentValues: []string{"plainword"}}, file: unitJSONC, current: baselineDocument,
+		userPatterns: nil, held: nil, unnamed: 0, consents: nil, leftOut: nil,
+	}
+
+	comparison.collectConsents(nil, candidate.Root, candidate)
+
+	require.Empty(t, comparison.consents)
+}
+
 func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	t.Parallel()
 	const config = `{"share":"manual","compaction":{"buffer":"1%"},"permission":{"bash":"ask"}}`

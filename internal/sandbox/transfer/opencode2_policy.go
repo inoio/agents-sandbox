@@ -835,20 +835,34 @@ func mcpConsent(
 	}, reviewedMCP(node)
 }
 
+// mcpSwitchedOffConsent marks a local command the entry keeps switched off and
+// warns that another config layer can switch it on.
+const mcpSwitchedOffConsent = "switched off; another config layer, such as a project config in the " +
+	"checkout, can switch it on"
+
 // mcpLocalCommands names the commands of the local servers in the mcp group,
 // with the endpoints of reviewed remote servers beside them. It requires every
-// member to be a reviewed remote server or a reviewed local server.
+// member to be a reviewed remote server or a reviewed local server whose
+// command can be shown whole.
 func mcpLocalCommands(node *configdecode.TransferValue) (string, bool) {
 	var commands []string
 	hasLocal := false
 	for _, member := range reviewedMCPMembers(node) {
 		if isLocalMCPServer(member.Value) && reviewedLocalMCPServer(member.Value) {
 			hasLocal = true
+			argv := localMCPServerArgv(member.Value)
+			if shownArgv(argv) == hiddenHook {
+				return "", false
+			}
 			quoted := make([]string, 0)
-			for _, word := range localMCPServerArgv(member.Value) {
+			for _, word := range argv {
 				quoted = append(quoted, quoteArgument(word))
 			}
-			commands = append(commands, strings.Join(quoted, " "))
+			command := strings.Join(quoted, " ")
+			if localMCPServerDisabled(member.Value) {
+				command += " (" + mcpSwitchedOffConsent + ")"
+			}
+			commands = append(commands, command)
 			continue
 		}
 		if reviewedMCPMember(member) {

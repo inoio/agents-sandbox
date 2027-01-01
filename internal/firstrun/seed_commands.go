@@ -7,20 +7,16 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
-	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // CommandOffer asks the user to import the local MCP server commands of a host
 // file that can run in the sandbox. Runnable may be empty.
 type CommandOffer struct {
-	Agent         string
-	HostPath      string
-	MoreHostPaths []string
-	Runnable      []transfer.Command
-	Blocked       []transfer.Command
-	// Needs names, per runnable command, what it calls that the sandbox lacks.
-	Needs map[transfer.Command]hookcheck.Needs
+	Agent    string
+	HostPath string
+	Runnable []transfer.Command
+	Blocked  []transfer.Command
 	// NeedsNode are the runnable commands that need node.
 	NeedsNode []transfer.Command
 }
@@ -102,24 +98,15 @@ func (run seedRun) offerMemberCommands(
 }
 
 func (run seedRun) commandOffer(hostPath string, review transfer.CommandReview) CommandOffer {
-	needs := map[transfer.Command]hookcheck.Needs{}
 	var needsNode []transfer.Command
 	for _, command := range review.Runnable {
-		need := run.hookScripts.agent.CommandNeeds(command.Command)
-		need.Programs = run.hookScripts.agent.Programs(command.Command)
-		need.Programs = slices.DeleteFunc(need.Programs, func(program string) bool {
-			return slices.Contains(nodePrograms, program)
-		})
-		if len(need.Variables)+len(need.Programs) > 0 {
-			needs[command] = need
-		}
 		if command.NeedsNode && !run.profile.ImageSpec().RequiresNode {
 			needsNode = append(needsNode, command)
 		}
 	}
 	return CommandOffer{
-		Agent: run.agentName, HostPath: hostPath, MoreHostPaths: nil,
-		Runnable: review.Runnable, Blocked: review.Blocked, Needs: needs, NeedsNode: needsNode,
+		Agent: run.agentName, HostPath: hostPath,
+		Runnable: review.Runnable, Blocked: review.Blocked, NeedsNode: needsNode,
 	}
 }
 

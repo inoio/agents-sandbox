@@ -833,6 +833,10 @@ func (c *writeBackComparison) collectConsents(
 			context,
 		); ok &&
 			c.needsConsent(consent, memberPath, member.Value) {
+			if consent.Kind == ConsentMCPCommand &&
+				!mcpCommandsReviewable(member.Value, c.walked.holdsCredential) {
+				continue
+			}
 			c.addConsent(memberPath, consent)
 		}
 		if member.Value.Kind == configdecode.TransferObject {

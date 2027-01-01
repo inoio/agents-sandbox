@@ -445,14 +445,9 @@ func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]
 		return nil, err == nil && accepted
 	}
 	lines = append(lines, "These can run there:")
-	var needs []hookcheck.Needs
 	for _, command := range offer.Runnable {
-		lines = append(lines, runnableCommandLines(offer, command)...)
-		if need, found := offer.Needs[command]; found {
-			needs = append(needs, need)
-		}
+		lines = append(lines, runnableCommandLines(command)...)
 	}
-	lines = append(lines, needHints(needs)...)
 	if slices.ContainsFunc(offer.Runnable, func(command transfer.Command) bool { return command.Disabled }) {
 		lines = append(lines, "An imported command marked as switched off stays off in the config, but another "+
 			"config layer, such as a project config in the checkout, can switch it on.")
@@ -480,17 +475,13 @@ func selectRunnableCommands(ui termio.Prompter, offer firstrun.CommandOffer) ([]
 }
 
 func commandSources(offer firstrun.CommandOffer) string {
-	if len(offer.MoreHostPaths) == 0 {
-		return fmt.Sprintf("%s holds commands for %s.", offer.HostPath, offer.Agent)
-	}
-	paths := append([]string{offer.HostPath}, offer.MoreHostPaths...)
-	return fmt.Sprintf("%s hold commands for %s.", strings.Join(paths, " and "), offer.Agent)
+	return fmt.Sprintf("%s holds commands for %s.", offer.HostPath, offer.Agent)
 }
 
 func chooseEachCommand(ui termio.Confirmer, offer firstrun.CommandOffer) []transfer.Command {
 	var chosen []transfer.Command
 	for _, command := range offer.Runnable {
-		lines := append([]string{"Import this command?"}, runnableCommandLines(offer, command)...)
+		lines := append([]string{"Import this command?"}, runnableCommandLines(command)...)
 		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 		if err != nil {
 			return nil
@@ -510,13 +501,10 @@ func commandLine(command transfer.Command) string {
 	return line
 }
 
-func runnableCommandLines(offer firstrun.CommandOffer, command transfer.Command) []string {
+func runnableCommandLines(command transfer.Command) []string {
 	lines := []string{"  " + commandLine(command)}
 	if command.NeedsNode {
 		lines = append(lines, "    "+nodeCommandNeedLine(command))
-	}
-	if need, found := offer.Needs[command]; found {
-		lines = append(lines, commandNeedLines(need)...)
 	}
 	return lines
 }
@@ -531,19 +519,6 @@ func nodeCommandNeedLine(command transfer.Command) string {
 	default:
 		return base + "; the command runs there when the server connects"
 	}
-}
-
-func commandNeedLines(need hookcheck.Needs) []string {
-	var lines []string
-	if len(need.Variables) > 0 {
-		lines = append(lines, "    reads "+termio.EscapeControl(strings.Join(need.Variables, ", "))+
-			", which the sandbox will not have")
-	}
-	if len(need.Programs) > 0 {
-		lines = append(lines, "    calls "+termio.EscapeControl(strings.Join(need.Programs, ", "))+
-			", which the default sandbox image lacks")
-	}
-	return lines
 }
 
 func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transfer.Hook, bool) {

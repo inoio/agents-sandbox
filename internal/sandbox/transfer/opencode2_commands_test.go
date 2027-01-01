@@ -135,6 +135,21 @@ func TestOpencode2LocalMCPServerConsentNamesTheCommand(t *testing.T) {
 	}
 }
 
+func TestOpencode2LocalMCPDisabledCommandConsentSaysItIsSwitchedOff(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"off":{"type":"local","command":["echo","off"],"disabled":true}}}}`
+	walked := opencode2Seed(t, document)
+	require.Empty(t, walked.Refusals)
+
+	consent, ok := opencode2WriteBackPolicy(t).Consent([]string{"mcp"}, lookupMember(walked.Installed, "mcp"),
+		&PolicyContext{Direction: TransferWriteBack, Document: walked.Installed})
+
+	require.True(t, ok)
+	require.Equal(t, ConsentMCPCommand, consent.Kind)
+	require.Equal(t, "echo off (switched off; another config layer, such as a project config in the checkout, "+
+		"can switch it on)", consent.Integration)
+}
+
 func TestReviewCommandsSplitsRunnableAndBlockedEntries(t *testing.T) {
 	t.Parallel()
 	document := `{"mcp":{"servers":{` +
@@ -217,8 +232,14 @@ func TestReviewCommandsHandlesOtherPoliciesAndMalformedInputs(t *testing.T) {
 
 func TestCommandReviewWithholdingBlocksCommandsHoldingACredential(t *testing.T) {
 	t.Parallel()
-	runnable := Command{Slot: "mcp.servers.a", Shown: "echo ok", Command: "'echo' 'ok'", Position: 0}
-	holding := Command{Slot: "mcp.servers.b", Shown: "echo secret", Command: "'echo' 'secret'", Position: 1}
+	runnable := Command{
+		Slot: "mcp.servers.a", Shown: "echo ok", Command: "'echo' 'ok'", Position: 0,
+		argv: "echo\x00ok",
+	}
+	holding := Command{
+		Slot: "mcp.servers.b", Shown: "echo secret", Command: "'echo' 'secret'", Position: 1,
+		argv: "echo\x00secret",
+	}
 	blocked := Command{
 		Slot:     "mcp.servers.c",
 		Shown:    "deno fmt",
@@ -237,6 +258,40 @@ func TestCommandReviewWithholdingBlocksCommandsHoldingACredential(t *testing.T) 
 	require.False(t, withheld.Blocked[0].NeedsNode)
 	require.Equal(t, blocked, withheld.Blocked[1])
 	require.Equal(t, review.Fingerprint, withheld.Fingerprint)
+}
+
+func TestCommandReviewWithholdingComparesTheRawArgvWords(t *testing.T) {
+	t.Parallel()
+	const secret = `Bearer my'$pass'word123456`
+	argv := []string{"echo", secret}
+	holding := Command{
+		Slot: "mcp.servers.b", Shown: shownArgv(argv), Command: localMCPServerCommand(argv),
+		Position: 0, argv: strings.Join(argv, "\x00"),
+	}
+	require.NotContains(t, holding.Shown, secret)
+	require.NotContains(t, holding.Command, secret)
+	review := CommandReview{Runnable: []Command{holding}}
+
+	withheld := review.Withholding(func(text string) bool { return strings.Contains(text, secret) })
+
+	require.Empty(t, withheld.Runnable)
+	require.Len(t, withheld.Blocked, 1)
+	require.Equal(t, hiddenHook, withheld.Blocked[0].Shown)
+	require.Equal(t, "holds a credential of your config", withheld.Blocked[0].Reason)
+}
+
+func TestMcpCommandsReviewableRefusesCommandsItCannotShowOrWithholds(t *testing.T) {
+	t.Parallel()
+	mcp := func(t *testing.T, command string) *configdecode.TransferValue {
+		t.Helper()
+		document := parsedEffect(t, `{"mcp":{"servers":{"tool":{"type":"local","command":`+command+`}}}}`)
+		return lookupMember(document, "mcp")
+	}
+	ok := mcp(t, `["echo","ok"]`)
+	require.True(t, mcpCommandsReviewable(ok, func(string) bool { return false }))
+	require.False(t, mcpCommandsReviewable(ok, func(word string) bool { return word == "ok" }))
+	require.False(t, mcpCommandsReviewable(mcp(t, `["echo","`+strings.Repeat("x", 201)+`"]`),
+		func(string) bool { return false }))
 }
 
 func TestPruneCommandsIgnoresAForeignSlotAndLocalHelpersGuardTheirInputs(t *testing.T) {

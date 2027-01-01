@@ -43,7 +43,8 @@ all/none/each, `hookcheck` greylists programs that must sit in the managed base 
 
 ## Verified and unverified facts
 
-Verified against the published sources (read 2026-12-31); no VM was run in this session:
+Verified against the published sources (read 2026-12-31) and a real VM (opencode2 2.7.0 installed by the runner
+image, 2027-01-01, the `strict-opencode2-commands` journey with temporary probes):
 
 - Pinned review version `v2.2.5`, commit `9bbb8ce18c80f099e0e448775f59d965ead40a21` (the commit the repo's policy
   rows cite), checked out locally.
@@ -51,17 +52,27 @@ Verified against the published sources (read 2026-12-31); no VM was run in this 
   schema; the top-level config schema adds `identities`/`automations` fields the pinned walk ignores.
 - The published pages [MCP servers](https://opencode.ai/docs/mcp-servers) and
   [formatters](https://opencode.ai/docs/formatters) (read on 2026-12-31, current release) document the same shapes,
-  and name one extra local field, `pool`, that neither pinned schema carries, so the reviewed shape refuses it
-  until the re-review admits it (`ci.yml`'s nightly `reviewed-releases` report and its `[Tracker] Strict transfer
+  and name one extra local field, `pool`, that neither pinned schema carries; the installed 2.7.0 runtime's
+  `/openapi.json` `Mcp.LocalConfigEncoded` does carry `pool` as a boolean, while the reviewed shape still refuses
+  it until the re-review admits it (`ci.yml`'s nightly `reviewed-releases` report and its `[Tracker] Strict transfer
   re-review` issue; see [CI pipeline](../specs/ci/ci-pipeline.md)).
-
-**Unverified** until a real run: whether opencode2 connects a local server at attach or at the first tool use;
-which in-VM surfaces (`/api/mcp` status or the stderr debug log) a journey can assert against the release the
-image installs; what the runtime does with an entry whose `command` list is empty; which upstream log line names a
-failed formatter or MCP server; whether a `{env:NAME}` inside a `command` element is expanded (the docs name the
-substitution for `environment` only); and what a `{env:NAME}` value in `environment` expands to when the variable
-is absent in the VM (the docs name the substitution; what a missing variable yields is the runtime's — see
-[To verify with a run](#to-verify-with-a-run-before-writing-rows)).
+- **Local server connection.** opencode2 connects local MCP servers at attach, before any prompt or tool use; the
+  daemon's `/api/mcp` lists configured servers with their status, and the in-VM stderr log is
+  `~/.local/share/opencode/log/opencode.log`. A `["sleep","60"]` command's process was running by the time the TUI
+  was ready; its `/api/mcp` status stayed `pending` (it speaks no MCP), while an `echo keep` server failed with
+  `Connection closed: MCP server process exited with code 0` and the log carried `WARN message="mcp connect failed"
+  server=<name> status.status=failed status.error="..."` beside `WARN message="mcp transport error" server=<name>
+  error="..."`. A failed formatter logs `INFO message="formatting file" file=... command="..."` and `ERROR
+  message="failed to format file" file=... command="..." error="..."`.
+- **Empty `command`.** The config accepts an entry whose `command` list is empty; `/api/mcp` reports
+  `status: {status: "failed", error: "MCP server command is empty"}`, the log carries `WARN message="mcp connect
+  failed" server=<name> status.status=failed status.error="MCP server command is empty"`, and no process spawns.
+- **`{env:NAME}` substitution.** It is expanded inside a `command` element from the daemon's process environment,
+  not from the entry's `environment` table: with process env `PROBE_SECONDS=77` and table `PROBE_SECONDS=45`, the
+  `command` word `{env:PROBE_SECONDS}` reached the process as `77`, and an absent process variable became an empty
+  word. In `environment`, `{env:HOME}` expanded from the process environment, a literal value stayed literal,
+  and an absent variable became the empty string with its key still set; the spawned process inherited the
+  daemon's environment (`extendEnv: true`), including a value the launcher env file set.
 
 **What the agent does with these settings**
 
@@ -102,7 +113,7 @@ verbatim, one row group per PR:
 
 | PR | Path | Reviewed shape | Seed | Write-back |
 |---|---|---|---|---|
-| 1 | `mcp.servers.<id>`, legacy `mcp.<id>`, any grammar-fitting name | Exactly `{type:"local", command:[plain strings]}` with a non-empty argv, optionally with the one turn-off boolean (`disabled`, or the v1 spelling `enabled`, which migrates to it). Other members refuse the part with today's reasons: `environment` shows `value-outside-domain` as today, `cwd` its walk refusal until PR 2 admits it, `codemode`, `timeout`, `protocol`, the docs' `pool`, anything else as today. | An entry holding a `command` goes through the commands offer, also when `disabled: true` rides (shown as imported switched off, with a warning that a config layer, such as a project config in the checkout, can switch it on); the answer covers the whole entry, a declined one is left out and named. With the server on, the entry runs a program (`mcpServerEffect` shape) and its command is the runnable candidate. An entry without a `command` member refuses (the reviewed shape requires the argv). | The unchanged group stays fixed; the first entry in an absent-or-empty slot needs consent naming the exact command; a competing integration still refuses; a session's changed `command` of an existing entry refuses. The consent is a new kind beside `ConsentMCP` whose `Integration` carries the command, rendered through `describeConsents` with today's display bounds (quoted argv, at most 200 runes, no control characters printed raw); `isIntegrationConsent`, `provisionIntegrations`, and `consentAt.conflict` gain the kind (analyser `managed_config_strict.go`, `writeback.go`). |
+| 1 | `mcp.servers.<id>`, legacy `mcp.<id>`, any grammar-fitting name | Exactly `{type:"local", command:[plain strings]}` with a non-empty argv, optionally with the one turn-off boolean (`disabled`, or the v1 spelling `enabled`, which migrates to it). Other members refuse the part with today's reasons: `environment` shows `value-outside-domain` as today, `cwd` its walk refusal until PR 2 admits it, `codemode`, `timeout`, `protocol`, the docs' `pool`, anything else as today. | An entry holding a `command` goes through the commands offer, also when `disabled: true` rides (shown as imported switched off, with a warning that a config layer, such as a project config in the checkout, can switch it on); the answer covers the whole entry, a declined one is left out and named. With the server on, the entry runs a program (`mcpServerEffect` shape) and its command is the runnable candidate. An entry without a `command` member refuses (the reviewed shape requires the argv). | The unchanged group stays fixed; the first entry in an absent-or-empty slot needs consent naming the exact command; a competing integration still refuses; a session's changed `command` of an existing entry refuses. The consent is a new kind beside `ConsentMCP` whose `Integration` carries the exact command (quoted argv, no control characters printed raw); a command the screen cannot show whole or the import would withhold as credential-like refuses the save instead of asking on a shortened line, and a disabled entry's consent says it is switched off and another config layer can switch it on; `isIntegrationConsent`, `provisionIntegrations`, and `consentAt.conflict` gain the kind (analyser `managed_config_strict.go`, `writeback.go`). |
 | 2 | `mcp.servers.<id>` (both spellings), `cwd` | A relative path that stays under the workspace after normalization (`path.Clean`; any `..` segment refuses, including bare `..` and a trailing `x/..`); `.` and no `cwd` behave as today's default. `~`, `$HOME`, an absolute path outside the workspace, and a `..` escape refuse with "names a file outside the sandbox". | The offer's node-family/workspace rules classify the command against the workspace root (PR 1 admits relative argv words already; `cwd` joins the same containment). | Unchanged group fixed; a changed `cwd` refuses with the same containment check. |
 | 2 | `mcp.servers.<id>` (both spellings), `environment` | An object whose entries are judged with the env-table rule `secretshape.IsConfigEnvEntry` applies (`envEntryIsSafe`): a non-secret literal, an empty value, a filesystem-path value, or a value a placeholder alone carries, under a key that names no stored secret; a secret-shaped value or a secret-shaped key with a literal secret refuses as `excluded-path` as for any env table. | A whole `{env:NAME}` / `${NAME}` value imports as written — the server expands it from the sandbox env at connect, so the offer names the variable instead of a value — with today's note that imported commands see only the sandbox's environment; a `{file:…}` value and any other reference form keep today's leaf refusals. The offer, the summary line, and the consent name the admitted entries (bounded count and value size). | The unchanged table stays fixed; an added, changed, or removed entry refuses until consent names it like an addition to the entry's slot; the comparison is exact below. |
 | 3 | `formatter.<key>`, one row per entry | An entry with a non-empty `command`: `{command:[plain strings]}`, optionally with `extensions:[strings]` and `disabled?: boolean`; `environment` refuses as for servers. An entry without `command`: `disabled: true` restricts; an unknown name is harmless (it runs nothing, docs "cannot run"); a known name refuses — it keeps the built-in enabled and changes which files (its extensions) the sandbox formats, so it widens what runs rather than resting. An empty `command` refuses (runtime runs nothing; the docs do not pin the shape). | An entry with a `command` is a runnable candidate (shown whole, with its `extensions`, and as switched off when `disabled` rides); the disabled one carries the "another config layer can switch it on" warning. A `disabled: true` entry without `command` restricts, with the per-entry version of today's warning about a formatter switched off that another config could switch on (`leftOutFormatters` becomes per entry). | `formatter.<key>` inherits the fixed exact comparison the `formatter` row carries today (`compareBelow`); the first entry added to an absent-or-empty `formatter` slot needs consent naming the command and slot; a competing integration refuses; a changed `command` refuses. The consent kind names the command with the same bounded rendering as PR 1. |
@@ -354,13 +365,13 @@ Journey (`test/msb/journeys/strict_opencode2_commands.go`, modeled after `strict
 1. PR 1: the import offers the entries; the journey accepts two commands, declines one, and the blocked entry is
    named with its reason on the question. The managed config holds only the accepted entries; the declined one and
    its path are absent from the per-slug snippet. The MCP entry is a runnable command that holds the process open
-   (`["sleep","60"]`); the journey asserts, over the sessions the journeys harness opens, that the process was
-   spawned. Whether the server connects at attach or at the first tool use decides where the assertion waits; the
-   strongest status surface on the installed release (what `/api/mcp` or the stderr debug log report) pins that,
-   **unverified** until run.
-2. PR 1: a later `run` with the unchanged host file imports nothing (the import-once rule). PR 2 adds no journey
-   step: the documented-example import pins at the fixture and flow level, and the run-level evidence for the
-   environment expansion stays on the run-verification list.
+   (`["sleep","60"]`); opencode2 connects local servers at attach, so after the TUI is ready the journey asserts
+   that `/api/mcp` lists exactly the accepted servers and that the VM runs the sleep process (`pgrep`). Verified
+   2027-01-01 in `strict_opencode2_commands.go` on 2.7.0.
+2. PR 1: a later `run` with the unchanged host file imports nothing (the import-once rule): the journey captures
+   the per-slug scope before the second run, sees no command question, and asserts the scope unchanged. PR 2 adds
+   no journey step: the documented-example import pins at the fixture and flow level, and the `{env:NAME}`
+   environment expansion is verified in the PR 1 run probe.
 3. PR 3: the session's turn writes a text file; the imported formatter
    (`{"command":["cp","journeys-formatted.txt","$FILE"], "extensions":[".txt"]}`, in the base `available` list, no
    node) rewrites it; the journey reads the file's content from `/workspace`, the way `strict_claude_seed.go` reads
@@ -413,8 +424,9 @@ for the behaviour it lands.
    the documented command until a later PR.
 7. **Claude-side reuse.** Keep the shared path agent-agnostic from the start (the seam change does); the claude-code
    `mcpServers` entries become runnable in a later small PR once PR 4 shapes the shared offer.
-8. **Empty `command`.** Refuse (recommended) — upstream turns it into a command list that runs nothing, so the
-   import refuses the entry with a reason; alternative: import it harmlessly.
+8. **Empty `command`.** Refuse (recommended) — the runtime accepts the entry but marks it failed (`MCP server
+   command is empty`) and spawns no process, so the import refuses the entry with a reason; alternative: import
+   it harmlessly.
 9. **Scope vs #1408.** Keep LSP out, as the hub's postponed line does, until a re-review finds commands running on
    the current release line.
 10. **Workspace-relative arguments.** Admit in PR 1 (recommended): for both settings the working directory is the
@@ -428,9 +440,11 @@ for the behaviour it lands.
     defaulting to the built-in's, `enabled = builtIn && !entry.command ? …` — make it a change of what runs, not a
     rest). Alternative: classify it harmless and rely on the summary warning.
 12. **Consent kinds and rendering.** A new kind per setting (local server command, formatter entry command) whose
-    `Integration` holds the command text, rendered with today's display bounds (at most 200 runes, quoted, no raw
-    control characters) in `describeConsents`; alternative: reuse `ConsentMCP`'s wording, which names a *remote*
-    server and prints the raw string unbounded.
+    `Integration` holds the exact command text (quoted argv, no raw control characters) rendered through
+    `describeConsents`. Consent is never asked on a shortened command: a command the screen cannot show whole, or
+    that the import would withhold as credential-like, refuses the write-back as it is refused on import. A
+    disabled entry's consent says it is switched off and another config layer can switch it on. Alternative:
+    reuse `ConsentMCP`'s wording, which names a *remote* server and prints the raw string unbounded.
 13. **`coveredSettings` granularity.** Key on the exact part paths the commands offer decided (recommended: a
     top-level key would hide reviewed remote servers and harmless entries under the same `mcp`/`formatter` key
     from the summary); alternative: leave the summary listing to the offer alone.
@@ -438,18 +452,18 @@ for the behaviour it lands.
 ## To verify with a run before writing rows
 
 - The opencode2 release as the runner image installs it (`internal/agent/opencode2_release.go` resolves through the
-  update API's `latest` channel) against the pinned review facts — the standard `make test-msb` prerequisites
-  (nested virt, a Docker daemon) let a dev VM start a real session and read the installed release's config
-  surfaces. If the release's `mcp`/`formatter` schema moved, the re-review runs first.
+  update API's `latest` channel) against the pinned review facts — the 2027-01-01 run installed 2.7.0. If the
+  release's `mcp`/`formatter` schema moved, the re-review runs first.
 - The migration case on a real config: whether an enabled-only legacy entry the host actually holds is dropped
   from the merged config (the docs diagnostic says so; a fixture test in `documented_configs_flow_test.go` pins the
-  naming).
-- Whether opencode2 connects a local server at attach or at the first tool use (the journey's assertion depends on
-  it).
+  naming) — still unverified.
+- Whether opencode2 connects a local server at attach or at the first tool use — verified: at attach (see the
+  facts above).
 - The formatter entry env mechanics: what a built-in parent's `environment` merge does when the parent entry itself
-  is absent from the host config (a fixture test, PR 3).
-- What a `{env:NAME}` value in `environment` expands to when the variable is absent in the VM — empty, the literal
-  text, or skipped — and whether the variable a launcher `env` or secret file DOES set reaches the spawned server
-  through `extendEnv` (PR 2's reference clause rides this; the run pins the yield).
+  is absent from the host config (a fixture test, PR 3) — still unverified.
+- What a `{env:NAME}` value in `environment` expands to when the variable is absent in the VM, and whether a
+  launcher env-file value reaches the spawned server through `extendEnv` — verified: empty string with the key
+  set, and the launcher env-file value reaches the serve process and is inherited through `extendEnv: true` (a
+  secret-file value was not separately probed; see the facts above).
 - The journey's concrete assertions — file contents, the in-VM process state, the catalogue entry — are what the
-  PRs run and record; this plan names their shape, not their results.
+  PRs run and record; `strict_opencode2_commands.go` is PR 1's result.

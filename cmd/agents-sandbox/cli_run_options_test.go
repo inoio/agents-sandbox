@@ -2165,32 +2165,6 @@ func TestSeedOptionsWiresTheCommandQuestionWhenInteractive(t *testing.T) {
 	}
 }
 
-func TestSelectRunnableCommandsNamesMoreHostPathsAndCommandNeeds(t *testing.T) {
-	command := transfer.Command{Slot: "mcp.servers.x", Shown: "tools run", Command: "tools run"}
-	needs := hookcheck.Needs{Variables: []string{"TOKEN"}, Programs: []string{"prettier"}}
-	var prompts []string
-	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, importAllCommands)}
-
-	chosen, accepted := selectRunnableCommands(ui, firstrun.CommandOffer{
-		Agent: "opencode2", HostPath: "/h/a.jsonc", MoreHostPaths: []string{"/h/b.jsonc"},
-		Runnable: []transfer.Command{command},
-		Needs:    map[transfer.Command]hookcheck.Needs{command: needs},
-	})
-
-	if !accepted || len(chosen) != 1 || len(prompts) != 1 {
-		t.Fatalf("accepted = %v, chosen = %v, prompts = %q", accepted, chosen, prompts)
-	}
-	for _, want := range []string{
-		"/h/a.jsonc and /h/b.jsonc hold commands for opencode2.",
-		"    reads TOKEN, which the sandbox will not have\n" +
-			"    calls prettier, which the default sandbox image lacks\n",
-	} {
-		if !strings.Contains(prompts[0], want) {
-			t.Errorf("prompt = %q, want it to contain %q", prompts[0], want)
-		}
-	}
-}
-
 func TestSelectRunnableCommandsNodeWordingFollowsTheProgram(t *testing.T) {
 	for program, want := range map[string]string{
 		"npx":  "; an npm package installs there when the server connects",
