@@ -146,6 +146,39 @@ func TestCheckViolations(t *testing.T) {
 			want: "{% link %} target 'nope.md' does not exist",
 		},
 		{
+			name: "docs titled jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing]({% link nope.md %} \"Title\")\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
+			name: "docs reference jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing][ref]\n\n[ref]: {% link nope.md %}\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
+			name: "docs titled reference jekyll link",
+			mutate: func(t *testing.T, root string) {
+				appendFixtureFile(
+					t,
+					fixturePath(root, "docs/introduction.md"),
+					"\n[Missing][ref]\n\n[ref]: {% link nope.md %} \"Title\"\n",
+				)
+			},
+			want: "{% link %} target 'nope.md' does not exist",
+		},
+		{
 			name: "docs leading-slash jekyll link",
 			mutate: func(t *testing.T, root string) {
 				appendFixtureFile(t, fixturePath(root, "docs/introduction.md"), "\n[Bad]({% link /install.md %})\n")

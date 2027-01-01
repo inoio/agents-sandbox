@@ -29,8 +29,13 @@ type parsedMarkdown struct {
 }
 
 var (
-	frontMatterFencePattern  = regexp.MustCompile(`^---[ \t]*$`)
-	jekyllLinkPattern        = regexp.MustCompile(`\]\(\s*(\{% link [^}]*\}[^)\s]*)\s*\)`)
+	frontMatterFencePattern = regexp.MustCompile(`^---[ \t]*$`)
+	jekyllLinkPattern       = regexp.MustCompile(
+		`\]\(\s*(\{% link [^}]*\}[^)\s]*)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
+	)
+	jekyllReferencePattern = regexp.MustCompile(
+		`(?m)(^[ \t]{0,3}\[[^\]]+\]:[ \t]*)(\{% link [^}]*\}[^\s]*)([ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$`,
+	)
 	declaredHeadingIDPattern = regexp.MustCompile(`\{[ \t]*#([^}]*)\}[ \t]*$`)
 	htmlAnchorPattern        = regexp.MustCompile(`<[a-zA-Z][^>]*[ \t]id="([^"]+)"`)
 )
@@ -251,5 +256,6 @@ func nodeText(node ast.Node, source []byte) string {
 }
 
 func rewriteJekyllLinks(content string) string {
-	return jekyllLinkPattern.ReplaceAllString(content, "](<$1>)")
+	content = jekyllLinkPattern.ReplaceAllString(content, "](<$1>$2)")
+	return jekyllReferencePattern.ReplaceAllString(content, "$1<$2>$3")
 }

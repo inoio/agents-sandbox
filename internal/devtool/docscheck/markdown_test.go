@@ -49,8 +49,39 @@ func TestParseMarkdownLinks(t *testing.T) {
 		}
 	})
 
+	t.Run("titled inline and reference jekyll links", func(t *testing.T) {
+		content := strings.Join([]string{
+			`[titled]({% link install.md %} "Title")`,
+			"",
+			"[single]({% link install.md %}#install 'Title')",
+			"",
+			"[paren]({% link install.md %} (Title))",
+			"",
+			"[ref][def] and [def]",
+			"",
+			"[def]: {% link gone.md %}",
+			"",
+			"[titled ref][titled]",
+			"",
+			`[titled]: {% link gone.md %}#install "Title"`,
+			"",
+		}, "\n")
+		got := parseMarkdown(content)
+		want := []markdownLink{
+			{Line: 1, Target: "{% link install.md %}"},
+			{Line: 3, Target: "{% link install.md %}#install"},
+			{Line: 5, Target: "{% link install.md %}"},
+			{Line: 7, Target: "{% link gone.md %}"},
+			{Line: 7, Target: "{% link gone.md %}"},
+			{Line: 11, Target: "{% link gone.md %}#install"},
+		}
+		if !slices.Equal(got.Links, want) {
+			t.Fatalf("links = %+v, want %+v", got.Links, want)
+		}
+	})
+
 	t.Run("unused definition is not a link", func(t *testing.T) {
-		content := "[ref]: target.md\n"
+		content := "[ref]: target.md\n\n[jekyll]: {% link gone.md %}\n"
 		got := parseMarkdown(content)
 		if len(got.Links) != 0 {
 			t.Fatalf("links = %+v, want none", got.Links)
