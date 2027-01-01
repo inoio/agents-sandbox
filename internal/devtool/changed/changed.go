@@ -224,8 +224,8 @@ const (
 var exactTargetGroups = map[string][]string{
 	"test/scripts/check_docs_test.go":               {docsLinkcheck, docsLinkcheckTest},
 	"test/scripts/docs_examples_test.go":            {docsLinkcheck, docsLinkcheckTest},
-	"ci/check-changelog.sh":                         {"changelog-check", "changelog-check-test", ciGuardsCheck},
-	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test", ciGuardsCheck},
+	"test/scripts/changelog_test.go":                {"changelog-check", "changelog-check-test"},
+	"test/scripts/changelog_presence_test.go":       {"changelog-check", "changelog-check-test"},
 	"test/scripts/ci_guards_test.go":                {ciGuardsCheck, "ci-guards-check-test"},
 	"ci/check-shell-portability.sh":                 {"shell-portability", "shell-portability-test"},
 	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
@@ -304,6 +304,13 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
 		add(upstreamDriftTest)
+		return true
+	case shellMatch("internal/devtool/changelog/check*.go", path):
+		add("changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
+		return true
+	case path == "cmd/devtool/check_changelog.go",
+		path == "cmd/devtool/check_changelog_test.go":
+		add("changelog-check", "changelog-check-test")
 		return true
 	case shellMatch("internal/devtool/changelog/*", path),
 		path == "cmd/devtool/new_changelog_fragment.go",

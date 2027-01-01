@@ -5,7 +5,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 var (
@@ -22,17 +21,10 @@ var (
 		"**.md",
 		".gitignore",
 	})
-	pathsIgnoreLinePattern        = regexp.MustCompile(`^[[:space:]]*paths-ignore:[[:space:]]*$`)
-	pathsIgnoreItemPattern        = regexp.MustCompile(`^[[:space:]]*-[[:space:]]*(.+)$`)
-	groupAlternativePattern       = regexp.MustCompile(`^\^\((.+)\)$`)
-	gitignoreClausePattern        = regexp.MustCompile(`!=[[:space:]]*"\.gitignore"`)
-	coderabbitClausePattern       = regexp.MustCompile(`!=[[:space:]]*"\.coderabbit\.yaml"`)
-	opencodeClausePattern         = regexp.MustCompile(`!=[[:space:]]*"opencode\.jsonc"`)
-	negatedDirPattern             = regexp.MustCompile(`^!.*=~[[:space:]]*\^\((.+)\)$`)
-	negatedMDPattern              = regexp.MustCompile(`^!.*=~[[:space:]]*\\\.md\$`)
-	negatedTestGoPattern          = regexp.MustCompile(`^!.*=~[[:space:]]*_test\\\.go\$`)
-	changelogConditionStart       = `if [[ ! "$line" =~`
-	changelogTestExemptionLiteral = `_test\.go$`
+	pathsIgnoreLinePattern  = regexp.MustCompile(`^[[:space:]]*paths-ignore:[[:space:]]*$`)
+	pathsIgnoreItemPattern  = regexp.MustCompile(`^[[:space:]]*-[[:space:]]*(.+)$`)
+	groupAlternativePattern = regexp.MustCompile(`^\^\((.+)\)$`)
+	changelogPresenceLine   = `return classify.IsInert(path) || strings.HasSuffix(path, "_test.go")`
 )
 
 func (c *checker) checkExemptSites() {
@@ -40,7 +32,6 @@ func (c *checker) checkExemptSites() {
 	classifyGo := c.path("internal/devtool/classify/classify.go")
 	mutationYML := c.path(".github/workflows/mutation.yml")
 	codeqlYML := c.path(".github/workflows/codeql.yml")
-	changelogCheck := c.path("ci/check-changelog.sh")
 
 	c.assertCanonical(
 		"internal/devtool/classify/rules.go",
@@ -48,7 +39,6 @@ func (c *checker) checkExemptSites() {
 	)
 	c.assertPathsIgnoreBlocks("mutation.yml", mutationYML, 1)
 	c.assertPathsIgnoreBlocks("codeql.yml", codeqlYML, 2)
-	c.assertCanonical("check-changelog.sh", sortedUnique(c.globsFromChangelogCheck(changelogCheck)))
 
 	docsPattern, ok := rawConstant(classifyRules, "DocsPattern")
 	if !ok {
@@ -67,9 +57,11 @@ func (c *checker) checkExemptSites() {
 	}
 }
 
-func (c *checker) checkChangelogTestExemption() {
-	if !strings.Contains(readText(c.path("ci/check-changelog.sh")), changelogTestExemptionLiteral) {
-		c.report("check-changelog.sh: the *_test.go exemption is missing from the presence rule")
+func (c *checker) checkChangelogPresenceExemption() {
+	if !containsTrimmedLine(c.path("internal/devtool/changelog/check.go"), changelogPresenceLine) {
+		c.report(
+			"internal/devtool/changelog/check.go: the presence rule must keep classify.IsInert(path) and the *_test.go exemption",
+		)
 	}
 }
 
@@ -246,91 +238,4 @@ func (c *checker) globsFromChangesRegex(rulesFile string) []string {
 		}
 	}
 	return globs
-}
-
-func (c *checker) globsFromChangelogCheck(file string) []string {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		c.report("check-changelog.sh: presence condition not found")
-		return nil
-	}
-	condition := changelogConditionLines(string(data))
-	if len(condition) == 0 {
-		c.report("check-changelog.sh: presence condition not found")
-		return nil
-	}
-	var globs []string
-	for _, raw := range condition {
-		expression := normalizeChangelogExpression(raw)
-		if expression == "" {
-			continue
-		}
-		matched, recognized := changelogExpressionGlobs(expression)
-		if !recognized {
-			c.reportf(
-				"check-changelog.sh: presence condition has an unrecognized or un-negated exempt test '%s'",
-				expression,
-			)
-			continue
-		}
-		globs = append(globs, matched...)
-	}
-	return globs
-}
-
-func changelogConditionLines(content string) []string {
-	var lines []string
-	inCondition := false
-	for _, line := range splitLines(content) {
-		if !inCondition {
-			if !strings.Contains(line, changelogConditionStart) {
-				continue
-			}
-			inCondition = true
-		}
-		lines = append(lines, line)
-		if len(lines) == 1 {
-			continue
-		}
-		if strings.Contains(line, "; then") || !strings.HasSuffix(line, `\`) {
-			break
-		}
-	}
-	return lines
-}
-
-func normalizeChangelogExpression(raw string) string {
-	line := strings.TrimLeftFunc(raw, unicode.IsSpace)
-	line = strings.TrimPrefix(line, "if ")
-	line = strings.TrimPrefix(line, "&& ")
-	line = strings.TrimSuffix(line, "; then")
-	line = strings.TrimSuffix(line, `\`)
-	line = strings.TrimRightFunc(line, unicode.IsSpace)
-	if start := strings.Index(line, "[[ "); start >= 0 {
-		line = line[start+3:]
-	}
-	line = strings.TrimSuffix(line, "]]")
-	return strings.TrimSpace(line)
-}
-
-func changelogExpressionGlobs(expression string) ([]string, bool) {
-	switch {
-	case gitignoreClausePattern.MatchString(expression):
-		return []string{".gitignore"}, true
-	case coderabbitClausePattern.MatchString(expression):
-		return []string{".coderabbit.yaml"}, true
-	case opencodeClausePattern.MatchString(expression):
-		return []string{"opencode.jsonc"}, true
-	}
-	if match := negatedDirPattern.FindStringSubmatch(expression); match != nil {
-		return dirPrefixGlobs(match[1]), true
-	}
-	switch {
-	case negatedMDPattern.MatchString(expression):
-		return []string{"**.md"}, true
-	case negatedTestGoPattern.MatchString(expression):
-		return nil, true
-	default:
-		return nil, false
-	}
 }

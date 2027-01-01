@@ -153,6 +153,10 @@ func (c *checker) checkFastPath(
 }
 
 func (c *checker) checkChangelogJob(changelogBlock string) {
+	c.hasToken(changelogBlock, "actions/setup-go@",
+		"ci.yml: 'changelog' is missing actions/setup-go before invoking devtool")
+	c.hasToken(changelogBlock, "go-version-file: .go-version",
+		"ci.yml: 'changelog' setup-go does not pin go-version-file: .go-version")
 	c.hasToken(
 		changelogBlock,
 		"GH_PR_BASE_REF",
@@ -172,8 +176,10 @@ func (c *checker) checkChangelogJob(changelogBlock string) {
 	}
 
 	shapeStep := fragmentShapeStep(changelogBlock)
-	if !blockMatchesFixed(shapeStep, "ci/check-changelog.sh .") {
-		c.report("ci.yml: 'changelog' merge-group step does not run shape-only ci/check-changelog.sh .")
+	if !blockMatchesFixed(shapeStep, "./scripts/devtool.sh check-changelog .") {
+		c.report(
+			"ci.yml: 'changelog' merge-group step does not run shape-only ./scripts/devtool.sh check-changelog .",
+		)
 	}
 	if blockMatches(shapeStep, shapeHasChangedPattern) {
 		c.report("ci.yml: 'changelog' merge-group step runs the presence rule; the queue must check shape only")

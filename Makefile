@@ -830,7 +830,7 @@ changelog-presence:
 	fi; \
 	set -- --changed-status "$$changed_file"; \
 	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
-	ci/check-changelog.sh "$$@"
+	./scripts/devtool.sh check-changelog "$$@"
 
 # Test the changed-file enumerator itself (fixtures only: never touches this repo).
 changed-files-test:
@@ -893,17 +893,17 @@ docs-linkcheck-test:
 
 # Validate the changelog fragment convention (shape). See specs/ci/ci-pipeline.md.
 changelog-check:
-	ci/check-changelog.sh
+	./scripts/devtool.sh check-changelog
 
 # Test the changelog fragment checker itself, including the devtool-consuming
 # presence harness.
 changelog-check-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run Changelog
 
-# Test only the pure changelog checker (no devtool build). The CI changelog job
-# runs this without setup-go; the test job covers the presence harness.
+# Test only the pure changelog checker package (no devtool build). The CI
+# changelog job runs this; the test job covers the presence harness.
 changelog-checker-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run '^TestChangelog$$'
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/devtool/changelog
 
 # Test the CI base-SHA resolver itself (fixtures only: never touches this repo).
 event-base-test:

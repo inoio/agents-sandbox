@@ -124,9 +124,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Check fragment shape
         if: github.event_name == 'merge_group'
-        run: ci/check-changelog.sh .
+        run: ./scripts/devtool.sh check-changelog .
       - name: Check fragments
         if: github.event_name == 'pull_request'
         env:
@@ -156,7 +160,7 @@ jobs:
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi
-          ci/check-changelog.sh . "${args[@]}"
+          ./scripts/devtool.sh check-changelog . "${args[@]}"
       - name: Test the fragment checker
         run: make changelog-checker-test
 

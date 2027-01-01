@@ -14,7 +14,7 @@ import (
 )
 
 // TestCIGuards ports every case of the bash harness ci/test-check-ci-guards.sh.
-// It drives Check against throwaway fixture roots whose four exempt-path sites
+// It drives Check against throwaway fixture roots whose three exempt-path sites
 // agree, then mutates one site at a time (or a workflow-condition / release
 // invariant) and asserts the checker's verdict and diagnostics.
 func TestCIGuards(t *testing.T) {
@@ -71,11 +71,26 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "rules.go")
 	})
 
-	t.Run("check-changelog.sh dropping the *_test.go exemption", func(t *testing.T) {
+	t.Run("check-changelog dropping the *_test.go exemption", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.removeLines("ci/check-changelog.sh", "_test", false)
-		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
+		f.replace(
+			"internal/devtool/changelog/check.go",
+			`return classify.IsInert(path) || strings.HasSuffix(path, "_test.go")`,
+			`return classify.IsInert(path)`,
+		)
+		ciGuardsExpect(t, f.root, 1, "internal/devtool/changelog/check.go")
+	})
+
+	t.Run("check-changelog dropping the shared inert predicate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"internal/devtool/changelog/check.go",
+			`return classify.IsInert(path) || strings.HasSuffix(path, "_test.go")`,
+			`return strings.HasSuffix(path, "_test.go")`,
+		)
+		ciGuardsExpect(t, f.root, 1, "internal/devtool/changelog/check.go")
 	})
 
 	t.Run("classifier regex gaining an unmodeled alternative", func(t *testing.T) {
@@ -115,41 +130,6 @@ func TestCIGuards(t *testing.T) {
 			`if code || strings.HasPrefix(path, "docs/") {`,
 		)
 		ciGuardsExpect(t, f.root, 1, "exec derivation line")
-	})
-
-	t.Run("check-changelog.sh dropping the .gitignore clause", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/check-changelog.sh", ` && [[ "$line" != ".gitignore" ]]`, "")
-		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
-	})
-
-	t.Run("check-changelog.sh dropping the .coderabbit.yaml clause", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/check-changelog.sh", ` && [[ "$line" != ".coderabbit.yaml" ]]`, "")
-		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
-	})
-
-	t.Run("check-changelog.sh reversing the .md exemption", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/check-changelog.sh", `[[ ! "$line" =~ \.md$ ]]`, `[[ "$line" =~ \.md$ ]]`)
-		ciGuardsExpect(t, f.root, 1, "un-negated exempt test")
-	})
-
-	t.Run("check-changelog.sh dropping the opencode.jsonc clause", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/check-changelog.sh", " && [[ \"$line\" != \"opencode.jsonc\" ]]", "")
-		ciGuardsExpect(t, f.root, 1, "check-changelog.sh")
-	})
-
-	t.Run("check-changelog.sh reversing the *_test.go exemption", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/check-changelog.sh", `[[ ! "$line" =~ _test\.go$ ]]`, `[[ "$line" =~ _test\.go$ ]]`)
-		ciGuardsExpect(t, f.root, 1, "un-negated exempt test")
 	})
 
 	t.Run("undeclared github.event_name literal", func(t *testing.T) {
@@ -252,6 +232,30 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(".github/workflows/ci.yml", "go-version-file: .go-version", "go-version-file: go.mod")
 		ciGuardsExpect(t, f.root, 1, "go-version-file: .go-version")
+	})
+
+	t.Run("changelog dropping setup-go", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"      - uses: actions/setup-go@v7\n        with:\n          go-version-file: .go-version\n          cache: true\n",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changelog' is missing actions/setup-go")
+	})
+
+	t.Run("changelog passing an unpinned go-version-file", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"changelog",
+			"go-version-file: .go-version",
+			"go-version-file: go.mod",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "'changelog' setup-go does not pin go-version-file: .go-version")
 	})
 
 	t.Run("changes step piping a git diff into grep -q", func(t *testing.T) {
@@ -544,8 +548,8 @@ func TestCIGuards(t *testing.T) {
 		f.replaceInJob("changelog", "set -euo pipefail\n", "", false)
 		f.replaceInJob(
 			"changelog",
-			"        run: ci/check-changelog.sh .\n",
-			"        run: |\n          set -euo pipefail\n          ci/check-changelog.sh .\n",
+			"        run: ./scripts/devtool.sh check-changelog .\n",
+			"        run: |\n          set -euo pipefail\n          ./scripts/devtool.sh check-changelog .\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "does not enable errexit")
@@ -628,8 +632,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"        run: ci/check-changelog.sh .\n",
-			"        run: ci/check-changelog.sh . --changed-status /tmp/changed.txt\n",
+			"        run: ./scripts/devtool.sh check-changelog .\n",
+			"        run: ./scripts/devtool.sh check-changelog . --changed-status /tmp/changed.txt\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "must check shape only")
@@ -640,7 +644,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			"        run: ci/check-changelog.sh .\n",
+			"        run: ./scripts/devtool.sh check-changelog .\n",
 			"        run: true\n",
 			false,
 		)
@@ -1490,7 +1494,7 @@ func newCIGuardsFixtureAt(t *testing.T, root string) *ciGuardsFixture {
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
 	f.write(".github/workflows/msb-pr.yml", ciGuardsMSBPRContent)
 	f.write(".github/workflows/msb-suite.yml", ciGuardsMSBSuiteContent)
-	f.write("ci/check-changelog.sh", ciGuardsChangelogContent)
+	f.write("internal/devtool/changelog/check.go", ciGuardsChangelogCheckContent)
 	f.stageGit()
 	return f
 }
@@ -1860,9 +1864,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Check fragment shape
         if: github.event_name == 'merge_group'
-        run: ci/check-changelog.sh .
+        run: ./scripts/devtool.sh check-changelog .
       - name: Check fragments
         if: github.event_name == 'pull_request'
         env:
@@ -1880,7 +1888,7 @@ jobs:
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi
-          ci/check-changelog.sh . "${args[@]}"
+          ./scripts/devtool.sh check-changelog . "${args[@]}"
 
   lint:
     name: lint
@@ -2130,24 +2138,11 @@ const ciGuardsCodeQLContent = `on:
       - '.coderabbit.yaml'
 `
 
-// ciGuardsChangelogContent is the fixture ci/check-changelog.sh. It mirrors the
-// real file's decoys: an IGNORE list naming `.gitignore` and `.md`, and a
-// comment doing the same, so an unanchored whole-file grep would still see them.
-const ciGuardsChangelogContent = `#!/usr/bin/env bash
-set -euo pipefail
-# The *.md and .gitignore mentions in this comment, and in the IGNORE list, are
-# decoys: only the presence condition below grants an exemption.
-IGNORE='README.md README.rst README .gitignore .gitkeep .keep'
-check_presence() {
-  while IFS= read -r line; do
-    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/) ]] \
-      && [[ ! "$line" =~ \.md$ ]] \
-      && [[ ! "$line" =~ _test\.go$ ]] \
-      && [[ "$line" != ".gitignore" ]] \
-      && [[ "$line" != "opencode.jsonc" ]] \
-      && [[ "$line" != ".coderabbit.yaml" ]]; then
-      code=1
-    fi
-  done
+// ciGuardsChangelogCheckContent is the fixture changelog presence-exemption
+// helper the guard pins: shared classify inertness plus the *_test.go exemption.
+const ciGuardsChangelogCheckContent = `package changelog
+
+func presenceExempt(path string) bool {
+	return classify.IsInert(path) || strings.HasSuffix(path, "_test.go")
 }
 `

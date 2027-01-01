@@ -94,10 +94,34 @@ func TestChangedTargets(t *testing.T) {
 			},
 		},
 		{
-			"modified changelog checker",
-			"ci/check-changelog.sh",
-			"# x",
-			[]string{"changelog-check", "changelog-check-test", "ci-guards-check", "shell-portability", "shellcheck"},
+			"modified changelog checker package",
+			"internal/devtool/changelog/check.go",
+			"package changelog // x",
+			[]string{
+				"changelog-check",
+				"changelog-checker-test",
+				"changelog-check-test",
+				"ci-guards-check",
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified check-changelog command",
+			"cmd/devtool/check_changelog.go",
+			"package main // x",
+			[]string{
+				"changelog-check",
+				"changelog-check-test",
+				"compile-changed",
+				"docs-linkcheck",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
 		},
 		{
 			"modified changelog Go harness",
@@ -106,7 +130,19 @@ func TestChangedTargets(t *testing.T) {
 			[]string{
 				"changelog-check",
 				"changelog-check-test",
-				"ci-guards-check",
+				"compile-changed",
+				"lint-changed",
+				"test-changed",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified changelog presence harness",
+			"test/scripts/changelog_presence_test.go",
+			"# x",
+			[]string{
+				"changelog-check",
+				"changelog-check-test",
 				"compile-changed",
 				"lint-changed",
 				"test-changed",
@@ -1236,14 +1272,6 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 					t.Fatalf("create scripts dir: %v", err)
 				}
 				testutil.WriteExecutable(t, filepath.Join(dir, "scripts", "devtool.sh"), launcher)
-				if err := os.MkdirAll(filepath.Join(dir, "ci"), 0o750); err != nil {
-					t.Fatalf("create ci dir: %v", err)
-				}
-				testutil.WriteExecutable(
-					t,
-					filepath.Join(dir, "ci", "check-changelog.sh"),
-					[]byte("#!/bin/sh\nexit 0\n"),
-				)
 				devtoolPath := filepath.Join(dir, "devtool")
 				if mode.space {
 					spaceDir := filepath.Join(dir, "with space")
@@ -1290,11 +1318,9 @@ func TestChangedLoopsPropagateChangelogPresenceFailure(t *testing.T) {
 				t.Fatalf("read devtool launcher: %v", err)
 			}
 			repo.Write("scripts/devtool.sh", string(launcher))
-			repo.Write("ci/check-changelog.sh", "#!/bin/sh\nexit 1\n")
-			for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
-				if err := os.Chmod(filepath.Join(repo.Dir(), relative), 0o755); err != nil {
-					t.Fatalf("chmod %s: %v", relative, err)
-				}
+			repo.Write("changelog.d/bad.feature.md", "x\n")
+			if err := os.Chmod(filepath.Join(repo.Dir(), "scripts", "devtool.sh"), 0o755); err != nil {
+				t.Fatalf("chmod scripts/devtool.sh: %v", err)
 			}
 			repo.Commit("base")
 

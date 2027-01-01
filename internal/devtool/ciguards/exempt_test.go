@@ -95,27 +95,3 @@ func TestGlobsFromPathsIgnore(t *testing.T) {
 		t.Fatalf("globsFromPathsIgnore missing = %q, want nil", got)
 	}
 }
-
-func TestGlobsFromChangelogCheck(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	missing := checker{root: dir, violations: nil}
-	if got := missing.globsFromChangelogCheck(filepath.Join(dir, "missing.sh")); got != nil {
-		t.Fatalf("globsFromChangelogCheck missing = %q, want nil", got)
-	}
-	if len(missing.violations) != 1 || missing.violations[0] != "check-changelog.sh: presence condition not found" {
-		t.Fatalf("missing violations = %q", missing.violations)
-	}
-	conditionless := checker{root: dir, violations: nil}
-	path := filepath.Join(dir, "conditionless.sh")
-	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\ntrue\n"), 0o600); err != nil {
-		t.Fatalf("write conditionless: %v", err)
-	}
-	if got := conditionless.globsFromChangelogCheck(path); got != nil {
-		t.Fatalf("globsFromChangelogCheck conditionless = %q, want nil", got)
-	}
-	if len(conditionless.violations) != 1 ||
-		conditionless.violations[0] != "check-changelog.sh: presence condition not found" {
-		t.Fatalf("conditionless violations = %q", conditionless.violations)
-	}
-}

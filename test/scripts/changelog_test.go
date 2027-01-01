@@ -7,11 +7,10 @@ import (
 	"testing"
 )
 
-// TestChangelog ports every case of the bash harness ci/test-check-changelog.sh,
-// driving ci/check-changelog.sh against changelog.d/ fixtures and asserting the
-// same exit codes and output substrings. The harness builds fixture trees only:
-// it creates no git repository and the checker runs no git, so there is no poison
-// run to make.
+// TestChangelog drives devtool check-changelog against changelog.d/ fixtures
+// and asserts the same exit codes and output substrings as the retired bash
+// harness. The harness builds fixture trees only: it creates no git repository
+// and the checker runs no git, so there is no poison run to make.
 func TestChangelog(t *testing.T) {
 	t.Parallel()
 	t.Run("valid names", func(t *testing.T) {
@@ -444,24 +443,17 @@ func TestChangelog(t *testing.T) {
 	})
 }
 
-// runChangelog runs ci/check-changelog.sh against a fixture root, with any
-// remaining args appended (a `--changed-status` file and/or `--pr`).
+// runChangelog runs devtool check-changelog against a fixture root, with any
+// remaining args appended (a `--changed-status` file and/or `--pr`/`--author`).
 func runChangelog(t *testing.T, dir string, args ...string) ScriptResult {
 	t.Helper()
-	return RunScript(t, dir, nil, changelogChecker(t), append([]string{dir}, args...)...)
+	return RunDevtool(t, dir, nil, append([]string{"check-changelog", dir}, args...)...)
 }
 
-// changelogOutput joins a run's streams the way the bash harness's `2>&1`
-// capture did, so the substring assertions match on either stream.
+// changelogOutput joins a run's streams so the substring assertions match on
+// either stream.
 func changelogOutput(result ScriptResult) string {
 	return result.Stdout + result.Stderr
-}
-
-// changelogChecker returns the absolute path of ci/check-changelog.sh, resolved
-// from the module root (repositoryScript only covers scripts/).
-func changelogChecker(tb testing.TB) string {
-	tb.Helper()
-	return filepath.Join(repositoryRoot(tb), "ci", "check-changelog.sh")
 }
 
 // newChangelogFixture builds a temp root whose changelog.d/ exists and holds one

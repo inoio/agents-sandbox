@@ -79,7 +79,7 @@ func Check(ctx context.Context, runner git.Runner, root string) []string {
 	ci := parseWorkflowJobs(ciContent)
 
 	c.checkExemptSites()
-	c.checkChangelogTestExemption()
+	c.checkChangelogPresenceExemption()
 	c.checkEventConditions(ciContent)
 	c.checkPullRequestTypes(ciContent)
 	c.checkFastPath(ctx, runner, ci)
