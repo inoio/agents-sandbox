@@ -392,6 +392,11 @@ redundant code either: dropping it would ignore an error, so record it as equiva
   run continues into later stages; a case without the daemon-health stub then waits out the production probe timeout
   and the mutant reports `TIMED OUT` instead of `KILLED`. A jump in `TIMED OUT` against a baseline sweep of the same
   package is the signal; re-run those ids with `--run-mutant-id` to see which test hangs.
+- **To kill an HTTP error-path mutant without waiting out its retry/polling budget, hijack the response and declare a
+  `Content-Length` larger than the body you send: `io.ReadAll` then fails at once with `unexpected EOF`, which
+  `pollUntil` returns immediately.** `returnToCallback` retries a refused dial for the whole `loginCallbackDial` (10 s),
+  so a dead callback URL would make the test pay the budget on every run; a lying `Content-Length` runs the error path —
+  and the mutant that drops the `return err` and falls through to dereference the nil answer — in milliseconds.
 - **A test readiness budget must stay small against the whole suite's runtime.** In `vm`, `TestMain` and a helper set
   the daemon and dockerd readiness budgets to 2 s while the package ran in 0.3 s, so a mutant that broke the health
   probe made a dozen tests each poll out 2 s and the sweep reported 17 `TIMED OUT`. Passing cases are healthy on their

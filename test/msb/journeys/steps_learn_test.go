@@ -41,19 +41,22 @@ func TestStepSeedLearnSessionSeedsIsolatedStateAndPreservesHomeVolume(t *testing
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: agentName}
 
 	restore := withJourneyStatePaths(home)
-	defer restore()
 	if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
 		cur.HomeVolume = "vol-real"
 		return true, nil
 	}); err != nil {
+		restore()
 		t.Fatalf("seed the pre-run home volume: %v", err)
 	}
+	restore()
 
 	if err := StepSeedLearnSession().Run(ctx); err != nil {
 		t.Fatalf("StepSeedLearnSession: %v", err)
 	}
 
+	restore = withJourneyStatePaths(home)
 	record, ok, err := learn.ReadSession(key)
+	restore()
 	if err != nil {
 		t.Fatalf("ReadLearnSession: %v", err)
 	}
@@ -114,13 +117,14 @@ func TestStepSeedLearnSessionRequiresThePreRunVolume(t *testing.T) {
 		key := state.Key{Slug: identity.CheckoutSlug, Agent: agentName}
 
 		restore := withJourneyStatePaths(ctx.Home)
-		defer restore()
 		// Write a state file that exists but records no home volume.
 		if err := state.WithHomeState(key, func(_ *state.HomeState, _ bool) (bool, error) {
 			return true, nil
 		}); err != nil {
+			restore()
 			t.Fatalf("seed an empty home state: %v", err)
 		}
+		restore()
 
 		err = StepSeedLearnSession().Run(ctx)
 		if err == nil {

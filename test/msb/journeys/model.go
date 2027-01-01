@@ -176,6 +176,14 @@ type Step struct {
 	Kind    StepKind
 	Name    string
 	Run     func(*Context) error
+	// projectLabel marks the project this step selects for the cell, as
+	// <agent>-<label>. projectForProviderConfig limits it to harnesses whose
+	// learn facts keep the provider config in the VM.
+	projectLabel             string
+	projectForProviderConfig bool
+	// hostCallback marks a step that drives a login or OAuth flow through a
+	// host callback port.
+	hostCallback bool
 }
 
 // Text is the step's Gherkin line.
@@ -223,8 +231,9 @@ type Journey struct {
 	// ProjectDockerfile, when set, replaces the suite's managed-base fixture
 	// for the journey's own project image (e.g. the curl-less custom base).
 	ProjectDockerfile []byte
-	// SerialHarnesses prevents host callback-port collisions between harnesses
-	// whose provider logins use the same fixed loopback port.
+	// SerialHarnesses marks a journey whose harnesses use fixed host callback
+	// ports (provider logins); its cells never overlap any other host-callback
+	// cell.
 	SerialHarnesses bool
 	// LearnMode marks a learn-mode journey: every harness it lists must declare
 	// learn facts (Harness.Learn).

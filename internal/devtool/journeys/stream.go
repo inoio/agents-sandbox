@@ -7,7 +7,9 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 )
 
 const suiteRoot = "TestHarnessJourneys"
@@ -17,6 +19,7 @@ const (
 	actionFail    = "fail"
 	actionSkip    = "skip"
 	actionPending = "pending"
+	actionOutput  = "output"
 )
 
 // Report is the parsed view of a harness-journeys test2json stream.
@@ -63,8 +66,9 @@ func (e event) outputType() string {
 }
 
 var (
-	journeyLine  = regexp.MustCompile(`journey "([^"]*)": (.*)`)
-	goFilePrefix = regexp.MustCompile(`^    (?:[A-Za-z0-9_./-]+\.go:[0-9]+: )?`)
+	journeyLine      = regexp.MustCompile(`journey "([^"]*)": (.*)`)
+	goFilePrefix     = regexp.MustCompile(`^    (?:[A-Za-z0-9_./-]+\.go:[0-9]+: )?`)
+	cellDurationLine = regexp.MustCompile(`journey cell duration: (\S+)`)
 )
 
 type cellGroup struct {
@@ -216,6 +220,7 @@ func aggregate(events []event) Report {
 }
 
 func buildCells(cellOrder []string, groups map[string]*cellGroup) ([]Cell, bool) {
+	slices.Sort(cellOrder)
 	cells := make([]Cell, 0, len(cellOrder))
 	pendingCell := false
 	for _, name := range cellOrder {
@@ -244,7 +249,7 @@ func buildCell(name string, group *cellGroup) Cell {
 	var elapsed *float64
 	if hasVerdict {
 		action = verdict.Action
-		elapsed = verdict.Elapsed
+		elapsed = cellElapsed(group.events, verdict)
 	}
 	detail := cellDetail(group.events)
 	step := detail
@@ -262,10 +267,32 @@ func buildCell(name string, group *cellGroup) Cell {
 	}
 }
 
+// cellElapsed prefers the runner's logged cell duration, which excludes the
+// wait for a predecessor or a VM slot, and falls back to go test's elapsed time
+// for streams recorded before the runner logged it.
+func cellElapsed(events []event, verdict event) *float64 {
+	for _, current := range slices.Backward(events) {
+		if current.Action != actionOutput {
+			continue
+		}
+		match := cellDurationLine.FindStringSubmatch(current.Output)
+		if match == nil {
+			continue
+		}
+		parsed, err := time.ParseDuration(strings.TrimSpace(match[1]))
+		if err != nil {
+			continue
+		}
+		seconds := parsed.Seconds()
+		return &seconds
+	}
+	return verdict.Elapsed
+}
+
 func cellDetail(events []event) string {
 	detail := ""
 	for _, current := range events {
-		if current.Action != "output" {
+		if current.Action != actionOutput {
 			continue
 		}
 		if match := journeyLine.FindStringSubmatch(current.Output); match != nil {
@@ -307,7 +334,7 @@ func body(events []event) string {
 	}
 	if len(outputs) == 0 {
 		for _, current := range events {
-			if current.Action == "output" && current.outputType() == "log" {
+			if current.Action == actionOutput && current.outputType() == "log" {
 				outputs = append(outputs, current.Output)
 			}
 		}

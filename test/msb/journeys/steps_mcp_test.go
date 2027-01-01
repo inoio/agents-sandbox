@@ -41,6 +41,43 @@ func TestHermesMCPLoginEnablesTheSandboxBrowserShim(t *testing.T) {
 	assertShellLoginExited(t, c)
 }
 
+// TestStepLaunchMCPLoginRequiresMCPFacts pins that the MCP login step refuses
+// a harness that declares no MCP facts, naming the adapter, instead of
+// reaching for its login args.
+func TestStepLaunchMCPLoginRequiresMCPFacts(t *testing.T) {
+	t.Parallel()
+	err := StepLaunchMCPLogin().Run(&Context{TB: t, Agent: "no-mcp", Harness: Harness{}})
+	if err == nil || !strings.Contains(err.Error(), "declares no MCP facts") {
+		t.Errorf("err = %v, want the missing-facts refusal", err)
+	}
+}
+
+// TestStepLaunchMCPLoginRunsTheAdaptersLoginArgs pins that a harness whose MCP
+// facts declare LoginArgs and no shell LoginCommand signs in through
+// `agents-sandbox run`, with the adapter's args after `--`.
+func TestStepLaunchMCPLoginRunsTheAdaptersLoginArgs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\n" +
+		"[ \"$1\" = run ] || exit 91\n" +
+		"case \" $* \" in\n" +
+		"  *\" -- mcp login journeys \"*) exit 0 ;;\n" +
+		"esac\n" +
+		"exit 92\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: codexAgentName, Harness: Harnesses[codexAgentName],
+	}
+	if err := StepLaunchMCPLogin().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	assertShellLoginExited(t, c)
+}
+
 func TestMCPConnectionCheckDrivesTheLazyHarnessInTheActiveTUI(t *testing.T) {
 	t.Parallel()
 	script := "printf 'ready\\n'; IFS= read -r command; [ \"$command\" = '/mcp test journeys' ]"

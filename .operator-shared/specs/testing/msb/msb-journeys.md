@@ -227,25 +227,36 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   *check* (`AsCheck`: its failure is recorded with `t.Errorf` and the journey goes on). The kind is about
   dependency, not the keyword: "Then the harness TUI comes up" is an action. Final assertions are checks, so
   one run reports every broken check that does not block the chain.
-- **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
-  parallel, at most as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by
-  memory and free CPUs) and only while the host's memory fits each VM (`driver.SlotPool`, which a cell holds for
-  its whole life, its cleanup included).
-  A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
-  `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
-  their host callback forwarders cannot share.
-  Parallel cells never share a VM (each harness has its own project). The journeys on a harness's shared
-  project share its VM and its **home volume**, which outlives a journey (a host config one provisions is still
-  there for the next), so their table order is part of what they assert. The one in-process global,
-  the state-path swap of `StepSeedLearnSession`, is serialized by a lock.
-- **Why journeys stay serial.** Parallel journeys were tried and rejected (#881). They took the suite, then seven
-  journeys, from about 100 s to 75 s, and opencode2 failed all four full runs, mostly on a lost prompt. With the submit
-  check added (see the readiness rule below), a learn exit prompt, a second client's echo, and a learn scope still timed
-  out under load. VMs starting at the same time also contend for the runtime's write transactions (#979), which the
-  pinned runtime serializes at `BEGIN IMMEDIATE` (`specs/volumes/home-volume-recovery.md`), so the contention is
-  load on the suite rather than a start failure. Two limits hold for any parallel run: `core-session` already runs
-  its harnesses in parallel, so other journeys beside it only add load, and the journeys of a shared project keep
-  their table order.
+- **Parallel cells, ordered dependencies.** The runner flattens the journey table into cells in table order and runs
+  every cell as soon as its predecessors finish; independent cells run concurrently, bounded by the slot pool
+  (`driver.SlotPool`, whose limit is `driver.HarnessConcurrency`, sized by `AGENTS_SANDBOX_MSB_PARALLEL` or the host's
+  memory and free CPUs, and whose memory check admits a VM only while the host's memory fits it; a cell holds its
+  slot for its whole life, its cleanup included). The runner starts at most `driver.HarnessConcurrency` cells at once,
+  preferring the earliest ready cell in table order, so a ready cell queued behind them waits in the runner rather
+  than inside `SlotPool.Acquire` and does not start that fixed wait budget early. Cells are ordinary subtests and do
+  not call `t.Parallel`, so they claim no `-parallel` token and `-parallel` does not bound them. A cell's predecessors
+  are every earlier cell on the same project (the shared VM home volume, so a harness's shared-project journeys keep
+  their table order) and every earlier host-callback cell: a `SerialHarnesses` journey such as `harness-login` (port
+  1455) and any journey whose steps declare a login/OAuth callback (`mcp-oauth-login`) never overlap each other,
+  because their separate VMs isolate the callback listener but their host callback forwarders cannot share it. The
+  waiting happens in the runner before the cell takes a start place or enters `t.Run` (and so before a VM slot), so a
+  waiting cell cannot starve its predecessor, and a `-run` selection that omits a predecessor leaves its cell's
+  subtest returning without a body, which still releases its successors; an omitted cell also frees its start place.
+  A cell with its own project (`StepOwnProject`, or `StepOwnProjectForProviderConfig` on a harness that writes its
+  provider config in the VM) breaks the shared-project chain and runs independently. Cell names stay
+  `TestHarnessJourneys/<journey>/<harness>`. Every process-global path-resolver swap in the driver and journeys — the
+  learn-session state-path swap of `StepSeedLearnSession`, project-config approval writes, and the suite runtime
+  home — shares one lock (`driver.UseConfigPaths`), and in-process readers resolve inside that swap, so overlapping
+  cells cannot replace or restore each other's resolver or observe another cell's paths.
+- **Why cells run in parallel now (measured).** Parallel journeys were rejected in #881, before the submit check and
+  the readiness rules below fixed the lost prompt and timing failures. On a reused warm root with the CI profile
+  (`AGENTS_SANDBOX_MSB_PARALLEL=2`, `..._VM_CPUS=2`, `..._TIMEOUT_FACTOR=3`, 2026-12-31) the origin/main suite's
+  25m 13s wall had 24m 46s of cells and 1.52 of 2 busy slots (cell work 37m 45s, 79 passed, 1 opt-in skip); three runs
+  with independent cells parallel took 19m 32s, 19m 20s, and 19m 16s wall with 18m 57s, 18m 54s, and 18m 49s of
+  cells at 1.93, 1.98, and 1.94 busy slots (cell work 36m 33s, 37m 20s, 36m 33s), each passing 79 cells with one
+  opt-in skip and no failures. VMs starting together still contend for the runtime's write transactions (#979),
+  which the pinned runtime serializes at `BEGIN IMMEDIATE` (`specs/volumes/home-volume-recovery.md`), and the shared
+  projects and host callback ports keep the ordering above.
 - **Few, long journeys.** A harness boot dominates a journey's runtime, so a new check extends an existing
   journey when it can run on the state that journey already reached; a new journey is for a different
   starting state (another first-run choice, network profile, or a clean VM).
@@ -357,10 +368,12 @@ summary can link it. Unset `JOURNEYS_JSON` keeps a local run's output alone.
 
 The renderer reads the suite's own subtests rather than a second result channel: a **cell** is
 `TestHarnessJourneys/<journey>/<harness>`, its verdict the cell's last test2json event (a cell with
-only its `run` event is a journey that stopped mid-way), its duration that event's `Elapsed`, and its
-detail the last `journey "<name>": <step>: <err>` line the runner logged (`runner.go`). Only a failed
-cell is cut at the first `": "` to name its step; a skip reason is kept whole, since a real one carries
-a colon of its own (the opt-in `secret-substitution-spike`).
+only its `run` event is a cell that stopped mid-way), its duration the runner's
+`journey cell duration: <duration>` log line when present (measured after the cell holds its VM slot,
+so it excludes the wait for a predecessor or slot) and that event's `Elapsed` otherwise for streams
+recorded before it, and its detail the last `journey "<name>": <step>: <err>` line the runner logged
+(`runner.go`). Only a failed cell is cut at the first `": "` to name its step; a skip reason is kept
+whole, since a real one carries a colon of its own (the opt-in `secret-substitution-spike`).
 
 Three forms keep a run from reading better than it was, each driven by the package's or the root's own
 events rather than by a cell:
@@ -375,8 +388,8 @@ events rather than by a cell:
   cells.
 - **Failed outside its cells** — when the suite (or the package alone) failed while no cell failed and
   no compiler error explains it, the output the run logged **outside** the cells renders as its own
-  block: everything that is not a cell, which is the suite root, a journey one segment below it, the
-  package, and a sibling test of the same package (the target runs the package's other tests too when
+  block: everything that is not a cell, which is the suite root, the package, and a sibling test of
+  the same package (the target runs the package's other tests too when
   no `JOURNEY`/`HARNESS` narrows it). A setup failure such as a leftover-sandbox sweep, a test binary
   killed during the in-root prebuild, and a stale generated catalogue beside the suite must all keep
   their diagnostic rather than reporting only "No journey cell ran". A cell failure wins: it is

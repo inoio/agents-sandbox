@@ -22,7 +22,7 @@ func loginFacts(c *Context) (LoginFacts, error) {
 // launcher's PATH, standing in for the user's browser. It lives beside the
 // journey's isolated HOME, so StepFreshHome must run first.
 func StepFakeHostBrowser() Step {
-	return Step{Name: "the host's browser is a recorder", Run: func(c *Context) error {
+	return Step{Name: "the host's browser is a recorder", hostCallback: true, Run: func(c *Context) error {
 		dir := filepath.Join(c.Home, "host-browser")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create the fake host browser's dir: %w", err)
@@ -38,7 +38,7 @@ func StepFakeHostBrowser() Step {
 
 // StepLaunchLogin starts the harness's browser login from agents-sandbox shell.
 func StepLaunchLogin() Step {
-	return Step{Name: "the user starts the harness's browser login", Run: func(c *Context) error {
+	return Step{Name: "the user starts the harness's browser login", hostCallback: true, Run: func(c *Context) error {
 		login, err := loginFacts(c)
 		if err != nil {
 			return err
@@ -55,7 +55,8 @@ func StepLaunchLogin() Step {
 // naming a loopback callback.
 func StepAssertLoginLinkOpened() Step {
 	return Step{
-		Name: "the host's browser opens the login link, which names a callback in the VM",
+		Name:         "the host's browser opens the login link, which names a callback in the VM",
+		hostCallback: true,
 		Run: func(c *Context) error {
 			if c.Browser == nil {
 				return errors.New("no fake host browser on the context; set it up first")
@@ -112,30 +113,34 @@ func configuredCallbackPortProblem(login *LoginLink, configuredPort int) error {
 // requests the callback on the host's loopback with the link's state and a
 // code, and keeps the host forwarder's answer.
 func StepBrowserReturnsToCallback() Step {
-	return Step{Name: "the browser returns to the callback after the sign-in", Run: func(c *Context) error {
-		if c.Login == nil {
-			return errors.New("no login link on the context; wait for it first")
-		}
-		login, err := loginFacts(c)
-		if err != nil {
-			return err
-		}
-		answer, err := returnToCallback(
-			callbackURL(c.Login, login.CallbackParameters),
-			c.scaled(loginCallbackTimeout),
-		)
-		if err != nil {
-			return err
-		}
-		c.Callback = answer
-		c.TB.Logf(
-			"the forwarder answered %d (%s): %.300q",
-			answer.Status,
-			answer.Header.Get("Content-Type"),
-			answer.Body,
-		)
-		return nil
-	}}
+	return Step{
+		Name:         "the browser returns to the callback after the sign-in",
+		hostCallback: true,
+		Run: func(c *Context) error {
+			if c.Login == nil {
+				return errors.New("no login link on the context; wait for it first")
+			}
+			login, err := loginFacts(c)
+			if err != nil {
+				return err
+			}
+			answer, err := returnToCallback(
+				callbackURL(c.Login, login.CallbackParameters),
+				c.scaled(loginCallbackTimeout),
+			)
+			if err != nil {
+				return err
+			}
+			c.Callback = answer
+			c.TB.Logf(
+				"the forwarder answered %d (%s): %.300q",
+				answer.Status,
+				answer.Header.Get("Content-Type"),
+				answer.Body,
+			)
+			return nil
+		},
+	}
 }
 
 // StepBrowserSignsIn does what the browser does with the opened link when the
@@ -145,31 +150,35 @@ func StepBrowserReturnsToCallback() Step {
 // and follows it to the callback on the host's loopback, keeping the host
 // forwarder's answer.
 func StepBrowserSignsIn() Step {
-	return Step{Name: "the user signs in at the authorization server in the browser", Run: func(c *Context) error {
-		if c.Login == nil || c.OAuth == nil {
-			return errors.New("no login link or stub authorization server on the context")
-		}
-		if problem := linkOriginProblem(c.Login.Link, c.OAuth.Origin()); problem != nil {
-			return problem
-		}
-		timeout := c.scaled(loginCallbackTimeout)
-		back, err := authorizeRedirect(c.Login.Link, c.OAuth.LoopbackAddr(), c.OAuth.rootCAs(), timeout)
-		if err != nil {
-			return err
-		}
-		answer, err := returnToCallback(onHostLoopback(back), timeout)
-		if err != nil {
-			return err
-		}
-		c.Callback = answer
-		c.TB.Logf(
-			"the forwarder answered %d (%s): %.300q",
-			answer.Status,
-			answer.Header.Get("Content-Type"),
-			answer.Body,
-		)
-		return nil
-	}}
+	return Step{
+		Name:         "the user signs in at the authorization server in the browser",
+		hostCallback: true,
+		Run: func(c *Context) error {
+			if c.Login == nil || c.OAuth == nil {
+				return errors.New("no login link or stub authorization server on the context")
+			}
+			if problem := linkOriginProblem(c.Login.Link, c.OAuth.Origin()); problem != nil {
+				return problem
+			}
+			timeout := c.scaled(loginCallbackTimeout)
+			back, err := authorizeRedirect(c.Login.Link, c.OAuth.LoopbackAddr(), c.OAuth.rootCAs(), timeout)
+			if err != nil {
+				return err
+			}
+			answer, err := returnToCallback(onHostLoopback(back), timeout)
+			if err != nil {
+				return err
+			}
+			c.Callback = answer
+			c.TB.Logf(
+				"the forwarder answered %d (%s): %.300q",
+				answer.Status,
+				answer.Header.Get("Content-Type"),
+				answer.Body,
+			)
+			return nil
+		},
+	}
 }
 
 // StepAssertCallbackReachedHarness checks the forwarder passed the browser's
@@ -178,16 +187,20 @@ func StepBrowserSignsIn() Step {
 // Content-Security-Policy and no cookies.
 func StepAssertCallbackReachedHarness() Step {
 	return AsCheck(
-		Step{Name: "the callback reaches the harness in the VM, behind the host boundary", Run: func(c *Context) error {
-			if c.Callback == nil {
-				return errors.New("no callback answer on the context")
-			}
-			login, err := loginFacts(c)
-			if err != nil {
-				return err
-			}
-			return callbackAnswerProblem(c.Callback, login.CallbackMarker)
-		}},
+		Step{
+			Name:         "the callback reaches the harness in the VM, behind the host boundary",
+			hostCallback: true,
+			Run: func(c *Context) error {
+				if c.Callback == nil {
+					return errors.New("no callback answer on the context")
+				}
+				login, err := loginFacts(c)
+				if err != nil {
+					return err
+				}
+				return callbackAnswerProblem(c.Callback, login.CallbackMarker)
+			},
+		},
 	)
 }
 
