@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -201,6 +202,60 @@ func TestClaudeWriteBackAsksConsentOnlyWhenTheDefaultModeLoosens(t *testing.T) {
 
 	bypass := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"bypassPermissions"}}`)
 	require.NotEmpty(t, bypass.Refusals, "bypassPermissions is the user tier's")
+}
+
+// TestClaudeWriteBackRefusesAnUnknownDefaultModeBesideABaselineMode pins that
+// claude-code falls back to its default mode for a word nobody reviewed: beside
+// the baseline-held mode such a word refuses the save instead of being offered
+// as an asked line, while a word the baseline holds itself does not block a
+// later save.
+func TestClaudeWriteBackRefusesAnUnknownDefaultModeBesideABaselineMode(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"yolo", "Plan", "delegate", ""} {
+		result := claudeWriteBack(
+			t,
+			`{"permissions":{"defaultMode":"plan"}}`,
+			`{"permissions":{"defaultMode":"`+word+`"}}`,
+		)
+
+		if diff := cmp.Diff([]TransferReason{ReasonValueOutsideDomain}, refusalReasons(result)); diff != "" {
+			t.Errorf("defaultMode %q refusal reasons mismatch (-want +got):\n%s", word, diff)
+		}
+		require.Len(t, result.Refusals, 1, word)
+		require.Equal(t, []string{"permissions", "defaultMode"}, result.Refusals[0].Refusal.Location, word)
+		require.Equal(t, "claude-code reads an unknown permission mode as its default",
+			result.Refusals[0].Refusal.Meaning, word)
+		require.Empty(t, result.Changes, word)
+		require.Nil(t, result.Effect, word)
+	}
+
+	t.Run("a word where the baseline holds none", func(t *testing.T) {
+		t.Parallel()
+		result := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"yolo"}}`)
+
+		require.Empty(t, result.Refusals)
+		require.Empty(t, result.Changes)
+		if diff := cmp.Diff([][]string{{"permissions", "defaultMode"}}, result.Unreviewed); diff != "" {
+			t.Errorf("unreviewed paths mismatch (-want +got):\n%s", diff)
+		}
+		setting := settingByPath(result.Settings, "permissions", "defaultMode")
+		require.NotNil(t, setting)
+		require.True(t, setting.Asked, "an off-list word starts under Leave out")
+		require.True(t, setting.Selectable)
+	})
+
+	t.Run("an off-list word unchanged beside its baseline", func(t *testing.T) {
+		t.Parallel()
+		result := claudeWriteBack(
+			t,
+			`{"permissions":{"defaultMode":"yolo"}}`,
+			`{"permissions":{"defaultMode":"yolo"}}`,
+		)
+
+		require.Empty(t, result.Refusals)
+		require.Empty(t, result.Changes)
+		require.Empty(t, result.LeftOut)
+	})
 }
 
 func TestClaudeWriteBackHoldsTheEnvTable(t *testing.T) {

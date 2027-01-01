@@ -951,8 +951,10 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free
   and a dropped one, or a dropped list, refuses (`writeback-changed`); `env.ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
   `ANTHROPIC_BASE_URL` compare exactly, so a redirected endpoint or a typed key never carries; `permissions.defaultMode`
-  may change but not disappear (`CompareHeld`). A rule list is a flat array of strings, in the seed and the write-back
-  alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
+  may change but not disappear (`CompareHeld`), and a word outside the reviewed modes refuses the save
+  (`value-outside-domain`) when the baseline holds a mode, since claude-code reads an unknown word as its default. A
+  rule list is a flat array of strings, in the seed and the write-back alike. Every other reviewed setting is free.
+  Consent is individual: each rule added to `allow` (`ConsentPermission`)
   and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
   mode counts as `default`); the finding names them and asks
   as a whole, defaulting to Skip. A new provider — no key, token or base URL in the baseline or current launch

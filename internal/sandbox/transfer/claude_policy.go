@@ -201,7 +201,7 @@ var claudeCodeRows = []policyRow{
 	).saved().having(harmless),
 
 	row(objectRow, named("permissions")).saved().having(harmless),
-	row(wordRow(claudeDefaultModes...), named("permissions"), named(keyDefaultMode)).saved().
+	row(pathRow(claudeDefaultModeDecision), named("permissions"), named(keyDefaultMode)).saved().
 		comparing(CompareHeld).consenting(claudeDefaultModeConsent).
 		havingWordValues(claudeDefaultModeEffects, undecided),
 	// A rule the session adds to allow widens what the agent may do without
@@ -365,6 +365,29 @@ var claudeDefaultModeEffects = func() map[string]settingEffect {
 		claudeBypassMode:        loosens("the agent hardly ever asks").otherwise(without),
 	}
 }()
+
+// claudeDefaultModeDecision judges a permission mode: claude-code's own words,
+// and, when the baseline holds the setting, every other word — claude-code
+// reads an unknown word as its default, so a session's word beside the mode
+// the import installed would drop the restriction the baseline holds, and the
+// save refuses rather than leaving the word to the user tier.
+func claudeDefaultModeDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Kind == configdecode.TransferString && slices.Contains(claudeDefaultModes, node.Scalar) {
+		return allow()
+	}
+	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+		return refuseNonString(node)
+	}
+	if ctx == nil || !ctx.Baseline.Holds(keyPath) {
+		return unreviewed()
+	}
+	if comparison, _ := ctx.Baseline.Compare(keyPath, node); comparison == NodeEqual {
+		return unreviewed()
+	}
+	decision := refuse(ReasonValueOutsideDomain)
+	decision.Meaning = "claude-code reads an unknown permission mode as its default"
+	return decision
+}
 
 // importOnlySettings names the permission modes that only the choice of an
 // import brings in.
