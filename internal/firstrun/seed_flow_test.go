@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -63,6 +64,128 @@ func TestSeedFromHostLeavesTheSecretFileEditInPlaceWhenAHeuristicSecretWriteConf
 			require.NotContains(t, err.Error(), "user-secret-value")
 			require.NotContains(t, err.Error(), "old-secret")
 			require.NotContains(t, err.Error(), "sk-inline")
+		})
+	}
+}
+
+// claudeMCPPaths pins the workspace root the seed's local-scope lookup of the
+// host state file reads: the mock reports none, and a real run reports the
+// checkout bound as /workspace.
+type claudeMCPPaths struct {
+	configpaths.ConfigPaths
+
+	root string
+}
+
+func (p claudeMCPPaths) WorkspaceRoot() string { return p.root }
+
+// TestSeedFromHostReportsClaudeMCPServersNotCopied drives the state-file note
+// through the host import: a claude-code import names each server of both
+// scopes on its own line, also when no config was imported at all, any other
+// agent stays silent, a missing state file reports nothing, and an errored
+// import reports no note at all.
+func TestSeedFromHostReportsClaudeMCPServersNotCopied(t *testing.T) {
+	for name, test := range map[string]struct {
+		agentName   string
+		configDir   string
+		launchDir   bool
+		projectRoot bool
+		withServers bool
+		seedError   bool
+	}{
+		"claude-code": {
+			agentName: claudeCodeName, projectRoot: true, withServers: true,
+		},
+		"another agent": {
+			agentName: "hermes", withServers: true,
+		},
+		"no state file": {
+			agentName: claudeCodeName, projectRoot: true, withServers: false,
+		},
+		"claude config dir": {
+			agentName: claudeCodeName, configDir: "claude-meta", launchDir: true, projectRoot: true, withServers: true,
+		},
+		"seed error": {
+			agentName: claudeCodeName, projectRoot: true, withServers: true, seedError: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			hostHome := t.TempDir()
+			if test.launchDir {
+				// A relative config dir resolves against the directory the
+				// launcher runs in, so the test moves there to write and read
+				// the moved file.
+				t.Chdir(t.TempDir())
+			}
+			projectRoot := filepath.Join(hostHome, "work", "widget")
+			if test.withServers {
+				// The value rows of the file stay in it: the note can carry
+				// their server names and nothing else of their content.
+				content := `{"mcpServers":{"github-mcp":{"command":"npx"},"value-store":{"url":"sk-untold-value"}}` +
+					`,"projects":{"` + projectRoot + `":{"mcpServers":{"checkout-db":{"command":"x"}}}}}`
+				if test.configDir != "" {
+					writeClaudeStateUnder(t, hostHome, test.configDir, content)
+				} else {
+					writeClaudeState(t, hostHome, content)
+				}
+			}
+			root := ""
+			if test.projectRoot {
+				root = projectRoot
+			}
+			paths := claudeMCPPaths{ConfigPaths: configpaths.Get(), root: root}
+			// The tests never read the ambient environment: a set
+			// CLAUDE_CONFIG_DIR would move the read away from the test's home.
+			var options SeedOptions
+			if test.configDir != "" {
+				options.LookupEnv = func(varName string) (string, bool) {
+					if varName == claudeConfigDirVar {
+						return test.configDir, true
+					}
+					return "", false
+				}
+			} else {
+				options.LookupEnv = func(string) (string, bool) { return "", false }
+			}
+			facts := Facts{Agent: test.agentName, Slug: "widget-abc"}
+			if test.seedError {
+				facts.Slug = ""
+			}
+
+			result, err := SeedFromHost(facts, paths, hostHome, options)
+
+			if test.seedError {
+				require.Error(t, err)
+				require.Empty(t, result.NotImported)
+				return
+			}
+			require.NoError(t, err)
+			hostFile := claudeStateHostPath(hostHome, test.configDir)
+			want := []NotImported(nil)
+			if test.agentName == claudeCodeName && test.withServers {
+				want = []NotImported{
+					{
+						Item:   "MCP server `checkout-db`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+					{
+						Item:   "MCP server `github-mcp`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+					{
+						Item:   "MCP server `value-store`",
+						Reason: "not copied; to add one, run `claude mcp add --scope user` in the sandbox",
+						File:   hostFile,
+					},
+				}
+			}
+			require.Empty(t, cmp.Diff(want, result.NotImported))
+			if len(want) > 0 {
+				require.NotContains(t, claudeStateNoteText(result.NotImported), "sk-untold-value")
+			}
 		})
 	}
 }

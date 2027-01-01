@@ -107,12 +107,15 @@ Each pass selects at most one open, non-draft PR with no CodeRabbit review at it
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
-`main`/`release/*`, PRs in the merge queue or with auto-merge set, `review-churn` PRs,
+`main`/`release/*` unless the base is another open PR's head branch (a stack member, manual or native),
+PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
-head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping the label path's filters),
-comments `@coderabbitai review` on an already-labelled PR, and re-reads the head and landing state
+head, then lowest PR number. It labels an unlabelled non-stack PR whose base is `main`/`release/*`
+`review-ready` (keeping the label path's filters), comments `@coderabbitai review` on an already-labelled
+PR or an unlabelled stack member (whose non-`main`/`release/*` base the label path's `base_branches`
+filter ignores), and re-reads the head and landing state
 before writing; a PR that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line and exits 0.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints

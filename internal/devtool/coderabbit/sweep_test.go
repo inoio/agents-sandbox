@@ -77,6 +77,7 @@ func (s *sweepFakeSleeper) Sleep(ctx context.Context, delay time.Duration) error
 type sweepFakePR struct {
 	number       int
 	head         string
+	headRef      string
 	draft        bool
 	author       string
 	base         string
@@ -204,6 +205,7 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 			Number       int        `json:"number"`
 			IsDraft      bool       `json:"isDraft"`
 			HeadRefOid   string     `json:"headRefOid"`
+			HeadRefName  string     `json:"headRefName"`
 			BaseRefName  string     `json:"baseRefName"`
 			Author       gh.User    `json:"author"`
 			Labels       []gh.Label `json:"labels"`
@@ -219,6 +221,7 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 				Number:       pullRequest.number,
 				IsDraft:      pullRequest.draft,
 				HeadRefOid:   pullRequest.head,
+				HeadRefName:  pullRequest.headRef,
 				BaseRefName:  pullRequest.base,
 				Author:       gh.User{Login: pullRequest.author},
 				Labels:       labels,
@@ -451,6 +454,7 @@ func (h *sweepHarness) directRun() *sweepRun {
 type sweepPRFixture struct {
 	number       int
 	head         string
+	branch       string
 	draft        bool
 	author       string
 	base         string
@@ -468,6 +472,9 @@ func (h *sweepHarness) addPR(fixture sweepPRFixture) {
 	if fixture.base == "" {
 		fixture.base = "main"
 	}
+	if fixture.branch == "" {
+		fixture.branch = fixture.head
+	}
 	if fixture.files == nil {
 		fixture.files = []string{"internal/sweep.go"}
 	}
@@ -481,6 +488,7 @@ func (h *sweepHarness) addPR(fixture sweepPRFixture) {
 	h.fake.prs = append(h.fake.prs, sweepFakePR{
 		number:       fixture.number,
 		head:         fixture.head,
+		headRef:      fixture.branch,
 		draft:        fixture.draft,
 		author:       fixture.author,
 		base:         fixture.base,
@@ -985,6 +993,40 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 		}
 		h.assertNoWrites()
 	})
+
+	t.Run(
+		"treats a pull request based on another open pull request as a stack member and comments",
+		func(t *testing.T) {
+			h := newSweepHarness(t)
+			old := sweepNow.Add(-30 * time.Minute)
+			h.addPR(sweepPRFixture{number: 1, head: "head1", branch: "lower", headDate: old})
+			h.setReviews(1, sweepReview("coderabbitai[bot]", "findings", "COMMENTED", "head1"))
+			h.addPR(sweepPRFixture{number: 2, head: "head2", branch: "upper", base: "lower", headDate: old})
+
+			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+			}
+			if !strings.Contains(h.stdout.String(), "PR #2: commented @coderabbitai review") {
+				t.Errorf("stdout = %q, want the commented line", h.stdout.String())
+			}
+			foundList := false
+			for _, call := range h.fake.recordedCalls() {
+				if !strings.HasPrefix(call, "pr list") {
+					continue
+				}
+				foundList = true
+				if !strings.Contains(call, "headRefName") {
+					t.Errorf("pr list call = %q, want headRefName requested", call)
+				}
+			}
+			if !foundList {
+				t.Error("pr list was not called")
+			}
+			h.assertWrites("pr comment 2 --body @coderabbitai review")
+		},
+	)
 
 	t.Run("allows a release branch and a zero settle window", func(t *testing.T) {
 		h := newSweepHarness(t)
@@ -1497,6 +1539,25 @@ func TestRequestCoderabbitReviewFileFilters(t *testing.T) {
 		}
 		h.assertNoWrites()
 	})
+}
+
+func TestRequestCoderabbitReviewListStackMember(t *testing.T) {
+	h := newSweepHarness(t)
+	old := sweepNow.Add(-30 * time.Minute)
+	h.addPR(sweepPRFixture{number: 1, head: "head1", branch: "lower", headDate: old})
+	h.setReviews(1, sweepReview("coderabbitai[bot]", "findings", "COMMENTED", "head1"))
+	h.addPR(sweepPRFixture{number: 2, head: "head2", branch: "upper", base: "lower", headDate: old})
+
+	status := h.run(RequestReviewOptions{List: true, SettleWindow: 900 * time.Second})
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	want := "12:00:00 PR #2: would comment @coderabbitai review\n"
+	if h.stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
+	}
+	h.assertNoWrites()
 }
 
 func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
