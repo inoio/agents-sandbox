@@ -155,7 +155,7 @@ func (s hostConfigStore) remove(vmPath string) error {
 	if !isRecordedBasePath(vmPath, s.vmHome) && s.isHostFile(vmPath, dest) {
 		return nil
 	}
-	if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(dest); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
