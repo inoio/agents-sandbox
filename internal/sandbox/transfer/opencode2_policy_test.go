@@ -3218,6 +3218,7 @@ func TestOpencode2LocalMCPServerEnvironmentUsesTheEnvTableRule(t *testing.T) {
 			`{"SSH_KEY_FILE":"/home/dev/.ssh/id_ed25519"}`: "",
 			`{"EMPTY":""}`:                                  "",
 			`{"PATH":"/usr/bin"}`:                           "",
+			`{"LD_LIBRARY_PATH":"/usr/lib"}`:                "",
 			`{"NODE_OPTIONS":"--require ./x.js"}`:           "",
 			`{"LD_PRELOAD":"/lib/libfoo.so"}`:               "",
 			`{"npm_config_script_shell":"/bin/sh"}`:         "",
@@ -3243,6 +3244,12 @@ func TestOpencode2LocalMCPServerEnvironmentUsesTheEnvTableRule(t *testing.T) {
 			require.NotContains(t, string(result.Content), "q7Rk2mVx9TzLp4Ws", name)
 		}
 	}
+	review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t,
+		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],`+
+			`"environment":{"LD_LIBRARY_PATH":"/usr/lib"}}}}}`))
+	require.True(t, ok)
+	require.Len(t, review.Runnable, 1)
+	require.Equal(t, "environment: LD_LIBRARY_PATH=/usr/lib", review.Runnable[0].Detail)
 }
 
 func TestOpencode2LocalMCPServerRefusesEnvironmentOnARemoteServer(t *testing.T) {
