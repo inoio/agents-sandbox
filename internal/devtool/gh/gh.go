@@ -295,7 +295,9 @@ type PullRequestRef struct {
 	BaseRef string
 }
 
-// PullRequestHeadAndBase returns the head commit and base branch GitHub reports for pr.
+// PullRequestHeadAndBase returns the head commit and base branch GitHub reports
+// for pr. A GitHub native stack member's base is the stack's trunk base rather
+// than its parent branch.
 func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullRequestRef, error) {
 	var view struct {
 		HeadRefOid  string `json:"headRefOid"`
@@ -313,7 +315,51 @@ func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullReq
 	); err != nil {
 		return PullRequestRef{}, err
 	}
-	return PullRequestRef{HeadSHA: view.HeadRefOid, BaseRef: view.BaseRefName}, nil
+	baseRef, err := resolveStackTrunkBase(ctx, runner, pr, view.BaseRefName)
+	if err != nil {
+		return PullRequestRef{}, err
+	}
+	return PullRequestRef{HeadSHA: view.HeadRefOid, BaseRef: baseRef}, nil
+}
+
+// resolveStackTrunkBase returns pr's GitHub native stack trunk base, or
+// fallback when pr is not part of a stack.
+func resolveStackTrunkBase(ctx context.Context, runner Runner, pr int, fallback string) (string, error) {
+	var pull struct {
+		Stack *struct {
+			Number *int `json:"number"`
+		} `json:"stack"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&pull,
+		apiCommand,
+		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pr),
+	); err != nil {
+		return "", err
+	}
+	if pull.Stack == nil || pull.Stack.Number == nil {
+		return fallback, nil
+	}
+	var stack struct {
+		Base *struct {
+			Ref *string `json:"ref"`
+		} `json:"base"`
+	}
+	if err := RunJSON(
+		ctx,
+		runner,
+		&stack,
+		apiCommand,
+		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", *pull.Stack.Number),
+	); err != nil {
+		return "", err
+	}
+	if stack.Base == nil || stack.Base.Ref == nil || *stack.Base.Ref == "" {
+		return "", errors.New("stack base branch is empty")
+	}
+	return *stack.Base.Ref, nil
 }
 
 // BranchRequiredCheckContexts returns the required status check contexts from

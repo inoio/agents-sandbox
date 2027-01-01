@@ -582,11 +582,18 @@ func TestTypeQueriesPropagateErrors(t *testing.T) {
 }
 
 func TestPullRequestHeadAndBase(t *testing.T) {
-	t.Run("decodes head and base", func(t *testing.T) {
-		var gotArgs string
+	t.Run("decodes head and base without a stack", func(t *testing.T) {
+		var calls [][]string
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
-			gotArgs = fmt.Sprint(args)
-			return `{"headRefOid":"abc123","baseRefName":"main"}`, nil
+			calls = append(calls, append([]string(nil), args...))
+			switch {
+			case args[0] == "pr":
+				return `{"headRefOid":"abc123","baseRefName":"main"}`, nil
+			case strings.Contains(args[1], "/pulls/"):
+				return `{"stack":null}`, nil
+			default:
+				return "", fmt.Errorf("unexpected gh call: %v", args)
+			}
 		})
 		ref, err := PullRequestHeadAndBase(context.Background(), runner, 7)
 		if err != nil {
@@ -595,18 +602,120 @@ func TestPullRequestHeadAndBase(t *testing.T) {
 		if ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
 			t.Fatalf("PullRequestRef = %+v", ref)
 		}
-		if gotArgs != "[pr view 7 --json headRefOid,baseRefName]" {
-			t.Fatalf("args = %s", gotArgs)
+		wantCalls := "[[pr view 7 --json headRefOid,baseRefName] [api repos/{owner}/{repo}/pulls/7]]"
+		if got := fmt.Sprint(calls); got != wantCalls {
+			t.Fatalf("calls = %s, want %s", got, wantCalls)
 		}
 	})
 
-	t.Run("propagates errors", func(t *testing.T) {
+	t.Run("propagates pr view errors", func(t *testing.T) {
 		wantErr := errors.New("gh failed")
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
 			return "", wantErr
 		})
 		if _, err := PullRequestHeadAndBase(context.Background(), runner, 7); !errors.Is(err, wantErr) {
 			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestPullRequestHeadAndBaseStack(t *testing.T) {
+	t.Run("stack without a number falls back to baseRefName", func(t *testing.T) {
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			switch {
+			case args[0] == "pr":
+				return `{"headRefOid":"abc123","baseRefName":"release/1.0"}`, nil
+			case strings.Contains(args[1], "/pulls/"):
+				return `{"stack":{"number":null}}`, nil
+			default:
+				return "", fmt.Errorf("unexpected gh call: %v", args)
+			}
+		})
+		ref, err := PullRequestHeadAndBase(context.Background(), runner, 7)
+		if err != nil {
+			t.Fatalf("PullRequestHeadAndBase: %v", err)
+		}
+		if ref.BaseRef != "release/1.0" {
+			t.Fatalf("BaseRef = %q, want release/1.0", ref.BaseRef)
+		}
+	})
+
+	t.Run("native stack resolves the trunk base", func(t *testing.T) {
+		var calls [][]string
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			calls = append(calls, append([]string(nil), args...))
+			switch {
+			case args[0] == "pr":
+				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+			case strings.Contains(args[1], "/pulls/7"):
+				return `{"stack":{"number":900}}`, nil
+			case strings.Contains(args[1], "/stacks/900"):
+				return `{"base":{"ref":"main"}}`, nil
+			default:
+				return "", fmt.Errorf("unexpected gh call: %v", args)
+			}
+		})
+		ref, err := PullRequestHeadAndBase(context.Background(), runner, 7)
+		if err != nil {
+			t.Fatalf("PullRequestHeadAndBase: %v", err)
+		}
+		if ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
+			t.Fatalf("PullRequestRef = %+v, want trunk base main", ref)
+		}
+		wantCalls := "[[pr view 7 --json headRefOid,baseRefName] " +
+			"[api repos/{owner}/{repo}/pulls/7] [api repos/{owner}/{repo}/stacks/900]]"
+		if got := fmt.Sprint(calls); got != wantCalls {
+			t.Fatalf("calls = %s, want %s", got, wantCalls)
+		}
+	})
+
+	t.Run("propagates stack lookup errors", func(t *testing.T) {
+		wantErr := errors.New("gh failed")
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			if args[0] == "pr" {
+				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+			}
+			return "", wantErr
+		})
+		if _, err := PullRequestHeadAndBase(context.Background(), runner, 7); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("propagates stack read errors", func(t *testing.T) {
+		wantErr := errors.New("gh failed")
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			switch {
+			case args[0] == "pr":
+				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+			case strings.Contains(args[1], "/pulls/7"):
+				return `{"stack":{"number":900}}`, nil
+			default:
+				return "", wantErr
+			}
+		})
+		if _, err := PullRequestHeadAndBase(context.Background(), runner, 7); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("rejects an empty stack base", func(t *testing.T) {
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			switch {
+			case args[0] == "pr":
+				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+			case strings.Contains(args[1], "/pulls/7"):
+				return `{"stack":{"number":900}}`, nil
+			default:
+				return `{"base":{"ref":""}}`, nil
+			}
+		})
+		if _, err := PullRequestHeadAndBase(
+			context.Background(),
+			runner,
+			7,
+		); err == nil || err.Error() != "stack base branch is empty" {
+			t.Fatalf("error = %v, want stack base branch is empty", err)
 		}
 	})
 }

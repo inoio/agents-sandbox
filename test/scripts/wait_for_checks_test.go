@@ -31,6 +31,7 @@ func TestWaitForChecks(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 		assertNotContains(t, "argv", h.argv(), "--watch")
 		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid,baseRefName")
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/pulls/42")
 		if got := h.plainReads(); got != 1 {
 			t.Errorf("plain reads = %d, want 1", got)
 		}
@@ -287,6 +288,25 @@ func TestWaitForChecks(t *testing.T) {
 		assertNotContains(t, "stdout", result.Stdout, "checks: required checks pass")
 	})
 
+	t.Run("stacked PR reads rules for the trunk base not the parent branch", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeBase(1, "feat-parent")
+		h.writeBase(2, "feat-parent")
+		h.writeStack("main")
+		h.writeRules("lint")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--required")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/pulls/42")
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/stacks/900")
+		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/rules/branches/main")
+		assertNotContains(t, "argv", h.argv(), "/rules/branches/feat-parent")
+	})
+
 	t.Run("-h prints usage", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -375,6 +395,16 @@ func (h *waitForChecksHarness) writeRead(attempt int, body string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "read-"+itoa(attempt)+".json"), body+"\n")
 }
 
+func (h *waitForChecksHarness) writeStack(trunk string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "pulls.json"), `{"stack":{"number":900}}`+"\n")
+	writeDoc(
+		h.t,
+		filepath.Join(h.dataDir, "stack.json"),
+		`{"base":{"ref":`+strconv.Quote(trunk)+`}}`+"\n",
+	)
+}
+
 func (h *waitForChecksHarness) writeRules(contexts ...string) {
 	h.t.Helper()
 	entries := make([]string, len(contexts))
@@ -431,6 +461,18 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 			return true, body, "", 0
 		}
 		return true, `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]]` + "\n", "", 0
+	}
+	if args[0] == "api" && strings.Contains(args[1], "/pulls/") {
+		if body, ok := waitForChecksReadFixture(filepath.Join(dir, "pulls.json")); ok {
+			return true, body, "", 0
+		}
+		return true, `{"stack":null}` + "\n", "", 0
+	}
+	if args[0] == "api" && strings.Contains(args[1], "/stacks/") {
+		if body, ok := waitForChecksReadFixture(filepath.Join(dir, "stack.json")); ok {
+			return true, body, "", 0
+		}
+		return true, "", "fake gh: no stack fixture\n", 1
 	}
 	if args[0] != "pr" {
 		return false, "", "", 0

@@ -445,7 +445,7 @@ func (r *runner) watchChecksOnBase(pr int, base string) (string, bool) {
 func (r *runner) giveUpWatching(pr int) (string, bool) {
 	fmt.Fprintf(
 		r.stderr,
-		"enqueue-pr: PR #%d: gave up after %d watches; its head or checks kept changing\n",
+		"enqueue-pr: PR #%d: gave up after %d watches; its head, base, or checks kept changing\n",
 		pr,
 		watchAttempts,
 	)

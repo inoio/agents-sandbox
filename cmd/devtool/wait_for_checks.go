@@ -33,9 +33,9 @@ an unrecognized bucket in the payload, or a failed read is an error that
 retries.
 
 HEAD_SHA is the pushed commit being checked. The PR head and base branch are
-compared before every checks read and again, with retries, before a pass or
-failure is reported, so a lagging headRefOid, a head or base that moves during
-the wait, or a failed read is refused rather than certified. The success line
+read before every checks read and again before a pass or failure is reported; a
+failed read retries with backoff, while a lagging headRefOid or a head or base
+that moves during the wait is refused rather than certified. The success line
 names the bound head: checks: all pass at <sha> (or checks: required checks
 pass at <sha>).
 
@@ -54,8 +54,9 @@ Environment:
                                --interval is larger.
 
 Exit status: 0 when the required checks pass at HEAD_SHA; 1 when a required check
-failed, the head could not be read or did not match HEAD_SHA, or the wait ran out
-of time; 2 on a usage error.
+failed, the PR head or base could not be read, the head did not match HEAD_SHA
+or moved, the base moved, the ruleset could not be read or its required set was
+empty, or the wait ran out of time; 2 on a usage error.
 `
 
 type waitForChecksArgs struct {

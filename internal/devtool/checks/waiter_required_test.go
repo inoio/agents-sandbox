@@ -31,6 +31,8 @@ func (f *requiredWaitFake) Run(_ context.Context, args ...string) (string, error
 			f.refs = f.refs[1:]
 		}
 		return reply.stdout, reply.err
+	case len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/pulls/"):
+		return `{"stack":null}`, nil
 	case len(args) >= 2 && args[0] == "api":
 		if len(f.rules) == 0 {
 			return "", errUnexpected(call)

@@ -180,7 +180,7 @@ func (w *waiter) waitForHead() (gh.PullRequestRef, bool) {
 			if !w.retry(
 				delay,
 				fmt.Sprintf(
-					"wait-for-checks: could not read the head of PR #%d; retrying in %ds\n",
+					"wait-for-checks: could not read the head or base of PR #%d; retrying in %ds\n",
 					w.options.PullRequest,
 					wholeSeconds(delay),
 				),
@@ -213,7 +213,7 @@ func (w *waiter) settle(result verdict) (bool, bool) {
 		return w.retry(
 			delay,
 			fmt.Sprintf(
-				"wait-for-checks: could not read the head of PR #%d after reading checks; retrying in %ds\n",
+				"wait-for-checks: could not read the head or base of PR #%d after reading checks; retrying in %ds\n",
 				w.options.PullRequest,
 				wholeSeconds(delay),
 			),

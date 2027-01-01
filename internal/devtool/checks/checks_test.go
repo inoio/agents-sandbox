@@ -53,13 +53,15 @@ type ghReply struct {
 }
 
 type fakeGH struct {
-	refReplies     []ghReply
-	rulesReplies   []ghReply
-	checksReplies  []ghReply
-	refFallback    *ghReply
-	rulesFallback  *ghReply
-	checksFallback *ghReply
-	calls          []string
+	refReplies        []ghReply
+	rulesReplies      []ghReply
+	checksReplies     []ghReply
+	refFallback       *ghReply
+	rulesFallback     *ghReply
+	checksFallback    *ghReply
+	pullStackFallback *ghReply
+	stackBaseFallback *ghReply
+	calls             []string
 }
 
 func (g *fakeGH) Run(_ context.Context, args ...string) (string, error) {
@@ -70,6 +72,16 @@ func (g *fakeGH) Run(_ context.Context, args ...string) (string, error) {
 		return g.next(&g.refReplies, g.refFallback, call)
 	case len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/rules/branches/"):
 		return g.next(&g.rulesReplies, g.rulesFallback, call)
+	case len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/pulls/"):
+		if g.pullStackFallback != nil {
+			return g.pullStackFallback.stdout, g.pullStackFallback.err
+		}
+		return `{"stack":null}`, nil
+	case len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/stacks/"):
+		if g.stackBaseFallback != nil {
+			return g.stackBaseFallback.stdout, g.stackBaseFallback.err
+		}
+		return "", errors.New("unexpected gh call: " + call)
 	case len(args) >= 2 && args[0] == "pr" && args[1] == "checks":
 		return g.next(&g.checksReplies, g.checksFallback, call)
 	default:
@@ -186,9 +198,11 @@ func TestWaitPass(t *testing.T) {
 		}
 		wantCalls := []string{
 			"pr view 42 --json headRefOid,baseRefName",
+			"api repos/{owner}/{repo}/pulls/42",
 			"api repos/{owner}/{repo}/rules/branches/main --paginate --slurp",
 			"pr checks 42 --json name,bucket,startedAt",
 			"pr view 42 --json headRefOid,baseRefName",
+			"api repos/{owner}/{repo}/pulls/42",
 		}
 		if diff := cmp.Diff(wantCalls, fake.calls); diff != "" {
 			t.Fatalf("calls (-want +got):\n%s", diff)
@@ -197,6 +211,38 @@ func TestWaitPass(t *testing.T) {
 			if strings.Contains(call, "--required") {
 				t.Errorf("calls = %v, want no --required", fake.calls)
 			}
+		}
+	})
+
+	t.Run("stacked PR reads rules for the trunk base not the parent branch", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		parentRef := refReply(testHead, "feat-parent")
+		stackLookup := ghReply{stdout: `{"stack":{"number":900}}`}
+		stackBase := ghReply{stdout: `{"base":{"ref":"main"}}`}
+		fake.refFallback = &parentRef
+		fake.pullStackFallback = &stackLookup
+		fake.stackBaseFallback = &stackBase
+		fake.checksReplies = []ghReply{allPass()}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 || stderr != "" {
+			t.Fatalf("status/stderr = %d/%q, want 0/empty", status, stderr)
+		}
+		if stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("stdout = %q", stdout)
+		}
+		ruleCalls := 0
+		for _, call := range fake.calls {
+			if strings.Contains(call, "/rules/branches/") {
+				ruleCalls++
+				if call != "api repos/{owner}/{repo}/rules/branches/main --paginate --slurp" {
+					t.Errorf("rules call = %q, want the trunk base main", call)
+				}
+			}
+		}
+		if ruleCalls != 1 {
+			t.Errorf("rules calls = %d, want 1", ruleCalls)
 		}
 	})
 
@@ -466,8 +512,12 @@ func TestWaitHeadBinding(t *testing.T) {
 		if stdout != "" {
 			t.Errorf("stdout = %q, want empty", stdout)
 		}
-		if len(fake.calls) != 1 || !strings.HasPrefix(fake.calls[0], "pr view") {
-			t.Errorf("calls = %v, want only the ref read", fake.calls)
+		wantCalls := []string{
+			"pr view 42 --json headRefOid,baseRefName",
+			"api repos/{owner}/{repo}/pulls/42",
+		}
+		if diff := cmp.Diff(wantCalls, fake.calls); diff != "" {
+			t.Errorf("calls (-want +got):\n%s", diff)
 		}
 	})
 
@@ -485,11 +535,25 @@ func TestWaitHeadBinding(t *testing.T) {
 		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
 			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "could not read the head of PR #42; retrying in 1s") {
+		if !strings.Contains(stderr, "could not read the head or base of PR #42; retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
 		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
 			t.Errorf("sleeps (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("stack lookup failure retries then times out", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		lookupFailure := ghReply{err: errors.New("HTTP 502: Bad Gateway")}
+		fake.pullStackFallback = &lookupFailure
+
+		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
+
+		if status != 1 ||
+			!strings.Contains(stderr, "could not read the head or base of PR #42; retrying in 1s") ||
+			!strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
 		}
 	})
 
@@ -532,7 +596,7 @@ func TestWaitHeadBinding(t *testing.T) {
 		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
 			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
-		if !strings.Contains(stderr, "could not read the head of PR #42 after reading checks; retrying in 1s") {
+		if !strings.Contains(stderr, "could not read the head or base of PR #42 after reading checks; retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
 		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
