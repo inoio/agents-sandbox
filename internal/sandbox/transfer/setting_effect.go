@@ -293,7 +293,7 @@ func loopbackEndpointHost(host string) bool {
 		return true
 	}
 	address := net.ParseIP(name)
-	return address != nil && address.IsLoopback()
+	return address.IsLoopback()
 }
 
 // inASCII is text with every other character escaped.

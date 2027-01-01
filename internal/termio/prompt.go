@@ -77,7 +77,7 @@ func (p *printer) Select(prompt string, choices []Choice, defaultKey string) (st
 		}
 		// An empty line with no default is the pressing of Enter, not a wrong
 		// answer: say that a choice is needed and name the choices.
-		if line == "" && defaultKey == "" && len(choiceKeys) > 0 {
+		if line == "" && len(choiceKeys) > 0 {
 			fmt.Fprintf(p.stderr, "no default: enter one of %s: ", strings.Join(choiceKeys, ", "))
 		} else {
 			fmt.Fprintf(p.stderr, "invalid input '%s', please try again: ", line)
