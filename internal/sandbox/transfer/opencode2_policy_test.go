@@ -915,7 +915,7 @@ func TestOpencode2BaseURLTreatsAnEmptyAPIKeyAsKeyless(t *testing.T) {
 }
 
 func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
-	t.Parallel()
+	// Not parallel: process CPU time would include sibling tests' work.
 	var providers strings.Builder
 	for index := range 20000 {
 		if index > 0 {
@@ -925,11 +925,13 @@ func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
 	}
 	document := `{"provider":{` + providers.String() + `}}`
 
-	start := time.Now()
-	result := opencode2Seed(t, document)
-	require.Empty(t, result.Refusals)
+	const budget = 30 * time.Second
+	timing := measureWithinBudget(t, budget, func() TransferResult {
+		return opencode2Seed(t, document)
+	})
+	require.Empty(t, timing.result.Refusals)
 	// About 2s under the race detector, minutes if a lookup rescans the ids.
-	require.Less(t, time.Since(start), 30*time.Second)
+	require.Less(t, timing.elapsed, budget)
 }
 
 func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
@@ -1502,14 +1504,15 @@ func opencode2ProviderListDocument(count int) string {
 }
 
 func TestOpencode2ProviderListOfARealisticSizeParsesQuickly(t *testing.T) {
-	t.Parallel()
+	// Not parallel: process CPU time would include sibling tests' work.
 	// Warm the catalogue so its one-time load is outside the measurement.
 	require.Empty(t, opencode2Seed(t, `{"provider":{"warm":{}}}`).Refusals)
-	start := time.Now()
-	result := opencode2Seed(t, opencode2ProviderListDocument(100))
-	measured := time.Since(start)
-	require.Empty(t, result.Refusals)
-	require.Less(t, measured, time.Second, "100 providers took %v", measured)
+	const budget = time.Second
+	timing := measureWithinBudget(t, budget, func() TransferResult {
+		return opencode2Seed(t, opencode2ProviderListDocument(100))
+	})
+	require.Empty(t, timing.result.Refusals)
+	require.Less(t, timing.elapsed, budget, "100 providers took %v", timing.elapsed)
 }
 
 func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
