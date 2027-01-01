@@ -42,10 +42,12 @@ comment carries a standalone summarize marker and, inside its risk block, a
 standalone final_review_risk_coverage marker line naming the head as reviewed,
 without an active rate-limit or skip notice.
 
-Selection prefers labelled candidates, then the oldest head commit, then the
-lowest PR number. --list prints every eligible pull request in that order, one
-would-label or would-comment line each, without checking the allowance or
-writing. The head and landing state are re-read before writing; a push, or a PR
+Selection prefers labelled candidates, then the highest preference score
+(lower stack depth, functional changes, semantic changes since the last review,
+larger diff since the last review), then the oldest head commit, then the lowest
+PR number. --list prints every eligible pull request in that order, one
+would-label or would-comment line each with its score breakdown, without
+checking the allowance or writing. The head and landing state are re-read before writing; a push, or a PR
 that becomes queued, auto-merged, merged, or closed in between prints a nothing
 line, ends the pass, and exits 0. --dry-run prints the chosen action without
 writing and does not wait out a spent allowance. Each pass triggers at most one
