@@ -790,7 +790,7 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   The `mcpServers` table refuses too (`value-outside-domain`), with the meaning
   `claude-code does not read servers from settings.json`: the import never offers the table's servers and lists them as
   not imported, and no program check or node proposal reaches them. The write-back still leaves a session's table to the
-  user tier, so a session's own table never refuses a save. `hooks`, `statusLine` and every other path, the `env` table's other entries
+  user tier, so the table is not refused there for being unread; the pattern and baseline checks apply as for any unreviewed setting. `hooks`, `statusLine` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,

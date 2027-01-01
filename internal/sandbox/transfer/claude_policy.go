@@ -420,7 +420,7 @@ func (r TransferRefusal) NotRead() bool {
 // refuses it: claude-code does not read servers from settings.json, so the
 // import lists the table's servers as not imported instead of offering them.
 // The write-back leaves it to the user tier like any other unreviewed setting,
-// so a session's own table never refuses a save.
+// with the same pattern and baseline checks.
 func claudeMCPServersNotRead(_ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if ctx.Direction == TransferWriteBack {
 		return unreviewed()
