@@ -462,6 +462,19 @@ func claudeEndpointHostOf(node *configdecode.TransferValue) (string, bool) {
 	return endpoint.Hostname(), true
 }
 
+// claudeBaseURLScopeMeaning is the meaning of the refusal a base URL causes by
+// leaving no host to scope a key to: the transfer stores a key only where a
+// scope names the endpoint host, and this base URL names none.
+const claudeBaseURLScopeMeaning = "`ANTHROPIC_BASE_URL` is not a plain https URL whose host a key can be scoped to"
+
+// claudeBaseURLScopeRefusal refuses a credential whose base URL names no host
+// a key can be scoped to.
+func claudeBaseURLScopeRefusal() Decision {
+	decision := refuse(ReasonCredentialUnclassified)
+	decision.Meaning = claudeBaseURLScopeMeaning
+	return decision
+}
+
 func claudeAPIKeyDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	return claudeCredentialDecision(node, ctx, keyAnthropicAPIKey, claudeAPIKeyHeader)
 }
@@ -490,7 +503,7 @@ func claudeCredentialDecision(
 	}
 	host, ok := claudeKeyHost(ctx.Document)
 	if !ok {
-		return refuse(ReasonCredentialUnclassified)
+		return claudeBaseURLScopeRefusal()
 	}
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
 		Provider: claudeCodeProvider, EnvVar: envVar, Hosts: []string{host}, Host: host,
@@ -513,7 +526,7 @@ func claudePlaceholderDecision(
 	}
 	host, ok := claudeKeyHost(ctx.Document)
 	if !ok {
-		return refuse(ReasonCredentialUnclassified)
+		return claudeBaseURLScopeRefusal()
 	}
 	return declaredReference(ctx, CredentialBinding{
 		Provider: claudeCodeProvider, EnvVar: name, Hosts: nil, Host: host, Prefix: "", HeaderField: header, Form: form,
