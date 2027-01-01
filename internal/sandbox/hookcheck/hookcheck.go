@@ -77,6 +77,8 @@ var sandboxPath = regexp.MustCompile(`^(/dev/(null|stderr|stdout)|(/tmp|/workspa
 
 const (
 	outsideReason = "names a file outside the sandbox"
+	// OutsideReason is the reason a word that names a file outside the sandbox refuses.
+	OutsideReason = outsideReason
 )
 
 // Command returns why command cannot run in the sandbox, or "" when every

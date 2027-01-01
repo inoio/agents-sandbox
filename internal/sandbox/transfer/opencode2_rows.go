@@ -245,11 +245,16 @@ var opencode2Rows = func() []policyRow {
 					under(server, named("url"))...).
 					havingByValue(onlyHarmless(reviewed.endpoints...), undecided),
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
-				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
+				row(pathRow(localMCPServerEnvironmentDecision), under(server, named(keyEnvironment))...).
+					havingEffect(localMCPServerEnvironmentEffect),
+				row(
+					pathRow(localMCPServerEnvironmentEntryDecision),
+					under(server, named(keyEnvironment), anyKey)...).
+					havingEffect(localMCPServerEnvironmentEffect),
 				row(pathRow(localMCPServerCommandDecision), under(server, named(keyCommand))...).
 					havingEffect(localMCPServerCommandEffect),
-				// Spelled so a refusal below them can name them.
-				unreviewedRowAndBelow(under(server, named(keyCwd))...),
+				row(pathRow(localMCPServerCwdDecision), under(server, named(keyCwd))...).
+					havingEffect(localMCPServerCwdEffect),
 				row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
 					having(harmless),
 			)
@@ -266,7 +271,14 @@ var opencode2Rows = func() []policyRow {
 				havingEffect(localMCPServerCommandEffect),
 			row(pathRow(localMCPServerBoolDecision), under(server, named(keyDisabled, keyEnabled))...).
 				having(harmless),
-			unreviewedRowAndBelow(under(server, named(keyCwd))...),
+			row(pathRow(localMCPServerEnvironmentDecision), under(server, named(keyEnvironment))...).
+				havingEffect(localMCPServerEnvironmentEffect),
+			row(
+				pathRow(localMCPServerEnvironmentEntryDecision),
+				under(server, named(keyEnvironment), anyKey)...).
+				havingEffect(localMCPServerEnvironmentEffect),
+			row(pathRow(localMCPServerCwdDecision), under(server, named(keyCwd))...).
+				havingEffect(localMCPServerCwdEffect),
 		)
 	}
 	rows = append(rows, opencode2NativeProviderRows()...)
@@ -274,10 +286,12 @@ var opencode2Rows = func() []policyRow {
 		rows,
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)).having(harmless),
-		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)).
+			havingEffect(localMCPServerEnvironmentEffect),
 		row(pathRow(mcpServerEntryDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
 		row(pathRow(mcpServerEntryDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
-		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)).
+			havingEffect(localMCPServerEnvironmentEffect),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
 		unreviewedRow(named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
@@ -404,6 +418,19 @@ func (p opencode2Policy) Dependencies([]string) [][]string { return nil }
 // still judge the key, as for any unnamed one.
 func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 	return !secretshape.LooksLikeSecretValue(keyPath[len(keyPath)-1]) && p.table().shownSegment(keyPath)
+}
+
+// sandboxReference reports whether keyPath is a local MCP server environment
+// entry, whose whole {env:NAME} or ${NAME} value resolves from the sandbox
+// environment instead of a declared secret.
+func (opencode2Policy) sandboxReference(keyPath []string) bool {
+	switch len(keyPath) {
+	case 5:
+		return keyPath[0] == keyMCP && keyPath[1] == keyMCPServers && keyPath[3] == keyEnvironment
+	case 4:
+		return keyPath[0] == keyMCP && keyPath[2] == keyEnvironment
+	}
+	return false
 }
 
 // OmittableEntries names the whole entries an import may leave out: the MCP

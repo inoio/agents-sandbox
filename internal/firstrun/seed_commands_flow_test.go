@@ -222,7 +222,7 @@ func TestSeedRefusedShapeEntryStaysOut(t *testing.T) {
 	offered := false
 	slugDir, result, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{"bad":{"type":"local",` +
-			`"command":["echo"],"environment":{"LOG_LEVEL":"info"}}}}}`,
+			`"command":["echo"],"environment":{"MCP_API_KEY":"sk-live-abc123def456"}}}}}`,
 	}, SeedOptions{
 		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
 			offered = true
@@ -237,6 +237,7 @@ func TestSeedRefusedShapeEntryStaysOut(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, managed, "share")
 	require.NotContains(t, managed, "bad")
+	require.NotContains(t, managed, "sk-live-abc123def456")
 	require.Equal(t, []string{"mcp.servers.bad"}, result.LeftOutSettings)
 }
 
@@ -341,4 +342,67 @@ func TestSeedRefusesAnUnconsentedCommandBesideASymlinkedSecretFile(t *testing.T)
 	require.ErrorContains(t, err, "mcp.servers.everything")
 	require.False(t, summaryAsked)
 	require.False(t, commandAsked)
+}
+
+func TestSeedOfferNamesAdmittedCwdAndEnvironmentAndImportKeepsThem(t *testing.T) {
+	var offers []CommandOffer
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{"everything":{"type":"local",` +
+			`"command":["echo","ok"],"cwd":".",` +
+			`"environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offers = append(offers, offer)
+			return offer.Runnable, true
+		},
+		ChooseSettings: takeEverySetting,
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Runnable, 1)
+	require.Equal(t,
+		"cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY}",
+		offers[0].Runnable[0].Detail)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"cwd": "."`)
+	require.Contains(t, managed, `"LOG_LEVEL": "info"`)
+	require.Contains(t, managed, `"MCP_API_KEY": "{env:MCP_API_KEY}"`)
+	require.Empty(t, result.LeftOutSettings)
+}
+
+func TestSeedNeverCopiesOrPrintsALiteralEnvironmentCredential(t *testing.T) {
+	const secret = "sk-live-abc123def456"
+	var offers []CommandOffer
+	var summaries []SummaryOffer
+	slugDir, _, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"share":"disabled","mcp":{"servers":{"tool":{"type":"local",` +
+			`"command":["echo","ok"],"environment":{"MCP_API_KEY":"` + secret + `"}}}}}`,
+	}, SeedOptions{
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			offers = append(offers, offer)
+			return offer.Runnable, true
+		},
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			summaries = append(summaries, offer)
+			return takeEverySetting(offer)
+		},
+	})
+
+	require.NoError(t, err)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.NotContains(t, managed, secret)
+	require.NotContains(t, managed, "MCP_API_KEY")
+	for _, offer := range offers {
+		require.Empty(t, offer.Runnable)
+		require.Empty(t, offer.Blocked)
+	}
+	for _, summary := range summaries {
+		review := summary.Review(nil, nil)
+		for _, setting := range review.Settings {
+			require.NotContains(t, setting.Shown+setting.Value, secret)
+		}
+	}
 }

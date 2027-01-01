@@ -506,6 +506,9 @@ func commandLine(command transfer.Command) string {
 
 func runnableCommandLines(command transfer.Command, nodeAddState firstrun.NodeAddState) []string {
 	lines := []string{"  " + commandLine(command)}
+	if command.Detail != "" {
+		lines = append(lines, "    "+command.Detail)
+	}
 	if command.NeedsNode {
 		lines = append(lines, "    "+nodeCommandNeedLine(command, nodeAddState))
 	}

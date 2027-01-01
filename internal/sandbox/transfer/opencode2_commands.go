@@ -4,11 +4,13 @@ package transfer
 
 import (
 	"cmp"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // Command is one local MCP server command a host config offers to import. Shown
@@ -23,9 +25,15 @@ type Command struct {
 	Position  int
 	Disabled  bool
 	NeedsNode bool
+	// Detail names the admitted cwd and environment entries, empty when the
+	// entry has neither.
+	Detail string
 	// argv are the command's raw words joined with NUL, which the credential
 	// screen compares.
 	argv string
+	// values are the admitted cwd and environment values joined with NUL, which
+	// the credential screen compares too.
+	values string
 }
 
 // CommandReview is a config's local MCP server commands, split by whether they
@@ -75,6 +83,7 @@ func localMCPServerKeysAllowed(node *configdecode.TransferValue) bool {
 		case "type", keyCommand:
 		case keyDisabled, keyEnabled:
 			turnOff++
+		case keyCwd, keyEnvironment:
 		default:
 			return false
 		}
@@ -116,7 +125,43 @@ func reviewedLocalMCPServer(node *configdecode.TransferValue) bool {
 			return false
 		}
 	}
+	if cwd := lookupChild(node, keyCwd); cwd != nil && cwd.Kind != configdecode.TransferString {
+		return false
+	}
+	return localMCPServerEnvironmentValid(node)
+}
+
+// localMCPServerEnvironmentValid reports whether the entry's optional
+// environment table holds only entries the env-table rule clears.
+func localMCPServerEnvironmentValid(node *configdecode.TransferValue) bool {
+	environment := lookupChild(node, keyEnvironment)
+	if environment == nil {
+		return true
+	}
+	if environment.Kind != configdecode.TransferObject {
+		return false
+	}
+	for _, entry := range environment.Members {
+		if entry.Value.Kind != configdecode.TransferString ||
+			!localMCPEnvironmentEntryAllowed(entry.Key, entry.Value.Scalar) {
+			return false
+		}
+	}
 	return true
+}
+
+// localMCPEnvironmentEntryAllowed reports whether an environment entry is
+// admitted: the env-table rule clears it, and a reference is a whole
+// {env:NAME} or ${NAME} value.
+func localMCPEnvironmentEntryAllowed(key, value string) bool {
+	if !secretshape.IsConfigEnvEntry(key, value) {
+		return false
+	}
+	if !holdsReference(value) {
+		return true
+	}
+	_, _, isReference := authorizableReference(value)
+	return isReference
 }
 
 func localMCPServerDisabled(node *configdecode.TransferValue) bool {
@@ -129,6 +174,85 @@ func localMCPServerDisabled(node *configdecode.TransferValue) bool {
 		return true
 	}
 	return false
+}
+
+// localMCPServerCwdOutside reports whether cwd leaves the workspace: a home
+// or reference path, an absolute path outside /workspace, or any parent
+// segment.
+func localMCPServerCwdOutside(cwd string) bool {
+	if holdsReference(cwd) || strings.Contains(cwd, "$HOME") || strings.HasPrefix(cwd, "~") ||
+		slices.Contains(strings.Split(cwd, "/"), "~") {
+		return true
+	}
+	if slices.Contains(strings.Split(cwd, "/"), "..") {
+		return true
+	}
+	if strings.HasPrefix(cwd, "/") {
+		cleaned := path.Clean(cwd)
+		return cleaned != "/workspace" && !strings.HasPrefix(cleaned, "/workspace/")
+	}
+	return false
+}
+
+// localMCPServerDetail returns the entry's admitted cwd and environment
+// entries for display: cwd, whether it was set, the environment lines and raw
+// values, and ok false when a member is not admitted.
+func localMCPServerDetail(node *configdecode.TransferValue) (string, bool, []string, []string, bool) {
+	var cwd string
+	var cwdSet bool
+	var environment, values []string
+	if cwdNode := lookupChild(node, keyCwd); cwdNode != nil {
+		if cwdNode.Kind != configdecode.TransferString || localMCPServerCwdOutside(cwdNode.Scalar) {
+			return "", false, nil, nil, false
+		}
+		cwd, cwdSet = cwdNode.Scalar, true
+		values = append(values, cwd)
+	}
+	environmentNode := lookupChild(node, keyEnvironment)
+	if environmentNode != nil {
+		if environmentNode.Kind != configdecode.TransferObject {
+			return "", false, nil, nil, false
+		}
+		for _, entry := range environmentNode.Members {
+			if entry.Value.Kind != configdecode.TransferString ||
+				!localMCPEnvironmentEntryAllowed(entry.Key, entry.Value.Scalar) {
+				return "", false, nil, nil, false
+			}
+			line := entry.Key + "=" + entry.Value.Scalar
+			if _, _, isReference := authorizableReference(entry.Value.Scalar); isReference {
+				line = entry.Key + " from " + entry.Value.Scalar
+			}
+			environment = append(environment, line)
+			values = append(values, entry.Value.Scalar)
+		}
+	}
+	return cwd, cwdSet, environment, values, true
+}
+
+// localMCPServerDetailText renders the admitted cwd and environment entries
+// for the offer, the summary line and the write-back consent.
+func localMCPServerDetailText(cwd string, cwdSet bool, environment []string) string {
+	var parts []string
+	if cwdSet {
+		parts = append(parts, "cwd: "+cwd)
+	}
+	if len(environment) > 0 {
+		parts = append(parts, "environment: "+strings.Join(environment, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// localMCPServerDisplayDetail is localMCPServerDetailText for a local server
+// entry; ok is false for an entry holding a member the detail cannot show.
+func localMCPServerDisplayDetail(node *configdecode.TransferValue) (string, bool) {
+	if !isLocalMCPServer(node) {
+		return "", true
+	}
+	cwd, cwdSet, environment, _, ok := localMCPServerDetail(node)
+	if !ok {
+		return "", false
+	}
+	return localMCPServerDetailText(cwd, cwdSet, environment), true
 }
 
 func localMCPServerCommand(src []string) string {
@@ -185,18 +309,36 @@ func reviewCommandEntry(entry mcpServerEntry, position int) Command {
 	argv := localMCPServerArgv(entry.node)
 	reason, needsNode := hookcheck.ExecCommand(argv[0], argv[1:])
 	shown := shownArgv(argv)
+	cwd, cwdSet, environment, values, detailOK := localMCPServerDetail(entry.node)
+	detail := ""
+	if !detailOK {
+		reason = hookcheck.OutsideReason
+		needsNode = false
+	}
+	if reason == "" {
+		detail = localMCPServerDetailText(cwd, cwdSet, environment)
+		if detail != "" {
+			detail = shownText(detail)
+			if detail == hiddenHook {
+				reason = hiddenHookReason
+			}
+		}
+	}
 	if shown == hiddenHook {
 		if reason != "" {
 			reason = "cannot run in the sandbox"
 		} else {
-			reason = "cannot be shown for review (too long, or it may hold a secret)"
+			reason = hiddenHookReason
 		}
+	}
+	if reason != "" {
+		detail = ""
 	}
 	return Command{
 		Slot: strings.Join(entry.path, "."), Shown: shown, Reason: reason, Command: localMCPServerCommand(argv),
 		Program: argv[0], Position: position,
 		Disabled: localMCPServerDisabled(entry.node), NeedsNode: needsNode && reason == "",
-		argv: strings.Join(argv, "\x00"),
+		Detail: detail, argv: strings.Join(argv, "\x00"), values: strings.Join(values, "\x00"),
 	}
 }
 
@@ -228,6 +370,7 @@ func (review CommandReview) Withholding(holds func(string) bool) CommandReview {
 			command.Shown = hiddenHook
 			command.Reason = "holds a credential of your config"
 			command.NeedsNode = false
+			command.Detail = ""
 			withheld.Blocked = append(withheld.Blocked, command)
 		case command.Reason == "":
 			withheld.Runnable = append(withheld.Runnable, command)
@@ -239,12 +382,15 @@ func (review CommandReview) Withholding(holds func(string) bool) CommandReview {
 	return withheld
 }
 
-// holdsRawWord reports whether any raw argv word passes holds.
+// holdsRawWord reports whether any raw argv, cwd, or environment value passes
+// holds.
 func (command Command) holdsRawWord(holds func(string) bool) bool {
-	if command.argv == "" {
-		return false
+	for _, field := range []string{command.argv, command.values} {
+		if field != "" && slices.ContainsFunc(strings.Split(field, "\x00"), holds) {
+			return true
+		}
 	}
-	return slices.ContainsFunc(strings.Split(command.argv, "\x00"), holds)
+	return false
 }
 
 // mcpCommandsReviewable reports whether every local command in the mcp group
@@ -256,6 +402,14 @@ func mcpCommandsReviewable(node *configdecode.TransferValue, holds func(string) 
 		}
 		argv := localMCPServerArgv(member.Value)
 		if shownArgv(argv) == hiddenHook || slices.ContainsFunc(argv, holds) {
+			return false
+		}
+		cwd, cwdSet, environment, values, detailOK := localMCPServerDetail(member.Value)
+		if !detailOK || slices.ContainsFunc(values, holds) {
+			return false
+		}
+		if detail := localMCPServerDetailText(cwd, cwdSet, environment); detail != "" &&
+			shownText(detail) == hiddenHook {
 			return false
 		}
 	}
@@ -354,4 +508,108 @@ func localMCPServerBoolDecision(keyPath []string, node *configdecode.TransferVal
 		return unreviewed()
 	}
 	return boolOnly(node)
+}
+
+// localMCPServerEnvironmentDecision admits a local server's environment table
+// as a container whose entries the rows below decide.
+func localMCPServerEnvironmentDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if localMCPServerAncestor(ctx, keyPath) == nil {
+		return unsupportedSetting(keyPath, node, ctx)
+	}
+	if node.Kind != configdecode.TransferObject {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	decision := allow()
+	decision.ChildrenDecided = true
+	return decision
+}
+
+// localMCPServerEnvironmentEntryDecision decides one environment entry by the
+// env-table rule; a whole {env:NAME} or ${NAME} value imports as written.
+func localMCPServerEnvironmentEntryDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if localMCPServerAncestor(ctx, keyPath) == nil {
+		return unsupportedSetting(keyPath, node, ctx)
+	}
+	if node.Kind != configdecode.TransferString {
+		if secretshape.EntryLeaksValue(keyPath[len(keyPath)-1], transferToAny(node)) {
+			return refuse(ReasonExcludedPath)
+		}
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if !secretshape.IsConfigEnvEntry(keyPath[len(keyPath)-1], node.Scalar) {
+		return refuse(ReasonExcludedPath)
+	}
+	if holdsReference(node.Scalar) {
+		if _, _, isReference := authorizableReference(node.Scalar); isReference {
+			decision := allow()
+			decision.ChildrenDecided = true
+			return decision
+		}
+	}
+	return allow()
+}
+
+// localMCPServerCwdDecision admits a cwd that stays in the workspace. A
+// non-local entry keeps today's user tier.
+func localMCPServerCwdDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if localMCPServerAncestor(ctx, keyPath) == nil {
+		return unreviewed()
+	}
+	if node.Kind != configdecode.TransferString {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if localMCPServerCwdOutside(node.Scalar) {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = hookcheck.OutsideReason
+		return decision
+	}
+	return allow()
+}
+
+// localMCPServerAncestor returns the local MCP server entry keyPath is below,
+// or nil when it is under no local server entry.
+func localMCPServerAncestor(ctx *PolicyContext, keyPath []string) *configdecode.TransferValue {
+	if ctx == nil {
+		return nil
+	}
+	return localMCPServerAncestorNode(ctx.Document, keyPath)
+}
+
+func localMCPServerAncestorNode(
+	document *configdecode.TransferDocument, keyPath []string,
+) *configdecode.TransferValue {
+	if document == nil {
+		return nil
+	}
+	for end := len(keyPath) - 1; end >= 2; end-- {
+		entry := lookupMember(document, keyPath[:end]...)
+		if isLocalMCPServer(entry) {
+			return entry
+		}
+	}
+	return nil
+}
+
+func localMCPServerEnvironmentEffect(
+	keyPath []string, _ *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if localMCPServerAncestorNode(document, keyPath) == nil {
+		return undecided
+	}
+	return runsProgram("changes what the server runs")
+}
+
+func localMCPServerCwdEffect(
+	keyPath []string, _ *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if localMCPServerAncestorNode(document, keyPath) == nil {
+		return undecided
+	}
+	return runsProgram("runs the server in another directory")
 }

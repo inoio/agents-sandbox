@@ -65,18 +65,6 @@ func TestOpencode2LocalMCPServerRefusesOtherMembers(t *testing.T) {
 		document string
 		reason   TransferReason
 	}{
-		"environment": {
-			`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"environment":{"LOG_LEVEL":"info"}}}}}`,
-			ReasonValueOutsideDomain,
-		},
-		"legacy environment": {
-			`{"mcp":{"tool":{"type":"local","command":["echo"],"environment":{"LOG_LEVEL":"info"}}}}`,
-			ReasonValueOutsideDomain,
-		},
-		"cwd": {
-			`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"cwd":"."}}}}`,
-			ReasonUnsupportedPath,
-		},
 		"codemode": {
 			`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],"codemode":true}}}}`,
 			ReasonUnsupportedPath,
@@ -168,7 +156,7 @@ func TestReviewCommandsSplitsRunnableAndBlockedEntries(t *testing.T) {
 	review, ok := ReviewCommands(opencode2TransferPolicy(), parsed)
 
 	require.True(t, ok)
-	require.Len(t, review.Runnable, 4)
+	require.Len(t, review.Runnable, 5)
 	require.Len(t, review.Blocked, 3)
 	bySlot := map[string]Command{}
 	for _, command := range slicesConcat(review.Runnable, review.Blocked) {
@@ -196,14 +184,14 @@ func TestReviewCommandsSplitsRunnableAndBlockedEntries(t *testing.T) {
 		"mcp.servers.rel":    {4, "node"},
 		"mcp.servers.long":   {5, "echo"},
 		"mcp.servers.all":    {6, "npx"},
+		"mcp.servers.cwd":    {7, "echo"},
 	} {
 		require.Equal(t, want.position, bySlot[slot].Position, slot)
 		require.Equal(t, want.program, bySlot[slot].Program, slot)
 	}
+	require.Equal(t, "cwd: .", bySlot["mcp.servers.cwd"].Detail)
 	_, emptyReviewed := bySlot["mcp.servers.empty"]
 	require.False(t, emptyReviewed)
-	_, cwdReviewed := bySlot["mcp.servers.cwd"]
-	require.False(t, cwdReviewed)
 }
 
 func slicesConcat[T any](lists ...[]T) []T {
@@ -517,12 +505,12 @@ func TestCommandHoldsRawWordTreatsAnEmptyArgvAsNoWord(t *testing.T) {
 func TestMcpCommandsReviewableSkipsUnreviewedLocalsAndRefusesAWithheldLaterEntry(t *testing.T) {
 	t.Parallel()
 	document := parsedEffect(t, `{"mcp":{"servers":{`+
-		`"bad":{"type":"local","command":["echo","secret"],"cwd":"."},`+
+		`"bad":{"type":"local","command":["echo","secret"],"pool":"x"},`+
 		`"tool":{"type":"local","command":["echo","secret"]}}}}`)
 	require.False(t, mcpCommandsReviewable(lookupMember(document, "mcp"),
 		func(word string) bool { return word == "secret" }))
 
-	onlyBad := parsedEffect(t, `{"mcp":{"servers":{"bad":{"type":"local","command":["echo","secret"],"cwd":"."}}}}`)
+	onlyBad := parsedEffect(t, `{"mcp":{"servers":{"bad":{"type":"local","command":["echo","secret"],"pool":"x"}}}}`)
 	require.True(t, mcpCommandsReviewable(lookupMember(onlyBad, "mcp"),
 		func(word string) bool { return word == "secret" }))
 }
@@ -642,4 +630,128 @@ func TestReviewedLocalMCPServerRejectsANonArrayWithElements(t *testing.T) {
 	command.Kind = configdecode.TransferString
 
 	require.False(t, reviewedLocalMCPServer(tool))
+}
+
+func TestReviewCommandsNamesAdmittedCwdAndEnvironment(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["npx","-y","@modelcontextprotocol/server-everything"],` +
+		`"cwd":".","environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`
+
+	review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+
+	require.True(t, ok)
+	require.Len(t, review.Runnable, 1)
+	require.Equal(t,
+		"cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY}",
+		review.Runnable[0].Detail)
+	require.True(t, review.Runnable[0].NeedsNode)
+}
+
+func TestReviewCommandsBlocksACwdOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{`["echo"]`, `["deno","fmt"]`} {
+		document := `{"mcp":{"servers":{"tool":{"type":"local","command":` + command +
+			`,"cwd":"../outside"}}}}`
+
+		review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+
+		require.True(t, ok, command)
+		require.Empty(t, review.Runnable, command)
+		require.Len(t, review.Blocked, 1, command)
+		require.Equal(t, "names a file outside the sandbox", review.Blocked[0].Reason, command)
+	}
+}
+
+func TestReviewCommandsBlocksALocalMCPDetailThatCannotBeShown(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"SERVICE_URL":"https://example.com/` + strings.Repeat("x", 201) + `"}}}}}`
+
+	review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+
+	require.True(t, ok)
+	require.Empty(t, review.Runnable)
+	require.Len(t, review.Blocked, 1)
+	require.Contains(t, review.Blocked[0].Reason, "cannot be shown")
+	require.Empty(t, review.Blocked[0].Detail)
+}
+
+func TestReviewCommandsSkipsEnvironmentThePolicyRefuses(t *testing.T) {
+	t.Parallel()
+	for _, environment := range []string{
+		`{"MCP_API_KEY":"sk-live-abc123def456"}`,
+		`{"MCP_API_KEY":"{file:/etc/key}"}`,
+		`{"LOG_LEVEL":5}`,
+	} {
+		document := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":` + environment + `}}}}`
+		review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+		require.False(t, ok, environment)
+		require.Empty(t, review.Runnable, environment)
+		require.Empty(t, review.Blocked, environment)
+	}
+}
+
+func TestCommandReviewWithholdingChecksEnvironmentValuesAndClearsTheDetail(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"environment": `{"mcp":{"servers":{"tool":{"type":"local","command":["echo","ok"],` +
+			`"cwd":".","environment":{"LOG_LEVEL":"plainword"}}}}}`,
+		"cwd": `{"mcp":{"servers":{"tool":{"type":"local","command":["echo","ok"],` +
+			`"cwd":"plainword","environment":{"LOG_LEVEL":"info"}}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			review, ok := ReviewCommands(opencode2TransferPolicy(), parsedEffect(t, document))
+			require.True(t, ok)
+			require.Len(t, review.Runnable, 1)
+
+			withheld := review.Withholding(func(text string) bool { return text == "plainword" })
+
+			require.Empty(t, withheld.Runnable)
+			require.Len(t, withheld.Blocked, 1)
+			require.Equal(t, hiddenHook, withheld.Blocked[0].Shown)
+			require.Equal(t, "holds a credential of your config", withheld.Blocked[0].Reason)
+			require.Empty(t, withheld.Blocked[0].Detail)
+		})
+	}
+}
+
+func TestLocalMCPHelpersGuardMalformedInputs(t *testing.T) {
+	t.Parallel()
+	tool := func(content string) *configdecode.TransferValue {
+		t.Helper()
+		return lookupMember(parsedEffect(t, `{"mcp":{"servers":{"tool":`+content+`}}}`),
+			"mcp", "servers", "tool")
+	}
+	require.False(t, reviewedLocalMCPServer(tool(`{"type":"local","command":["echo"],"cwd":5}`)))
+	require.False(t, localMCPServerEnvironmentValid(
+		tool(`{"type":"local","command":["echo"],"environment":"x"}`)))
+
+	for name, content := range map[string]string{
+		"environment not an object":    `{"type":"local","command":["echo"],"environment":"x"}`,
+		"environment value not string": `{"type":"local","command":["echo"],"environment":{"LOG_LEVEL":5}}`,
+		"environment entry refused":    `{"type":"local","command":["echo"],"environment":{"GREETING":"opaque-value"}}`,
+	} {
+		_, _, _, _, ok := localMCPServerDetail(tool(content))
+		require.False(t, ok, name)
+	}
+	_, ok := localMCPServerDisplayDetail(tool(`{"type":"local","command":["echo"],"cwd":".."}`))
+	require.False(t, ok)
+
+	remote := parsedEffect(t, `{"mcp":{"servers":{"context7":{"type":"remote",`+
+		`"url":"https://mcp.context7.com/mcp","oauth":false,"environment":{"LOG_LEVEL":"info"}}}}}`)
+	entry := lookupMember(remote, "mcp", "servers", "context7", "environment", "LOG_LEVEL")
+	require.Equal(t, Refuse, localMCPServerEnvironmentEntryDecision(
+		[]string{"mcp", "servers", "context7", "environment", "LOG_LEVEL"}, entry,
+		&PolicyContext{Direction: TransferSeed, Document: remote}).Disposition)
+	table := lookupMember(remote, "mcp", "servers", "context7", "environment")
+	require.Equal(t, Refuse, localMCPServerEnvironmentDecision(
+		[]string{"mcp", "servers", "context7", "environment"}, table,
+		&PolicyContext{Direction: TransferSeed, Document: remote}).Disposition)
+	require.Equal(t, Refuse, localMCPServerEnvironmentDecision(
+		[]string{"mcp", "servers", "context7", "environment"}, table, nil).Disposition)
+	require.Nil(t, localMCPServerAncestor(nil, []string{"mcp", "servers", "tool", "environment"}))
+	require.Nil(t, localMCPServerAncestorNode(nil, []string{"mcp", "servers", "tool"}))
 }

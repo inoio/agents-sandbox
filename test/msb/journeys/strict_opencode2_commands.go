@@ -17,6 +17,7 @@ import (
 const (
 	opencode2CommandsSleepSlot    = "mcp.servers.sleep"
 	opencode2CommandsSleepCommand = "sleep 60"
+	opencode2CommandsSleepDetail  = "cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY}"
 	opencode2CommandsKeepSlot     = "mcp.servers.keep"
 	opencode2CommandsKeepCommand  = "echo keep"
 	opencode2CommandsDeclinedSlot = "mcp.servers.declined"
@@ -32,7 +33,7 @@ func opencode2CommandsHostConfig(*Context) (map[string]string, error) {
 	return map[string]string{opencodeHostConfigRelPath: `{
   "mcp": {
     "servers": {
-      "sleep": {"type": "local", "command": ["sleep", "60"]},
+      "sleep": {"type": "local", "command": ["sleep", "60"], "cwd": ".", "environment": {"LOG_LEVEL": "info", "MCP_API_KEY": "{env:MCP_API_KEY}"}},
       "keep": {"type": "local", "command": ["echo", "keep"]},
       "declined": {"type": "local", "command": ["echo", "declined"]},
       "fixall": {"type": "local", "command": ["deno", "fmt"]}
@@ -113,6 +114,7 @@ func commandOfferProblem(prompt string) error {
 	}
 	for _, want := range []string{
 		opencode2CommandsSleepSlot + ": " + opencode2CommandsSleepCommand,
+		"    " + opencode2CommandsSleepDetail,
 		opencode2CommandsKeepSlot + ": " + opencode2CommandsKeepCommand,
 		opencode2CommandsDeclinedSlot + ": echo declined",
 		opencode2CommandQuestion,
@@ -180,6 +182,9 @@ func StepAssertStrictCommandsScope() Step {
 					return fmt.Errorf("%s does not hold accepted server %q:\n%s", path, accepted, data)
 				}
 			}
+			if !strictCommandsSleepFieldsHold(servers) {
+				return fmt.Errorf("%s does not hold sleep's cwd and environment:\n%s", path, data)
+			}
 			for _, leftOut := range []string{"declined", "fixall"} {
 				if _, ok := servers[leftOut]; ok {
 					return fmt.Errorf("%s holds left-out server %q:\n%s", path, leftOut, data)
@@ -191,6 +196,15 @@ func StepAssertStrictCommandsScope() Step {
 			return nil
 		},
 	})
+}
+
+// strictCommandsSleepFieldsHold reports whether the sleep entry holds its
+// imported cwd and environment entries.
+func strictCommandsSleepFieldsHold(servers map[string]any) bool {
+	sleep, _ := servers["sleep"].(map[string]any)
+	environment, _ := sleep["environment"].(map[string]any)
+	return sleep["cwd"] == "." && environment["LOG_LEVEL"] == "info" &&
+		environment["MCP_API_KEY"] == "{env:MCP_API_KEY}"
 }
 
 // StepAssertCommandServerListed asserts, from a shell beside the running agent,
@@ -215,19 +229,25 @@ func StepAssertCommandServerListed() Step {
 }
 
 // StepAssertCommandProcessSpawned asserts, from a shell beside the running
-// agent, that the imported sleep command was spawned in the VM.
+// agent, that the imported sleep command was spawned in the VM with the
+// imported cwd and environment.
 func StepAssertCommandProcessSpawned() Step {
-	return AsCheck(Step{Name: "the imported sleep command runs in the VM", Run: func(c *Context) error {
-		command := "pgrep -f " + shellQuote(opencode2CommandsSleepCommand)
-		deadline := c.scaled(stubTurnTimeout)
-		return pollUntil(deadline, stubPollInterval, func() (bool, error) {
-			code, _, err := runInShellAside(c, command)
-			return code == 0, err
-		}, func() error {
-			return fmt.Errorf("the imported %q process did not start within %s",
-				opencode2CommandsSleepCommand, deadline)
-		})
-	}})
+	return AsCheck(Step{
+		Name: "the imported sleep command runs in the VM with its cwd and environment",
+		Run: func(c *Context) error {
+			command := `pid=$(pgrep -f ` + shellQuote(opencode2CommandsSleepCommand) + ` | head -n 1); ` +
+				`test -n "$pid" && test "$(readlink "/proc/$pid/cwd")" = ` + shellQuote(guestWorkspace) +
+				` && tr '\0' '\n' < "/proc/$pid/environ" | grep -qx ` + shellQuote("LOG_LEVEL=info")
+			deadline := c.scaled(stubTurnTimeout)
+			return pollUntil(deadline, stubPollInterval, func() (bool, error) {
+				code, _, err := runInShellAside(c, command)
+				return code == 0, err
+			}, func() error {
+				return fmt.Errorf("the imported %q process did not start with cwd %s and LOG_LEVEL=info within %s",
+					opencode2CommandsSleepCommand, guestWorkspace, deadline)
+			})
+		},
+	})
 }
 
 // StepAssertNoCommandOfferInRun asserts the run showed no command question.

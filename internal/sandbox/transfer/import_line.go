@@ -334,6 +334,10 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 			continue
 		case setting.part.effect.kind == EffectRunsProgram:
 			text, whole, _ = t.command(node, setting.part.effect.shellCommand)
+			if detail, ok := localMCPServerDisplayDetail(node); whole && ok && detail != "" {
+				text += " (" + detail + ")"
+				whole = t.showable(text)
+			}
 		case reviewed:
 			text, whole = t.plain(node)
 		}

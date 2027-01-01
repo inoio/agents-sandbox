@@ -505,14 +505,16 @@ var documentedConfigs = []documentedConfig{
 		fixture: "opencode2/mcp-local.jsonc",
 		source:  "https://opencode.ai/docs/mcp-servers",
 		outcome: documentedAsked,
-		refused: []string{
-			"mcp.servers.everything.environment: value-outside-domain",
-		},
 		asked: []string{
-			"leave out mcp.servers.everything",
+			"import command mcp.servers.everything",
 		},
 		takes: []string{
 			"$schema",
+			"mcp.servers.everything.command",
+			"mcp.servers.everything.cwd",
+			"mcp.servers.everything.environment.LOG_LEVEL",
+			"mcp.servers.everything.environment.MCP_API_KEY",
+			"mcp.servers.everything.type",
 		},
 	},
 	{
@@ -807,6 +809,15 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 				}
 			}
 			return answer
+		},
+		SelectCommands: func(offer CommandOffer) ([]transfer.Command, bool) {
+			for _, command := range offer.Runnable {
+				record("import command", command.Slot)
+			}
+			for _, command := range offer.Blocked {
+				record("leave out blocked command", command.Slot)
+			}
+			return offer.Runnable, true
 		},
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
 			for _, hook := range offer.Runnable {
