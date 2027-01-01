@@ -3,7 +3,10 @@ package configpaths_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -208,5 +211,45 @@ func TestMSBHomeUnderDataDir(t *testing.T) {
 	want := filepath.Join(configpaths.Get().UserDataDir(), "msb")
 	if got != want {
 		t.Errorf("MSBHome() = %q, want %q", got, want)
+	}
+}
+
+func TestMSBHomeFallsBackToShortHomeWhenDefaultIsTooLongForSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(longHome, ".asb", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestMSBHomeKeepsDefaultHomeWhenItFitsSockets(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	home := "/short-home"
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(home, ".local", "share", "agents-sandbox", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestMSBHomeKeepsAnExplicitXDGDataHomeEvenWhenTheDefaultIsTooLong(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	xdgDataHome := "/" + strings.Repeat("x", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", xdgDataHome)
+
+	got := configpaths.MSBHome()
+	want := filepath.Join(xdgDataHome, "agents-sandbox", "msb")
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MSBHome() mismatch (-want +got):\n%s", diff)
 	}
 }

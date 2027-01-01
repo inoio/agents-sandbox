@@ -69,11 +69,25 @@ func (c *realConfigPaths) UserDataDir() string {
 }
 
 // MSBHome returns the microsandbox home agents-sandbox owns: a private "msb"
-// directory under the tool's data dir, never the user's ~/.microsandbox. It is a
-// free function (not a ConfigPaths method) so the low-level sandbox/msb adapter
-// can resolve it without importing the higher-level runtime package.
+// directory under the tool's data dir, never the user's ~/.microsandbox. When
+// XDG_DATA_HOME is unset and the default data-home home would put sandbox
+// sockets over the platform limit, it is shortened to ~/.asb/msb. It is a free
+// function (not a ConfigPaths method) so the low-level sandbox/msb adapter can
+// resolve it without importing the higher-level runtime package.
 func MSBHome() string {
-	return filepath.Join(Get().UserDataDir(), "msb")
+	dataDir := Get().UserDataDir()
+	standardHome := filepath.Join(dataDir, "msb")
+	if os.Getenv("XDG_DATA_HOME") != "" {
+		return standardHome
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || dataDir != filepath.Join(home, ".local", "share", pathPrefix) {
+		return standardHome
+	}
+	if !SocketPathTooLong(standardHome) {
+		return standardHome
+	}
+	return filepath.Join(home, ".asb", "msb")
 }
 
 // UserHomeDir returns the host user's home directory. It is the root the

@@ -4,12 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
@@ -41,17 +39,10 @@ func TestSocketPathCheckBoundsThePrivateHomePerPlatformCapacity(t *testing.T) {
 	}
 }
 
-func TestSocketCapacityMatchesThePlatform(t *testing.T) {
-	want := map[string]int{"linux": 108, "darwin": 104}[goruntime.GOOS]
-	if unixSocketPathCapacity != want {
-		t.Errorf("unixSocketPathCapacity = %d, want %d", unixSocketPathCapacity, want)
-	}
-}
-
 func TestCheckSocketPathLengthRejectsALongPrivateHome(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	useRealRuntimeClient(t, true)
-	if len(PrivateHome())+len(longestSandboxSocketSuffix) < unixSocketPathCapacity {
+	if len(PrivateHome())+len(configpaths.LongestSandboxSocketSuffix) < configpaths.UnixSocketPathCapacity {
 		t.Fatalf("test home %q is not long enough; lengthen the test name", PrivateHome())
 	}
 
@@ -66,52 +57,6 @@ func TestCheckSocketPathLengthSkipsMockedClients(t *testing.T) {
 
 	if err := CheckSocketPathLength(); err != nil {
 		t.Fatalf("CheckSocketPathLength() = %v, want nil without a real client", err)
-	}
-}
-
-// symlinkedAncestorFixture resolves a base temp directory, creates a long-named
-// real directory under it and a short symlink to it, and returns the home path
-// below the symlink whose trailing components do not exist yet.
-func symlinkedAncestorFixture(t *testing.T) (home, bound string) {
-	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("resolve fixture base: %v", err)
-	}
-	target := filepath.Join(base, strings.Repeat("r", 32))
-	if err := os.MkdirAll(target, 0o750); err != nil {
-		t.Fatalf("mkdir target directory: %v", err)
-	}
-	link := filepath.Join(base, "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-	return filepath.Join(link, "agents-sandbox", "msb"), filepath.Join(target, "agents-sandbox", "msb")
-}
-
-func TestResolveBoundHomeResolvesSymlinkedAncestors(t *testing.T) {
-	home, bound := symlinkedAncestorFixture(t)
-
-	got := resolveBoundHome(home)
-	if diff := cmp.Diff(bound, got); diff != "" {
-		t.Errorf("resolveBoundHome(%q) mismatch (-want +got):\n%s", home, diff)
-	}
-}
-
-func TestResolveBoundHomePassesANonDirectoryComponentThrough(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("resolve fixture base: %v", err)
-	}
-	blocker := filepath.Join(base, "file")
-	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
-		t.Fatalf("write blocker: %v", err)
-	}
-	home := filepath.Join(blocker, "agents-sandbox", "msb")
-
-	got := resolveBoundHome(home)
-	if diff := cmp.Diff(home, got); diff != "" {
-		t.Errorf("resolveBoundHome(%q) mismatch (-want +got):\n%s", home, diff)
 	}
 }
 
@@ -145,6 +90,30 @@ func TestCheckSocketPathLengthMeasuresTheSymlinkResolvedHome(t *testing.T) {
 			"CheckSocketPathLength() accepted the home under the symlink %s; want the resolved path measured and refused",
 			link,
 		)
+	}
+}
+
+func TestCheckSocketPathLengthAdvisesTheDataHomeLimitWhenTheShortHomeIsTooLong(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	useRealRuntimeClient(t, true)
+	longHome := "/" + strings.Repeat("h", 60)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	err := CheckSocketPathLength()
+	if err == nil {
+		t.Fatalf("CheckSocketPathLength() accepted the too-long short home under %q", longHome)
+	}
+	shortHome := filepath.Join(longHome, ".asb", "msb")
+	longestDataHome := configpaths.UnixSocketPathCapacity - 1 -
+		len(configpaths.LongestSandboxSocketSuffix) - len("/agents-sandbox/msb")
+	for _, want := range []string{
+		shortHome,
+		fmt.Sprintf("XDG_DATA_HOME to an absolute path of at most %d bytes", longestDataHome),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
 	}
 }
 

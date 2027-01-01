@@ -101,6 +101,23 @@ func TestAssessLauncherAndXDGPaths(t *testing.T) {
 	}
 }
 
+func TestAssessProtectsTheShortRuntimeHome(t *testing.T) {
+	configpathstest.WithRealConfigPaths(t)
+	longHome := "/" + strings.Repeat("h", 40)
+	t.Setenv("HOME", longHome)
+	t.Setenv("XDG_DATA_HOME", "")
+	shortHome := filepath.Join(longHome, ".asb", "msb")
+
+	got := Assess(
+		git.Identity{BindRoot: shortHome, CheckoutRoot: shortHome},
+		configpaths.Get(),
+		envFrom(map[string]string{}),
+	)
+	if !hasFinding(got, shortHome, "microsandbox runtime home") {
+		t.Errorf("bind %q findings = %+v, want microsandbox runtime home finding", shortHome, got.Findings)
+	}
+}
+
 func TestAssessCredentialPaths(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
