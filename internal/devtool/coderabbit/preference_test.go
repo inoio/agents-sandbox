@@ -216,19 +216,6 @@ func TestCompareContributionChangedSince(t *testing.T) {
 		}
 	})
 
-	t.Run("current duplicate beyond the previous count only matches once", func(t *testing.T) {
-		previous := contribution(map[string]sweepFileContribution{
-			"a.go": file("fp1", 1, "+same"),
-		})
-		current := contribution(map[string]sweepFileContribution{
-			"a.go": file("fp2", 2, "+same", "+same"),
-		})
-		lines, semantic := current.changedSince(previous)
-		if lines != 1 || !semantic {
-			t.Fatalf("changedSince() = %d/%v, want 1/true", lines, semantic)
-		}
-	})
-
 	t.Run("added file counts its lines", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
 		current := contribution(map[string]sweepFileContribution{
@@ -314,6 +301,54 @@ type compareFakeRunner struct {
 func (f *compareFakeRunner) Run(_ context.Context, args ...string) (string, error) {
 	f.calls = append(f.calls, args...)
 	return f.out, f.err
+}
+
+func TestCompareContributionChangedSinceLineCounts(t *testing.T) {
+	file := func(fingerprint string, lines int, changed ...string) sweepFileContribution {
+		return sweepFileContribution{fingerprint: fingerprint, lines: lines, changed: changed}
+	}
+	contribution := func(files map[string]sweepFileContribution) sweepContribution {
+		return sweepContribution{files: files}
+	}
+
+	t.Run("current duplicate beyond the previous count only matches once", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 1, "+same"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 2, "+same", "+same"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 1 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 1/true", lines, semantic)
+		}
+	})
+
+	t.Run("patchless changed file falls back to its reported lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 120),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 120),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 120 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 120/true", lines, semantic)
+		}
+	})
+
+	t.Run("one patchless side uses its reported lines", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 2, "-old", "+new"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 120),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 120 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 120/true", lines, semantic)
+		}
+	})
 }
 
 func TestCompareContributionAPI(t *testing.T) {

@@ -203,6 +203,13 @@ func symmetricLineDifference(previous, current []string) int {
 	return len(previous) + len(current) - 2*common
 }
 
+func changedFileLines(oldFile, file sweepFileContribution) int {
+	if len(oldFile.changed) == 0 || len(file.changed) == 0 {
+		return max(file.lines, oldFile.lines)
+	}
+	return symmetricLineDifference(oldFile.changed, file.changed)
+}
+
 func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
 	semantic := false
 	lines := 0
@@ -215,7 +222,7 @@ func (current sweepContribution) changedSince(previous sweepContribution) (int, 
 		}
 		if oldFile.fingerprint != file.fingerprint {
 			semantic = true
-			lines += symmetricLineDifference(oldFile.changed, file.changed)
+			lines += changedFileLines(oldFile, file)
 		}
 	}
 	for filename, oldFile := range previous.files {
