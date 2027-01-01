@@ -47,6 +47,9 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2027-01-01-ci-capacity-triggers-nightly.md`
   - Description: CI-capacity subspec 1: drop duplicate post-merge main-push checks and CodeQL/fuzz push triggers, extract a nightly workflow, and open per-job nightly failure issues.
   - Read If: Dropping push-main lint/test/race/deadcode or CodeQL/fuzz runs; nightly.yml extraction; per-job scheduled-failure issues.
+- `plans/2027-01-01-ci-capacity-triggers-nightly-plan.md`
+  - Description: TDD plan for CI capacity subspec 1: nightly.yml extraction, post-merge push-main trigger trims, and per-job scheduled-failure issues.
+  - Read If: Executing CI trigger cleanup: nightly.yml, ci.yml main-push exclusions, fuzz.yml/codeql.yml push removal, ci/report-scheduled-failure.sh per-job titles, ci/check-ci-guards.sh trigger pins.
 - `plans/2027-01-01-ci-capacity-pr-cache.md`
   - Description: CI-capacity subspec 2: draft/ready-PR gating, image-affecting cache-writer narrowing, and a public read-only BuildKit cache so fork PRs get warm builds.
   - Read If: Draft PR CI gating; ready_for_review; classify image output; integration-cache-writer narrowing; public GHCR cache and fork PR login.
