@@ -11,7 +11,14 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
-const piSettingsPath = ".pi/agent/settings.json"
+const (
+	piSettingsPath = ".pi/agent/settings.json"
+	piModelsPath   = ".pi/agent/models.json"
+
+	// piSeedTokenProviderID is a token-shaped provider value the reviewed
+	// selector and note tests must keep out of every printed warning.
+	piSeedTokenProviderID = "sk-proj-0123456789abcdef0123456789abcdef"
+)
 
 // piSeed walks one settings document the way the host seed does.
 func piSeed(t *testing.T, document string) TransferResult {
@@ -36,6 +43,9 @@ func piRefusalTexts(result TransferResult) []string {
 	return texts
 }
 
+// TestPiPolicyIsRegisteredForItsUnit pins the pi registration: the policy reads
+// its settings file and, since the providers arrive, its models file beside it,
+// and reads no file pi keeps outside the unit.
 func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	t.Parallel()
 	policy, ok := PolicyFor(piPolicyName)
@@ -45,9 +55,11 @@ func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
 	require.Equal(t, "1.12.0", policy.HarnessVersion())
 	require.True(t, policy.FileSupported(piSettingsPath))
 	require.True(t, policy.UnitMember(piSettingsPath))
-	require.False(t, policy.FileSupported(".pi/agent/models.json"))
-	require.False(t, policy.UnitMember(".pi/agent/models.json"))
+	require.True(t, policy.FileSupported(piModelsPath))
+	require.True(t, policy.UnitMember(piModelsPath))
 	require.False(t, policy.UnitMember(".pi/agent/mcp.json"))
+	require.False(t, policy.UnitMember(".pi/agent/auth.json"))
+	require.False(t, policy.UnitMember(".pi/agent/keybindings.json"))
 }
 
 // TestPiBuiltinProviderAllowListIsPinnedAndSorted pins the sorted list
@@ -124,6 +136,10 @@ func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
 			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
+		},
+		"model ids behind colons": {
+			document: `{"defaultModel":"qwen3:8b","modelThinkingLevels":{"qwen3:8b":"high"}}`,
+			content:  `{"defaultModel":"qwen3:8b","modelThinkingLevels":{"qwen3:8b":"high"}}`,
 		},
 		"numbers at their reviewed lower bounds": {
 			document: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
@@ -312,6 +328,18 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			document: `{"defaultModel":"abcdef0123456789abcdef0123456789abcdef"}`,
 			refusals: []string{"defaultModel: value-outside-domain"},
 		},
+		"a token-shaped model name behind a colon": {
+			document: `{"defaultModel":"qwen3:abcdef0123456789abcdef0123456789abcdef"}`,
+			refusals: []string{"defaultModel: value-outside-domain"},
+		},
+		"a token-shaped list entry behind a colon": {
+			document: `{"enabledModels":["anthropic/qwen3:abcdef0123456789abcdef0123456789abcdef"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a token-shaped thinking key behind a colon": {
+			document: `{"modelThinkingLevels":{"anthropic/qwen3:abcdef0123456789abcdef0123456789abcdef":"high"}}`,
+			refusals: []string{"modelThinkingLevels.<key 1>: unsupported-path"},
+		},
 		"a pattern as a default model": {
 			document: `{"defaultModel":"gpt-*"}`,
 			refusals: []string{
@@ -331,7 +359,7 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			},
 		},
 		"model entries of the wrong shape": {
-			document: `{"enabledModels":["gpt-5:crazy"]}`,
+			document: `{"enabledModels":["corp/model@latest"]}`,
 			refusals: []string{"enabledModels: value-outside-domain"},
 		},
 		"a list entry without a provider segment": {
@@ -554,17 +582,17 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"a plain model beside a custom provider": {
 			document: `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"a model of another provider": {
 			document: `{"defaultModel":"corp/claude"}`, keyPath: []string{"defaultModel"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"a provider outside the allowlist": {
 			document: `{"defaultProvider":"corp"}`, keyPath: []string{"defaultProvider"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"pi's own provider selector": {
 			document: `{"defaultProvider":"openrouter"}`, keyPath: []string{"defaultProvider"},
@@ -583,7 +611,7 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"an enabled model of another provider": {
 			document: `{"enabledModels":["corp/*","stub"]}`, keyPath: []string{"enabledModels"},
 			effect: EffectUndecided, recommend: AdviseNothing,
-			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+			reason: "names a provider pi does not build in and the models import never adds",
 		},
 		"pi's own indent": {
 			document: `{"markdown":{"codeBlockIndent":"  "}}`,
@@ -620,6 +648,34 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			require.Equal(t, test.reason, effect.reason)
 		})
 	}
+}
+
+// TestPiSelectorNotesNameNoTokenValue pins that the note a selector about a
+// provider outside the reviewed set carries repeats none of the raw value: the
+// value may be an API key, and the summary's value column already decides what
+// it may show of it.
+func TestPiSelectorNotesNameNoTokenValue(t *testing.T) {
+	t.Parallel()
+	tokenMustStayUnnamed := func(t *testing.T, document string, keyPath ...string) {
+		t.Helper()
+		effect := settingEffectAt(t, piPolicyName, document, keyPath...)
+		require.Equal(t, EffectUndecided, effect.kind, effect.reason)
+		require.True(t, effect.askAlways, effect.reason)
+		require.NotContains(t, effect.reason, piSeedTokenProviderID, effect.reason)
+	}
+	t.Run("a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"defaultProvider":"`+piSeedTokenProviderID+`"}`, "defaultProvider")
+	})
+	t.Run("a model beside a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"defaultProvider":"`+piSeedTokenProviderID+`","defaultModel":"stub"}`,
+			"defaultModel")
+	})
+	t.Run("an enabled model of a provider outside the allowlist", func(t *testing.T) {
+		t.Parallel()
+		tokenMustStayUnnamed(t, `{"enabledModels":["`+piSeedTokenProviderID+`/model"]}`, "enabledModels")
+	})
 }
 
 // TestPiRowDecisionsJudgeEveryNode pins the decisions that share one row
@@ -748,7 +804,7 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 			refuse(ReasonValueOutsideDomain),
 		},
 		"the list helper refuses an entry of the wrong kind": {
-			piEntryList(entries(wrongKind), piDefaultToolsEntry),
+			piEntryList(entries(wrongKind), nil, piDefaultToolsEntry),
 			refuse(ReasonValueOutsideDomain),
 		},
 		"a list's element decides as its entry": {
@@ -782,8 +838,14 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	}
 
 	require.True(t, piDropsEntries(entries()), "an empty tools list drops pi's tools")
-	require.False(t, piReviewModelKey("corp/stub:high"), "a thinking key carries no suffix")
+	require.True(t, piReviewModelKey("qwen3:8b"), "a colon id is one key pi reads per model")
+	require.True(t, piReviewModelKey("corp/qwen3:8b"), "a provider file's colon id names a key too")
+	require.False(t, piReviewModelKey("corp/model*"), "a thinking key carries no glob")
 	require.False(t, piReviewModelKey("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"), "a token-shaped key is no model id")
+	require.False(t, piReviewModelKey("qwen3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"),
+		"a token-shaped key behind a colon is no model id")
+	require.False(t, piReviewModelKey("corp/qwen3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"),
+		"a token-shaped key behind a colon and a provider is no model id")
 
 	require.Equal(t, undecided, piSkillsEffect(nil, wrongKind, nil))
 	require.True(t, piSkillsEffect(
@@ -798,10 +860,24 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	).askAlways, "the legacy table asks at every import")
 
 	require.Equal(t, undecided, piProviderEffect(nil, wrongKind, nil))
-	require.Equal(t, piCustomProviderNote(), piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
-		"a custom provider among the entries asks at every import")
-	require.False(t, piAsksProviderOf(entries(wrongKind)), "a non-string entry names no provider")
-	require.False(t, piAsksProviderOf(entries()), "an empty list names no provider")
+	require.Equal(
+		t,
+		piCustomProviderNote(),
+		piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
+		"a custom provider among the entries asks at every import",
+	)
+	provider, names := piUnnamedProviderOf(entries(wrongKind), nil)
+	require.False(t, names, "a non-string entry names no provider")
+	require.Empty(t, provider)
+	provider, names = piUnnamedProviderOf(entries(), nil)
+	require.False(t, names, "an empty list names no provider")
+	require.Empty(t, provider)
+	provider, names = piUnnamedProviderOf(entries(stringAt("corp/model")), nil)
+	require.True(t, names, "the first provider an element names outside the allowlist decides")
+	require.Equal(t, "corp", provider)
+	provider, names = piUnnamedProviderOf(entries(wrongKind, stringAt("corp/model")), nil)
+	require.True(t, names, "a wrong-kind entry is skipped, not the end of the scan")
+	require.Equal(t, "corp", provider)
 
 	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
 

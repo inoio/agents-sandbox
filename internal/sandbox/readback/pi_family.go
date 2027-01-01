@@ -61,6 +61,16 @@ var piFamilyFiles = []piFamilyFile{
 	},
 }
 
+// PiFamilyFile reports whether path names a config file pi or its fork reads
+// by its own reference grammar — its provider and MCP files, which interpolate
+// `$NAME` spelled bare beside the closed `${NAME}`. The values these files
+// name a variable in, no other harness reads that form.
+func PiFamilyFile(path string) bool {
+	_, ok := piFamilyFileFor(path)
+	return ok
+}
+
+// piFamilyFileFor resolves path against the pi-family file table.
 func piFamilyFileFor(path string) (piFamilyFile, bool) {
 	segments := strings.Split(filepath.ToSlash(path), "/")
 	for _, file := range piFamilyFiles {
@@ -82,32 +92,8 @@ func withoutByteOrderMark(path string, content []byte) []byte {
 	return bytes.TrimPrefix(content, []byte("\ufeff"))
 }
 
-// piReferenceToken matches pi's interpolation: the "$$" and "$!" escapes, which
-// stay literal, and the ${NAME} and $NAME references.
-var piReferenceToken = regexp.MustCompile(`\$\$|\$!|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
-
 // authSchemes are the words that may stand before a header's credential.
 var authSchemes = []string{"bearer", "basic", "token", "key", "apikey"}
-
-// piLiteralPart returns what a pi value holds beside its references. It is empty
-// for a "!" command, which pi runs.
-func piLiteralPart(value string) string {
-	if strings.HasPrefix(value, "!") {
-		return ""
-	}
-	literal := piReferenceToken.ReplaceAllStringFunc(value, func(token string) string {
-		if token == "$$" || token == "$!" {
-			return token
-		}
-		return ""
-	})
-	return strings.TrimSpace(literal)
-}
-
-// piIsReference reports whether pi reads value without it holding a literal.
-func piIsReference(value string) bool {
-	return piLiteralPart(value) == ""
-}
 
 // minUnnamedSecretLength is the length below which a value under a name that
 // marks no secret, and of no secret shape, is taken for a setting or a dummy
@@ -212,7 +198,7 @@ func (w piFamilyWalk) fragments(site credentialSite, literal string) []string {
 	var candidates []string
 	if w.isInterpolated(literal) {
 		candidates = w.piecesBesideReferences(literal)
-		candidates = append(candidates, piUnescaper.Replace(literal))
+		candidates = append(candidates, PiUnescape(literal))
 	}
 	words := strings.Fields(literal)
 	if len(words) == 2 && !strings.Contains(words[0], "=") && isSchemeToken(site.name, words[1]) {
@@ -249,9 +235,6 @@ const fragmentSeparators = " \t\r\n-_.:;,/="
 // assignedValueWrapping surrounds the value of a name=value pair: quotes, and
 // the comma between the pairs of a list.
 const assignedValueWrapping = `"',`
-
-// piUnescaper resolves pi's escapes.
-var piUnescaper = strings.NewReplacer("$$", "$", "$!", "!")
 
 // literalPart is the part of value that would be a credential: the value
 // without surrounding space and an authorization scheme, and nothing for a

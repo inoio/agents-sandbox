@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -39,6 +40,9 @@ type SummaryOffer struct {
 type SummaryAnswer struct {
 	// LeftOut are the settings to leave out, by their index in the review.
 	LeftOut []int
+	// Reasons says, per index of LeftOut, why the setting is left out.
+	//exhaustruct:optional
+	Reasons map[int]string
 	// ImportNothing is true when the user wants no part of the config.
 	ImportNothing bool
 	// Refusal is why the summary could not be shown; the unit is not imported.
@@ -143,6 +147,7 @@ func (run seedRun) offerSettings(
 		collected.importNothing = true
 		collected.scripts = nil
 	default:
+		collected.leftOutReasons = answer.Reasons
 		collected.record(
 			offer, withNodeAccepted(offer, answer.LeftOut, answer.PlainTextApprovals, opts),
 		)
@@ -196,6 +201,11 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 		}
 		if leftOutOf(review, setting) {
 			collected.leftOutNames = append(collected.leftOutNames, setting.Name)
+			// Only a setting left out after the answer has none: node was declined.
+			collected.leftOutSettings = append(collected.leftOutSettings, NotImported{
+				Item: setting.Name, Reason: cmp.Or(collected.leftOutReasons[index], needsNodeReason),
+				File: setting.File,
+			})
 			continue
 		}
 		collected.scripts = append(collected.scripts, offer.Programs[index].Scripts...)
