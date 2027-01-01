@@ -444,6 +444,22 @@ var commands = []command{
 			)
 		},
 	},
+	{
+		name:                    "check-deadcode",
+		helpLine:                "  check-deadcode            Run the dead-code gate over the pinned analysis.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: true,
+		run: func(execution commandContext) int {
+			return runCheckDeadcode(
+				execution.ctx,
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				os.LookupEnv,
+				workingDirectory,
+			)
+		},
+	},
 }
 
 const (
