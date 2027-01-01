@@ -825,7 +825,7 @@ func TestWaitForSaveSelectionWaitsForPromptOccurrenceAndExpectedText(t *testing.
 	t.Run("finds the prompt behind the reap", func(t *testing.T) {
 		t.Parallel()
 		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c",
-			"trap '' HUP; ( sleep 0.4; printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" ) & exit 0")
+			"trap '' HUP; ( sleep 0.1; printf '%s\\n' "+shellQuote(saveSelectionPromptMarker+" config")+" ) & exit 0")
 		if err := waitForSaveSelection(ses, 1, nil, 5*time.Second); err != nil {
 			t.Errorf("waitForSaveSelection: %v; want the prompt the reap nearly hid", err)
 		}
@@ -1536,7 +1536,7 @@ func TestStepAnswerHomeVolumeOfferWaitsForADeferredQuestion(t *testing.T) {
 func TestStepAnswerHomeVolumeOfferFindsTheSettleMarkerBehindTheReap(t *testing.T) {
 	t.Parallel()
 	script := "trap '' HUP; echo 'Start with a new home volume? [y/N]: '; read choice && [ \"$choice\" = n ] || exit 7; " +
-		"( sleep 0.4; echo 'Keeping home volume \"vol-real\".' ) & exit 0"
+		"( sleep 0.1; echo 'Keeping home volume \"vol-real\".' ) & exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	if err := StepAnswerHomeVolumeOffer().Run(&Context{TB: t, Session: ses, Spec: driver.Spec{}}); err != nil {
 		t.Fatalf("StepAnswerHomeVolumeOffer: %v", err)
@@ -1555,7 +1555,7 @@ func TestStepAnswerHomeVolumeOfferFindsTheSettleMarkerBehindTheReap(t *testing.T
 // session leader's exit deterministically.
 func TestWaitOfferProgressFindsTheOfferQuestionBehindTheReap(t *testing.T) {
 	t.Parallel()
-	script := "trap '' HUP; ( sleep 0.4; echo 'Start with a new home volume? [y/N]: ' ) & exit 0"
+	script := "trap '' HUP; ( sleep 0.1; echo 'Start with a new home volume? [y/N]: ' ) & exit 0"
 	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
 	winner, err := waitOfferProgress(ses, &Context{TB: t, Session: ses, Spec: driver.Spec{}}, 5*time.Second)
 	if err != nil || winner != 0 {
