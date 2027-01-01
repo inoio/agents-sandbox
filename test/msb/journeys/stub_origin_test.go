@@ -14,6 +14,7 @@ import (
 // back to the documented placeholder, so an unset or malformed override can
 // never expose the stub on a surprising scheme or host.
 func TestStubOriginFromValue(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -34,6 +35,7 @@ func TestStubOriginFromValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := stubOriginFromValue(tc.in); got != tc.want {
 				t.Errorf("stubOriginFromValue(%q) = %q, want %q", tc.in, got, tc.want)
 			}
@@ -53,6 +55,7 @@ func TestStubAdvertisedHostTracksTheOrigin(t *testing.T) {
 }
 
 func TestChooseProxiedStubAddress(t *testing.T) {
+	t.Parallel()
 	addrs := func(values ...string) []netip.Addr {
 		var parsed []netip.Addr
 		for _, value := range values {
@@ -78,6 +81,7 @@ func TestChooseProxiedStubAddress(t *testing.T) {
 		"none": {[]hostInterface{down}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := chooseProxiedStubAddress(tc.interfaces)
 			if tc.want == "" {
 				if err == nil {
@@ -93,6 +97,7 @@ func TestChooseProxiedStubAddress(t *testing.T) {
 }
 
 func TestProxiedStubServesOnTheChosenAddress(t *testing.T) {
+	t.Parallel()
 	original := proxiedStubAddress
 	t.Cleanup(func() { proxiedStubAddress = original })
 	c := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir()}

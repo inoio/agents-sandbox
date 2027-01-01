@@ -29,7 +29,9 @@ func StepOwnProject(label string) Step {
 // only the keys it wrote itself, and codex refuses the provider that is left.
 func StepOwnProjectForProviderConfig(label string) Step {
 	return Step{
-		Name: "a harness that writes its provider config gets a project of its own (" + label + ")",
+		Name:                     "a harness that writes its provider config gets a project of its own (" + label + ")",
+		projectLabel:             label,
+		projectForProviderConfig: true,
 		Run: func(c *Context) error {
 			learn, err := learnFacts(c)
 			// gomutants:disable-next-line EXPRESSION_REMOVE reason="without facts learn is the zero value, which takes this branch and returns err either way"
@@ -52,7 +54,7 @@ func stepOwnProject(label string, docker bool) Step {
 	if docker {
 		name = "the journey runs on a Docker-enabled project of its own (" + label + ")"
 	}
-	return Step{Name: name, Run: func(c *Context) error {
+	return Step{Name: name, projectLabel: label, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
 		tag, err := c.buildProjectImage(project, docker)
 		if !c.RootReused && tag != "" {
@@ -79,15 +81,19 @@ func (c *Context) buildProjectImage(project string, docker bool) (string, error)
 
 // StepSelectOwnProject selects an isolated project without building its image.
 func StepSelectOwnProject(label string) Step {
-	return Step{Name: "the journey selects its own project (" + label + ")", Run: func(c *Context) error {
-		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
-		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact project-directory mode is not a journey contract; it only needs to be writable by the test process"
-		if err := os.MkdirAll(project, 0o750); err != nil {
-			return fmt.Errorf("create project dir %s: %w", project, err)
-		}
-		c.Project = project
-		return nil
-	}}
+	return Step{
+		Name:         "the journey selects its own project (" + label + ")",
+		projectLabel: label,
+		Run: func(c *Context) error {
+			project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the exact project-directory mode is not a journey contract; it only needs to be writable by the test process"
+			if err := os.MkdirAll(project, 0o750); err != nil {
+				return fmt.Errorf("create project dir %s: %w", project, err)
+			}
+			c.Project = project
+			return nil
+		},
+	}
 }
 
 // StepPrebuildOwnProjectImage builds the runner image for the selected project.
@@ -305,7 +311,7 @@ func StepExitHarnessSetup() Step {
 		if err != nil {
 			return err
 		}
-		timeout := scaled(c.Spec.ReadyTimeout())
+		timeout := c.scaled(c.Spec.ReadyTimeout())
 		first, err := waitForFirstMarker(ses, []string{setup.Marker, c.Spec.ReadyMarker}, 0, timeout)
 		if err != nil {
 			return err
@@ -358,7 +364,7 @@ func firstShownMarker(output string, markers []string) int {
 }
 
 // StepSendPrompt types prompt into the harness's editor, retyping it until the
-// harness echoes it (see typeUntilEchoed), and presses Enter.
+// harness echoes it, pauses and presses Enter (see typeForSubmit).
 func StepSendPrompt(prompt string) Step {
 	return Step{Name: "the user sends the prompt " + strconv.Quote(prompt), Run: func(c *Context) error {
 		ses, err := session(c)
@@ -366,12 +372,12 @@ func StepSendPrompt(prompt string) Step {
 			return err
 		}
 		c.markPrompt(ses)
-		echoWait := scaled(promptEchoWait)
-		if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+		echoWait := c.scaled(promptEchoWait)
+		if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
-			return submitUnconfirmed(ses, c.Harness.Drive)
+			return submitUnconfirmed(ses, c.Harness.Drive, c.timeoutFactor())
 		}
 		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
@@ -387,7 +393,7 @@ func StepSendPrompt(prompt string) Step {
 				output:   ses.Output,
 				submit:   enter,
 				accepted: func() bool { return countTurns(c.Stub.Requests()) > turns },
-			}, scaled(startupBusyBudget), scaled(busyRecheck))
+			}, c.scaled(startupBusyBudget), c.scaled(busyRecheck))
 			if err != nil {
 				return err
 			}
@@ -397,19 +403,19 @@ func StepSendPrompt(prompt string) Step {
 			logf:  c.TB.Logf,
 			enter: enter,
 			retype: func() error {
-				if err := typeUntilEchoed(ses, prompt, promptTypeAttempts, echoWait); err != nil {
+				if err := typeForSubmit(ses, prompt, promptTypeAttempts, echoWait); err != nil {
 					return err
 				}
 				return enter()
 			},
-		}, scaled(submitConfirmWait))
+		}, c.scaled(submitConfirmWait))
 	}}
 }
 
 // submitUnconfirmed submits the typed prompt where no turn can confirm it. A
 // harness with a busy notice gets Enter again while that notice rejects the
 // prompt (see resubmitWhileBusy), unless its Enter interrupts a turn.
-func submitUnconfirmed(ses *driver.Session, drive Driving) error {
+func submitUnconfirmed(ses *driver.Session, drive Driving, timeoutFactor float64) error {
 	enter := func() error { return ses.Write([]byte("\r")) }
 	submitted := len(ses.Output())
 	if err := enter(); err != nil {
@@ -424,7 +430,7 @@ func submitUnconfirmed(ses *driver.Session, drive Driving) error {
 		output:   ses.Output,
 		submit:   enter,
 		accepted: func() bool { return false },
-	}, scaled(startupBusyBudget), scaled(busyRecheck))
+	}, driver.ScaleTimeout(startupBusyBudget, timeoutFactor), driver.ScaleTimeout(busyRecheck, timeoutFactor))
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
@@ -540,26 +546,32 @@ const stubTurnTimeout = 60 * time.Second
 // StepAssertStubServed waits until the stub provider served a chat completion,
 // proving the harness's turn reached the host-side stub.
 func StepAssertStubServed() Step {
-	return stepAssertStubServed(scaled(stubTurnTimeout))
+	return Step{Name: "the stub provider served the turn", Run: func(c *Context) error {
+		return assertStubServed(c, c.scaled(stubTurnTimeout))
+	}}
 }
 
 func stepAssertStubServed(budget time.Duration) Step {
 	return Step{Name: "the stub provider served the turn", Run: func(c *Context) error {
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
-		}
-		err := pollUntil(budget, stubPollInterval, func() (bool, error) {
-			return servedTurn(c.Stub.Requests()), nil
-		}, func() error {
-			logHarnessDiagnostics(c)
-			return fmt.Errorf("the stub provider served no turn within %s (requests: %v)", budget, c.Stub.Requests())
-		})
-		if err != nil {
-			return err
-		}
-		c.TB.Logf("the stub served %v", c.Stub.Requests())
-		return nil
+		return assertStubServed(c, budget)
 	}}
+}
+
+func assertStubServed(c *Context, budget time.Duration) error {
+	if c.Stub == nil {
+		return errors.New("no stub provider on the context; seed it first")
+	}
+	err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		return servedTurn(c.Stub.Requests()), nil
+	}, func() error {
+		logHarnessDiagnostics(c)
+		return fmt.Errorf("the stub provider served no turn within %s (requests: %v)", budget, c.Stub.Requests())
+	})
+	if err != nil {
+		return err
+	}
+	c.TB.Logf("the stub served %v", c.Stub.Requests())
+	return nil
 }
 
 // StepAssertReplyShown waits until the stub sent a new reply since the active
@@ -568,30 +580,36 @@ func stepAssertStubServed(budget time.Duration) Step {
 // cannot pass for it. Every new reply is a candidate: the newest one can answer
 // a background request, this client's or another's, which nothing shows.
 func StepAssertReplyShown() Step {
-	return stepAssertReplyShown(scaled(stubTurnTimeout), logReplyDiagnostics)
+	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
+		return assertReplyShown(c, c.scaled(stubTurnTimeout), logReplyDiagnostics)
+	}})
 }
 
 func stepAssertReplyShown(budget time.Duration, logDiagnostics func(*Context)) Step {
 	return AsCheck(Step{Name: "the harness shows the stub's reply", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		if c.Stub == nil {
-			return errors.New("no stub provider on the context; seed it first")
-		}
-		mark := c.lastPrompt(ses)
-		if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
-			logDiagnostics(c)
-			return err
-		}
-		newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
-		if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
-			logDiagnostics(c)
-			return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
-		}
-		return nil
+		return assertReplyShown(c, budget, logDiagnostics)
 	}})
+}
+
+func assertReplyShown(c *Context, budget time.Duration, logDiagnostics func(*Context)) error {
+	ses, err := session(c)
+	if err != nil {
+		return err
+	}
+	if c.Stub == nil {
+		return errors.New("no stub provider on the context; seed it first")
+	}
+	mark := c.lastPrompt(ses)
+	if err := waitForReplySince(c.Stub, mark.replies, budget); err != nil {
+		logDiagnostics(c)
+		return err
+	}
+	newReplies := func() []string { return repliesSince(c.Stub, mark.replies) }
+	if !waitForAnyReplyShown(ses, mark.offset, newReplies, budget) {
+		logDiagnostics(c)
+		return fmt.Errorf("the harness did not show any of the stub's replies %q within %s", newReplies(), budget)
+	}
+	return nil
 }
 
 // repliesSince returns the replies stub sent after its first seen ones.

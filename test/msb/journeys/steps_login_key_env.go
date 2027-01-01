@@ -55,7 +55,7 @@ func StepApproveEnvLoginKey() Step {
 			if err != nil {
 				return err
 			}
-			return approveEnvLoginKey(c, route.Approval, c.Spec.ReadyMarker, scaled(c.Spec.ReadyTimeout()))
+			return approveEnvLoginKey(c, route.Approval, c.Spec.ReadyMarker, c.scaled(c.Spec.ReadyTimeout()))
 		},
 	}
 }
@@ -73,7 +73,7 @@ func approveEnvLoginKey(c *Context, approval keyApproval, readyMarker string, ti
 	if err = ses.WaitForMarker(approval.Marker, timeout); err != nil {
 		return fmt.Errorf("the key approval dialog never showed: %w", err)
 	}
-	if err = waitOutputQuiet(ses, scaled(dialogSettle), timeout); err != nil {
+	if err = waitOutputQuiet(ses, c.scaled(dialogSettle), timeout); err != nil {
 		return err
 	}
 	selected := len(ses.Output())
@@ -86,7 +86,7 @@ func approveEnvLoginKey(c *Context, approval keyApproval, readyMarker string, ti
 	}); err != nil {
 		return err
 	}
-	if err = waitOutputQuiet(ses, scaled(dialogSettle), timeout); err != nil {
+	if err = waitOutputQuiet(ses, c.scaled(dialogSettle), timeout); err != nil {
 		return err
 	}
 	confirmed := len(ses.Output())
@@ -110,7 +110,7 @@ func waitOutputQuiet(ses *driver.Session, quiet, timeout time.Duration) error {
 		}
 		return time.Since(since) >= quiet, nil
 	}
-	return pollUntil(timeout, stubPollInterval, settled, func() error {
+	return pollUntil(timeout, min(stubPollInterval, quiet), settled, func() error {
 		return fmt.Errorf("the output did not settle within %s; output: %s", timeout, ses.OutputTail())
 	})
 }

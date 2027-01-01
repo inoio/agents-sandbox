@@ -23,8 +23,10 @@ import (
 )
 
 func TestStubRecordsCredentialsWithoutRetainingTheirValues(t *testing.T) {
+	t.Parallel()
 	for _, header := range []string{"Authorization", "X-Api-Key"} {
 		t.Run(header, func(t *testing.T) {
+			t.Parallel()
 			provider := startTestStub(t)
 			const credential = "synthetic-auth-evidence-only"
 			request, err := http.NewRequestWithContext(
@@ -147,9 +149,11 @@ func TestCredentialDigestRejectsEmptyRepeatedAndAbsentValues(t *testing.T) {
 }
 
 func TestStubDoesNotAcceptMissingOrAmbiguousCredentials(t *testing.T) {
+	t.Parallel()
 	for _, header := range []string{"Authorization", "X-Api-Key"} {
 		for _, values := range [][]string{nil, {""}, {"key", "other"}, {"key", "key"}} {
 			t.Run(fmt.Sprintf("%s/%d-values/%s", header, len(values), strings.Join(values, "-")), func(t *testing.T) {
+				t.Parallel()
 				provider := startTestStub(t)
 				request, err := http.NewRequestWithContext(
 					t.Context(),

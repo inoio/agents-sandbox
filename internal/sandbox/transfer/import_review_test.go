@@ -1154,6 +1154,44 @@ func TestImportReviewNamesTheCommandsOfTheSettingsThatRunAProgram(t *testing.T) 
 	require.Empty(t, namedSetting(t, result, "model").Commands)
 }
 
+func TestImportReviewNamesALocalMCPCommandWhole(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ pattern, setting string }{
+		"native": {
+			`{"mcp":{"servers":{"everything":{"type":"local",` +
+				`"command":["npx","-y","@modelcontextprotocol/server-everything"]}}}}`,
+			"mcp.servers.everything",
+		},
+		"legacy": {
+			`{"mcp":{"everything":{"type":"local",` +
+				`"command":["npx","-y","@modelcontextprotocol/server-everything"]}}}`,
+			"mcp.everything",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, opencode2TransferPolicy(),
+				[]UnitFile{{Path: unitJSONC, Content: []byte(test.pattern)}})
+
+			require.Empty(t, result.Refusals)
+			setting := namedSetting(t, result, test.setting)
+			require.Equal(t, []string{"npx -y @modelcontextprotocol/server-everything"}, setting.Commands)
+			require.Equal(t, "npx -y @modelcontextprotocol/server-everything", setting.Shown)
+			require.Equal(t, EffectRunsProgram, setting.Effect)
+		})
+	}
+}
+
+func TestImportReviewGivesNoLocalMCPCommandThatCannotBeShownWhole(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSONC, Content: []byte(
+		`{"mcp":{"servers":{"bad":{"type":"local","command":["echo","a\nb"]}}}}`)}})
+
+	setting := namedSetting(t, result, "mcp.servers.bad")
+	require.Empty(t, setting.Commands)
+	require.True(t, setting.CommandHidden)
+}
+
 func TestImportReviewGivesNoCommandThatCannotBeShownWhole(t *testing.T) {
 	result := review(t, claudeCodePolicy{}, claudeSettings(
 		`{"statusLine": {"type": "command", "command": "printf '\u0007'"}}`))

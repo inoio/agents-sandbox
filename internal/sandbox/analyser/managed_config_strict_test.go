@@ -2301,8 +2301,48 @@ func TestStrictWriteBackSaysNothingAboutAMissingMemberWhenNoProvisionedSettingCh
 
 func TestIsIntegrationConsentNamesOnlyMCPAndPlugins(t *testing.T) {
 	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentMCP}))
+	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentMCPCommand}))
 	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentPlugin}))
 	require.False(t, isIntegrationConsent(transfer.Consent{}))
+}
+
+func TestDescribeConsentsNamesALocalMCPCommandWithinBounds(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "the local MCP server command npx -y pkg",
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: "npx -y pkg"}}))
+	exact := strings.Repeat("a", 200)
+	require.Equal(t, "the local MCP server command "+exact,
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: exact}}))
+	long := describeConsents([]transfer.Consent{{
+		Kind: transfer.ConsentMCPCommand, Integration: strings.Repeat("a", 300),
+	}})
+	require.Equal(t, "the local MCP server command "+strings.Repeat("a", 199)+"…", long)
+	require.Len(t, []rune(strings.TrimPrefix(long, "the local MCP server command ")), 200)
+	control := describeConsents([]transfer.Consent{{
+		Kind: transfer.ConsentMCPCommand, Integration: "echo \x1b[31m",
+	}})
+	require.NotContains(t, control, "\x1b")
+	require.Contains(t, control, `\x1b`)
+}
+
+func TestStrictWriteBackAsksForALocalMCPCommandWithItsCommand(t *testing.T) {
+	const baseline = `{}`
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["npx","-y","@modelcontextprotocol/server-everything"]}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.NotEmpty(t, managed.IntegrationProvisioning)
+	require.Len(t, managed.SelectionSettings, 1)
+	require.True(t, managed.SelectionSettings[0].Asked)
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription,
+		"the local MCP server command npx -y @modelcontextprotocol/server-everything")
 }
 
 func TestOwnsSettingIgnoresAnEmptyMCPContainer(t *testing.T) {
@@ -3052,4 +3092,63 @@ func TestStrictWriteBackKeepsTheConsentOfAReviewedLineAfterAnUnreviewedLine(t *t
 	require.Equal(t, "model", settings[1].Name)
 	require.True(t, settings[1].Asked)
 	require.Contains(t, settings[1].ConsentDescription, "anthropic")
+}
+
+func TestDescribeConsentsNamesALocalMCPCwdAndEnvironment(t *testing.T) {
+	t.Parallel()
+	const integration = "npx -y pkg (cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})"
+	require.Equal(t, "the local MCP server command "+integration,
+		describeConsents([]transfer.Consent{{Kind: transfer.ConsentMCPCommand, Integration: integration}}))
+}
+
+func TestStrictWriteBackAsksForALocalMCPCwdAndEnvironment(t *testing.T) {
+	const baseline = `{}`
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["npx","-y","@modelcontextprotocol/server-everything"],` +
+		`"cwd":".","environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Len(t, managed.SelectionSettings, 1)
+	const detail = "(cwd: .; environment: LOG_LEVEL=info, MCP_API_KEY from {env:MCP_API_KEY})"
+	require.Contains(t, managed.SelectionSettings[0].ConsentDescription, detail)
+	require.Contains(t, findings[0].Evidence.Summary, detail)
+}
+
+func TestStrictWriteBackLocalMCPEnvironmentReferenceNeedsNoSecretDeclaration(t *testing.T) {
+	const candidate = `{"mcp":{"servers":{"everything":{"type":"local",` +
+		`"command":["echo"],"cwd":".",` +
+		`"environment":{"LOG_LEVEL":"info","MCP_API_KEY":"{env:MCP_API_KEY}"}}}}}`
+	facts, _ := strictFacts(t, `{}`, candidate)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	require.NotNil(t, managed)
+	require.NotContains(t, managed.RequiresEnvVars, "MCP_API_KEY")
+	require.NotContains(t, managed.RequiresEnvVars, "LOG_LEVEL")
+}
+
+func TestReferencedNamesKeepsEveryReferenceExceptASandboxEnvironmentOne(t *testing.T) {
+	t.Parallel()
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	changes := [][]string{
+		{"mcp", "servers", "tool", "environment", "MCP_API_KEY"},
+		{"provider", "p", "options", "apiKey"},
+	}
+	written := []*configdecode.TransferValue{
+		{Kind: configdecode.TransferString, Scalar: "{env:MCP_API_KEY}"},
+		{Kind: configdecode.TransferString, Scalar: "${OTHER_KEY}"},
+	}
+
+	require.Equal(t, []string{"OTHER_KEY"}, referencedNames(policy, changes, written))
 }

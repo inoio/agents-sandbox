@@ -82,6 +82,26 @@ func TestPIConfigMerger(t *testing.T) {
 	}
 }
 
+// TestPIReadBackPathsCoverSettingsModelsMCPAndAuth pins the paths the read-back
+// declares for pi: its settings, its provider and MCP files, and its login
+// store.
+func TestPIReadBackPathsCoverSettingsModelsMCPAndAuth(t *testing.T) {
+	a, _ := agent.Lookup("pi")
+	reader, ok := agent.AsReadBackDescriber(a)
+	if !ok {
+		t.Fatal("pi should implement ReadBackDescriber")
+	}
+	want := []string{
+		".pi/agent/settings.json",
+		".pi/agent/models.json",
+		".pi/agent/mcp.json",
+		".pi/agent/auth.json",
+	}
+	if diff := cmp.Diff(want, reader.ReadBackPaths()); diff != "" {
+		t.Errorf("ReadBackPaths = %v (-want +got):\n%s", reader.ReadBackPaths(), diff)
+	}
+}
+
 // TestPIProvisionRulesCopyOnlyCredentialFreeFiles pins the drop-in copy to the
 // agent dir's user-authored, credential-free files: auth.json (logins),
 // models.json and mcp.json (literal keys and headers), mcp-auth.json (MCP

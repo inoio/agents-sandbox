@@ -28,6 +28,7 @@ func TestWidenedBeyondAcceptsNarrowingToNone(t *testing.T) {
 // have is flagged, while the baseline's own allow entries and the journey's
 // allowed destinations pass.
 func TestWidenedBeyondFlagsAProfileTheBaselineDidNotAllow(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		learned       networkPosture
@@ -99,6 +100,7 @@ func TestWidenedBeyondFlagsAProfileTheBaselineDidNotAllow(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := widenedBeyond(tc.learned, tc.after, tc.allowedEgress); got != tc.want {
 				t.Errorf(
 					"widenedBeyond(%+v, %v, %v) = %t, want %t",
@@ -119,6 +121,7 @@ func TestWidenedBeyondFlagsAProfileTheBaselineDidNotAllow(t *testing.T) {
 // than a literal built before the Context exists. opencode2's spec names no
 // profile, so the baseline is the secure default none.
 func TestRunNetworkPolicyDerivesTheRunsProfile(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		spec driver.Spec
@@ -133,6 +136,7 @@ func TestRunNetworkPolicyDerivesTheRunsProfile(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got := runNetworkPolicy(&Context{Spec: tc.spec})
 			if diff := cmp.Diff(tc.want, got.Profiles); diff != "" {
 				t.Errorf("runNetworkPolicy(%+v).Profiles (-want +got):\n%s", tc.spec, diff)
@@ -150,6 +154,7 @@ func TestRunNetworkPolicyDerivesTheRunsProfile(t *testing.T) {
 // baseline did not already allow) is a widening, because under none the allow
 // list is the egress.
 func TestStepAssertNetworkNotWidened(t *testing.T) {
+	t.Parallel()
 	const agentName = "opencode2"
 	newContext := func(t *testing.T) *Context {
 		t.Helper()
@@ -174,6 +179,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	}
 
 	t.Run("a kept posture passes", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeScope(t, c, "network:\n  profile: none\n")
 		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err != nil {
@@ -182,12 +188,14 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	})
 
 	t.Run("a scope with no network block passes", func(t *testing.T) {
+		t.Parallel()
 		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(newContext(t)); err != nil {
 			t.Errorf("a scope with no network block: %v", err)
 		}
 	})
 
 	t.Run("a widened posture fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeScope(t, c, "network:\n  profile: public\n")
 		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err == nil {
@@ -196,6 +204,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	})
 
 	t.Run("the journey's egress-allow destination passes", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		c.Stub = fakeStubProvider{}
 		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - stub.invalid\n")
@@ -205,6 +214,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	})
 
 	t.Run("an egress-allow host beyond the allowed set fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		c.Stub = fakeStubProvider{}
 		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - widened.example\n")
@@ -214,6 +224,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	})
 
 	t.Run("a stub without a host fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		c.Stub = hostlessStub{}
 		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err == nil {
@@ -222,6 +233,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 	})
 
 	t.Run("an egress-allow host with no allowed set fails", func(t *testing.T) {
+		t.Parallel()
 		c := newContext(t)
 		writeScope(t, c, "network:\n  profile: none\n  egress-allow:\n    - widened.example\n")
 		if err := StepAssertNetworkNotWidened(runNetworkPolicy).Run(c); err == nil {
@@ -231,6 +243,7 @@ func TestStepAssertNetworkNotWidened(t *testing.T) {
 }
 
 func TestStepAssertNetworkLockedToStub(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		config string
 		fail   string
@@ -242,6 +255,7 @@ func TestStepAssertNetworkLockedToStub(t *testing.T) {
 		"a malformed config": {"network: [\n", "parse "},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
 				t.Fatal(err)
@@ -283,6 +297,7 @@ func TestStepAssertNetworkLockedToStub(t *testing.T) {
 // a non-string list entry — or an unexpected type — is rejected rather than
 // silently dropped or coerced.
 func TestStringsFromSetting(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		in      any
@@ -299,6 +314,7 @@ func TestStringsFromSetting(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := stringsFromSetting(tc.in)
 			if tc.wantErr {
 				if err == nil {

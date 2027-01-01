@@ -1,0 +1,829 @@
+package transfer
+
+import (
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+)
+
+const piSettingsPath = ".pi/agent/settings.json"
+
+// piSeed walks one settings document the way the host seed does.
+func piSeed(t *testing.T, document string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path: piSettingsPath, Content: []byte(document), Policy: piTransferPolicy(),
+		Direction: TransferSeed,
+	})
+}
+
+// piRefusalTexts renders the walk's refusals, for the reason and meaning pinning
+// of the tests below.
+func piRefusalTexts(result TransferResult) []string {
+	texts := make([]string, 0, len(result.Refusals))
+	for _, refusal := range result.Refusals {
+		text := strings.Join(refusal.Location, ".") + ": " + string(refusal.Reason)
+		if refusal.Meaning != "" {
+			text += ": " + refusal.Meaning
+		}
+		texts = append(texts, text)
+	}
+	return texts
+}
+
+func TestPiPolicyIsRegisteredForItsUnit(t *testing.T) {
+	t.Parallel()
+	policy, ok := PolicyFor(piPolicyName)
+
+	require.True(t, ok)
+	require.Equal(t, piPolicyName, policy.Name())
+	require.Equal(t, "1.12.0", policy.HarnessVersion())
+	require.True(t, policy.FileSupported(piSettingsPath))
+	require.True(t, policy.UnitMember(piSettingsPath))
+	require.False(t, policy.FileSupported(".pi/agent/models.json"))
+	require.False(t, policy.UnitMember(".pi/agent/models.json"))
+	require.False(t, policy.UnitMember(".pi/agent/mcp.json"))
+}
+
+// TestPiBuiltinProviderAllowListIsPinnedAndSorted pins the sorted list
+// getBuiltinProviders() returns at pi-ai 1.12.0 (the keys of MODELS in its
+// dist/models.generated.js), with the built-in tools and extensions beside it.
+func TestPiBuiltinProviderAllowListIsPinnedAndSorted(t *testing.T) {
+	t.Parallel()
+	want := []string{
+		"amazon-bedrock", "ant-ling", "anthropic", "azure", "baseten", "cerebras",
+		"cloudflare-ai-gateway", "cloudflare-workers-ai", "deepseek", "fireworks",
+		"github-copilot", "google", "google-ai-ultra", "google-vertex", "groq",
+		"huggingface", "kimi-coding", "meta", "minimax", "minimax-cn", "mistral",
+		"moonshotai", "moonshotai-cn", "nvidia", "openai", "openai-codex",
+		"opencode", "opencode-go", "openrouter", "qwen-token-plan",
+		"qwen-token-plan-cn", "qwen-token-plan-individual",
+		"qwen-token-plan-individual-cn", "radius", "together", "typesafe",
+		"vercel-ai-gateway", "xai", "xiaomi", "xiaomi-token-plan-ams",
+		"xiaomi-token-plan-cn", "xiaomi-token-plan-sgp", "zai", "zai-coding-cn",
+	}
+	require.True(t, sort.StringsAreSorted(piBuiltinProviders), "the allowlist stays sorted")
+	if diff := cmp.Diff(want, piBuiltinProviders); diff != "" {
+		t.Errorf("piBuiltinProviders (-want +got):\n%s", diff)
+	}
+	require.True(t, sort.StringsAreSorted(piBuiltInToolNames))
+	require.Len(t, piBuiltInToolNames, 10)
+	require.True(t, sort.StringsAreSorted(piBuiltinExtensions))
+	require.Len(t, piBuiltinExtensions, 4)
+	if diff := cmp.Diff(
+		[]string{"bash", "edit", "find", "grep", "ls", "powershell", "read", "write"},
+		piStartupTools,
+	); diff != "" {
+		t.Errorf("piStartupTools (-want +got):\n%s", diff)
+	}
+}
+
+// TestPiSeedAdmitsTheSettingsItReviews walks the reviewed settings of pi's
+// settings reference and pins what the copied document holds of each.
+func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		content  string
+	}{
+		"bools and reviewed words": {
+			document: `{"theme":"dark","quietStartup":true,"tuiMode":"fullscreen",` +
+				`"fullscreenExitOutput":"resume-hint","fullscreenScrollbar":"always",` +
+				`"fullscreenCopyOnSelect":false,"enableSkillCommands":false,` +
+				`"showHardwareCursor":true,"hideThinkingBlock":true,"collapseChangelog":true,` +
+				`"transport":"websocket","cacheWarming":"off"}`,
+			content: `{"theme":"dark","quietStartup":true,"tuiMode":"fullscreen",` +
+				`"fullscreenExitOutput":"resume-hint","fullscreenScrollbar":"always",` +
+				`"fullscreenCopyOnSelect":false,"enableSkillCommands":false,` +
+				`"showHardwareCursor":true,"hideThinkingBlock":true,"collapseChangelog":true,` +
+				`"transport":"websocket","cacheWarming":"off"}`,
+		},
+		"numbers in their reviewed range": {
+			document: `{"editorPaddingX":2,"autocompleteMaxVisible":7,"outputPad":1,` +
+				`"fullscreenWheelScrollLines":30,"httpIdleTimeoutMs":300000,` +
+				`"websocketConnectTimeoutMs":"disabled"}`,
+			content: `{"editorPaddingX":2,"autocompleteMaxVisible":7,"outputPad":1,` +
+				`"fullscreenWheelScrollLines":30,"httpIdleTimeoutMs":300000,` +
+				`"websocketConnectTimeoutMs":"disabled"}`,
+		},
+		"model selectors of pi's own providers": {
+			document: `{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6",` +
+				`"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"],"defaultThinkingLevel":"high",` +
+				`"modelThinkingLevels":{"anthropic/claude-haiku-4-5":"low"}}`,
+			content: `{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6",` +
+				`"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"],"defaultThinkingLevel":"high",` +
+				`"modelThinkingLevels":{"anthropic/claude-haiku-4-5":"low"}}`,
+		},
+		"model terms behind a thinking suffix": {
+			document: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
+				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
+			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
+				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
+		},
+		"numbers at their reviewed lower bounds": {
+			document: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
+				`"httpIdleTimeoutMs":0,"branchSummary":{"reserveTokens":0},` +
+				`"compaction":{"reserveTokens":9007199254740991,"keepRecentTokens":0,` +
+				`"modelOverrides":{"claude-opus-4-6":{"reserveTokens":0,"keepRecentTokens":0}}}}`,
+			content: `{"editorPaddingX":0,"autocompleteMaxVisible":3,"outputPad":0,"fullscreenWheelScrollLines":1,` +
+				`"httpIdleTimeoutMs":0,"branchSummary":{"reserveTokens":0},` +
+				`"compaction":{"reserveTokens":9007199254740991,"keepRecentTokens":0,` +
+				`"modelOverrides":{"claude-opus-4-6":{"reserveTokens":0,"keepRecentTokens":0}}}}`,
+		},
+		"numbers at their reviewed upper bounds": {
+			document: `{"editorPaddingX":3,"autocompleteMaxVisible":20,"fullscreenWheelScrollLines":100}`,
+			content:  `{"editorPaddingX":3,"autocompleteMaxVisible":20,"fullscreenWheelScrollLines":100}`,
+		},
+		"exclude markings": {
+			document: `{"extensions":["!builtin:*"]}`,
+			content:  `{"extensions":["!builtin:*"]}`,
+		},
+		"a model id of the sibling provider": {
+			document: `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+			content:  `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+		},
+		"a narrowed tools list": {
+			document: `{"defaultTools":["read"]}`,
+			content:  `{"defaultTools":["read"]}`,
+		},
+		"restrictions": {
+			document: `{"images":{"blockImages":true},"defaultProjectTrust":"never",` +
+				`"defaultTools":["read","bash","-powershell"],"extensions":["-builtin:mcp"]}`,
+			content: `{"images":{"blockImages":true},"defaultProjectTrust":"never",` +
+				`"defaultTools":["read","bash","-powershell"],"extensions":["-builtin:mcp"]}`,
+		},
+		"pi's own extensions": {
+			document: `{"extensions":["+builtin:codemode","+builtin:llama.cpp","-builtin:mcp"]}`,
+			content:  `{"extensions":["+builtin:codemode","+builtin:llama.cpp","-builtin:mcp"]}`,
+		},
+		"grouped table settings": {
+			document: `{"images":{"autoResize":false},"compaction":{"enabled":false,` +
+				`"reserveTokens":4096,"modelOverrides":{"claude-opus-4-6":{"keepRecentTokens":1}}},` +
+				`"branchSummary":{"reserveTokens":2048,"skipPrompt":true},` +
+				`"retry":{"enabled":false,"maxRetries":5,"baseDelayMs":4000,"maxAgentDelayMs":10,` +
+				`"provider":{"timeoutMs":2000,"maxRetries":1,"maxRetryDelayMs":0}},` +
+				`"terminal":{"showImages":false,"clearOnShrink":true,"showTerminalProgress":true,` +
+				`"imageWidthCells":80,"hyperlinks":true,"images":"iterm2","trueColor":"auto"},` +
+				`"markdown":{"codeBlockIndent":"  ","mermaid":"final","showLinkUrls":true},` +
+				`"codemode":{"mode":"only","inlineBudget":64},` +
+				`"notices":{"cacheMisses":true,"cacheWarming":true,"compactionCosts":false,` +
+				`"reasoningDrops":true},"warnings":{"anthropicExtraUsage":true},` +
+				`"thinkingBudgets":{"minimal":0,"low":1,"medium":2048.5,"high":4096}}`,
+			content: `{"images":{"autoResize":false},"compaction":{"enabled":false,` +
+				`"reserveTokens":4096,"modelOverrides":{"claude-opus-4-6":{"keepRecentTokens":1}}},` +
+				`"branchSummary":{"reserveTokens":2048,"skipPrompt":true},` +
+				`"retry":{"enabled":false,"maxRetries":5,"baseDelayMs":4000,"maxAgentDelayMs":10,` +
+				`"provider":{"timeoutMs":2000,"maxRetries":1,"maxRetryDelayMs":0}},` +
+				`"terminal":{"showImages":false,"clearOnShrink":true,"showTerminalProgress":true,` +
+				`"imageWidthCells":80,"hyperlinks":true,"images":"iterm2","trueColor":"auto"},` +
+				`"markdown":{"codeBlockIndent":"  ","mermaid":"final","showLinkUrls":true},` +
+				`"codemode":{"mode":"only","inlineBudget":64},` +
+				`"notices":{"cacheMisses":true,"cacheWarming":true,"compactionCosts":false,` +
+				`"reasoningDrops":true},"warnings":{"anthropicExtraUsage":true},` +
+				`"thinkingBudgets":{"minimal":0,"low":1,"medium":2048.5,"high":4096}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piSeed(t, test.document)
+			require.Empty(t, result.Refusals, piRefusalTexts(result))
+			require.Empty(t, result.DroppedState)
+			require.JSONEq(t, test.content, string(result.Content))
+		})
+	}
+}
+
+// TestPiSeedDropsItsStateAndSchema walks a document that only holds what pi
+// records about its own use and the schema link, so the copy installs empty and
+// the report names the state the walk dropped.
+func TestPiSeedDropsItsStateAndSchema(t *testing.T) {
+	t.Parallel()
+	document := `{"$schema":"https://pi.dev/schemas/settings.schema.json",` +
+		`"lastChangelogVersion":"1.12.0","radiusIntroShown":true,` +
+		`"extensionChangelogVersions":{"codemode":"1.12.0"},"deviceId":"d","trackingId":"t"}`
+
+	result := piSeed(t, document)
+
+	require.Empty(t, result.Refusals)
+	if diff := cmp.Diff([][]string{
+		{"lastChangelogVersion"},
+		{"radiusIntroShown"},
+		{"extensionChangelogVersions"},
+		{"deviceId"},
+		{"trackingId"},
+	}, result.DroppedState); diff != "" {
+		t.Errorf("DroppedState (-want +got):\n%s", diff)
+	}
+	require.JSONEq(t, `{}`, string(result.Content))
+}
+
+// TestPiSeedDropsOnlyTheStateItHolds pins that a partial state set is dropped
+// whole and named once.
+func TestPiSeedDropsOnlyTheStateItHolds(t *testing.T) {
+	t.Parallel()
+	result := piSeed(t, `{"lastChangelogVersion":"1.12.0","quietStartup":true}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"lastChangelogVersion"}}, result.DroppedState)
+	require.JSONEq(t, `{"quietStartup":true}`, string(result.Content))
+}
+
+// TestPiSeedRefusesTheHostSettingsThatRunOrLeak pins what pi's settings hold
+// that a host copy may run or leak through: nothing of it is copied, and the
+// refusal names its meaning, never a value.
+func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		refusals []string
+	}{
+		"packages": {
+			document: `{"packages":["npm:@example/pi-tools@1.0.0"]}`,
+			refusals: []string{"packages: value-outside-domain: runs pi packages; install them in the sandbox"},
+		},
+		"proxy": {
+			document: `{"httpProxy":"http://proxy.example:8080"}`,
+			refusals: []string{"httpProxy: value-outside-domain: sends model requests and keys through a proxy"},
+		},
+		"legacy keys": {
+			document: `{"apiKeys":{"openai":"sk-host-key"},"sessionDir":"/host/sessions"}`,
+			refusals: []string{
+				"apiKeys: value-outside-domain: store keys as secrets, not in settings",
+				"sessionDir: value-outside-domain: points sessions at a host path",
+			},
+		},
+		"shell settings": {
+			document: `{"externalEditor":"code -w","shellPath":"/bin/zsh",` +
+				`"shellCommandPrefix":"env FOO=1","npmCommand":["npm","--silent"],` +
+				`"selfUpdateCommand":["npm","update","-g"]}`,
+			refusals: []string{
+				"externalEditor: value-outside-domain: opens an editor on your host; set it in the sandbox",
+				"shellPath: value-outside-domain: runs a host shell binary; set it in the sandbox",
+				"shellCommandPrefix: value-outside-domain: prepends it to every shell command; set it in the sandbox",
+				"npmCommand: value-outside-domain: runs a host npm program; set it in the sandbox",
+				"selfUpdateCommand: value-outside-domain: runs a host npm program; set it in the sandbox",
+			},
+		},
+		"local trees": {
+			document: `{"prompts":["prompts/"],"themes":["themes/"],"skills":["skills/"]}`,
+			refusals: []string{
+				"prompts: value-outside-domain: names host paths; agents-sandbox copies the prompt tree itself",
+				"themes: value-outside-domain: names host paths; agents-sandbox copies the theme tree itself",
+				"skills: value-outside-domain: names host skill paths; agents-sandbox copies the skill tree itself",
+			},
+		},
+		"foreign extensions": {
+			document: `{"extensions":["./extensions/notify.ts","+builtin:codemode","-builtin:mcp"]}`,
+			refusals: []string{
+				"extensions: value-outside-domain: loads extension code nobody reviewed; add it in the sandbox",
+			},
+		},
+		"wrong types": {
+			document: `{"theme":true,"defaultProvider":7,"packages":"npm-only",` +
+				`"defaultTools":"read","extensions":null,"skills":true,` +
+				`"enabledModels":"anthropic/claude-opus-4-6"}`,
+			refusals: []string{
+				"theme: value-outside-domain",
+				"defaultProvider: value-outside-domain",
+				"packages: value-outside-domain: runs pi packages; install them in the sandbox",
+				"defaultTools: value-outside-domain",
+				"extensions: value-outside-domain",
+				"skills: value-outside-domain",
+				"enabledModels: value-outside-domain",
+			},
+		},
+		"model terms of the wrong shape": {
+			document: `{"defaultModel":"claude opus","defaultThinkingLevel":"insane",` +
+				`"modelThinkingLevels":{"corp":"mega"},` +
+				`"enabledModels":["/no-provider","gpt-5:crazy"]}`,
+			refusals: []string{
+				"defaultModel: value-outside-domain",
+				"defaultThinkingLevel: unsupported-path",
+				"modelThinkingLevels.corp: unsupported-path",
+				"enabledModels: value-outside-domain",
+			},
+		},
+		"a token-shaped model name": {
+			document: `{"defaultModel":"abcdef0123456789abcdef0123456789abcdef"}`,
+			refusals: []string{"defaultModel: value-outside-domain"},
+		},
+		"a pattern as a default model": {
+			document: `{"defaultModel":"gpt-*"}`,
+			refusals: []string{
+				"defaultModel: value-outside-domain: pi reads defaultModel as one exact model id, never a pattern",
+			},
+		},
+		"foreign +extensions": {
+			document: `{"extensions":["+corp"]}`,
+			refusals: []string{
+				"extensions: value-outside-domain: loads extension code nobody reviewed; add it in the sandbox",
+			},
+		},
+		"bare built-in extensions": {
+			document: `{"extensions":["builtin:mcp"]}`,
+			refusals: []string{
+				"extensions: value-outside-domain: loads extension code nobody reviewed; add it in the sandbox",
+			},
+		},
+		"model entries of the wrong shape": {
+			document: `{"enabledModels":["gpt-5:crazy"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a list entry without a provider segment": {
+			document: `{"enabledModels":["/no-provider"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a token-shaped list entry": {
+			document: `{"enabledModels":["0a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"numbers over their reviewed bounds": {
+			document: `{"outputPad":2,"editorPaddingX":4,"autocompleteMaxVisible":21,"fullscreenWheelScrollLines":101,` +
+				`"compaction":{"reserveTokens":9007199254740992}}`,
+			refusals: []string{
+				"outputPad: value-outside-domain",
+				"editorPaddingX: value-outside-domain",
+				"autocompleteMaxVisible: value-outside-domain",
+				"fullscreenWheelScrollLines: value-outside-domain",
+				"compaction.reserveTokens: value-outside-domain",
+			},
+		},
+		"numbers under their reviewed bounds": {
+			document: `{"outputPad":-1,"editorPaddingX":-1,"autocompleteMaxVisible":2,"fullscreenWheelScrollLines":0,` +
+				`"httpIdleTimeoutMs":-1,"branchSummary":{"reserveTokens":-1},` +
+				`"compaction":{"reserveTokens":-1,"modelOverrides":{"claude-opus-4-6":{"keepRecentTokens":-1}}}}`,
+			refusals: []string{
+				"outputPad: value-outside-domain",
+				"editorPaddingX: value-outside-domain",
+				"autocompleteMaxVisible: value-outside-domain",
+				"fullscreenWheelScrollLines: value-outside-domain",
+				"httpIdleTimeoutMs: value-outside-domain",
+				"branchSummary.reserveTokens: value-outside-domain",
+				"compaction.reserveTokens: value-outside-domain",
+				"compaction.modelOverrides.claude-opus-4-6.keepRecentTokens: value-outside-domain",
+			},
+		},
+		"a reference in a plain string": {
+			document: `{"markdown":{"codeBlockIndent":"${piSecretsToken}"}}`,
+			refusals: []string{"markdown.codeBlockIndent: unauthorized-reference"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piSeed(t, test.document)
+			if diff := cmp.Diff(test.refusals, piRefusalTexts(result)); diff != "" {
+				t.Errorf("refusals (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestPiSeedRefusesTheSharedSessionDestination pins that the shared key gets no
+// decision at all: the transfer's shape rules refuse a bare word under a key
+// their Session marker names, so the import lists it as excluded and copies
+// nothing of it, whatever its value is.
+func TestPiSeedRefusesTheSharedSessionDestination(t *testing.T) {
+	t.Parallel()
+	for _, document := range []string{`{"sessionShareDestination":"gist"}`, `{"sessionShareDestination":"auto"}`} {
+		result := piSeed(t, document)
+		require.Equal(t, []string{"sessionShareDestination: excluded-path"}, piRefusalTexts(result), document)
+		require.Empty(t, result.Content)
+		require.Empty(t, result.Declarable,
+			"the shared key is not authorizable: agents-sandbox refuses it rather than asking")
+	}
+}
+
+// TestPiSeedAsksAboutTheSettingsNobodyReviewed walks the settings agents-sandbox
+// has not reviewed, which the import asks about and never takes silently.
+func TestPiSeedAsksAboutTheSettingsNobodyReviewed(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"a custom provider":                   `{"defaultProvider":"corp"}`,
+		"a custom model":                      `{"defaultModel":"corp/claude"}`,
+		"a model beside a custom provider":    `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`,
+		"a custom enabled model":              `{"enabledModels":["corp/model"]}`,
+		"a custom thinking key":               `{"modelThinkingLevels":{"corp/model":"high"}}`,
+		"a glob thinking key":                 `{"modelThinkingLevels":{"model*":"low"}}`,
+		"an empty legacy skills table":        `{"skills":{}}`,
+		"a legacy migration key":              `{"queueMode":"one-at-a-time","websockets":false,` + `"showCacheMissNotices":false,"retry":{"maxDelayMs":2000}}`,
+		"the legacy skills table":             `{"skills":{"enableSkillCommands":true}}`,
+		"an unreviewed tool name":             `{"defaultTools":["read","bash","journeys-search"]}`,
+		"an unqualified enabled model":        `{"enabledModels":["stub"]}`,
+		"a glob enabled model":                `{"enabledModels":["claude-*"]}`,
+		"an unqualified enabled model suffix": `{"enabledModels":["stub:low"]}`,
+		"a word at a number-or-word row":      `{"fullscreenWheelScrollLines":"duck"}`,
+		"an opaque theme":                     `{"theme":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}`,
+		"an opaque indent":                    `{"markdown":{"codeBlockIndent":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}`,
+		"an opaque override key":              `{"compaction":{"modelOverrides":{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"keepRecentTokens":1}}}}`,
+		"an off-list preference":              `{"tuiMode":"someday"}`,
+		"an off-list theme":                   `{"theme":"MyTheme"}`,
+		"an off-list value":                   `{"compaction":{"enabled":true,"reserveTokens":16384,"experimentalFlags":1}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piSeed(t, document)
+			// Without a terminal, an unreviewed setting refuses the walk: the
+			// import asks the user, who then decides setting by setting.
+			for _, refusal := range result.Refusals {
+				require.Equal(t, ReasonUnsupportedPath, refusal.Reason, piRefusalTexts(result))
+				require.Empty(t, result.Content)
+			}
+			require.NotEmpty(t, piRefusalTexts(result), document)
+			require.NotEmpty(t, result.Declarable, document)
+		})
+	}
+}
+
+// TestPiSettingsStateTheirEffect pins the effects of the settings the import
+// recommends or leaves out, judged against pi's own defaults.
+func TestPiSettingsStateTheirEffect(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document  string
+		keyPath   []string
+		effect    EffectKind
+		recommend ImportAdvice
+		reason    string
+	}{
+		"harmless preference": {
+			document: `{"tuiMode":"fullscreen"}`, keyPath: []string{"tuiMode"},
+			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"off-list word": {
+			document: `{"tuiMode":"someday"}`, keyPath: []string{"tuiMode"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "uses a value agents-sandbox has not reviewed",
+		},
+		"a restriction": {
+			document: `{"images":{"blockImages":true}}`,
+			keyPath:  []string{"images", "blockImages"},
+			effect:   EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi sends no images to the models",
+		},
+		"pi's own schema value": {
+			document: `{"images":{"blockImages":false}}`,
+			keyPath:  []string{"images", "blockImages"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"widening trust": {
+			document: `{"defaultProjectTrust":"always"}`, keyPath: []string{"defaultProjectTrust"},
+			effect: EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "project extensions and packages load without asking",
+		},
+		"pi's own trust": {
+			document: `{"defaultProjectTrust":"ask"}`, keyPath: []string{"defaultProjectTrust"},
+			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"narrowing trust": {
+			document: `{"defaultProjectTrust":"never"}`, keyPath: []string{"defaultProjectTrust"},
+			effect: EffectRestricts, recommend: AdviseTakeOver, reason: "pi never trusts a project directory",
+		},
+		"analytics": {
+			document: `{"enableAnalytics":true}`, keyPath: []string{"enableAnalytics"},
+			effect: EffectLoosens, recommend: AdviseLeaveOut, reason: "sends pi's usage data",
+		},
+		"dropping tools": {
+			document: `{"defaultTools":["read","bash","-edit"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi drops tools from the set it starts with",
+		},
+		"tools without a removal": {
+			document: `{"defaultTools":["read","bash","+script"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a narrowed starting set": {
+			document: `{"defaultTools":["read"]}`, keyPath: []string{"defaultTools"},
+			effect: EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi starts with only the tools the list names",
+		},
+		"a plain list of two tools": {
+			document: `{"defaultTools":["read","bash"]}`, keyPath: []string{"defaultTools"},
+			effect: EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi starts with only the tools the list names",
+		},
+		"the full starting set spelled plain": {
+			document: `{"defaultTools":["bash","edit","find","grep","ls","powershell","read","write"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"activating pi's code execution": {
+			document: `{"defaultTools":["read","bash","+codemode"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's JavaScript code-execution tool",
+		},
+		"activating tool search": {
+			document: `{"defaultTools":["tool_search"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's tool-search tool",
+		},
+		"activating both inactive tools": {
+			document: `{"defaultTools":["codemode","tool_search"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's JavaScript code-execution tool and its tool-search tool",
+		},
+		"switching a built-in extension out": {
+			document: `{"extensions":["-builtin:mcp"]}`,
+			keyPath:  []string{"extensions"},
+			effect:   EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi leaves out built-in extensions it would otherwise load",
+		},
+		"loading a built-in extension": {
+			document: `{"extensions":["+builtin:codemode"]}`,
+			keyPath:  []string{"extensions"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a model of pi's own provider": {
+			document: `{"defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
+			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a model of the sibling provider": {
+			document: `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+			keyPath:  []string{"defaultModel"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a plain model beside a custom provider": {
+			document: `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+		},
+		"a model of another provider": {
+			document: `{"defaultModel":"corp/claude"}`, keyPath: []string{"defaultModel"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+		},
+		"a provider outside the allowlist": {
+			document: `{"defaultProvider":"corp"}`, keyPath: []string{"defaultProvider"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+		},
+		"pi's own provider selector": {
+			document: `{"defaultProvider":"openrouter"}`, keyPath: []string{"defaultProvider"},
+			effect: EffectUndecided, recommend: AdviseNothing, reason: "",
+		},
+		"pi's own enabled models": {
+			document: `{"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"]}`,
+			keyPath:  []string{"enabledModels"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an unqualified enabled model": {
+			document: `{"enabledModels":["stub"]}`, keyPath: []string{"enabledModels"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "pi resolves it against every provider it has, so agents-sandbox does not review the models it picks",
+		},
+		"an enabled model of another provider": {
+			document: `{"enabledModels":["corp/*","stub"]}`, keyPath: []string{"enabledModels"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+		},
+		"pi's own indent": {
+			document: `{"markdown":{"codeBlockIndent":"  "}}`,
+			keyPath:  []string{"markdown", "codeBlockIndent"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an indent value nobody reviewed": {
+			document: `{"markdown":{"codeBlockIndent":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}`,
+			keyPath:  []string{"markdown", "codeBlockIndent"},
+			effect:   EffectUndecided, recommend: AdviseNothing,
+			reason: "uses a value agents-sandbox has not reviewed",
+		},
+		"a legacy key": {
+			document: `{"queueMode":"one-at-a-time"}`, keyPath: []string{"queueMode"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "turns into steeringMode when pi loads it",
+		},
+		"a reviewed theme": {
+			document: `{"theme":"dark"}`, keyPath: []string{"theme"},
+			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an off-list theme": {
+			document: `{"theme":"MyTheme"}`, keyPath: []string{"theme"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "uses a value agents-sandbox has not reviewed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := settingEffectAt(t, piPolicyName, test.document, test.keyPath...)
+
+			require.Equal(t, test.effect, effect.kind)
+			require.Equal(t, test.recommend, effect.recommendation())
+			require.Equal(t, test.reason, effect.reason)
+		})
+	}
+}
+
+// TestPiRowDecisionsJudgeEveryNode pins the decisions that share one row
+// helper: each wrong kind of value the walk may hand them refuses, so a value
+// pi reads in no reviewed form never lands in the copy.
+func TestPiRowDecisionsJudgeEveryNode(t *testing.T) {
+	t.Parallel()
+	document := piDocument(t, `{"quietStartup":1,"terminal":{"images":true},`+
+		`"fullscreenWheelScrollLines":true,"markdown":{"codeBlockIndent":3},"theme":4,`+
+		`"defaultProvider":5,"defaultModel":6,"enabledModels":[7],"defaultTools":[8],"extensions":[9],`+
+		`"skills":10,"transport":true,"defaultProjectTrust":7}`)
+	for name, keyPath := range map[string][]string{
+		"number at a bool-or-word row":       {"quietStartup"},
+		"number at a bool-false-or-word row": {"terminal", "images"},
+		"number at a number-or-word row":     {"fullscreenWheelScrollLines"},
+		"number at the plain-string row":     {"markdown", "codeBlockIndent"},
+		"number at the theme row":            {"theme"},
+		"number at a provider selector":      {"defaultProvider"},
+		"number at a model term":             {"defaultModel"},
+		"number in a model list":             {"enabledModels"},
+		"number in a tools list":             {"defaultTools"},
+		"number in a resources list":         {"extensions"},
+		"number at the skills row":           {"skills"},
+		"boolean at a word-only row":         {"transport"},
+		"number at the word-value row":       {"defaultProjectTrust"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			node := lookupMember(document, keyPath...)
+			require.NotNil(t, node)
+			decision := piTable.decide(keyPath, node, &PolicyContext{Direction: TransferSeed, Document: document})
+
+			require.Equal(t, Refuse, decision.Disposition, "wrong kinds refuse whatever the row holds")
+			require.Equal(t, ReasonValueOutsideDomain, decision.Reason)
+		})
+	}
+}
+
+// TestPiUnknownKeyNeedsADecisionButNoVocabularyChange pins the weeds of the
+// unknown keys: the deciding row keeps its own reviewed words, so an off-list
+// value never gets the reviewed effect.
+func TestPiUnknownKeyNeedsADecisionButNoVocabularyChange(t *testing.T) {
+	t.Parallel()
+	document := piDocument(t, `{"theme":"MyTheme"}`)
+	node := lookupMember(document, "theme")
+
+	effect := piTable.effectOf([]string{"theme"}, node, document)
+
+	require.True(t, effect.askAlways, "an off-list word asks at every import")
+	require.True(t, effect.withholdsValue, "its value may be a credential, so the line hides it")
+}
+
+// piDocument parses one settings document.
+func piDocument(t *testing.T, document string) *configdecode.TransferDocument {
+	t.Helper()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), 1<<20)
+	require.NoError(t, err)
+	return parsed
+}
+
+// TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem pins the helper decisions
+// and effects the walk reaches only beside a shape its row rejects: the wrong
+// kinds, the removal-only and empty list shapes, and pi's legacy table, so
+// every branch stays judged.
+func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
+	t.Parallel()
+	document := piDocument(t, `{"defaultTools":["read"],"enabledModels":["corp/stub"]}`)
+	context := &PolicyContext{Direction: TransferSeed, Document: document}
+	wrongKind := &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "1"}
+
+	entries := func(elements ...*configdecode.TransferValue) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferArray, Elements: elements}
+	}
+	numberAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: scalar}
+	}
+	stringAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: scalar}
+	}
+	existingMember := func(key string, value *configdecode.TransferValue) configdecode.TransferMember {
+		return configdecode.TransferMember{Key: key, Value: value}
+	}
+
+	for name, test := range map[string]struct {
+		got  Decision
+		want Decision
+	}{
+		"the bool-false row admits the boolean false": {
+			piTable.decide(
+				[]string{"terminal", "images"},
+				&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonFalse},
+				&PolicyContext{Document: piDocument(t, `{"terminal":{"images":false}}`)},
+			),
+			allow(),
+		},
+		"the bool-false row refuses the boolean true": {
+			piTable.decide(
+				[]string{"terminal", "images"},
+				&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue},
+				&PolicyContext{Document: piDocument(t, `{"terminal":{"images":true}}`)},
+			),
+			refuse(ReasonValueOutsideDomain),
+		},
+		"the bool-false row asks an off-list word": {
+			piTable.decide(
+				[]string{"terminal", "images"},
+				&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "herring"},
+				&PolicyContext{Document: piDocument(t, `{"terminal":{"images":"herring"}}`)},
+			),
+			unreviewed(),
+		},
+		"the bool-or-word row refuses a wrong kind": {
+			piTable.decide(
+				[]string{"defaultProjectTrust"},
+				wrongKind,
+				&PolicyContext{Document: piDocument(t, `{"defaultProjectTrust":"ask"}`)},
+			),
+			refuse(ReasonValueOutsideDomain),
+		},
+		"the bool-false row refuses a wrong kind": {
+			piTable.decide(
+				[]string{"terminal", "images"},
+				wrongKind,
+				&PolicyContext{Document: piDocument(t, `{"terminal":{"images":0}}`)},
+			),
+			refuse(ReasonValueOutsideDomain),
+		},
+		"the list helper refuses an entry of the wrong kind": {
+			piEntryList(entries(wrongKind), piDefaultToolsEntry),
+			refuse(ReasonValueOutsideDomain),
+		},
+		"a list's element decides as its entry": {
+			piListDecision([]string{"enabledModels"}, stringAt("corp/model"), context, piModelTermEntry),
+			unreviewed(),
+		},
+		"an unpaired model beside a non-string provider decides by itself": {
+			piTable.decide(
+				[]string{"defaultModel"}, stringAt("claude-opus-4-6"),
+				&PolicyContext{Document: piDocument(t, `{"defaultProvider":7}`)},
+			),
+			allow(),
+		},
+		"the list helper refuses a value of the wrong kind at its own path": {
+			piListDecision([]string{"defaultTools"}, wrongKind, context, piDefaultToolsEntry),
+			refuse(ReasonValueOutsideDomain),
+		},
+		"the empty tools list drops the tools": {
+			func() Decision {
+				document := piDocument(t, `{"defaultTools":[]}`)
+				return piListDecision([]string{"defaultTools"}, lookupMember(document, "defaultTools"),
+					&PolicyContext{Document: document}, piDefaultToolsEntry)
+			}(),
+			allow(),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, test.want, test.got)
+		})
+	}
+
+	require.True(t, piDropsEntries(entries()), "an empty tools list drops pi's tools")
+	require.False(t, piReviewModelKey("corp/stub:high"), "a thinking key carries no suffix")
+	require.False(t, piReviewModelKey("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"), "a token-shaped key is no model id")
+
+	require.Equal(t, undecided, piSkillsEffect(nil, wrongKind, nil))
+	require.True(t, piSkillsEffect(
+		nil,
+		&configdecode.TransferValue{Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{
+			existingMember(
+				"enableSkillCommands",
+				&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue},
+			),
+		}},
+		nil,
+	).askAlways, "the legacy table asks at every import")
+
+	require.Equal(t, undecided, piProviderEffect(nil, wrongKind, nil))
+	require.Equal(t, piCustomProviderNote(), piEnabledModelsEffect(nil, lookupMember(document, "enabledModels"), nil),
+		"a custom provider among the entries asks at every import")
+	require.False(t, piAsksProviderOf(entries(wrongKind)), "a non-string entry names no provider")
+	require.False(t, piAsksProviderOf(entries()), "an empty list names no provider")
+
+	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
+
+	require.Equal(t, harmless, piEnabledModelsEffect(nil, entries(wrongKind), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piEnabledModelsEffect(nil, entries(numberAt("corp/model")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, one it names either")
+	require.Equal(t, harmless, piDefaultModelEffect(nil, wrongKind, piDocument(t, `{"defaultProvider":"corp"}`)),
+		"a wrong-kind value is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(wrongKind), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(numberAt("+codemode")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, itself named either")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(numberAt("-1")), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it, a removal either")
+	require.Equal(t, harmless, piExtensionsEffect(nil, wrongKind, nil),
+		"a wrong-kind value is the walk's to refuse, so the effect judges none of it")
+
+	require.Nil(t, piTransferPolicy().SpellingPairs())
+	require.Equal(t, CompareNone, piTransferPolicy().Compare([]string{"settings"}))
+	require.Equal(t, CompareExact, piTransferPolicy().Compare([]string{"defaultProvider"}))
+	require.True(t, piTransferPolicy().StaticSegment([]string{"compaction", "reserveTokens"}))
+	require.False(t, piTransferPolicy().StaticSegment([]string{"modelThinkingLevels", "corp"}))
+	require.True(t, piTransferPolicy().UnitMember(piSettingsPath))
+}

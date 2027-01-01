@@ -151,7 +151,7 @@ func stepAssertSecretOffer(envVar, host, value string) Step {
 					return err
 				}
 				// Earlier questions end like this prompt, so its text is awaited.
-				if err := ses.WaitForMarker(secretOfferText, scaled(secretOfferTimeout)); err != nil {
+				if err := ses.WaitForMarker(secretOfferText, c.scaled(secretOfferTimeout)); err != nil {
 					return fmt.Errorf("the secret offer was not asked: %w", err)
 				}
 				prompt := driver.StripANSI(ses.Output())
@@ -188,7 +188,7 @@ func StepAssertPluginQuestion() Step {
 			if err != nil {
 				return err
 			}
-			if err := ses.WaitForMarker(pluginQuestionClosing, scaled(secretOfferTimeout)); err != nil {
+			if err := ses.WaitForMarker(pluginQuestionClosing, c.scaled(secretOfferTimeout)); err != nil {
 				return fmt.Errorf("the plugin question was not asked: %w", err)
 			}
 			prompt := driver.StripANSI(ses.Output())
@@ -221,7 +221,7 @@ func StepAcceptImportSummary(wants ...string) Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(importSummaryClosing, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(importSummaryClosing, c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the import summary was not asked: %w", err)
 		}
 		if err := importSummaryProblem(driver.StripANSI(ses.Output()), wants); err != nil {
@@ -260,7 +260,7 @@ func StepTakeOverEndpoint(hostOf func(*Context) (string, error)) Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(endpointWarning(host), scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(endpointWarning(host), c.scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the endpoint on %s was not asked about: %w", host, err)
 		}
 		return writeLine(c, "t")

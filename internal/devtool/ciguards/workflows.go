@@ -562,8 +562,20 @@ func (c *checker) checkNightlyMSB() {
 	if !blockMatches(content, msbPackagesWritePattern) {
 		c.report("msb.yml: no longer holds packages: write (the nightly is the only writer of the msb build cache)")
 	}
-	if !blockMatches(content, msbCacheWriteTruePattern) {
-		c.report("msb.yml: no longer exports the msb build cache (cache-write: true is missing)")
+	if !containsTrimmedLine(path, "fail-fast: false") {
+		c.report("msb.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)")
+	}
+	if !containsTrimmedLine(
+		path,
+		`suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}`,
+	) {
+		c.report("msb.yml: the suite matrix does not pin the fromJSON fan-out (the schedule has no inputs and must run both suites)")
+	}
+	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
+		c.report("msb.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")
+	}
+	if !containsTrimmedLine(path, "cache-write: ${{ matrix.suite == 'smoke' }}") {
+		c.report("msb.yml: does not export the msb build cache from exactly one suite (cache-write: ${{ matrix.suite == 'smoke' }} is missing)")
 	}
 }
 
@@ -584,6 +596,15 @@ func (c *checker) checkPullRequestMSB() {
 	}
 	c.checkMSBPRGating(content)
 	c.checkMSBPRScope(content)
+	if !containsTrimmedLine(path, "fail-fast: false") {
+		c.report("msb-pr.yml: the suite matrix is missing fail-fast: false (one suite's failure must not cancel the other)")
+	}
+	if !containsTrimmedLine(path, "suite: [smoke, journeys]") {
+		c.report("msb-pr.yml: the suite matrix does not pin the [smoke, journeys] fan-out (both suites must run as parallel jobs)")
+	}
+	if !containsTrimmedLine(path, "suite: ${{ matrix.suite }}") {
+		c.report("msb-pr.yml: does not forward the matrix suite (suite: ${{ matrix.suite }} is missing)")
+	}
 }
 
 func (c *checker) checkMSBPRGating(content string) {
@@ -634,6 +655,9 @@ func (c *checker) checkSharedMSBSuite() {
 	}
 	if blockMatches(content, workflowPermissionsPattern) {
 		c.report("msb-suite.yml: declares a permissions block (a called workflow can only reduce the caller's grants)")
+	}
+	if !blockMatchesFixed(content, "name: msb-logs-${{ inputs.suite }}") {
+		c.report("msb-suite.yml: the suite logs artifact name does not include the suite (parallel jobs would collide)")
 	}
 }
 

@@ -56,6 +56,8 @@ func askProxy(t *testing.T, proxy, method, target string) int {
 }
 
 func TestConnectProxyRefusesWhatItDoesNotLeadToTheStub(t *testing.T) {
+	// Not parallel: the dial-failure case uses a port the test just released,
+	// which another parallel test could acquire first.
 	proxy, err := startConnectProxy(t, closedLoopbackAddress(t))
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +153,8 @@ func TestConnectProxyReportsAConnectionItCannotTakeOver(t *testing.T) {
 
 // A stopped test leaves no proxy behind.
 func TestConnectProxyStopsWithItsTest(t *testing.T) {
+	// Not parallel: the test dials the ephemeral port the proxy just released,
+	// which another parallel test could acquire first.
 	tb := &recordingTB{}
 	proxy, err := startConnectProxy(tb, closedLoopbackAddress(t))
 	if err != nil {

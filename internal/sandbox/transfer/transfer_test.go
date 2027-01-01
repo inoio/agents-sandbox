@@ -400,7 +400,7 @@ func TestPolicyForReturnsOnlyAReviewedHarness(t *testing.T) {
 	policy, ok := PolicyFor("opencode2")
 	require.True(t, ok)
 	require.Equal(t, "opencode2", policy.Name())
-	for _, agentName := range []string{"opencode", "pi", ""} {
+	for _, agentName := range []string{"opencode", "oh-my-pi", ""} {
 		_, ok := PolicyFor(agentName)
 		require.False(t, ok, agentName)
 	}
@@ -482,7 +482,7 @@ func TestReferenceNamesCollectsEveryClosedEnvReference(t *testing.T) {
 		[]byte(`{"b":["${B}",{"c":"{env:C}"}],"a":"${A} ${A} ${} {env:open","n":1}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"A", "B", "C"}, ReferenceNames(parsed.Root))
+	require.Equal(t, []string{"A", "B", "C"}, ReferenceNamesExcept(nil, nil, parsed.Root))
 	require.Equal(t, []string{"A", "B"}, namesIn("${A}x${B}${unclosed"))
 	require.Empty(t, namesIn("plain"))
 }

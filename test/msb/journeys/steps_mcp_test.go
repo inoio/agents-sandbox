@@ -17,10 +17,12 @@ import (
 )
 
 func TestStepLaunchMCPLoginBypassesOpenCodeAttachCommands(t *testing.T) {
+	t.Parallel()
 	for name, command := range map[string]string{
 		opencode2AgentName: opencode2OnLoadedServer("opencode2 mcp auth 'journeys'"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := shellLoginContext(t, name, command)
 			if err := StepLaunchMCPLogin().Run(c); err != nil {
 				t.Fatal(err)
@@ -33,6 +35,43 @@ func TestStepLaunchMCPLoginBypassesOpenCodeAttachCommands(t *testing.T) {
 func TestHermesMCPLoginEnablesTheSandboxBrowserShim(t *testing.T) {
 	t.Parallel()
 	c := shellLoginContext(t, hermesAgentName, "DISPLAY=:journeys hermes mcp login 'journeys'")
+	if err := StepLaunchMCPLogin().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	assertShellLoginExited(t, c)
+}
+
+// TestStepLaunchMCPLoginRequiresMCPFacts pins that the MCP login step refuses
+// a harness that declares no MCP facts, naming the adapter, instead of
+// reaching for its login args.
+func TestStepLaunchMCPLoginRequiresMCPFacts(t *testing.T) {
+	t.Parallel()
+	err := StepLaunchMCPLogin().Run(&Context{TB: t, Agent: "no-mcp", Harness: Harness{}})
+	if err == nil || !strings.Contains(err.Error(), "declares no MCP facts") {
+		t.Errorf("err = %v, want the missing-facts refusal", err)
+	}
+}
+
+// TestStepLaunchMCPLoginRunsTheAdaptersLoginArgs pins that a harness whose MCP
+// facts declare LoginArgs and no shell LoginCommand signs in through
+// `agents-sandbox run`, with the adapter's args after `--`.
+func TestStepLaunchMCPLoginRunsTheAdaptersLoginArgs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\n" +
+		"[ \"$1\" = run ] || exit 91\n" +
+		"case \" $* \" in\n" +
+		"  *\" -- mcp login journeys \"*) exit 0 ;;\n" +
+		"esac\n" +
+		"exit 92\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: codexAgentName, Harness: Harnesses[codexAgentName],
+	}
 	if err := StepLaunchMCPLogin().Run(c); err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +118,14 @@ func TestMCPPersistenceDiscardsCallsMadeBeforeTheVMStopped(t *testing.T) {
 // a server, and a server without a sign-in, are both refused rather than
 // sealing the reset on a nil server.
 func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]*Context{
 		"no server":               {},
 		"tokens but no server":    {SignInTokens: []string{"before-stop"}},
 		"a server but no sign-in": {OAuth: &StubOAuthServer{}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if err := StepResetMCPCalls().Run(c); err == nil {
 				t.Fatal("reset passed without a completed sign-in")
 			}
@@ -144,6 +185,7 @@ func TestDeclareMCPServerWritesProjectFilesAndSnippets(t *testing.T) {
 }
 
 func TestStubSeedsIncludesMCPHomeFilesOnlyForOAuthJourneys(t *testing.T) {
+	t.Parallel()
 	const (
 		providerURL = "http://host.microsandbox.internal:4000"
 		mcpURL      = "http://host.microsandbox.internal:4001/mcp"
@@ -156,6 +198,7 @@ func TestStubSeedsIncludesMCPHomeFilesOnlyForOAuthJourneys(t *testing.T) {
 		{name: ohMyPiAgentName, path: ohMyPiMCPConfigPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := &Context{
 				Agent:   tc.name,
 				Harness: Harnesses[tc.name],
@@ -359,6 +402,7 @@ func (l *fakeLoopbackListener) Close() error {
 func (l *fakeLoopbackListener) Addr() net.Addr { return l.addr }
 
 func TestFreeLoopbackCallbackPortRetriesEightTimes(t *testing.T) {
+	// Not parallel: replaces the package-level probe.
 	sentinel := errors.New("probe boom")
 	calls := 0
 	original := probeFreeLoopbackCallbackPort
@@ -377,6 +421,7 @@ func TestFreeLoopbackCallbackPortRetriesEightTimes(t *testing.T) {
 }
 
 func TestFreeLoopbackCallbackPortReturnsTheFirstSuccess(t *testing.T) {
+	// Not parallel: replaces the package-level probe.
 	calls := 0
 	original := probeFreeLoopbackCallbackPort
 	t.Cleanup(func() { probeFreeLoopbackCallbackPort = original })

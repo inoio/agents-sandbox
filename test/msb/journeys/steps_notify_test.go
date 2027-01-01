@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -84,15 +85,15 @@ func TestStepAssertNotifiedWaitsForTheWantedNotification(t *testing.T) {
 	done := DesktopNotification{Title: notifyDoneTitle, Body: "The agent finished."}
 	go func() {
 		//testenv:allow the notification arrives while the step waits
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 		showNotification(t, notifier, DesktopNotification{Title: "unrelated", Body: "x"})
 		showNotification(t, notifier, done)
 	}()
 
-	if err := stepAssertNotified("client", notifyDoneTitle, time.Second).Run(c); err != nil {
+	if err := stepAssertNotified(time.Second).Run(c); err != nil {
 		t.Fatalf("a shown done: %v", err)
 	}
-	err := stepAssertNotified("client", notifyDoneTitle, 100*time.Millisecond).Run(c)
+	err := stepAssertNotified(20 * time.Millisecond).Run(c)
 	if err == nil || !strings.Contains(err.Error(), notifyDoneTitle) {
 		t.Errorf("a done already taken by the previous check: error = %v, want a timeout naming the wanted title", err)
 	}
@@ -106,7 +107,7 @@ func TestStepAssertNotifiedNamesWhatTheNotifierShowedInstead(t *testing.T) {
 	}
 	showNotification(t, c.Notifiers["client"], DesktopNotification{Title: notifyErrorTitle, Body: "in session 'other'"})
 
-	err := stepAssertNotified("client", notifyDoneTitle, 100*time.Millisecond).Run(c)
+	err := stepAssertNotified(20 * time.Millisecond).Run(c)
 	if err == nil || !strings.Contains(err.Error(), notifyErrorTitle) {
 		t.Errorf("error = %v, want one naming the notification shown instead", err)
 	}
@@ -130,10 +131,10 @@ func TestStepAssertNoNotificationFailsOnAnyNotification(t *testing.T) {
 	}
 	go func() {
 		//testenv:allow the notification arrives while the step settles
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 		showNotification(t, c.Notifiers["quiet"], DesktopNotification{Title: notifyInputTitle, Body: "late"})
 	}()
-	if err := stepAssertNoNotification("quiet", 200*time.Millisecond).Run(c); err == nil ||
+	if err := stepAssertNoNotification("quiet", 2*time.Second).Run(c); err == nil ||
 		!strings.Contains(err.Error(), notifyInputTitle) {
 		t.Errorf("a notification shown during the settle: error = %v, want one naming it", err)
 	}
@@ -209,19 +210,20 @@ func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
 }
 
 func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
-	shortStepBudget(t)
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	script := "#!/bin/sh\nsleep 0.2\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
+	script := "#!/bin/sh\nsleep 0.02\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
 		"[ -z \"$answer\" ] || exit 93\nIFS= read -r next\n[ \"$next\" = end ] || exit 94\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
+	c.TimeoutFactor = shortStepBudget(t)
 	launchClient(c, []string{"shell"}, nil)
 
-	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+	if err := stepAnswerQuestion(5 * time.Second).Run(c); err != nil {
 		t.Fatal(err)
 	}
 	// A second Enter would reach the launcher ahead of this line.
@@ -242,7 +244,7 @@ func TestNotifyChecksReportAnUnreadableNotifier(t *testing.T) {
 	}
 	writeLog(t, c.Notifiers["client"], "not a notification record\n")
 	for name, step := range map[string]Step{
-		"notified":        stepAssertNotified("client", notifyDoneTitle, 100*time.Millisecond),
+		"notified":        stepAssertNotified(100 * time.Millisecond),
 		"no notification": stepAssertNoNotification("client", 0),
 	} {
 		if err := step.Run(c); err == nil || !strings.Contains(err.Error(), "the notifier recorded") {
@@ -281,7 +283,7 @@ func TestStepFakeDesktopNotifierReportsWhereItCannotWrite(t *testing.T) {
 
 func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
 	t.Parallel()
-	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(notifyContext(t)); err == nil {
+	if err := stepAnswerQuestion(time.Second).Run(notifyContext(t)); err == nil {
 		t.Error("no session: got no error")
 	}
 	root := t.TempDir()
@@ -292,7 +294,7 @@ func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
 	launchClient(c, []string{"shell"}, nil)
-	if err := stepAnswerQuestion("Journeys question?", 200*time.Millisecond).Run(c); err == nil {
+	if err := stepAnswerQuestion(30 * time.Millisecond).Run(c); err == nil {
 		t.Error("a question never shown: got no error")
 	}
 }
@@ -305,9 +307,10 @@ func TestStepEndTurnFailuresNeedsTheStub(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
-	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done\n"
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.005; done\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -316,22 +319,25 @@ func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", 2*scaled(dialogSettle)).Run(c); err == nil ||
+	if err := stepAnswerQuestion(2 * c.scaled(dialogSettle)).Run(c); err == nil ||
 		!strings.Contains(err.Error(), "did not settle") {
 		t.Errorf("a dialog that never settles: error = %v, want did not settle", err)
 	}
 }
 
 func TestAnimatedDialogSettleDefaultsToTwoSeconds(t *testing.T) {
-	if animatedDialogSettle != 2*time.Second {
-		t.Fatalf("animatedDialogSettle = %s, want 2s", animatedDialogSettle)
+	t.Parallel()
+	if animatedDialogSettleDefault != 2*time.Second {
+		t.Fatalf("animatedDialogSettleDefault = %s, want 2s", animatedDialogSettleDefault)
+	}
+	if got := (&Context{}).animatedDialogSettle(); got != 2*time.Second {
+		t.Fatalf("animatedDialogSettle() = %s, want 2s", got)
 	}
 }
 
 func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
-	settle := animatedDialogSettle
-	t.Cleanup(func() { animatedDialogSettle = settle })
-	animatedDialogSettle = 50 * time.Millisecond
+	t.Parallel()
+	const settle = 50 * time.Millisecond
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done &\n" +
@@ -341,6 +347,8 @@ func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
 	}
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
+	c.TimeoutFactor = shortStepBudget(t)
+	c.AnimatedDialogSettle = settle
 	c.Harness.Drive.AnimatedDialog = true
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
@@ -352,8 +360,8 @@ func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
 	if err := pressEnterOnDialog(c, c.Session, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if waited := time.Since(started); waited < animatedDialogSettle {
-		t.Errorf("answered after %s, want the dialog to get %s to open", waited, animatedDialogSettle)
+	if waited := time.Since(started); waited < settle {
+		t.Errorf("answered after %s, want the dialog to get %s to open", waited, settle)
 	}
 	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
 		t.Errorf("launcher exit = %d, %v; output: %s", code, err, c.Session.OutputTail())
@@ -361,7 +369,7 @@ func TestPressEnterOnDialogWaitsForAnimatedDialog(t *testing.T) {
 }
 
 func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
-	shortStepBudget(t)
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nprintf 'Review answers\\n'\n" +
@@ -371,11 +379,12 @@ func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
 	}
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
+	c.TimeoutFactor = shortStepBudget(t)
 	c.Harness.Drive.AnswerReviewMarker = "Review answers"
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+	if err := stepAnswerQuestion(5 * time.Second).Run(c); err != nil {
 		t.Fatal(err)
 	}
 	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
@@ -384,7 +393,7 @@ func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
 }
 
 func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
-	shortStepBudget(t)
+	t.Parallel()
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nIFS= read -r confirmation\n"
@@ -393,12 +402,13 @@ func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
 	}
 	c := notifyContext(t)
 	c.Root, c.Project, c.Binary = root, root, binary
+	c.TimeoutFactor = shortStepBudget(t)
 	c.Harness.Drive.AnswerReviewMarker = "Review answers"
 	launchClient(c, []string{"shell"}, nil)
 	defer c.Session.Close()
 
-	budget := scaled(dialogSettle) + 100*time.Millisecond
-	err := stepAnswerQuestion("Journeys question?", budget).Run(c)
+	budget := c.scaled(dialogSettle) + 100*time.Millisecond
+	err := stepAnswerQuestion(budget).Run(c)
 	if err == nil || !strings.Contains(err.Error(), "Review answers") {
 		t.Errorf("a review screen never shown: error = %v, want the missing Review answers marker", err)
 	}
@@ -427,4 +437,19 @@ func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
 			t.Errorf("%s: call = %+v", name, call)
 		}
 	}
+}
+
+func stepAssertNotified(budget time.Duration) Step {
+	const label, title = "client", notifyDoneTitle
+	name := "the " + label + " notifier shows " + strconv.Quote(title)
+	return AsCheck(Step{Name: name, Run: func(c *Context) error {
+		return assertNotified(c, label, title, budget)
+	}})
+}
+
+func stepAnswerQuestion(budget time.Duration) Step {
+	const question = "Journeys question?"
+	return Step{Name: "the user answers " + strconv.Quote(question), Run: func(c *Context) error {
+		return answerQuestion(c, question, budget)
+	}}
 }

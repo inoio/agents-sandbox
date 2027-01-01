@@ -352,9 +352,9 @@ func pointRuntimeAt(root, home string) error {
 		return err
 	}
 	dataDir := filepath.Join(root, dataDirName, "agents-sandbox")
-	configpaths.Get = func() configpaths.ConfigPaths {
+	installConfigPaths(func() configpaths.ConfigPaths {
 		return suiteConfigPaths{ConfigPaths: configpaths.NewRealConfigPaths(), dataDir: dataDir}
-	}
+	})
 	return nil
 }
 

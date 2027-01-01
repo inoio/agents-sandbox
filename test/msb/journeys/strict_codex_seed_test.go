@@ -100,6 +100,7 @@ func TestCodexHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 }
 
 func TestCodexSeedScopeProblem(t *testing.T) {
+	t.Parallel()
 	const (
 		hooks  = codexSeedNoteScript + " " + codexSeedGuardScript
 		config = "model = \"" + stubProviderModel + "\"\nenv_key = \"" + codexSeedKeyVariable + "\"\n"
@@ -148,6 +149,7 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			testutil.WriteFile(t, dir, "hooks.json", test.hooks)
 			testutil.WriteFile(t, dir, "config.toml", test.config)
@@ -237,6 +239,7 @@ func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) 
 }
 
 func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
+	t.Parallel()
 	const (
 		offer = "codex's host config " + secretOfferQuestion + ":\n  " + codexSeedKeyVariable + " -> " +
 			codexSeedGatewayHost + " (authorization header only)\n"
@@ -254,6 +257,7 @@ func TestStepAssertCodexSecretOfferReadsThePrompt(t *testing.T) {
 		"the value":   {output: offer + codexSeedKeyValue + "\n" + end, problem: "shows the value"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			script := "printf '%s\\n' " + shellQuote(test.output)
 			// The step reads the prompt while the launcher still waits for an answer.
 			if test.problem != "was not asked" {

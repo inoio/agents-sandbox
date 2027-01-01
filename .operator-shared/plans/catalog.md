@@ -17,9 +17,9 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-26-per-setting-selection.md`
   - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
-- `plans/2026-12-29-pi-strict-transfer.md`
-  - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
-  - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
+- `plans/2026-12-31-pi-strict-transfer.md`
+  - Description: Plan for pi strict config transfer (#1461): settings-first PR, models.json, mcp.json, tokenizer, write-back and decisions.
+  - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, config-value grammar, built-in provider allowlist, local endpoints, seed/save, `strict-pi-*` journeys.
 - `plans/2026-12-29-coderabbit-review-start-allowance.md`
   - Description: CodeRabbit check-run allowance.
   - Read If: `coderabbit-allowance` timestamps, check-run reads.
@@ -38,3 +38,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-30-1383-rebase-status.md`, `plans/2026-12-30-1383-upstream-drift.md`, `plans/2026-12-30-1383-new-changelog-fragment.md`, `plans/2026-12-30-1383-classify-changes.md`, `plans/2026-12-30-1383-classifier-env-cleanup.md`, `plans/2026-12-30-1383-upstream-drift-plan.md`, `plans/2026-12-30-1383-rebase-status-plan.md`, `plans/2026-12-30-1383-new-changelog-fragment-plan.md`, `plans/2026-12-30-1383-classify-changes-plan.md`, `plans/2026-12-30-1383-classifier-env-cleanup-plan.md`
   - Description: Five #1383 devtool port specs and their TDD plans: rebase-status, upstream-drift, new-changelog-fragment, classify-changes, env cleanup.
   - Read If: #1383: devtool read-only ports, classify-changes CI guard migration, TDD plan, classifier env cleanup
+- `plans/2026-12-31-opencode2-commands.md`
+  - Description: Plan for #1407: opencode2 local MCP commands first, `cwd`/`environment` right after so the docs example imports, `formatter` entries next, scripts import last.
+  - Read If: #1407 or #1458 step M; opencode2 strict-transfer `mcp`/`formatter` rows; the command offer; a per-profile hookcheck agent.

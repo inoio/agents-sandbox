@@ -6,7 +6,11 @@
 // specs/testing/msb/msb-journeys.md.
 package journeys
 
-import "github.com/inoio/agents-sandbox/test/msb/driver"
+import (
+	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
 
 // Context is the mutable state one journey's steps share. The runner builds it
 // once per journey and passes the same pointer to every step in order.
@@ -18,6 +22,18 @@ type Context struct {
 	Spec       driver.Spec // driver.Specs[agent]
 	Agent      string      // the journey's registered agent name
 	Home       string      // this journey's isolated HOME base (HOME and the XDG dirs)
+	// TimeoutFactor scales every wait budget the step bounds; zero uses the
+	// suite's smoke timeout factor (driver.SmokeTimeoutFactor).
+	TimeoutFactor float64
+	// QuitPollInterval is the cadence between polls that write a quit or apply
+	// key; zero uses driver.QuitPressInterval.
+	QuitPollInterval time.Duration
+	// LauncherExitWait bounds the wait for a launcher to reap after its exit
+	// prompt; zero uses launcherExitTimeout.
+	LauncherExitWait time.Duration
+	// AnimatedDialogSettle is how long a dialog that keeps repainting gets to
+	// finish opening; zero uses animatedDialogSettleDefault.
+	AnimatedDialogSettle time.Duration
 	// Project is the journey's selected project directory; empty means the
 	// agent's shared project (see ProjectDir).
 	Project string
@@ -160,6 +176,14 @@ type Step struct {
 	Kind    StepKind
 	Name    string
 	Run     func(*Context) error
+	// projectLabel marks the project this step selects for the cell, as
+	// <agent>-<label>. projectForProviderConfig limits it to harnesses whose
+	// learn facts keep the provider config in the VM.
+	projectLabel             string
+	projectForProviderConfig bool
+	// hostCallback marks a step that drives a login or OAuth flow through a
+	// host callback port.
+	hostCallback bool
 }
 
 // Text is the step's Gherkin line.
@@ -207,8 +231,9 @@ type Journey struct {
 	// ProjectDockerfile, when set, replaces the suite's managed-base fixture
 	// for the journey's own project image (e.g. the curl-less custom base).
 	ProjectDockerfile []byte
-	// SerialHarnesses prevents host callback-port collisions between harnesses
-	// whose provider logins use the same fixed loopback port.
+	// SerialHarnesses marks a journey whose harnesses use fixed host callback
+	// ports (provider logins); its cells never overlap any other host-callback
+	// cell.
 	SerialHarnesses bool
 	// LearnMode marks a learn-mode journey: every harness it lists must declare
 	// learn facts (Harness.Learn).

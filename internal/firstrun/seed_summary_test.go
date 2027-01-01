@@ -64,6 +64,27 @@ func TestCoveredSettingsHidesOnlyWhatAQuestionDecidedOrNeedsNone(t *testing.T) {
 	require.Equal(t, map[int]bool{0: true, 1: true}, coveredSettings(review, collected))
 }
 
+func TestCoveredSettingsHidesOnlyTheExactPathsTheCommandQuestionDecided(t *testing.T) {
+	t.Parallel()
+	setting := func(path []string) transfer.ImportSetting {
+		return transfer.ImportSetting{File: "f", Paths: [][]string{path}}
+	}
+	review := transfer.ImportReview{
+		Settings: []transfer.ImportSetting{
+			setting([]string{"mcp", "servers", "everything"}),
+			setting([]string{"mcp", "servers", "context7"}),
+			setting([]string{"mcp", "servers", "other"}),
+		},
+		LeftOutPaths: nil, Refusals: nil,
+	}
+	var collected declarations
+	collected.askedCommands = map[string][][]string{
+		"f": {{"mcp", "servers", "everything"}},
+	}
+
+	require.Equal(t, map[int]bool{0: true}, coveredSettings(review, collected))
+}
+
 func TestRecordTakesNothingFromASettingItDidNotList(t *testing.T) {
 	t.Parallel()
 	setting := transfer.ImportSetting{

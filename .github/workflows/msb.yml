@@ -5,12 +5,14 @@ name: msb
 # best-effort, slow, occasionally host-starved run, not a gate: an unsupported
 # capability can regress on a runner-image rollout. The advisory
 # pull-request signal lives in `msb-pr.yml`; both call the shared
-# `msb-suite.yml`, so the two tiers run identical steps.
+# `msb-suite.yml`, so the two tiers run identical steps. Smoke and journeys run
+# as parallel matrix jobs with fail-fast off.
 #
 # This is the only caller that may export the suite's BuildKit cache, and it
-# holds `packages: write` for that. It deliberately keeps no `pull_request`
-# trigger, so the write token never reaches PR code
-# (`devtool ci-guards` pins both facts).
+# holds `packages: write` for that; within its matrix only the smoke job writes
+# (`cache-write: matrix.suite == 'smoke'`), so the cache keeps exactly one
+# writer. It deliberately keeps no `pull_request` trigger, so the write token
+# never reaches PR code (`devtool ci-guards` pins both facts).
 on:
   schedule:
     - cron: "53 3 * * *"
@@ -47,10 +49,20 @@ jobs:
       # cache writer (`ghcr.io/inoio/agents-sandbox:buildcache`), so it can
       # export its own cache without touching the integration tags.
       packages: write
+    # Run smoke and journeys as sibling jobs: fail-fast off keeps one suite's
+    # failure from cancelling the other. A manual dispatch can narrow the matrix
+    # to one suite via the `suite` input; the schedule has no inputs and runs
+    # both.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suite == 'smoke' && '["smoke"]' || inputs.suite == 'journeys' && '["journeys"]' || '["smoke","journeys"]') }}
     uses: ./.github/workflows/msb-suite.yml
     with:
-      suite: ${{ inputs.suite || 'both' }}
+      suite: ${{ matrix.suite }}
       journey: ${{ inputs.journey }}
       harness: ${{ inputs.harness }}
       cache-ref: ghcr.io/inoio/agents-sandbox:msb-buildcache
-      cache-write: true
+      # The smoke job alone exports the cache, so the nightly keeps exactly one
+      # writer; journeys restores the same ref read-only.
+      cache-write: ${{ matrix.suite == 'smoke' }}

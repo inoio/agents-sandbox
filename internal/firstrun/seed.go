@@ -94,7 +94,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		leftOut:        nil,
 		hooks:          nil,
 		plugins:        nil,
-		hookScripts:    newRunHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes, opts),
+		commands:       nil,
+		hookScripts:    newRunHookScripts(hookcheckAgent(f.Agent), hostHome, targetDir, scopes, opts),
 		lookupEnv:      opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -105,7 +106,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		decl       declarations
 	)
 	if importsConfig {
-		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
+		codexHooks = run.screenAndChooseHooks(f, hostHome, opts)
 	}
 	if importsConfig && strict {
 		// The saved pattern only lets the write-back hold what was imported.
@@ -199,17 +200,27 @@ func (run seedRun) seedInstructionsOnly(
 	}, errors.Join(conflict, skips.err())
 }
 
+// hookcheckAgent is the profile's hookcheck agent: opencode2 has no script
+// directory or variables of its own, codex sets no variable for a user hook,
+// and claude-code keeps its script directory and variables.
+func hookcheckAgent(agentName string) hookcheck.Agent {
+	switch agentName {
+	case "opencode2":
+		// gomutants:disable-next-line RETURN_ZERO reason="OpenCode2 is the zero Agent, so *new(hookcheck.Agent) is the same value"
+		return hookcheck.OpenCode2
+	case "codex":
+		return hookcheck.Codex
+	default:
+		return hookcheck.ClaudeCode
+	}
+}
+
 // screenAndChooseHooks sets what no copied file may carry, from the config
 // unit, and offers the hooks an agent keeps apart from its config.
 func (run *seedRun) screenAndChooseHooks(
-	f Facts, hostHome string, scopes []configpaths.ConfigScope, opts SeedOptions,
+	f Facts, hostHome string, opts SeedOptions,
 ) codexHookChoice {
 	separatesHooks := transfer.SeparatesHooks(f.Agent, f.StrictTransfer)
-	if separatesHooks {
-		// Only codex's hooks travel apart from the config, so they review on
-		// their own agent.
-		run.hookScripts = newRunHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes, opts)
-	}
 	// The heuristic seed imports no hooks to screen.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
 		run.rescreen(hostHome, policy)
@@ -624,6 +635,8 @@ type seedRun struct {
 	hooks map[string]hookSelection
 	// plugins are the plugin entries this walk leaves out, per host file.
 	plugins map[string]transfer.PluginSelection
+	// commands are the MCP command entries this walk leaves out, per host file.
+	commands map[string]transfer.CommandSelection
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)

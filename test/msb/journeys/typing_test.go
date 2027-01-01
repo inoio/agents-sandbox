@@ -42,6 +42,22 @@ func (f *fakeTerminal) HasExited() bool {
 	return f.exited
 }
 
+// pollingTerminal writes the echo on its third output poll, after two empty
+// polls, so a wait that gives up after one retry fails.
+type pollingTerminal struct {
+	*fakeTerminal
+
+	polls int
+}
+
+func (p *pollingTerminal) Output() []byte {
+	p.polls++
+	if p.polls == 3 {
+		_ = p.fakeTerminal.Write([]byte("hello"))
+	}
+	return p.fakeTerminal.Output()
+}
+
 const fastEchoWait = 50 * time.Millisecond
 
 func TestTypeUntilEchoedRetypesASwallowedPrompt(t *testing.T) {
@@ -68,6 +84,44 @@ func TestTypeUntilEchoedTypesOnceWhenTheFirstWriteEchoes(t *testing.T) {
 	}
 	if len(terminal.writes) != 1 {
 		t.Errorf("writes = %q, want one", terminal.writes)
+	}
+}
+
+// lateEchoTerminal echoes each write only after delay.
+type lateEchoTerminal struct {
+	fakeTerminal
+
+	delay time.Duration
+}
+
+func (l *lateEchoTerminal) Write(data []byte) error {
+	text := append([]byte(nil), data...)
+	time.AfterFunc(l.delay, func() { _ = l.fakeTerminal.Write(text) })
+	return nil
+}
+
+// The echo arrives later than the pause lasts, so a pause spent before the echo
+// cannot pass for one after it.
+func TestTypeForSubmitPausesAfterTheEcho(t *testing.T) {
+	t.Parallel()
+	const echoDelay = 600 * time.Millisecond
+	const wantPause = 500 * time.Millisecond
+	start := time.Now()
+
+	err := typeForSubmit(&lateEchoTerminal{delay: echoDelay}, "hello", 1, 5*time.Second)
+	if err != nil {
+		t.Fatalf("typeForSubmit: %v", err)
+	}
+	if spent := time.Since(start); spent < echoDelay+wantPause {
+		t.Errorf("typeForSubmit returned after %s, want a %s pause after the echo at %s", spent, wantPause, echoDelay)
+	}
+}
+
+func TestTypeForSubmitFailsWhenThePromptIsNeverEchoed(t *testing.T) {
+	t.Parallel()
+
+	if err := typeForSubmit(&fakeTerminal{swallowed: 1}, "hello", 1, fastEchoWait); err == nil {
+		t.Error("typeForSubmit succeeded although nothing was echoed")
 	}
 }
 
@@ -173,13 +227,12 @@ func TestWaitForEchoEndsAsSoonAsTheHarnessExited(t *testing.T) {
 
 func TestWaitForEchoWaitsForALateEcho(t *testing.T) {
 	t.Parallel()
-	terminal := &fakeTerminal{}
-	go func() {
-		time.Sleep(3 * echoPollInterval) //testenv:allow the echo has to arrive after the first poll
-		_ = terminal.Write([]byte("hello"))
-	}()
+	terminal := &pollingTerminal{fakeTerminal: &fakeTerminal{}}
 
 	if !waitForEcho(terminal, 0, "hello", 5*time.Second) {
 		t.Error("waitForEcho = false, want the late echo found")
+	}
+	if terminal.polls < 3 {
+		t.Errorf("Output polls = %d, want the echo delivered after multiple polls", terminal.polls)
 	}
 }
