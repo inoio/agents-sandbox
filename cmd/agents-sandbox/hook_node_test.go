@@ -820,3 +820,44 @@ func TestNodeAdditionKeepsADeclinedAnswerForTheSettings(t *testing.T) {
 	require.False(t, addition.offerSettings(ui, []string{"`statusLine`: node s.js"}))
 	require.Len(t, ui.ConfirmCalls, 1)
 }
+
+func TestNodeAdditionInstallsDebianNodeWhenABuildCAIsConfigured(t *testing.T) {
+	path := projectDockerfile(t, "")
+	ui := acceptingUI()
+	addition := newNodeAddition(configpaths.Get())
+	addition.buildCA = true
+	if !addition.offer(ui, nodeHook) {
+		t.Fatal("want an accepted offer")
+	}
+	for _, want := range []string{indented(image.DebianNodeDockerfile), debianNodeNotice} {
+		if !strings.Contains(ui.ConfirmCalls[0], want) {
+			t.Errorf("prompt = %q, want %q", ui.ConfirmCalls[0], want)
+		}
+	}
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, image.DebianNodeDockerfile, string(content))
+}
+
+func TestNodeLinesForAnExistingDockerfileFollowTheBuildCA(t *testing.T) {
+	for name, test := range map[string]struct {
+		buildCA     bool
+		want        string
+		wantsNotice bool
+	}{
+		"no build CA": {buildCA: false, want: image.NodeBlock, wantsNotice: false},
+		"build CA":    {buildCA: true, want: image.DebianNodeBlock, wantsNotice: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
+			ui := acceptingUI()
+			addition := newNodeAddition(configpaths.Get())
+			addition.buildCA = test.buildCA
+			warnNodeNeeded(ui, addition, nodeHook)
+			warnings := strings.Join(ui.WarnCalls, "\n")
+			require.Contains(t, warnings, indented(test.want))
+			require.Equal(t, test.wantsNotice, strings.Contains(warnings, debianNodeNotice))
+		})
+	}
+}

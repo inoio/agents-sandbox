@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 	// Seal the host env defaults so a run/shell test that reaches the real
 	// prepare does not read the developer's time zone, locale, or host git
 	// config; a test that asserts the merge opts in explicitly.
+	discoversBuildCA = func() bool { return false }
 	runSeams.HostEnvDefaults = func([]configpaths.ConfigScope) map[string]string { return nil }
 	// The mock config tree places the project root beside the mocked user dirs
 	// and home, so the real preflight assessment would treat every test project

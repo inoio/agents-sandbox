@@ -302,14 +302,17 @@ func TestClaudeCodePolicyKeepsModelIdsAndShortRules(t *testing.T) {
 
 // TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects pins the last
 // guard: a user who authorizes the base URL path in the import dialog still
-// gets no secret for a key that URL would send elsewhere.
+// gets no secret for a key that URL would send elsewhere, and the refusal
+// names the base URL as the cause.
 func TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects(t *testing.T) {
 	t.Parallel()
 	for name, baseURL := range map[string]string{
-		"localhost":    `"https://localhost"`,
-		"userinfo":     `"https://user:pw@api.anthropic.com"`,
-		"an empty url": `""`,
-		"not a string": `3`,
+		"localhost":      `"https://localhost"`,
+		"localhost port": `"http://localhost:4000"`,
+		"userinfo":       `"https://user:pw@api.anthropic.com"`,
+		"a plain http":   `"http://api.anthropic.com"`,
+		"an empty url":   `""`,
+		"not a string":   `3`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -327,6 +330,11 @@ func TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects(t *testing.T
 
 			require.Contains(t, claudeRefusalReasons(result), ReasonCredentialUnclassified)
 			require.Empty(t, result.Credentials)
+			for _, refusal := range result.Refusals {
+				if refusal.Reason == ReasonCredentialUnclassified {
+					require.Equal(t, claudeBaseURLScopeMeaning, refusal.Explanation(), name)
+				}
+			}
 		})
 	}
 }

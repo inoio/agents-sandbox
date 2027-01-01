@@ -3,11 +3,11 @@ name: msb suite
 # The body of the KVM-only `msb` suites, shared by the two callers that give it
 # different trust: `msb.yml` (the nightly/dispatch acceptance tier, which may
 # export the suite's BuildKit cache) and `msb-pr.yml` (the path-scoped pull-request
-# signal, which may only read it). Each caller runs the suite twice in parallel
-# through a `smoke`/`journeys` matrix, passing the selected suite through the
-# `suite` input; keeping the steps here means the two tiers cannot drift, and
-# keeping the permissions in the callers means the PR caller never holds a write
-# token.
+# signal, which may only read it). Each caller fans out a pinned `smoke` job
+# and two journeys harness-group shards through its matrix, passing the
+# selected cell through the `suite` and `shard` inputs; keeping the steps here
+# means the two tiers cannot drift, and keeping the permissions in the callers
+# means the PR caller never holds a write token.
 #
 # The suites start real microsandbox VMs, so they need KVM, a docker daemon, and
 # network. On a GitHub-hosted runner that means x64 Linux only: the standard
@@ -29,6 +29,10 @@ on:
         default: ""
       harness:
         description: Narrow the journeys suite to one harness (exact name, e.g. opencode2)
+        type: string
+        default: ""
+      shard:
+        description: Harness group to run for the journeys suite (empty runs every group)
         type: string
         default: ""
       cache-ref:
@@ -241,20 +245,21 @@ jobs:
         env:
           JOURNEY: ${{ inputs.journey }}
           HARNESS: ${{ inputs.harness }}
+          SHARD: ${{ inputs.shard }}
         run: |
           umask 022
           set -o pipefail
           # Keep the selectors as data across the make boundary: only the safe
           # set reaches make, so a crafted input cannot become a make target or
           # shell word.
-          for selector in "$JOURNEY" "$HARNESS"; do
+          for selector in "$JOURNEY" "$HARNESS" "$SHARD"; do
             if [[ -n "$selector" && ! "$selector" =~ ^[A-Za-z0-9_-]+$ ]]; then
-              echo "::error::the journey/harness selector contains characters outside [A-Za-z0-9_-]: ${selector}"
+              echo "::error::the journey/harness/shard selector contains characters outside [A-Za-z0-9_-]: ${selector}"
               exit 1
             fi
           done
           JOURNEYS_JSON="journeys.json" \
-            make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" 2>&1 | tee journeys.log
+            make test-msb-journeys JOURNEY="$JOURNEY" HARNESS="$HARNESS" SHARD="$SHARD" 2>&1 | tee journeys.log
 
       # The run's report, rendered from the test2json stream the suite target
       # wrote. Every step here is advisory: `continue-on-error` and a rendering
@@ -271,6 +276,9 @@ jobs:
             exit 0
           fi
           ./scripts/devtool.sh journeys-summary --markdown --html journeys-report.html journeys.json > journeys-summary.md
+          # The compact summary carries the prebuild and first-cell timings into
+          # the job log even on a passing run, where test logs are suppressed.
+          ./scripts/devtool.sh journeys-summary journeys.json
 
       # A single unarchived file, so the artifact URL serves the report itself
       # (the file name is the artifact name with `archive: false`) and the
@@ -281,6 +289,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          name: msb-journeys-report-${{ inputs.shard || 'all' }}
           path: journeys-report.html
           archive: false
           if-no-files-found: ignore
@@ -319,7 +328,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: msb-logs-${{ inputs.suite }}
+          name: msb-logs-${{ inputs.suite }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}
           path: |
             smoke.log
             journeys.log
