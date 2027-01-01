@@ -118,6 +118,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "exec derivation line")
 	})
 
+	t.Run("check-changelog.sh with a leading && continuation passes", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"ci/check-changelog.sh",
+			"\n      && [[ ! \"$line\" =~ \\.md$ ]]",
+			"\n      && \\\n      && [[ ! \"$line\" =~ \\.md$ ]]",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
 	t.Run("check-changelog.sh dropping the .gitignore clause", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
