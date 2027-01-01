@@ -590,4 +590,19 @@ func TestCompareContributionFingerprint(t *testing.T) {
 			t.Fatal("text patch fingerprint should not include the blob SHA")
 		}
 	})
+
+	t.Run("rename source is part of the fingerprint", func(t *testing.T) {
+		renamedFrom := func(previous string) sweepContribution {
+			return compareContributionPayload(
+				t,
+				`{"files":[{"filename":"dest.go","previous_filename":"`+previous+
+					`","status":"renamed","additions":0,"deletions":0,"patch":"","sha":"sha1"}]}`,
+			)
+		}
+		fromA := renamedFrom("a.go")
+		fromB := renamedFrom("b.go")
+		if fromA.files["dest.go"].fingerprint == fromB.files["dest.go"].fingerprint {
+			t.Fatal("rename fingerprints should differ when the source file changes")
+		}
+	})
 }

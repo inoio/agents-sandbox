@@ -135,12 +135,13 @@ func compareContribution(
 	}
 	var payload struct {
 		Files []struct {
-			Filename  string `json:"filename"`
-			Status    string `json:"status"`
-			Additions int    `json:"additions"`
-			Deletions int    `json:"deletions"`
-			Patch     string `json:"patch"`
-			SHA       string `json:"sha"`
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+			Status           string `json:"status"`
+			Additions        int    `json:"additions"`
+			Deletions        int    `json:"deletions"`
+			Patch            string `json:"patch"`
+			SHA              string `json:"sha"`
 		} `json:"files"`
 	}
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
@@ -152,7 +153,7 @@ func compareContribution(
 	}
 	for _, file := range payload.Files {
 		lines := file.Additions + file.Deletions
-		fingerprint := file.Status + "\x00" + normalizedPatch(file.Patch)
+		fingerprint := file.Status + "\x00" + file.PreviousFilename + "\x00" + normalizedPatch(file.Patch)
 		if file.Patch == "" {
 			fingerprint += "\x00" + file.SHA
 		}
