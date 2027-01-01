@@ -257,7 +257,8 @@ func (l sessionLoginHosts) noticeFinding(proposesLock bool) (Finding, bool) {
 	}
 	if len(l.bypassBlocked) > 0 {
 		guidance = append(guidance, "These hosts the agent's login renews its token at are in tls-bypass, so the "+
-			"strict-hostname mode keeps them denied: "+strings.Join(l.bypassBlocked, ", ")+".")
+			"sandbox does not decrypt them; "+hostnameRuleNeedsDecryption+", so they stay blocked: "+
+			strings.Join(l.bypassBlocked, ", ")+".")
 	}
 	if proposesLock && len(l.unknownLogins) > 0 {
 		guidance = append(guidance, "The hosts these logins renew their token at are not known, so the network "+
@@ -322,8 +323,8 @@ func EgressEntriesCover(entries []string, host string) bool {
 func interceptionWrite(agentName string) Write {
 	return Write{
 		Scope: ScopePerSlugUser,
-		Text: "Under the strict-hostname mode a hostname rule admits only an intercepted connection, " +
-			"so this turns TLS interception on.",
+		Text: "A hostname entry only works on a connection the sandbox decrypts and re-encrypts to insert " +
+			"secrets, so this turns that on.",
 		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
 		Action: &ConfigKeyWrite{Key: lockKey(agentName, "intercept-tls"), Value: string(network.InterceptOn)},
 	}
@@ -337,12 +338,12 @@ func interceptionWrite(agentName string) Write {
 func interceptionFinding(current network.Policy, used []string, agentName string) Finding {
 	write := interceptionWrite(agentName)
 	if bypassed := bypassedHosts(used, current.TLSBypass); len(bypassed) > 0 {
-		write.Text += " These hosts are in tls-bypass, so the strict-hostname mode keeps them denied: " +
-			strings.Join(bypassed, ", ") + "."
+		write.Text += " These hosts are in tls-bypass, so the sandbox does not decrypt them; " +
+			hostnameRuleNeedsDecryption + ", so they stay blocked: " + strings.Join(bypassed, ", ") + "."
 	}
 	//exhaustruct:ignore // an interception finding carries no count, denials, or header names
 	evidence := Evidence{
-		Summary: "turn on TLS interception" + forAgent(agentName) +
+		Summary: "let the sandbox decrypt and re-encrypt connections" + forAgent(agentName) +
 			" so the none profile's hostname rules admit connections",
 		Destinations: used,
 		Channel:      EvidenceChannelProxy,
@@ -414,11 +415,16 @@ func lockScopeText(agentName string) string {
 		"keep their own policy."
 }
 
+// hostnameRuleNeedsDecryption states in plain words what a hostname egress
+// entry requires the sandbox to do for secret substitution.
+const hostnameRuleNeedsDecryption = "a hostname entry only works on a connection the sandbox decrypts and " +
+	"re-encrypts to insert secrets"
+
 // egressAllowText states when the lock takes effect and names the used hosts it
-// cannot open: under the strict-hostname mode a host that is both allowlisted
-// and in tls-bypass stays denied, so the lock must not promise it works.
+// cannot open: a host that is both allowlisted and in tls-bypass stays blocked,
+// so the lock must not promise it works.
 func egressAllowText(current network.Policy, used []string) string {
-	text := "The network policy is creation-only: it takes effect at the next VM creation."
+	text := "The network policy takes effect the next time the VM is created."
 	if current.DisableStrict {
 		return text
 	}
@@ -426,8 +432,8 @@ func egressAllowText(current network.Policy, used []string) string {
 	if len(bypassed) == 0 {
 		return text
 	}
-	return text + " These hosts are in tls-bypass, so the strict-hostname mode keeps them denied: " +
-		strings.Join(bypassed, ", ") + "."
+	return text + " These hosts are in tls-bypass, so the sandbox does not decrypt them; " +
+		hostnameRuleNeedsDecryption + ", so they stay blocked: " + strings.Join(bypassed, ", ") + "."
 }
 
 // bypassedHosts returns the hosts a tls-bypass entry covers, compared without

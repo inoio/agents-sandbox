@@ -493,8 +493,11 @@ func TestObservationNetworkDiffNeverWidens(t *testing.T) {
 		allow.ConfigKey().AddEntries,
 		"an entry the policy already had is not added",
 	)
-	require.Contains(t, allow.Text, "creation-only",
+	require.Contains(t, allow.Text, "takes effect the next time the VM is created",
 		"the proposal states the network policy takes effect at the next VM creation")
+	for _, jargon := range []string{"creation-only", "strict-hostname mode", "TLS interception"} {
+		require.NotContains(t, allow.Text, jargon)
+	}
 
 	profile := configWrite(t, findings[0], "network.profile")
 	require.Equal(t, ScopePerSlugUser, profile.Scope)
@@ -521,7 +524,9 @@ func TestObservationNetworkLockTurnsInterceptionOn(t *testing.T) {
 	intercept := configWrite(t, findings[0], "network.intercept-tls")
 	require.Equal(t, ScopePerSlugUser, intercept.Scope)
 	require.Equal(t, string(network.InterceptOn), intercept.ConfigKey().Value)
-	require.Contains(t, intercept.Text, "interception")
+	require.Contains(t, intercept.Text, "decrypts and re-encrypts")
+	require.NotContains(t, intercept.Text, "TLS interception")
+	require.NotContains(t, intercept.Text, "strict-hostname mode")
 }
 
 // TestObservationNetworkLockLeavesOutAddressOnlyTunnels: the channel names
@@ -1021,13 +1026,14 @@ func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
 	for _, intercept := range []network.InterceptMode{network.InterceptOn, network.InterceptAuto} {
 		findings := ObservationFindings(loginSession(narrowed(intercept)))
 		require.Contains(t, loginNotice(t, findings).Text,
-			"tls-bypass, so the strict-hostname mode keeps them denied: platform.claude.com.", intercept)
+			"tls-bypass, so the sandbox does not decrypt them", intercept)
+		require.Contains(t, loginNotice(t, findings).Text, "stay blocked: platform.claude.com.", intercept)
 		require.Equal(t, []string{"platform.claude.com"}, findings[len(findings)-1].Evidence.Destinations)
 	}
 
 	proposed := ObservationFindings(loginSession(narrowed(network.InterceptOff)))
 	configWrite(t, proposed[0], "network.intercept-tls")
-	require.Contains(t, loginNotice(t, proposed).Text, "keeps them denied: platform.claude.com.",
+	require.Contains(t, loginNotice(t, proposed).Text, "stay blocked: platform.claude.com.",
 		"the proposed interception turns tls-bypass on")
 
 	noTraffic := loginSession(narrowed(network.InterceptOff))
@@ -1038,7 +1044,7 @@ func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
 	require.Len(t, locked, 1)
 	allow := egressAllowWrite(t, locked[0])
 	require.Equal(t, []string{"platform.claude.com"}, allow.ConfigKey().LoginHosts)
-	require.Contains(t, allow.Text, "keeps them denied: platform.claude.com.")
+	require.Contains(t, allow.Text, "stay blocked: platform.claude.com.")
 
 	disableStrict := narrowed(network.InterceptOn)
 	disableStrict.DisableStrict = true
@@ -2176,7 +2182,8 @@ func TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys(t *testing.T) {
 	require.Equal(t, "network.profile", keyOf(profile))
 	require.Equal(t, "The lock is scoped to the per-slug user config, keyed by the repo slug, "+
 		"so it applies to every clone of the remote.", profile.Text)
-	require.Equal(t, "turn on TLS interception so the none profile's hostname rules admit connections",
+	require.Equal(t, "let the sandbox decrypt and re-encrypt connections so the none profile's hostname rules "+
+		"admit connections",
 		interceptionFinding(network.Policy{}, []string{"api.example"}, "").Evidence.Summary)
 
 	codex, ok := networkFinding(network.Policy{}, destinations, nil, "codex")
@@ -2187,7 +2194,8 @@ func TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys(t *testing.T) {
 		configWrite(t, codex, "network.profile").Text,
 		"the repository's other agents keep their own policy",
 	)
-	require.Equal(t, "turn on TLS interception for codex so the none profile's hostname rules admit connections",
+	require.Equal(t, "let the sandbox decrypt and re-encrypt connections for codex so the none profile's "+
+		"hostname rules admit connections",
 		interceptionFinding(network.Policy{}, []string{"api.example"}, "codex").Evidence.Summary)
 }
 
