@@ -216,6 +216,19 @@ func TestCompareContributionChangedSince(t *testing.T) {
 		}
 	})
 
+	t.Run("current duplicate beyond the previous count only matches once", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 1, "+same"),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp2", 2, "+same", "+same"),
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 1 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 1/true", lines, semantic)
+		}
+	})
+
 	t.Run("added file counts its lines", func(t *testing.T) {
 		previous := contribution(map[string]sweepFileContribution{"a.go": file("fp1", 10)})
 		current := contribution(map[string]sweepFileContribution{
@@ -459,6 +472,28 @@ func TestCompareContributionFingerprint(t *testing.T) {
 		}
 	})
 
+	t.Run("pre-hunk patch headers are ignored", func(t *testing.T) {
+		withHeaders := compareContributionPayload(
+			t,
+			filePayload(
+				"modified",
+				"diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,3 @@\n-old\n+new",
+				"sha1",
+			),
+		)
+		withoutHeaders := compareContributionPayload(
+			t,
+			filePayload("modified", "@@ -10,3 +10,3 @@\n-old\n+new", "sha1"),
+		)
+		if withHeaders.files["a.go"].fingerprint != withoutHeaders.files["a.go"].fingerprint {
+			t.Fatal("pre-hunk patch headers should not change the fingerprint")
+		}
+		lines, semantic := withHeaders.changedSince(withoutHeaders)
+		if lines != 0 || semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/false", lines, semantic)
+		}
+	})
+
 	t.Run("hunk lines that look like file headers remain content", func(t *testing.T) {
 		first := compareContributionPayload(
 			t,
@@ -484,6 +519,14 @@ func TestCompareContributionFingerprint(t *testing.T) {
 		)
 		if first.files["a.go"].fingerprint == changed.files["a.go"].fingerprint {
 			t.Fatal("fingerprints should differ when status changes")
+		}
+	})
+
+	t.Run("binary files without patch keep status in the fingerprint", func(t *testing.T) {
+		modified := compareContributionPayload(t, filePayload("modified", "", "sha1"))
+		added := compareContributionPayload(t, filePayload("added", "", "sha1"))
+		if modified.files["a.go"].fingerprint == added.files["a.go"].fingerprint {
+			t.Fatal("binary file status should remain part of the fingerprint")
 		}
 	})
 
