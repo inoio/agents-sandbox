@@ -511,20 +511,37 @@ func TestTransferRefusesADocumentPastTheParseLimits(t *testing.T) {
 
 func TestTransferApprovalsScaleWithTheDocument(t *testing.T) {
 	t.Parallel()
-	var leaves strings.Builder
-	for index := range 16000 {
-		if index > 0 {
-			leaves.WriteString(",")
+
+	// approvedWalk transfers a settings document with leaves numeric leaves
+	// under the user tier and reports how long the walk took.
+	approvedWalk := func(t *testing.T, leaves int) (TransferResult, time.Duration) {
+		t.Helper()
+		var encoded strings.Builder
+		for index := range leaves {
+			if index > 0 {
+				encoded.WriteString(",")
+			}
+			encoded.WriteString(`"` + strconv.Itoa(index) + `":1`)
 		}
-		leaves.WriteString(`"` + strconv.Itoa(index) + `":1`)
+
+		start := time.Now()
+		result := seedUnsupported(t, `{"settings":{`+encoded.String()+`}}`, "settings.**")
+		return result, time.Since(start)
 	}
 
-	start := time.Now()
-	result := seedUnsupported(t, `{"settings":{`+leaves.String()+`}}`, "settings.**")
+	// The small reference is sampled twice with the faster sample used: a
+	// scheduler stall in one sample does not set the ratio's denominator.
+	_, firstSmall := approvedWalk(t, 1000)
+	result, large := approvedWalk(t, 16000)
+	_, secondSmall := approvedWalk(t, 1000)
+	small := min(firstSmall, secondSmall)
 
 	require.Empty(t, result.Refusals)
 	require.Len(t, result.Approved, 16001)
-	require.Less(t, time.Since(start), 5*time.Second)
+	// Linear recording scales as the 16x leaves ratio and read 16x-19x at these
+	// sizes; a lookup that rescans all approvals per approval reads the ratio
+	// squared, ~55x without the race detector and ~100x with it.
+	require.Less(t, large.Seconds()/small.Seconds(), 30.0)
 }
 
 func TestTransferRefusesARootNameValueRecordThatNamesASecret(t *testing.T) {
