@@ -292,6 +292,78 @@ func TestCompareContributionChangedSince(t *testing.T) {
 	})
 }
 
+func TestCompareContributionChangedSinceRenames(t *testing.T) {
+	file := func(fingerprint string, lines int, changed ...string) sweepFileContribution {
+		return sweepFileContribution{fingerprint: fingerprint, lines: lines, changed: changed}
+	}
+	contribution := func(files map[string]sweepFileContribution) sweepContribution {
+		total := 0
+		for _, entry := range files {
+			total += entry.lines
+		}
+		return sweepContribution{files: files, totalLines: total}
+	}
+	numberedLines := func(prefix string, count int) []string {
+		result := make([]string, count)
+		for index := range result {
+			result[index] = prefix + strconv.Itoa(index)
+		}
+		return result
+	}
+
+	t.Run("pure rename matches previous entry by rename source", func(t *testing.T) {
+		changedLines := numberedLines("+line", 60)
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 60, changedLines...),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": {
+				fingerprint:      "fp2",
+				lines:            60,
+				changed:          changedLines,
+				previousFilename: "a.go",
+			},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 0 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		}
+	})
+
+	t.Run("renamed file counts only lines changed since previous entry", func(t *testing.T) {
+		shared := numberedLines("+line", 59)
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 60, append(append([]string{}, shared...), "+old")...),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"b.go": {
+				fingerprint:      "fp2",
+				lines:            60,
+				changed:          append(append([]string{}, shared...), "+new"),
+				previousFilename: "a.go",
+			},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
+
+	t.Run("rename source still present is not consumed twice", func(t *testing.T) {
+		previous := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 5),
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"a.go": file("fp1", 5),
+			"b.go": {fingerprint: "fp2", lines: 4, previousFilename: "a.go"},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 4 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 4/true", lines, semantic)
+		}
+	})
+}
+
 type compareFakeRunner struct {
 	calls []string
 	out   string

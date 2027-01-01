@@ -113,9 +113,10 @@ func functionalPaths(paths []string) []string {
 }
 
 type sweepFileContribution struct {
-	fingerprint string
-	lines       int
-	changed     []string
+	fingerprint      string
+	lines            int
+	changed          []string
+	previousFilename string
 }
 
 type sweepContribution struct {
@@ -158,9 +159,10 @@ func compareContribution(
 			fingerprint += "\x00" + file.SHA
 		}
 		contribution.files[file.Filename] = sweepFileContribution{
-			fingerprint: fingerprint,
-			lines:       lines,
-			changed:     patchChangedLines(file.Patch),
+			fingerprint:      fingerprint,
+			lines:            lines,
+			changed:          patchChangedLines(file.Patch),
+			previousFilename: file.PreviousFilename,
 		}
 		contribution.totalLines += lines
 	}
@@ -214,20 +216,32 @@ func changedFileLines(oldFile, file sweepFileContribution) int {
 func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
 	semantic := false
 	lines := 0
+	consumed := make(map[string]bool, len(previous.files))
+	for filename := range current.files {
+		if _, ok := previous.files[filename]; ok {
+			consumed[filename] = true
+		}
+	}
 	for filename, file := range current.files {
+		oldFilename := filename
 		oldFile, ok := previous.files[filename]
+		if !ok && file.previousFilename != "" && !consumed[file.previousFilename] {
+			oldFilename = file.previousFilename
+			oldFile, ok = previous.files[oldFilename]
+		}
 		if !ok {
 			semantic = true
 			lines += file.lines
 			continue
 		}
+		consumed[oldFilename] = true
 		if oldFile.fingerprint != file.fingerprint {
 			semantic = true
 			lines += changedFileLines(oldFile, file)
 		}
 	}
 	for filename, oldFile := range previous.files {
-		if _, ok := current.files[filename]; !ok {
+		if !consumed[filename] {
 			semantic = true
 			lines += oldFile.lines
 		}
