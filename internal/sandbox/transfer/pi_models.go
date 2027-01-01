@@ -347,7 +347,9 @@ func piBaseURLEffect(
 		return effect
 	case piEndpointLoopback:
 		return undecided
-	default:
+	case piEndpointRemote:
+		// The effect for a reviewed or unreviewed remote endpoint follows
+		// below, where the host kind decides.
 	}
 	reviewedHost := strings.EqualFold(strings.ToLower(endpoint.Hostname()),
 		strings.ToLower(builtinHostOf(keyPath[1])))
