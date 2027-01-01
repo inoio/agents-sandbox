@@ -144,16 +144,20 @@ func (s hostConfigStore) replace(vmPath string, data []byte, mode os.FileMode) e
 	return atomicwrite.WriteFileMode(dest, data, mode)
 }
 
-// remove removes the materialized file best-effort: Materialize renders a
-// target directory, which records no provisioning. A file of the host home is
-// kept; a recorded base is the launcher's own record and goes wherever it is.
+// remove removes the materialized file: a missing file counts as removed, while
+// any other removal failure is returned so a recorded base cannot stay stale.
+// Materialize's stale-target cleanup discards the error for best-effort
+// removal. A file of the host home is kept; a recorded base is the launcher's
+// own record and goes wherever it is.
 func (s hostConfigStore) remove(vmPath string) error {
 	// A path outside the home maps to "", which no removal affects.
 	dest, _ := targetPath(vmPath, s.vmHome, s.targetDir)
 	if !isRecordedBasePath(vmPath, s.vmHome) && s.isHostFile(vmPath, dest) {
 		return nil
 	}
-	_ = os.Remove(dest)
+	if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

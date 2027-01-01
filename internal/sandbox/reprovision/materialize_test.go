@@ -280,6 +280,51 @@ func TestMaterializeReportsChmodFailure(t *testing.T) {
 	}
 }
 
+// TestMaterializeReportsAnUnmappableStatePath pins that a state replacement
+// whose VM path cannot be mapped under the home is reported with the mapping
+// failure rather than attempted at an empty destination.
+func TestMaterializeReportsAnUnmappableStatePath(t *testing.T) {
+	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
+
+	err := Materialize(cf, "relative/home", t.TempDir())
+	if err == nil {
+		t.Fatal("Materialize with a relative home = nil error, want the mapping failure")
+	}
+	if !strings.Contains(err.Error(), "map VM path") {
+		t.Errorf("Materialize error = %v, want it to name the unmappable path", err)
+	}
+}
+
+// TestMaterializeReportsBaseRemovalFailure pins that a recorded base that
+// cannot be removed fails the materialization instead of leaving stale
+// ownership behind. A non-empty directory at the base path makes os.Remove fail.
+func TestMaterializeReportsBaseRemovalFailure(t *testing.T) {
+	target := t.TempDir()
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	baseDir := filepath.Join(target, ".local/state/agents-sandbox/config-base/.claude.json")
+	require.NoError(t, os.MkdirAll(baseDir, 0o700))
+	testutil.WritePath(t, filepath.Join(baseDir, "keep"), "x")
+	cf := &ConfigFiles{StateDefaults: []StateDefault{{
+		VMPath:   claudeState,
+		BasePath: basePath,
+		Table:    claudeLauncherTable(),
+	}}}
+
+	err := Materialize(cf, VMHomeDir, target)
+	if err == nil {
+		t.Fatal("Materialize with an unremovable base = nil error, want the removal failure")
+	}
+	if !strings.Contains(err.Error(), "materialize the agent's state defaults") {
+		t.Errorf("Materialize error = %v, want it to name the state defaults step", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		t.Errorf("Materialize error = %v, want the removal's path error wrapped", err)
+	}
+	if _, statErr := os.Stat(baseDir); statErr != nil {
+		t.Errorf("base path stat = %v, want the non-empty directory left in place", statErr)
+	}
+}
+
 // TestMaterializeReportsUnmappablePath pins that a VM path that cannot be made
 // relative to the home (a relative home against an absolute path) is reported
 // rather than silently mis-joined.

@@ -351,6 +351,14 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: homeFile}, snippetsOnly, url); err == nil {
 		t.Error("a home that is a file: got no error")
 	}
+	launcherOnly := MCPFacts{LauncherFiles: claudeCodeHarness.MCP.LauncherFiles}
+	if err := declareMCPServer(&Context{Agent: "no-such-agent", Home: t.TempDir()}, launcherOnly, url); err == nil ||
+		!strings.Contains(err.Error(), "unknown agent") {
+		t.Errorf("launcher files for an unknown agent: err = %v", err)
+	}
+	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: homeFile}, launcherOnly, url); err == nil {
+		t.Error("launcher files with a home that is a file: got no error")
+	}
 	if err := declareMCPServer(&Context{Agent: codexAgentName, Home: t.TempDir()}, snippetsOnly, url); err != nil {
 		t.Errorf("snippets only, no project files: %v", err)
 	}
@@ -376,6 +384,71 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := declareMCPServer(&Context{Agent: claudeCodeAgentName, Project: project}, projectOnly, url); err == nil ||
 		!strings.Contains(err.Error(), "write ") || !errors.As(err, new(*fs.PathError)) {
 		t.Errorf("a project file that is a dir: err = %v, want the wrapped write error", err)
+	}
+}
+
+func TestStepAssertClaudeMCPListShowsServerChecksTheListing(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		output  string
+		wantErr bool
+	}{
+		"lists the server": {output: "journeys: https://stub/mcp (HTTP)"},
+		"lists another":    {output: "other: https://stub/mcp (HTTP)", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			binary := filepath.Join(root, "launcher")
+			script := "#!/bin/sh\n" +
+				"[ \"$1\" = shell ] || exit 91\n" +
+				"printf 'dev@journey $ '\n" +
+				"IFS= read -r command\n" +
+				"[ \"$command\" = " + shellQuote("claude mcp list; exit") + " ] || exit 92\n" +
+				"printf '" + tc.output + "\\n'\n"
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c := &Context{
+				TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+				Agent: claudeCodeAgentName, Harness: claudeCodeHarness,
+			}
+			err := StepAssertClaudeMCPListShowsServer().Run(c)
+			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "did not show")) {
+				t.Errorf("step error = %v, want the missing-server failure", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("step error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestStepAssertClaudeMCPListShowsServerRejectsIncompleteOutput pins that a
+// listing whose pty capture did not finish draining is refused instead of
+// judged on partial output.
+func TestStepAssertClaudeMCPListShowsServerRejectsIncompleteOutput(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_MSB_TIMEOUT_FACTOR", "0.01")
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\n" +
+		"[ \"$1\" = shell ] || exit 91\n" +
+		"printf 'dev@journey $ '\n" +
+		"IFS= read -r command\n" +
+		"printf 'journeys: https://stub/mcp (HTTP)\\n'\n" +
+		"trap '' HUP\n" +
+		"(sleep 1) &\n" +
+		"exit 0\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{
+		TB: t, Root: root, Home: t.TempDir(), Project: root, Binary: binary,
+		Agent: claudeCodeAgentName, Harness: claudeCodeHarness,
+	}
+	err := StepAssertClaudeMCPListShowsServer().Run(c)
+	if err == nil || !strings.Contains(err.Error(), "draining") {
+		t.Errorf("step error = %v, want the incomplete-output failure", err)
 	}
 }
 

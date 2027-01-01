@@ -221,15 +221,19 @@ Each start merges the result into user-scope `mcpServers` of the VM's `~/.claude
 defaults. The launcher owns only the server entries it writes, each as a whole: every other key and every server added
 in the VM under another name stays, a changed entry is replaced whole, and a server dropped from `mcp.json` is removed
 on the next start using a base recorded on the home volume. `mcp.json` is not mirrored to `~/.claude/mcp.json`. A
-missing `mcp.json` is ignored. One that cannot be read or has no JSON object at `mcpServers` is named in a warning. On
-such a start the servers and the recorded base stay as they are: the launcher replaces or removes server entries only
-once every `mcp.json` that exists was read and decoded, so a broken file cannot drop servers an earlier start wrote.
+missing `mcp.json` is ignored. A valid JSON object without an `mcpServers` key, such as `{}`, contributes no entries
+and is not a warning; a server it no longer supplies is removed unless another scope still supplies it. A `mcp.json`
+that cannot be read or whose `mcpServers` value is not a JSON object is named in a warning. On such a start the servers
+and the recorded base stay as they are: the launcher replaces or removes server entries only once every `mcp.json`
+that exists was read and decoded, so a broken file cannot drop servers an earlier start wrote.
 The VM file is written only when the result differs, preserving exact numbers; a `~/.claude.json` that cannot be read
 or is not a JSON object is left alone with a warning. A change that a running Claude Code writes to `~/.claude.json` at
-the very moment the launcher rewrites it can be lost (the launcher writes only when the server set changed).
+the very moment the launcher rewrites it can be lost (the launcher writes only when the merged file changed, whether a
+server entry changed or a state default the launcher fills in was missing).
 
-To add a server by hand inside the sandbox instead, run `claude mcp add --scope user`; servers under names the launcher
-does not own stay in the file. Keep credentials out of `mcp.json` as for every file in these config directories — see
+To add a server by hand inside the sandbox instead, run
+`claude mcp add --scope user --transport http <name> <url>`; servers under names the launcher does not own stay in the
+file. Keep credentials out of `mcp.json` as for every file in these config directories — see
 the warning in [Config snippet merge](#config-snippet-merge) — and reference them through the environment or
 [Secrets]({% link configuration/secrets.md %}).
 

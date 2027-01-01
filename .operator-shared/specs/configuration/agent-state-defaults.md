@@ -22,10 +22,12 @@ agent, `reprovision.stateDefaultsFor` resolves them to their VM paths, and
   live value, every other key and every foreign entry stays, and the entries written are recorded as the base beside the
   state file (`mainConfigBasePath`), so an entry recorded in the base that the launcher no longer sets is removed. The
   file is not mirrored into the agent's VM config dir. A launcher file that exists but cannot be read, is empty or
-  whitespace-only, holds input trailing its first JSON value, or whose table is not a JSON object, is skipped with a
-  warning and holds the whole table's merge and its base off for that run: the base only tracks entries from a run
-  whose every present launcher file was read and decoded, so a broken launcher file never removes an entry the launcher
-  wrote before. Launcher file reads verify the project layer's approval like every other project input. A state file
+  whitespace-only, holds input trailing its first JSON value, or whose `Key` value is present but not a JSON object, is
+  skipped with a warning and holds the whole table's merge and its base off for that run: the base only tracks entries
+  from a run whose every present launcher file was read and decoded, so a broken launcher file never removes an entry
+  the launcher wrote before. A missing `Key` contributes no entries and is not a warning. Launcher file reads verify
+  the project layer's approval like every other project input; a project file changed or missing since its approval
+  holds the merge off like an unreadable one. A state file
   that cannot be read, holds input trailing its first JSON value, or is not a JSON object is left alone with a warning,
   base untouched; an empty state file is an empty object. A state file or its recorded base at or beneath a configured
   bind mount is left untouched, as the mounted main config is, so the base is never written through a mount. A write

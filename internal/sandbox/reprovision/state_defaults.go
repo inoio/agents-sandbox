@@ -97,7 +97,7 @@ func loadLauncherTable(dirs []string, fileName, key string, ui termio.Logger) (m
 		}
 		path := filepath.Join(dir, fileName)
 		content, err := projectguard.ReadFile(path, configread.ReadFile)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, projectguard.ErrNotApproved) {
 			continue
 		}
 		entries := map[string]any{}
@@ -134,7 +134,7 @@ func decodeLauncherTable(content []byte, key string) (map[string]any, error) {
 	}
 	value, present := document[key]
 	if !present {
-		return map[string]any{}, nil
+		return nil, nil //nolint:nilnil // a missing table contributes no entries, which is not an error
 	}
 	entries, isTable := value.(map[string]any)
 	if !isTable {
@@ -218,10 +218,7 @@ func encodeStateDocument(document map[string]any) ([]byte, error) {
 // stateBaseEntries returns the launcher-owned entries recorded in base under
 // key; a missing or undecodable base counts as none.
 func stateBaseEntries(base []byte, key string) map[string]any {
-	document, ok := decodeStateDocument(base)
-	if !ok {
-		return nil
-	}
+	document, _ := decodeStateDocument(base)
 	entries, _ := document[key].(map[string]any)
 	return entries
 }
@@ -345,9 +342,11 @@ func applyStateDefaults(
 // recordOwnedBase replaces an owned table's base with the launcher's own
 // entries, or removes it through the main config's rule when the launcher owns
 // none any more. A base already holding the entries stays, as does the base of
-// a table the launcher could not read completely.
+// a table the launcher could not read completely. A default without a launcher
+// table has no entries and no base path, so the unchanged comparison keeps it
+// from touching a base.
 func recordOwnedBase(store mainConfigStore, def StateDefault, base []byte, baseReadable bool) error {
-	if def.Table == nil || def.Incomplete || def.BasePath == "" {
+	if def.Incomplete {
 		return nil
 	}
 	// An owned table with no entries is no base; the entries decoded from JSON

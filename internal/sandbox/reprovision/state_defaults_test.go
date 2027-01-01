@@ -211,6 +211,24 @@ func TestMergeStateDefaultOwnedEntriesLeavesInvalidStateFileAlone(t *testing.T) 
 	}
 }
 
+// TestMergeStateDefaultOwnedEntriesAddsANilEntry pins that a present table
+// gains an owned entry whose JSON value is null: an absent key is not equal to
+// the null value it should receive.
+func TestMergeStateDefaultOwnedEntriesAddsANilEntry(t *testing.T) {
+	merged, changed, ok := claudeOwnedState(
+		`{"mcpServers":{}}`,
+		`{"mcpServers":{}}`,
+		map[string]any{"s": nil},
+	)
+	if !changed || !ok {
+		t.Fatalf("changed, ok = %v, %v; want true, true", changed, ok)
+	}
+	want := decodeTestJSON(t, `{"mcpServers":{"s":null}}`)
+	if diff := cmp.Diff(want, decodeTestJSON(t, string(merged))); diff != "" {
+		t.Errorf("merged (-want +got):\n%s", diff)
+	}
+}
+
 func TestMergeStateDefaultOwnedEntriesNoChangeWritesNothing(t *testing.T) {
 	const state = `{"foreign":1,"mcpServers":{"guest":{"command":"g"},"s":{"command":"x"}}}`
 	merged, changed, ok := claudeOwnedState(
@@ -276,13 +294,55 @@ func TestMergeLauncherTablesLastScopeWinsWholeEntry(t *testing.T) {
 }
 
 func TestLoadLauncherTablesSkipsDefaultsWithoutTable(t *testing.T) {
-	defaults := []StateDefault{{VMPath: claudeState}}
-	loadLauncherTables(defaults, nil, nil)
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "mcp.json", `{"mcpServers":{"s":{"command":"x"}}}`)
+	ui := termiotest.NewTestMock(t)
+	defaults := []StateDefault{
+		{VMPath: claudeState},
+		{VMPath: "/home/dev/.other.json", Table: claudeLauncherTable()},
+	}
+	loadLauncherTables(defaults, []string{dir}, &ui)
 	if defaults[0].Owned != nil {
 		t.Errorf("Owned = %v, want nil for a default without a launcher table", defaults[0].Owned)
 	}
 	if defaults[0].Incomplete {
 		t.Error("Incomplete = true, want it false without a launcher table")
+	}
+	want := decodeTestJSON(t, `{"s":{"command":"x"}}`)
+	if diff := cmp.Diff(want, defaults[1].Owned); diff != "" {
+		t.Errorf("a table after a tableless default was skipped; Owned (-want +got):\n%s", diff)
+	}
+}
+
+// TestLoadLauncherTableIgnoresAnEmptyDirectoryEntry pins that an absent scope
+// dir is not joined into a relative read of the working directory.
+func TestLoadLauncherTableIgnoresAnEmptyDirectoryEntry(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "mcp.json", `{"mcpServers":{"stray":{"command":"x"}}}`)
+	t.Chdir(dir)
+	ui := termiotest.NewTestMock(t)
+	entries, incomplete := loadLauncherTable([]string{""}, "mcp.json", "mcpServers", &ui)
+	if entries != nil || incomplete || len(ui.WarnCalls) != 0 {
+		t.Errorf(
+			"loadLauncherTable = %v, %v, warnings %v; want no entries and no read of the working directory",
+			entries,
+			incomplete,
+			ui.WarnCalls,
+		)
+	}
+}
+
+func TestStateOwnedFilesSkipsTablelessDefaultsAndDeduplicates(t *testing.T) {
+	defaults := []StateDefault{
+		{VMPath: claudeState},
+		{VMPath: "/home/dev/.one.json", Table: claudeLauncherTable()},
+		{VMPath: "/home/dev/.two.json", Table: claudeLauncherTable()},
+		{VMPath: "/home/dev/.three.json", Table: &agent.LauncherTable{File: "other.json", Key: "mcpServers"}},
+	}
+	got := stateOwnedFiles(defaults)
+	want := []string{"mcp.json", "other.json"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("stateOwnedFiles (-want +got):\n%s", diff)
 	}
 }
 
@@ -452,6 +512,39 @@ func TestLoadLauncherTableVerifiesTheProjectFile(t *testing.T) {
 	}
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 		t.Errorf("Violation() = %v, want the changed project file recorded", projectguard.Violation())
+	}
+}
+
+// TestLoadLauncherTableTreatsAMissingApprovedProjectFileAsIncomplete pins that
+// a project file that vanished after approval reaches the warning path instead
+// of looking like an absent file: the guard wraps both errors, and the
+// verification failure must win.
+func TestLoadLauncherTableTreatsAMissingApprovedProjectFileAsIncomplete(t *testing.T) {
+	user, project := t.TempDir(), t.TempDir()
+	approved := []byte(`{"mcpServers":{"s":{"command":"x"}}}`)
+	testutil.WriteFile(t, user, "mcp.json", `{"mcpServers":{"u":{"command":"u"}}}`)
+	projectFile := filepath.Join(project, "mcp.json")
+	testutil.WriteFile(t, project, "mcp.json", string(approved))
+	t.Cleanup(projectguard.Install([]string{project}, map[string]projectguard.Approval{
+		projectFile: projectguard.ApprovalOf(approved),
+	}))
+	if err := os.Remove(projectFile); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+	entries, incomplete := loadLauncherTable([]string{user, project}, "mcp.json", "mcpServers", &ui)
+	want := decodeTestJSON(t, `{"u":{"command":"u"}}`)
+	if diff := cmp.Diff(want, entries); diff != "" {
+		t.Errorf("loadLauncherTable (-want +got):\n%s", diff)
+	}
+	if !incomplete {
+		t.Error("incomplete = false, want the vanished approved project file holding the merge off")
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], projectFile) {
+		t.Errorf("warnings = %v, want one naming %s", ui.WarnCalls, projectFile)
+	}
+	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
+		t.Errorf("Violation() = %v, want the vanished approved project file recorded", projectguard.Violation())
 	}
 }
 
@@ -908,18 +1001,46 @@ func TestMaterializeStateDefaultLeavesAnInvalidStateFileAlone(t *testing.T) {
 
 // TestMaterializeLeavesAStateFileInBindMountUntouched pins the lexical half of
 // the mount skip: Materialize has no VM resolution, so a state file at or
-// beneath a configured bind mount is left alone, as the main config is.
+// beneath a configured bind mount is left alone, as the main config is, while
+// a later default outside the mount still applies.
 func TestMaterializeLeavesAStateFileInBindMountUntouched(t *testing.T) {
 	target := t.TempDir()
+	const (
+		mountedState = "/home/dev/.mounted/state.json"
+		otherState   = "/home/dev/.other.json"
+	)
 	cf := &ConfigFiles{
-		StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}},
-		BindMounts:    mounts.Mounts{filepath.Dir(claudeState): {}},
+		StateDefaults: []StateDefault{
+			{VMPath: mountedState, Keys: workspaceTrust()},
+			{VMPath: otherState, Keys: map[string]any{"x": true}},
+		},
+		BindMounts: mounts.Mounts{filepath.Dir(mountedState): {}},
 	}
 	if err := Materialize(cf, VMHomeDir, target); err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(target, ".claude.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(target, ".mounted/state.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("state file stat = %v, want the mounted state file left untouched", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".other.json")); err != nil {
+		t.Errorf("a later state default was skipped after a mounted one: %v", err)
+	}
+}
+
+// TestRecordOwnedBaseRemovesAnUnreadableBase pins that a base that cannot be
+// read still gets removed when the launcher owns no entries any more.
+func TestRecordOwnedBaseRemovesAnUnreadableBase(t *testing.T) {
+	basePath := mainConfigBasePath(VMHomeDir, claudeState)
+	store := newMemoryMainConfigStore(map[string][]byte{
+		basePath: []byte(`{"mcpServers":{"s":{"command":"x"}}}`),
+	})
+	baseReadable := false
+	def := StateDefault{VMPath: claudeState, BasePath: basePath, Table: claudeLauncherTable()}
+	if err := recordOwnedBase(store, def, nil, baseReadable); err != nil {
+		t.Fatalf("recordOwnedBase: %v", err)
+	}
+	if _, present := store.files[basePath]; present {
+		t.Error("an unreadable base stayed in place; want it removed when the launcher owns no entries")
 	}
 }
 
@@ -971,9 +1092,7 @@ func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 
 func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
-	writeErr, chmodErr := errors.New("write boom"), errors.New("chmod boom")
-	writeFailing := newProvisionTestFS(nil)
-	writeFailing.WriteErr = writeErr
+	chmodErr := errors.New("chmod boom")
 	cases := map[string]struct {
 		fs        msb.SandboxFS
 		failVerb  string
@@ -986,8 +1105,8 @@ func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 			wantChown: guest.HelperPath + " chown --recursive dev:dev /home",
 		},
 		"write": {
-			fs:        writeFailing,
-			wantErr:   writeErr,
+			fs:        writeFailingFS{TestFS: newProvisionTestFS(nil), failPath: claudeState + stateTempSuffix},
+			wantErr:   errWriteBoom,
 			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev",
 		},
 		"chmod": {
@@ -1086,11 +1205,12 @@ func TestProvisionNeverReplacesAStateFileItCannotRead(t *testing.T) {
 		"read":   {TestFS: newProvisionTestFS(map[string][]byte{claudeState: []byte(`{"oauthAccount":{}}`)}), readErr: errors.New("stream boom")},
 		"exists": {TestFS: newProvisionTestFS(nil), existsErr: errors.New("exists boom")},
 	} {
+		ui := testLogger(t)
 		if _, err := Provision(
 			context.Background(),
 			&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}},
 			cf,
-			testLogger(t),
+			ui,
 		); err != nil {
 			t.Fatalf("%s: Provision: %v", name, err)
 		}
@@ -1099,6 +1219,11 @@ func TestProvisionNeverReplacesAStateFileItCannotRead(t *testing.T) {
 		}
 		if fs.Writes[other+stateTempSuffix] == nil {
 			t.Errorf("%s: a later state default was skipped after an unreadable one", name)
+		}
+		if !slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+			return strings.Contains(warning, claudeState) && strings.Contains(warning, "cannot be read")
+		}) {
+			t.Errorf("%s: warnings = %v, want the unreadable state named", name, ui.WarnCalls)
 		}
 	}
 }
@@ -1163,12 +1288,20 @@ func TestProvisionReportsRenameFailures(t *testing.T) {
 			),
 		},
 	}
+	renameErr := errors.New("rename boom")
 	renameFailingFS := newProvisionTestFS(nil)
-	renameFailingFS.RenameErr = errors.New("rename boom")
+	renameFailingFS.RenameErr = renameErr
 	renameFailing := &msbtest.MockSandbox{FSValue_: renameFailingFS, ShellCalls: &[]string{}}
-	for name, sb := range map[string]msb.SandboxExecutor{"chmod": chmodFailing, "rename": renameFailing} {
-		if _, err := Provision(context.Background(), sb, cf, testLogger(t)); err == nil {
-			t.Errorf("%s: a failed rename was not reported", name)
+	for name, tc := range map[string]struct {
+		sb      msb.SandboxExecutor
+		wantErr error
+	}{
+		"chmod":  {sb: chmodFailing},
+		"rename": {sb: renameFailing, wantErr: renameErr},
+	} {
+		_, err := Provision(context.Background(), tc.sb, cf, testLogger(t))
+		if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+			t.Errorf("%s: Provision = %v, want the failure wrapped", name, err)
 		}
 	}
 }

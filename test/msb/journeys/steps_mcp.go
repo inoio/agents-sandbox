@@ -199,12 +199,15 @@ const shellPromptMarker = "dev@"
 // VM and checks the launcher-configured server is listed.
 func StepAssertClaudeMCPListShowsServer() Step {
 	return AsCheck(Step{Name: "claude mcp list shows the launcher's MCP server", Run: func(c *Context) error {
-		code, ses, err := runInShellAside(c, "claude mcp list")
+		code, ses, outputComplete, err := runCleanupShell(c, "claude mcp list", runShellCommand)
 		if err != nil {
 			return err
 		}
 		if code != 0 {
 			return fmt.Errorf("claude mcp list exited %d; output: %s", code, ses.OutputTail())
+		}
+		if !outputComplete {
+			return fmt.Errorf("claude mcp list output did not finish draining; output: %s", ses.OutputTail())
 		}
 		output := driver.MarkerText(string(ses.Output()))
 		if !strings.Contains(output, stubMCPServerName) {
