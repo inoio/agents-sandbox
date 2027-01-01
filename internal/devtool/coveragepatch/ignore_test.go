@@ -69,7 +69,7 @@ func TestParseCodecovIgnoreAndMatch(t *testing.T) {
 func TestParseCheckedInCodecovIgnore(t *testing.T) {
 	t.Parallel()
 
-	config, err := os.ReadFile(filepath.Join("..", "..", ".codecov.yml"))
+	config, err := os.ReadFile(filepath.Join("..", "..", "..", ".codecov.yml"))
 	if err != nil {
 		t.Fatalf("read checked-in .codecov.yml: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestParseCheckedInCodecovIgnore(t *testing.T) {
 		{"internal/sandbox/msb/msbtest/runtime/probe.go", true},
 		{"internal/testutil/testgit.go", true},
 		{"test/scripts/foo.go", true},
-		{"internal/coveragepatch/ignore.go", false},
+		{"internal/devtool/coveragepatch/ignore.go", false},
 	}
 	for _, c := range cases {
 		if got := ignored.Matches(c.path); got != c.want {
