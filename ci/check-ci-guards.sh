@@ -452,49 +452,58 @@ while IFS= read -r event; do
     || report "ci.yml: github.event_name is compared to '$event', which is not declared in on:"
 done <<<"$used_events"
 
-# The `types:` block as written, in either the flow form
+# assert_pull_request_types FILE LABEL REQUIRE_LABELED: pin the workflow's
+# `on.pull_request.types` list, written in either the flow form
 # (`types: [opened, ...]`) or the block form (a `types:` line followed by
-# indented `- item` lines), joined for matching below.
-types_block="$(
-  awk '
-    { sub(/[[:space:]]+#.*$/, "") }
-    /^  pull_request:[[:space:]]*$/ { in_pr = 1; next }
-    in_pr && /^  [^[:space:]]/ {
-      if (in_types) exit
-      in_pr = 0
-      next
-    }
-    in_pr && /types:/ {
-      match($0, /types:/)
-      types_indent = RSTART - 1
-      print
-      in_types = 1
-      next
-    }
-    in_types {
-      match($0, /[^[:space:]]/)
-      if (RSTART - 1 <= types_indent) exit
-      if ($0 ~ /^[[:space:]]*-/) print
-    }
-  ' "$CI_YML"
-)"
-if [[ -n "$types_block" ]]; then
+# indented `- item` lines). Declaring `types:` replaces the pull_request default
+# set, so the defaults must be repeated and `ready_for_review` included (a PR
+# opened as draft then marked ready must re-trigger every PR workflow).
+assert_pull_request_types() {
+  local file="$1" label="$2" require_labeled="$3" types_block
+  types_block="$(
+    awk '
+      { sub(/[[:space:]]+#.*$/, "") }
+      /^  pull_request:[[:space:]]*$/ { in_pr = 1; next }
+      in_pr && /^  [^[:space:]]/ {
+        if (in_types) exit
+        in_pr = 0
+        next
+      }
+      in_pr && /types:/ {
+        match($0, /types:/)
+        types_indent = RSTART - 1
+        print
+        in_types = 1
+        next
+      }
+      in_types {
+        match($0, /[^[:space:]]/)
+        if (RSTART - 1 <= types_indent) exit
+        if ($0 ~ /^[[:space:]]*-/) print
+      }
+    ' "$file"
+  )"
+  if [[ -z "$types_block" ]]; then
+    report "$label: on.pull_request declares no types (the default types exclude ready_for_review)"
+    return
+  fi
   for default_type in opened synchronize reopened; do
     block_matches "$types_block" "(^|[^a-z_])$default_type([^a-z_]|$)" \
-      || report "ci.yml: on.pull_request.types omits the default type '$default_type' (declaring types: replaces the default set)"
+      || report "$label: on.pull_request.types omits the default type '$default_type' (declaring types: replaces the default set)"
   done
-  # `labeled` is not a pull_request default, but it is what opts a PR into the
-  # podman integration job, so declaring types: must keep it too.
-  block_matches "$types_block" '(^|[^a-z_])labeled([^a-z_]|$)' \
-    || report "ci.yml: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job"
-else
-  # No `types:` block is not "nothing to check": the pull_request defaults
-  # return, `labeled` is gone, and the podman opt-in can never fire. Deleting
-  # the block would otherwise slip past every check above.
-  if contains_line "$declared_events" pull_request; then
-    report "ci.yml: on.pull_request declares no types: list (the default types return and 'labeled' is absent, so the podman opt-in can never fire)"
+  block_matches "$types_block" '(^|[^a-z_])ready_for_review([^a-z_]|$)' \
+    || report "$label: on.pull_request.types omits 'ready_for_review' (a draft marked ready would never run)"
+  if [[ "$require_labeled" == yes ]]; then
+    # `labeled` is not a pull_request default, but it is what opts a PR into the
+    # podman integration job, so declaring types: must keep it too.
+    block_matches "$types_block" '(^|[^a-z_])labeled([^a-z_]|$)' \
+      || report "$label: on.pull_request.types omits 'labeled', which opts a PR into the podman integration job"
   fi
-fi
+}
+assert_pull_request_types "$CI_YML" ci.yml yes
+assert_pull_request_types "$MUTATION_YML" mutation.yml no
+assert_pull_request_types "$CODEQL_YML" codeql.yml no
+assert_pull_request_types "$ROOT/.github/workflows/msb-pr.yml" msb-pr.yml no
 
 # --- Fast-path and fail-closed workflow invariants. ---------------------------
 #
@@ -862,6 +871,30 @@ for job in integration integration-cache-writer vulncheck; do
   has_token "$(job_block "$job")" "needs.changes.outputs.code != 'false'" \
     "ci.yml: '$job' if: is missing needs.changes.outputs.code != 'false'"
 done
+
+# Draft PRs run only the cheap trio (`changes`, `changelog`, `lint`); every
+# expensive PR job carries the shared draft gate so a pushed draft costs no
+# runner, and `ready_for_review` in the types list re-triggers the full set.
+draft_gate="github.event_name != 'pull_request' || github.event.pull_request.draft != true"
+for job in test race deadcode hermetic vulncheck integration integration-podman; do
+  if [[ "$(job_if_expression "$(job_block "$job")")" != *"$draft_gate"* ]]; then
+    report "ci.yml: '$job' if: is missing the draft gate (drafts must skip expensive PR jobs; ready_for_review runs them)"
+  fi
+done
+for job in changes changelog lint; do
+  if [[ "$(job_if_expression "$(job_block "$job")")" == *"$draft_gate"* ]]; then
+    report "ci.yml: '$job' must keep running on drafts (must not carry the draft gate)"
+  fi
+done
+assert_workflow_draft_gate() {
+  local label="$1" file="$2" job="$3"
+  if [[ "$(job_if_expression "$(workflow_job_block "$file" "$job")")" != *"$draft_gate"* ]]; then
+    report "$label: '$job' if: is missing the draft gate (drafts must skip the job; ready_for_review runs it)"
+  fi
+}
+assert_workflow_draft_gate mutation.yml "$MUTATION_YML" mutation
+assert_workflow_draft_gate codeql.yml "$CODEQL_YML" analyze
+assert_workflow_draft_gate msb-pr.yml "$ROOT/.github/workflows/msb-pr.yml" harness
 
 # Every job in every workflow bounds itself with a timeout; a hung job otherwise
 # burns a runner for the default 360 minutes. Scanning every workflow, not just

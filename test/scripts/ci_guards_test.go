@@ -291,7 +291,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"types: [opened, synchronize, reopened, labeled]",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
 			"types: [opened, labeled]",
 		)
 		ciGuardsExpect(t, f.root, 1, "default type 'synchronize'")
@@ -302,8 +302,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceAll(
 			".github/workflows/ci.yml",
-			"types: [opened, synchronize, reopened, labeled]",
-			"types: [opened, synchronize, reopened]",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, synchronize, reopened, ready_for_review]",
 		)
 		ciGuardsExpect(t, f.root, 1, "labeled")
 	})
@@ -313,8 +313,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    types: [opened, synchronize, reopened, labeled]",
-			"    types:\n      - opened\n      - synchronize\n      - reopened\n      - labeled",
+			"    types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"    types:\n      - opened\n      - synchronize\n      - reopened\n      - ready_for_review\n      - labeled",
 		)
 		ciGuardsExpect(t, f.root, 0, "")
 	})
@@ -324,7 +324,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"    types: [opened, synchronize, reopened, labeled]",
+			"    types: [opened, synchronize, reopened, ready_for_review, labeled]",
 			"    types:\n      - opened\n      - labeled",
 		)
 		ciGuardsExpect(t, f.root, 1, "default type 'synchronize'")
@@ -335,6 +335,46 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.removeLines(".github/workflows/ci.yml", "    types: [opened", true)
 		ciGuardsExpect(t, f.root, 1, "declares no types")
+	})
+
+	t.Run("ci.yml types dropping ready_for_review", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"types: [opened, synchronize, reopened, ready_for_review, labeled]",
+			"types: [opened, synchronize, reopened, labeled]",
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: on.pull_request.types omits 'ready_for_review'")
+	})
+
+	t.Run("mutation.yml types missing ready_for_review", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"types: [opened, synchronize, reopened, ready_for_review]",
+			"types: [opened, synchronize, reopened]",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: on.pull_request.types omits 'ready_for_review'")
+	})
+
+	t.Run("codeql.yml declaring no types", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/codeql.yml", "    types:", true)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: on.pull_request declares no types")
+	})
+
+	t.Run("msb-pr.yml types dropping a default", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			"types: [opened, synchronize, reopened, ready_for_review]",
+			"types: [opened, reopened, ready_for_review]",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: on.pull_request.types omits the default type 'synchronize'")
 	})
 
 	t.Run("changes dropping the classifier invocation", func(t *testing.T) {
@@ -525,6 +565,63 @@ func TestCIGuards(t *testing.T) {
 			1,
 			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
 		)
+	})
+
+	t.Run("ci test losing the draft gate", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"test",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			"",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'test' if: is missing the draft gate")
+	})
+
+	t.Run("lint accidentally skipping drafts", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}",
+			false,
+		)
+		ciGuardsExpect(t, f.root, 1, "ci.yml: 'lint' must keep running on drafts")
+	})
+
+	t.Run("mutation job running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/mutation.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "mutation.yml: 'mutation' if: is missing the draft gate")
+	})
+
+	t.Run("codeql job running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/codeql.yml",
+			"    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}\n",
+			"    if: true\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "codeql.yml: 'analyze' if: is missing the draft gate")
+	})
+
+	t.Run("msb harness running on a draft", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/msb-pr.yml",
+			" && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)",
+			"",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' if: is missing the draft gate")
 	})
 
 	t.Run("body-step gate dropping merge_group", func(t *testing.T) {
@@ -1807,6 +1904,7 @@ jobs:
 // ciGuardsCodeQLPathsIgnoreBlock is codeql.yml's only paths-ignore block (the
 // pull_request trigger), removed whole by one case.
 const ciGuardsCodeQLPathsIgnoreBlock = `  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -1867,6 +1965,7 @@ jobs:
 // merge_group so the required check reports (and stays skipped) on the queue.
 const ciGuardsMSBPRContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
 
 permissions:
@@ -1875,7 +1974,7 @@ permissions:
 jobs:
   harness:
     name: harness
-    if: github.event_name != 'merge_group'
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1947,7 +2046,7 @@ const ciGuardsCIContent = `on:
   push:
     branches: [main, 'release/*']
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   merge_group:
   workflow_dispatch:
 
@@ -2044,7 +2143,7 @@ jobs:
   test:
     name: test
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2060,7 +2159,7 @@ jobs:
   race:
     name: race
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2071,7 +2170,7 @@ jobs:
   deadcode:
     name: deadcode
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2088,7 +2187,8 @@ jobs:
       (github.event_name != 'push' || github.ref != 'refs/heads/main') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
-      needs.changes.outputs.code != 'false')
+      needs.changes.outputs.code != 'false') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -2103,7 +2203,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/') ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && needs.changes.outputs.code != 'false') ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false'))
+      (github.event_name == 'pull_request' && needs.changes.outputs.code != 'false')) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2124,10 +2225,26 @@ jobs:
       - uses: actions/checkout@v7
       - run: make test-integration
 
+  integration-podman:
+    name: integration (podman build)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'run-integration-podman'))) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-integration
+
   hermetic:
     name: hermetic
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -2225,6 +2342,7 @@ func Paths(paths []string) Result {
 // ciGuardsMutationContent is the fixture mutation.yml with one paths-ignore block.
 const ciGuardsMutationContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2238,6 +2356,15 @@ const ciGuardsMutationContent = `on:
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
+
+jobs:
+  mutation:
+    name: mutation (changed lines)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - run: make mutation
 `
 
 // ciGuardsNightlyContent is the fixture nightly.yml with the four scheduled jobs.
@@ -2284,6 +2411,7 @@ jobs:
 // pull_request and the schedule/dispatch-only ruby matrix line.
 const ciGuardsCodeQLContent = `on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -2302,6 +2430,7 @@ const ciGuardsCodeQLContent = `on:
 
 jobs:
   analyze:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:

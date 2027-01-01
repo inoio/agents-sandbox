@@ -19,6 +19,10 @@ name: msb (pull request)
 # login). `ci/check-ci-guards.sh` pins the read-only split and the gate.
 on:
   pull_request:
+    # Declaring types replaces the default set, so the defaults repeat and
+    # `ready_for_review` re-triggers the gate and suite when a draft is marked
+    # ready. Drafts skip the msb gate and suite.
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
 
 permissions:
@@ -34,8 +38,9 @@ jobs:
   harness:
     name: harness
     # The queue skips the diff and the suite: the pull request's own run is the
-    # verdict, and a skipped required check reports success.
-    if: github.event_name != 'merge_group'
+    # verdict, and a skipped required check reports success. Draft PRs skip it
+    # too; `ready_for_review` re-triggers the gate.
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
