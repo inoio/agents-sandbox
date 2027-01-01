@@ -386,6 +386,25 @@ func TestCompareContributionChangedSinceRenames(t *testing.T) {
 			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
 		}
 	})
+
+	t.Run("chained rename without content change is semantic", func(t *testing.T) {
+		renamedFrom := func(filename, previous string) sweepContribution {
+			return compareContributionPayload(
+				t,
+				`{"files":[{"filename":"`+filename+`","previous_filename":"`+previous+
+					`","status":"renamed","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new","sha":"sha1"}]}`,
+			)
+		}
+		previous := renamedFrom("b.go", "a.go")
+		current := renamedFrom("c.go", "a.go")
+		if previous.files["b.go"].fingerprint != current.files["c.go"].fingerprint {
+			t.Fatal("identical chained rename content should share a fingerprint")
+		}
+		lines, semantic := current.changedSince(previous)
+		if lines != 0 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 0/true", lines, semantic)
+		}
+	})
 }
 
 type compareFakeRunner struct {

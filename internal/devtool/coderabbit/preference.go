@@ -258,6 +258,9 @@ func (current sweepContribution) changedSince(previous sweepContribution) (int, 
 			continue
 		}
 		consumed[oldFilename] = true
+		if oldFilename != filename {
+			semantic = true
+		}
 		if oldFile.fingerprint != file.fingerprint {
 			semantic = true
 			lines += changedFileLines(oldFile, file)
