@@ -135,7 +135,7 @@ func piProviderHeaderDecision(keyPath []string, node *configdecode.TransferValue
 	// As for an apiKey, the secret holds the value pi composes from its escapes.
 	node.Scalar = prefix + credential.literal
 	binding.EnvVar = piHeaderEnvNameOf(provider, header)
-	if decision, refused := piRefusesHeaderEnvName(ctx, provider, binding.EnvVar); refused {
+	if decision, refused := piRefusesHeaderEnvName(ctx, binding.EnvVar); refused {
 		return decision
 	}
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
@@ -163,7 +163,7 @@ func piHeaderCredentialOf(token string) piKeyCredential {
 // apiKey beside this header — or when the name shadows a variable the sandbox
 // owns (NODE_OPTIONS, SSH_AUTH_SOCK, ...). Refusing the one header, with
 // credential-conflict, keeps the rest of the file.
-func piRefusesHeaderEnvName(ctx *PolicyContext, provider, name string) (Decision, bool) {
+func piRefusesHeaderEnvName(ctx *PolicyContext, name string) (Decision, bool) {
 	if systemVariableName(name) {
 		return refuse(ReasonCredentialConflict), true
 	}
