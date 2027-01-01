@@ -841,6 +841,69 @@ func TestCIGuardsTargets(t *testing.T) {
 	}
 }
 
+func TestChangelogTargets(t *testing.T) {
+	tests := []struct {
+		path string
+		want []string
+	}{
+		{
+			path: "internal/devtool/changelog/check.go",
+			want: []string{"changelog-check", "changelog-check-test", "changelog-checker-test", "ci-guards-check"},
+		},
+		{
+			path: "internal/devtool/changelog/check_test.go",
+			want: []string{"changelog-check", "changelog-check-test", "changelog-checker-test", "ci-guards-check"},
+		},
+		{
+			path: "cmd/devtool/check_changelog.go",
+			want: []string{"changelog-check", "changelog-check-test"},
+		},
+		{
+			path: "cmd/devtool/check_changelog_test.go",
+			want: []string{"changelog-check", "changelog-check-test"},
+		},
+		{
+			path: "internal/devtool/changelog/fragment.go",
+			want: []string{
+				"changelog-check",
+				"changelog-check-test",
+				"changelog-checker-test",
+				"new-changelog-fragment-test",
+			},
+		},
+		{
+			path: "internal/devtool/changelog/notes.md",
+			want: []string{
+				"changelog-check",
+				"changelog-check-test",
+				"changelog-checker-test",
+				"new-changelog-fragment-test",
+			},
+		},
+		{
+			path: "cmd/devtool/new_changelog_fragment.go",
+			want: []string{"new-changelog-fragment-test"},
+		},
+		{
+			path: "cmd/devtool/new_changelog_fragment_test.go",
+			want: []string{"new-changelog-fragment-test"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			var added []string
+			if !addNamedTargets(tt.path, func(targets ...string) { added = append(added, targets...) }) {
+				t.Fatalf("addNamedTargets(%q) = false, want true", tt.path)
+			}
+			slices.Sort(added)
+			slices.Sort(tt.want)
+			if diff := cmp.Diff(tt.want, added); diff != "" {
+				t.Fatalf("addNamedTargets(%q) = %v, want %v (-want +got):\n%s", tt.path, added, tt.want, diff)
+			}
+		})
+	}
+}
+
 func TestBrainCheckTargets(t *testing.T) {
 	for _, path := range []string{
 		"cmd/devtool/brain_check.go",

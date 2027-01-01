@@ -93,10 +93,6 @@ func (run *checkRun) report(message string) {
 }
 
 func (run *checkRun) checkShape() {
-	info, err := os.Stat(run.changelogDirectory)
-	if err != nil || !info.IsDir() {
-		return
-	}
 	for _, entry := range sortedDirectoryEntries(run.changelogDirectory) {
 		if entry.IsDir() && entry.Name() != heldDirectoryName {
 			run.report(
@@ -119,9 +115,6 @@ func (run *checkRun) checkShape() {
 }
 
 func (run *checkRun) checkFragmentNames(directory string) {
-	if _, err := os.Stat(directory); err != nil {
-		return
-	}
 	for _, entry := range sortedDirectoryEntries(directory) {
 		if !entry.Type().IsRegular() {
 			continue
@@ -158,8 +151,10 @@ func (run *checkRun) checkFragmentNames(directory string) {
 	}
 }
 
+var readDirectoryEntries = os.ReadDir
+
 func sortedDirectoryEntries(directory string) []os.DirEntry {
-	entries, err := os.ReadDir(directory)
+	entries, err := readDirectoryEntries(directory)
 	if err != nil {
 		return nil
 	}
@@ -195,14 +190,8 @@ func (run *checkRun) parseChangedStatus(content []byte) []changedEntry {
 
 func splitChangedLine(line string) (string, string) {
 	trimmed := strings.Trim(line, "\t")
-	if trimmed == "" {
-		return "", ""
-	}
-	status, changedPath, found := strings.Cut(trimmed, "\t")
-	if !found {
-		return status, ""
-	}
-	changedPath = strings.TrimRight(strings.TrimLeft(changedPath, "\t"), "\t")
+	status, changedPath, _ := strings.Cut(trimmed, "\t")
+	changedPath = strings.TrimLeft(changedPath, "\t")
 	return status, changedPath
 }
 
@@ -260,9 +249,6 @@ func (run *checkRun) checkPullRequestSlug(entries []changedEntry, options CheckO
 			continue
 		}
 		base := match[1]
-		if _, ignored := ignoredFragmentNames[base]; ignored {
-			continue
-		}
 		if !run.isRegularFile(filepath.Join(run.changelogDirectory, base)) {
 			continue
 		}

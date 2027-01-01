@@ -2,9 +2,11 @@ package changelog
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -119,6 +121,30 @@ func TestCheckShape(t *testing.T) {
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "changelog.d/held/sub/: no subdirectory below held/")
+	})
+	t.Run("reports violation summary count", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "432.feature.md", "note.md")
+		result := runCheck(t, CheckOptions{Root: dir})
+		assertCheckStatus(t, result, 1)
+		if !strings.Contains(result.stdout, "changelog: 2 violation(s) found") {
+			t.Fatalf("stdout = %q, want violation summary count", result.stdout)
+		}
+	})
+	t.Run("non-regular entry before malformed fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "0sub/entry.txt", "103.changed-x.md")
+		result := runCheck(t, CheckOptions{Root: dir})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "changelog.d/0sub/: only held/ may be a subdirectory")
+		assertCheckContains(t, result, "changelog.d/103.changed-x.md: does not match")
+	})
+	t.Run("ignored entry before malformed fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, ".gitkeep", "103.changed-x.md")
+		result := runCheck(t, CheckOptions{Root: dir})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "changelog.d/103.changed-x.md: does not match")
 	})
 }
 
@@ -406,18 +432,131 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		})
 		assertCheckStatus(t, result, 0)
 	})
+	t.Run("status form counts a tab-padded fragment path", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "432.added.md")
+		result := runCheck(t, CheckOptions{
+			Root:        dir,
+			ChangedFile: changedStatusFile(t, "A\tinternal/foo/foo.go", "A\t\tchangelog.d/432.added.md"),
+		})
+		assertCheckStatus(t, result, 0)
+	})
+	t.Run("blank changed line does not stop the code check", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t)
+		result := runCheck(t, CheckOptions{
+			Root:        dir,
+			ChangedFile: changedStatusFile(t, "", "A\tinternal/foo/foo.go"),
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "no changelog.d")
+	})
+	t.Run("untracked fragment counts alongside a code change", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "432.added.md")
+		result := runCheck(t, CheckOptions{
+			Root:        dir,
+			ChangedFile: changedStatusFile(t, "A\tinternal/foo/foo.go", "??\tchangelog.d/432.added.md"),
+		})
+		assertCheckStatus(t, result, 0)
+	})
+	t.Run("ignored fragment before added fragment keeps counting", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "README.md", "432.added.md")
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"A\tinternal/foo/foo.go",
+				"A\tchangelog.d/README.md",
+				"A\tchangelog.d/432.added.md",
+			),
+		})
+		assertCheckStatus(t, result, 0)
+	})
+	t.Run("non-markdown changed file does not count as a fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "432.changed.txt")
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"A\tinternal/foo/foo.go",
+				"A\tchangelog.d/432.changed.txt",
+			),
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "no changelog.d")
+	})
+	t.Run("slug check continues past a modified file", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "431.added.md")
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"M\tREADME.md",
+				"A\tchangelog.d/431.added.md",
+			),
+			PullRequest: "432",
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "not the pull-request number")
+	})
+	t.Run("slug check continues past a missing fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "431.added.md")
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"A\tchangelog.d/999.added.md",
+				"A\tchangelog.d/431.added.md",
+			),
+			PullRequest: "432",
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "not the pull-request number")
+	})
+	t.Run("slug check continues past a malformed fragment name", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t, "note.md", "431.added.md")
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"A\tchangelog.d/note.md",
+				"A\tchangelog.d/431.added.md",
+			),
+			PullRequest: "432",
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "not the pull-request number")
+	})
+	t.Run("fragment directory does not satisfy presence", func(t *testing.T) {
+		t.Parallel()
+		dir := newCheckFixture(t)
+		if err := os.MkdirAll(filepath.Join(dir, "changelog.d", "432.added.md"), 0o750); err != nil {
+			t.Fatalf("create fragment directory: %v", err)
+		}
+		result := runCheck(t, CheckOptions{
+			Root: dir,
+			ChangedFile: changedStatusFile(t,
+				"A\tinternal/foo/foo.go",
+				"A\tchangelog.d/432.added.md",
+			),
+		})
+		assertCheckStatus(t, result, 1)
+		assertCheckContains(t, result, "no changelog.d")
+	})
 	t.Run("unreadable held fragment fails", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() == 0 {
 			t.Skip("root can read mode-000 files")
 		}
-		dir := newCheckFixture(t, "held/432.added.md")
+		dir := newCheckFixture(t, "held/432.added.md", "held/zzz.bad.md")
 		if err := os.Chmod(filepath.Join(dir, "changelog.d", "held", "432.added.md"), 0o000); err != nil {
 			t.Fatalf("chmod fragment: %v", err)
 		}
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "cannot read fragment")
+		assertCheckContains(t, result, "changelog.d/held/zzz.bad.md: does not match")
 	})
 	t.Run("slug skips ignored fragments", func(t *testing.T) {
 		t.Parallel()
@@ -443,6 +582,39 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 			t.Fatalf("malformed name must not produce a slug violation: %q", result.stdout+result.stderr)
 		}
 	})
+}
+
+func TestParseChangedStatus(t *testing.T) {
+	t.Parallel()
+	run := &checkRun{}
+	entries := run.parseChangedStatus([]byte("A\tinternal/foo/foo.go\nM\tREADME.md\n"))
+	want := []changedEntry{
+		{status: "A", path: "internal/foo/foo.go"},
+		{status: "M", path: "README.md"},
+	}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("parseChangedStatus = %#v, want %#v", entries, want)
+	}
+	if len(run.violations) != 0 {
+		t.Fatalf("violations = %v, want none", run.violations)
+	}
+}
+
+func TestSortedDirectoryEntries(t *testing.T) {
+	directory := t.TempDir()
+	writeCheckFile(t, filepath.Join(directory, "fragment.md"), "x\n")
+	partialEntries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatalf("read fixture directory: %v", err)
+	}
+	previous := readDirectoryEntries
+	readDirectoryEntries = func(string) ([]os.DirEntry, error) {
+		return partialEntries, errors.New("partial read")
+	}
+	t.Cleanup(func() { readDirectoryEntries = previous })
+	if got := sortedDirectoryEntries(directory); got != nil {
+		t.Fatalf("sortedDirectoryEntries = %#v, want nil on read error", got)
+	}
 }
 
 func TestPresenceExemptLine(t *testing.T) {
