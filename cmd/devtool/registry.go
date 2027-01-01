@@ -286,6 +286,21 @@ var commands = []command{
 		},
 	},
 	{
+		name:                    "docs-linkcheck",
+		helpLine:                "  docs-linkcheck            Run the documentation link and YAML-example checks together.",
+		cancellationAware:       false,
+		cancelsChildrenOnSignal: false,
+		run: func(execution commandContext) int {
+			return runDocsLinkcheck(
+				execution.args,
+				execution.stdout,
+				execution.stderr,
+				execution.getenv,
+				workingDirectory,
+			)
+		},
+	},
+	{
 		name:                    "brain-check",
 		helpLine:                "  brain-check               Check the Operator brain's structural rules.",
 		cancellationAware:       false,
