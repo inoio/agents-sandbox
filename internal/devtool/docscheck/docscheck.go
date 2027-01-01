@@ -59,6 +59,23 @@ func Check(root string) ([]Violation, error) {
 		checker.pages[rel] = parsed
 		violations = append(violations, checker.checkLinks(rel, "docs", parsed)...)
 	}
+	goFiles, err := goSourceFiles(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range goFiles {
+		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, err
+		}
+		targets, err := parseGoDocTargets(rel, string(content))
+		if err != nil {
+			return nil, err
+		}
+		for _, target := range targets {
+			violations = append(violations, checker.checkGoTarget(rel, target)...)
+		}
+	}
 	for _, rel := range docsFiles {
 		violations = append(violations, checkTerminology(rel, checker.pages[rel].VisibleLines)...)
 	}

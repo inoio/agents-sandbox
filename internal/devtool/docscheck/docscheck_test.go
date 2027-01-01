@@ -398,6 +398,7 @@ See [Install]({% link install.md %}) and [Launcher]({% link configuration/launch
 	writeFixtureFile(tb, fixturePath(root, "docs/configuration/index.md"), "# Configuration\n")
 	writeFixtureFile(tb, fixturePath(root, "docs/configuration/launcher.md"), "# Launcher\n")
 	writeFixtureFile(tb, fixturePath(root, "docs/diagrams/arch.puml"), "@startuml\n@enduml\n")
+	writeFixtureFile(tb, fixturePath(root, "internal/fixture/fixture.go"), checkFixtureGo)
 	writeFixtureFile(tb, fixturePath(root, "docs/troubleshooting.md"), "# Troubleshooting\n\n## Docker not running\n")
 	return root
 }
