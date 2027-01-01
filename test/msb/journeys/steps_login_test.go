@@ -78,6 +78,17 @@ func TestStepBrowserReturnsToCallbackReportsAnUnreadableAnswer(t *testing.T) {
 	}
 }
 
+func TestStepBrowserReturnsToCallbackRequiresALoginLink(t *testing.T) {
+	t.Parallel()
+	c := &Context{TB: t, Agent: piAgentName, Harness: Harnesses[piAgentName]}
+
+	err := StepBrowserReturnsToCallback().Run(c)
+
+	if err == nil || !strings.Contains(err.Error(), "no login link on the context") {
+		t.Errorf("error = %v, want the missing login link named", err)
+	}
+}
+
 func TestStepAssertLoginLinkOpenedRequiresTheConfiguredCallbackPort(t *testing.T) {
 	t.Parallel()
 	linkWithPort := func(port string) string {
