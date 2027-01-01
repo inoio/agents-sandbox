@@ -244,22 +244,30 @@ PR 1 tests and journey:
   names below `.localhost`, and decimal/hex IP spellings that are not dotted-quad addresses. Classify a parsed URL as
   `remote` (plain DNS), `vm-loopback` (`localhost`, `127.0.0.0/8`, `::1`), or `host-gateway`
   (`host.microsandbox.internal`).
-- **Remote.** `https` with a plain DNS name; no userinfo, query, fragment or non-reviewed path shape. Reviewed API
-  paths are preselected; other paths use the existing `unreviewedEndpoint` flow (host named, asked at every import,
-  never preselected by a saved pattern, refused without a terminal). A literal `apiKey` becomes a host-scoped msb
+- **Remote.** `https` with a plain DNS name; no userinfo, query, fragment or non-reviewed path shape. A reviewed URL
+  path is empty, `/`, a trailing-`/` one of those, or a path whose every segment is plain `A-Za-z0-9._~-` spelling and
+  that carries no token-shaped segment (`mayHoldToken`); reviewed paths keep the endpoint preselected when the host is
+  reviewed, other paths use the existing `unreviewedEndpoint` flow (host named, asked at every import, never
+  preselected by a saved pattern, refused without a terminal), which pi's custom providers always hit for the host
+  clause. `http:` to any host but the explicit gateway refuses
+  (pi would send the conversation unencrypted). A literal `apiKey` becomes a host-scoped msb
   secret; a `${NAME}`/`$NAME` reference uses the declaration or existing secret offer. On an explicit port other than
   443, a literal or an undeclared reference refuses as `credential-endpoint-port` (the runtime substitutes only on
   443).
 - **VM loopback.** `localhost`/`127.*`/`::1` points at the VM, not the host. Leave such `baseUrl`/`url` values out
-  with a note naming the VM loopback; never rewrite them to the host gateway.
+  with a note naming the VM loopback and pointing at the explicit gateway spelling; never rewrite them to the host
+  gateway. A provider credential whose only endpoint is such a URL refuses: no reviewed endpoint exists to scope or
+  substitute it.
 - **Host gateway.** Only an explicit `http://host.microsandbox.internal:<port>` (or `https`, no userinfo/query/
   fragment, empty or reviewed API path) is accepted as a reviewed endpoint, with a summary note that it requires
-  `network.profile: [public, host]`. Never rewrite another host to it.
+  `network.profile: [public, host]` (docs/configuration/networking.md; the note travels on the line's reason, so the
+  line does not collapse). Never rewrite another host to it.
 - **Local credentials.** On the host-gateway route only an exact reviewed dummy literal is accepted as plain text:
-  `ollama`, taken from the Ollama example in pi 1.12.0 `docs/models.md` (pin the constant and source in a test; no
-  other dummy literals). Never make it an msb secret. A real key, a `$NAME`/`${NAME}` reference, `$$`/`$!` escape,
-  or a leading-`!` command on a local route refuses regardless of port. Never substitute a secret on the host gateway
-  route.
+  `ollama`, taken from the Ollama example in pi 1.12.0 `docs/models.md` (`baseUrl`
+  `http://localhost:11434/v1`, `apiKey` `"ollama"`; the plan's acceptance rewrites the endpoint to the explicit
+  gateway spelling the user must make themselves). Never make it an msb secret. A real key, a `$NAME`/`${NAME}`
+  reference, `$$`/`$!` escape, or a leading-`!` command on a local route refuses regardless of port. Never substitute
+  a secret on the host gateway route.
 - **`authHeader` scoping.** Pin the exact header pi uses from the pinned pi-ai source. With `authHeader: true` the key
   is sent as `Authorization: Bearer`; an `authHeader`-carried key needs an unlimited secret declaration (no
   `header_fields`), matching the contract's rule that a key sent in any header needs an unlimited declaration. A
@@ -272,23 +280,78 @@ PR 1 tests and journey:
 
 ### PR 2 — `models.json` custom provider core and pi tokenizer
 
-- Share only pi's config-value tokenizer with read-back: refuse a leading `!` before parsing; unescape `$$`/`$!` when
-  storing a literal credential (refusing a mixed literal/reference value with a literal token piece); `$NAME`/
-  `${NAME}` references use declarations or the secret offer; no read-back short-value heuristic.
+- Share pi's config-value tokenizer with read-back: its implementation lives in read-back
+  (`internal/sandbox/readback/pi_config_value.go`, exported as `ParsePiConfigValue`/`PiUnescape`) and the transfer uses
+  it for `apiKey` (PR 2) and later `headers` values (PR 3). The transfer refuses a leading `!` before any other part of
+  the decision (pi runs it as a shell command where it loads it, pi 1.12.0
+  `dist/core/resolve-config-value.js`); it unescapes `$$`/`$!` when storing a literal credential and refuses a mixed
+  literal/reference value whose literal piece is an opaque token run (32 reference-free characters);
+  `$NAME`/`${NAME}` references (whole-value templates pi interpolates from the VM environment, whose expanded text is
+  exactly the secret's placeholder for `EnvVar`) use the declarations or the existing secret offer: the seed creates a
+  secret named `EnvVar` from the host variable of that name and the config keeps the reference as written. No
+  read-back credential heuristic (short-value, name-based) is used on the transfer side.
 - Add `.pi/agent/models.json` to the `ConfigUnit` (`Managed` stays `settings.json`; `ProviderKey: "providers"`;
   credential store `.pi/agent/auth.json`). `HostFiles` must enumerate strict unit members the drop-in `ProvisionRules`
-  intentionally exclude (`models.json` here, `mcp.json` in PR 4); a test pins that raw `provision-host-config: true`
-  still does not copy them. `$schema` drops from every member through `DropState`. Keep explicit `ReadBackPaths` and
-  `ProvisionRules`.
-- Rows: provider id (plain grammar), `name`, `baseUrl`, `api`, `apiKey`, `authHeader`, chat model `id`/`name`/`input`/
-  `cost`/`contextWindow`/`maxTokens`/`reasoning`/`thinkingLevelMap`/`promptCache`/`inputLimits`; apply the endpoint,
-  secret, local and `authHeader` rules above. A built-in provider id with an off-host `baseUrl` is refused with or
-  without `apiKey` (stored login/env credentials take precedence); suggest a new provider id. A same-host URL keeps the
-  built-in default reviewed.
+  intentionally exclude (`models.json` here, `mcp.json` in PR 4): under the strict switch it reads each unit member the
+  agent dir's rules do not select, with the same over-cap clamp as rule-selected members; a test pins that raw
+  `provision-host-config: true` still does not copy `models.json` (pi's provision rules name it nowhere). `$schema`
+  drops from the root through `DropState`. Keep explicit `ReadBackPaths` and `ProvisionRules`.
+- Provider id grammar: `^[a-z][a-z0-9_-]{0,49}$` (every pi built-in spelling fits). Wrong spellings and ids with a
+  token-shaped run refuse, as does a second id that derives the same `<ID>_API_KEY` (`ReasonCredentialConflict`). The
+  id row decides the entry container; wrong kinds refuse.
+- Rows: provider id, `name` (printable display name of at most 64 runes, opencode2's `displayNameAllowed`), `baseUrl`,
+  `api`, `apiKey`, `authHeader`, chat model `id`/`name`/`api`/`input`/`cost` (members `input`/`output`/`cacheRead`/
+  `cacheWrite`/`imageOutput` as numbers from 0; `cost.tiers` left out with a reason)/`contextWindow`/`maxTokens`
+  (both positive numbers at most 2^53-1)/`reasoning`/`thinkingLevelMap` (identified by the seven level names pi reads;
+  values are plain strings that are no opaque run, or null)/`promptCache` (`short`/`long` positive seconds)/
+  `inputLimits` (`maxRequestBytes` and the `images` counts and the `resize` limits: positive integers,
+  `jpegQuality` at most 100); apply the endpoint, secret, local and `authHeader` rules above. A `models` array is one
+  setting part; an element typed `image` or `classifier` refuses it whole with a reason, and an element typed `chat` or
+  typed nothing is a chat model.
+  - **`api` vocabulary.** `api` (provider-level and chat-model-level, same row) admits pi-ai 1.12.0's
+    `BUILTIN_APIS` (`dist/compat.js`) restricted to the chat APIs that run from a `baseUrl`+`apiKey` pair:
+    `anthropic-messages`, `openai-completions`, `openai-responses`, `mistral-conversations`, `google-generative-ai`.
+    Any other value is a word agents-sandbox has not reviewed: asked at every import, value withheld
+    (`unknownWordEffect`), never copied silently; wrong kinds refuse.
+  - **Built-in reroutes.** A built-in id keeps its built-in models unless `models` entries replace them; the transfer
+    pins the built-in default `baseUrl` hosts it can know from pi-ai 1.12.0 (`dist/providers/*.js`, one sorted
+    constant in `pi_policy.go`, tested against the id list). A `baseUrl` on such an id is reviewed only when its host
+    equals the pinned default and its path is a reviewed API path; any other host on a built-in id refuses with or
+    without `apiKey` (stored login/env credentials take precedence) and the refusal says to use a new provider id.
+    A built-in id without a pinned default host (bedrock, azure, vertex, the cloudflare gateways, the openrouter- and
+    typesafe-shaped ones, radius, opencode and opencode-go) refuses both the `baseUrl` and a credential, because the
+    transfer cannot name the host the endpoint would move away from.
+- `apiKey` decisions, per provider entry:
+  - the endpoint host is the `baseUrl`'s host when the entry spells one the grammar admits, else the pinned default for
+    a built-in id, else absent: a custom provider without a usable `baseUrl` refuses its credential (pi registers no
+    such provider) with no secret offer;
+  - a literal stores as an msb secret scoped to the endpoint host, unlimited (`KeyHeaders` nil): pi-ai carries
+    `config.apiKey` in the API's own header (`x-api-key` for anthropic-messages, `Authorization` for the openai ones,
+    pi 1.12.0 `withConfiguredAuth` and the per-API auth handling), so a key may travel in any header and needs a
+    declaration without `header_fields`; a header-scoped declaration of the same name refuses and names the headers it
+    must cover (`headerLimitMeaning`);
+  - `authHeader: true` sends the resolved key as `Authorization: Bearer` (pi 1.12.0 `withConfiguredAuth`) beside the
+    API's own header, so it changes nothing about the unlimited rule above; the entry's own credential row already
+    decides whether `authHeader` has a key to resolve;
+  - a whole-value `$NAME`/`${NAME}` reference is authorized only when a declaration reaches the endpoint host with an
+    unlimited scope; undeclared, `missingSecret` refuses it (`ReasonDependencyMissing`) or the offer creates the secret
+    from the host variable of that name, and the config keeps the reference as written;
+  - on an explicit remote port other than 443 a literal or an undeclared reference refuses as `credential-endpoint-port`
+    (the runtime substitutes only on 443, `uninterceptedPortEndpoint`);
+  - loopback routes and the host gateway take the rules of the "Loopback and host-gateway endpoints" section: exactly
+    the reviewed dummy literal `ollama` travels as plain text on an explicit host-gateway endpoint, and every other
+    local credential refuses regardless of port.
 - Cross-file checks use `UnitDocuments` for `defaultProvider`, `enabledModels`, `modelThinkingLevels` and
-  provider-qualified `defaultModel` references to providers left out of `models.json`; a provider not built in and not
-  imported leaves the selector out with the provider named. A selector naming a provider imported in `models.json` is
-  accepted.
+  provider-qualified `defaultModel` references: a provider id pi does not build in is accepted by a selector only when
+  some unit document declares it under `providers` (the documents the walk sees carry each member's own left-outs), and
+  a selector naming a provider nobody declares is left out with the provider named. A provider whose entry survives
+  its file's left-outs, even as a bare entry, keeps its selectors: pi then treats an unresolvable selector as no
+  startup model, exactly as it does on the host.
+- Fixed out with reasons, so the file still imports without them: provider `headers` (PR 3 reviews literal headers),
+  provider `compat`, provider `oauth` (`radius`), `modelOverrides`/`imageModelOverrides`/`classifierModelOverrides`
+  (per-model `headers` and `compat` with them), chat-model `headers` and `baseUrl`, `samplingParams`/
+  `samplingParamsByThinkingLevel`, image and classifier `models` entries, and `cost.tiers`. Image/classifier entries
+  refuse the whole `models` part, since an entry cannot be left out of an array by path.
 - Tests: tokenizer grammar for every literal/reference/escape/command form; provider and model reroute cases with and
   without `apiKey`; `$schema` dropped; local gateway dummy literal, loopback leave-out, real key/reference refusal,
   port-443 refusal, `authHeader` scoping; cross-file selector cases; `HostFiles` includes models.json only under strict
