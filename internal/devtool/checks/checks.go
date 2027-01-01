@@ -90,6 +90,7 @@ type waiter struct {
 	ctx      context.Context
 	options  Options
 	runner   gh.Runner
+	monitor  *Monitor
 	sleeper  poll.Sleeper
 	stdout   io.Writer
 	stderr   io.Writer
@@ -114,6 +115,7 @@ func Wait(
 		ctx:      ctx,
 		options:  options,
 		runner:   deps.GH,
+		monitor:  NewMonitor(deps.GH),
 		sleeper:  deps.Sleeper,
 		stdout:   stdout,
 		stderr:   stderr,
@@ -126,10 +128,11 @@ func Wait(
 
 func (w *waiter) run() int {
 	for {
-		if !w.waitForHead() {
+		ref, ok := w.waitForHead()
+		if !ok {
 			return 1
 		}
-		result := checksVerdict(w.ctx, w.options, w.runner, w.deadline)
+		result := checksVerdict(w.ctx, w.options, w.monitor, ref, w.deadline)
 		if result.kind == verdictPending {
 			w.backoff.Reset()
 			if w.retry(
@@ -156,7 +159,7 @@ func (w *waiter) run() int {
 			}
 			return 1
 		}
-		retry, passed := w.settle(result)
+		retry, passed := w.settle(result, ref)
 		if retry {
 			continue
 		}
@@ -167,9 +170,9 @@ func (w *waiter) run() int {
 	}
 }
 
-func (w *waiter) waitForHead() bool {
+func (w *waiter) waitForHead() (gh.PullRequestRef, bool) {
 	for {
-		head, err := readHead(w.ctx, w.runner, w.deadline, w.options.PullRequest)
+		ref, err := readRef(w.ctx, w.runner, w.deadline, w.options.PullRequest)
 		if err != nil {
 			delay := w.backoff.Next()
 			if !w.retry(
@@ -180,26 +183,26 @@ func (w *waiter) waitForHead() bool {
 					wholeSeconds(delay),
 				),
 			) {
-				return false
+				return gh.PullRequestRef{}, false
 			}
 			continue
 		}
-		if head != w.headSHA {
+		if ref.HeadSHA != w.headSHA {
 			fmt.Fprintf(
 				w.stderr,
 				"wait-for-checks: PR #%d head is %s, not %s; wait for the push to be visible\n",
 				w.options.PullRequest,
-				head,
+				ref.HeadSHA,
 				w.headSHA,
 			)
-			return false
+			return gh.PullRequestRef{}, false
 		}
-		return true
+		return ref, true
 	}
 }
 
-func (w *waiter) settle(result verdict) (bool, bool) {
-	headAfter, err := readHead(w.ctx, w.runner, w.deadline, w.options.PullRequest)
+func (w *waiter) settle(result verdict, ref gh.PullRequestRef) (bool, bool) {
+	refAfter, err := readRef(w.ctx, w.runner, w.deadline, w.options.PullRequest)
 	if err != nil {
 		delay := w.backoff.Next()
 		return w.retry(
@@ -211,13 +214,23 @@ func (w *waiter) settle(result verdict) (bool, bool) {
 			),
 		), false
 	}
-	if headAfter != w.headSHA {
+	if refAfter.HeadSHA != w.headSHA {
 		fmt.Fprintf(
 			w.stderr,
 			"wait-for-checks: PR #%d head moved from %s to %s during the wait; rerun for the new head\n",
 			w.options.PullRequest,
 			w.headSHA,
-			headAfter,
+			refAfter.HeadSHA,
+		)
+		return false, false
+	}
+	if refAfter.BaseRef != ref.BaseRef {
+		fmt.Fprintf(
+			w.stderr,
+			"wait-for-checks: PR #%d base moved from %s to %s during the wait; rerun for the new base\n",
+			w.options.PullRequest,
+			ref.BaseRef,
+			refAfter.BaseRef,
 		)
 		return false, false
 	}
@@ -279,78 +292,56 @@ func wholeSeconds(duration time.Duration) int64 {
 	return int64(duration / time.Second)
 }
 
-func readHead(
+func readRef(
 	ctx context.Context,
 	runner gh.Runner,
 	deadline poll.Deadline,
 	pr int,
-) (string, error) {
+) (gh.PullRequestRef, error) {
 	childCtx, cancel := context.WithTimeout(ctx, deadline.ChildBudget())
 	defer cancel()
-	value, err := gh.PullRequestHead(childCtx, runner, pr)
+	ref, err := gh.PullRequestHeadAndBase(childCtx, runner, pr)
 	if err != nil {
-		return "", err
+		return gh.PullRequestRef{}, err
 	}
-	head := strings.NewReplacer("\r", "", "\n", "").Replace(value)
-	if head == "" {
-		return "", errors.New("empty head")
+	ref.HeadSHA = strings.ToLower(strings.NewReplacer("\r", "", "\n", "").Replace(ref.HeadSHA))
+	ref.BaseRef = strings.NewReplacer("\r", "", "\n", "").Replace(ref.BaseRef)
+	if ref.HeadSHA == "" {
+		return gh.PullRequestRef{}, errors.New("empty head")
 	}
-	return head, nil
-}
-
-func runChecksRead(
-	ctx context.Context,
-	options Options,
-	runner gh.Runner,
-	deadline poll.Deadline,
-	required bool,
-) (string, error) {
-	args := []string{"pr", "checks", strconv.Itoa(options.PullRequest)}
-	if required {
-		args = append(args, "--required")
+	if ref.BaseRef == "" {
+		return gh.PullRequestRef{}, errors.New("empty base branch")
 	}
-	args = append(args, "--json", "name,bucket,startedAt")
-	childCtx, cancel := context.WithTimeout(ctx, deadline.ChildBudget())
-	defer cancel()
-	return runner.Run(childCtx, args...)
+	return ref, nil
 }
 
 func checksVerdict(
 	ctx context.Context,
 	options Options,
-	runner gh.Runner,
+	monitor *Monitor,
+	ref gh.PullRequestRef,
 	deadline poll.Deadline,
 ) verdict {
-	var allOutput, requiredOutput string
-	if options.RequiredOnly {
-		output, err := runChecksRead(ctx, options, runner, deadline, true)
-		if err != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
-			return errorVerdict()
-		}
-		allOutput = output
-		requiredOutput = output
-	} else {
-		output, err := runChecksRead(ctx, options, runner, deadline, false)
-		if err != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
-			return errorVerdict()
-		}
-		allOutput = output
-		required, err := runChecksRead(ctx, options, runner, deadline, true)
-		if err != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
-			return errorVerdict()
-		}
-		requiredOutput = required
-	}
-	all, err := parseChecks(allOutput)
+	childCtx, cancel := context.WithTimeout(ctx, deadline.ChildBudget())
+	defer cancel()
+	snapshot, err := monitor.Snapshot(childCtx, options.PullRequest, ref.BaseRef)
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
 		return errorVerdict()
 	}
-	required, _ := parseChecks(requiredOutput)
-	return evaluateVerdict(all, required, options.RequiredOnly)
+	if snapshot.Required == RequiredFail {
+		return verdict{kind: verdictFail, advisory: nil, failed: snapshot.FailedRequired}
+	}
+	if snapshot.Required == RequiredPending {
+		return pendingVerdict()
+	}
+	if !options.RequiredOnly && snapshot.AnyPending {
+		return pendingVerdict()
+	}
+	if options.RequiredOnly {
+		return verdict{kind: verdictPass, advisory: nil, failed: nil}
+	}
+	return verdict{kind: verdictPass, advisory: snapshot.AdvisoryFailed, failed: nil}
 }
 
 // LatestBucket reads the latest bucket for the named check at the pull
@@ -465,48 +456,4 @@ func candidateSupersedes(candidate, existing string) bool {
 		return false
 	}
 	return candidate >= existing
-}
-
-func evaluateVerdict(all, required []check, requiredOnly bool) verdict {
-	allLatest := latestChecks(all)
-	requiredLatest := latestChecks(required)
-	if len(requiredLatest) == 0 {
-		// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
-		return errorVerdict()
-	}
-	requiredNames := make(map[string]struct{}, len(requiredLatest))
-	failed := make([]string, 0)
-	for _, entry := range requiredLatest {
-		requiredNames[entry.Name] = struct{}{}
-		if entry.Bucket == bucketFail || entry.Bucket == bucketCancel {
-			failed = append(failed, entry.Name)
-		}
-	}
-	if len(failed) > 0 {
-		return verdict{kind: verdictFail, advisory: nil, failed: failed}
-	}
-	for _, entry := range allLatest {
-		if entry.Bucket == bucketPending {
-			return pendingVerdict()
-		}
-	}
-	for _, entry := range requiredLatest {
-		if entry.Bucket == bucketPending {
-			return pendingVerdict()
-		}
-	}
-	if requiredOnly {
-		return verdict{kind: verdictPass, advisory: nil, failed: nil}
-	}
-	advisory := make([]string, 0)
-	for _, entry := range allLatest {
-		if entry.Bucket != bucketFail && entry.Bucket != bucketCancel {
-			continue
-		}
-		if _, isRequired := requiredNames[entry.Name]; isRequired {
-			continue
-		}
-		advisory = append(advisory, entry.Name+"="+entry.Bucket)
-	}
-	return verdict{kind: verdictPass, advisory: advisory, failed: nil}
 }

@@ -5,10 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,16 +53,13 @@ type ghReply struct {
 }
 
 type fakeGH struct {
-	calls            []string
-	headReplies      []ghReply
-	allReplies       []ghReply
-	requiredReplies  []ghReply
-	headFallback     *ghReply
-	allFallback      *ghReply
-	requiredFallback *ghReply
-	lastAll          ghReply
-	hasLastAll       bool
-	defaultHead      string
+	refReplies     []ghReply
+	rulesReplies   []ghReply
+	checksReplies  []ghReply
+	refFallback    *ghReply
+	rulesFallback  *ghReply
+	checksFallback *ghReply
+	calls          []string
 }
 
 func (g *fakeGH) Run(_ context.Context, args ...string) (string, error) {
@@ -72,60 +67,26 @@ func (g *fakeGH) Run(_ context.Context, args ...string) (string, error) {
 	g.calls = append(g.calls, call)
 	switch {
 	case len(args) >= 2 && args[0] == "pr" && args[1] == "view":
-		reply := g.nextHead()
-		return reply.stdout, reply.err
+		return g.next(&g.refReplies, g.refFallback, call)
+	case len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/rules/branches/"):
+		return g.next(&g.rulesReplies, g.rulesFallback, call)
 	case len(args) >= 2 && args[0] == "pr" && args[1] == "checks":
-		required := slices.Contains(args, "--required")
-		if required {
-			reply := g.nextRequired()
-			return reply.stdout, reply.err
-		}
-		reply := g.nextAll()
-		g.lastAll = reply
-		g.hasLastAll = true
-		return reply.stdout, reply.err
+		return g.next(&g.checksReplies, g.checksFallback, call)
 	default:
-		return "", fmt.Errorf("unexpected gh call: %s", call)
+		return "", errors.New("unexpected gh call: " + call)
 	}
 }
 
-func (g *fakeGH) nextHead() ghReply {
-	if len(g.headReplies) > 0 {
-		reply := g.headReplies[0]
-		g.headReplies = g.headReplies[1:]
-		return reply
+func (g *fakeGH) next(replies *[]ghReply, fallback *ghReply, call string) (string, error) {
+	if len(*replies) > 0 {
+		reply := (*replies)[0]
+		*replies = (*replies)[1:]
+		return reply.stdout, reply.err
 	}
-	if g.headFallback != nil {
-		return *g.headFallback
+	if fallback != nil {
+		return fallback.stdout, fallback.err
 	}
-	return ghReply{stdout: fmt.Sprintf(`{"headRefOid":%q}`, g.defaultHead)}
-}
-
-func (g *fakeGH) nextAll() ghReply {
-	if len(g.allReplies) > 0 {
-		reply := g.allReplies[0]
-		g.allReplies = g.allReplies[1:]
-		return reply
-	}
-	if g.allFallback != nil {
-		return *g.allFallback
-	}
-	return ghReply{err: errors.New("unexpected all-checks call")}
-}
-
-func (g *fakeGH) nextRequired() ghReply {
-	if len(g.requiredReplies) > 0 {
-		reply := g.requiredReplies[0]
-		g.requiredReplies = g.requiredReplies[1:]
-		return reply
-	}
-	if g.requiredFallback != nil {
-		return *g.requiredFallback
-	}
-	if g.hasLastAll {
-		return g.lastAll
-	}
-	return ghReply{err: errors.New("unexpected required-checks call")}
+	return "", errors.New("unexpected gh call: " + call)
 }
 
 func checksJSON(entries ...string) string {
@@ -134,15 +95,35 @@ func checksJSON(entries ...string) string {
 
 func checkEntry(name, bucket, startedAt string) string {
 	if startedAt == "" {
-		return fmt.Sprintf(`{"name":%q,"bucket":%q}`, name, bucket)
+		return `{"name":` + quote(name) + `,"bucket":` + quote(bucket) + `}`
 	}
-	return fmt.Sprintf(`{"name":%q,"bucket":%q,"startedAt":%q}`, name, bucket, startedAt)
+	return `{"name":` + quote(name) + `,"bucket":` + quote(bucket) + `,"startedAt":` + quote(startedAt) + `}`
+}
+
+func quote(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}
+
+func refReply(head, base string) ghReply {
+	return ghReply{stdout: `{"headRefOid":` + quote(head) + `,"baseRefName":` + quote(base) + `}`}
+}
+
+func rulesReplyFor(contexts ...string) ghReply {
+	entries := make([]string, len(contexts))
+	for index, check := range contexts {
+		entries[index] = `{"context":` + quote(check) + `}`
+	}
+	return ghReply{stdout: `[{"type":"required_status_checks","parameters":{"required_status_checks":[` +
+		strings.Join(entries, ",") + `]}}]`}
 }
 
 func newWaitHarness() (*fakeGH, *fakeClock, *recordingSleeper) {
+	ref := refReply(testHead, "main")
+	rules := rulesReplyFor("lint")
+	fake := &fakeGH{refFallback: &ref, rulesFallback: &rules}
 	clock := &fakeClock{now: time.Unix(1000, 0)}
 	sleeper := &recordingSleeper{clock: clock}
-	fake := &fakeGH{defaultHead: testHead}
 	return fake, clock, sleeper
 }
 
@@ -186,236 +167,44 @@ func runWait(
 	return status, stdout.String(), stderr.String()
 }
 
-func TestWaitPass(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("lint", "pass", ""))}
+func allPass() ghReply {
+	return ghReply{stdout: checksJSON(checkEntry("lint", "pass", ""))}
+}
 
-	t.Run("passes on the first poll", func(t *testing.T) {
+func TestWaitPass(t *testing.T) {
+	t.Run("passes on first poll and reads ref rules and all checks", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{passAll}
+		fake.checksReplies = []ghReply{allPass()}
 
 		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
 
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		if status != 0 || stderr != "" {
+			t.Fatalf("status/stderr = %d/%q, want 0/empty", status, stderr)
 		}
 		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+			t.Fatalf("stdout = %q", stdout)
 		}
-		if len(sleeper.sleeps) != 0 {
-			t.Errorf("sleeps = %v, want none", sleeper.sleeps)
-		}
-		for _, want := range []string{
-			"pr view 42 --json headRefOid",
+		wantCalls := []string{
+			"pr view 42 --json headRefOid,baseRefName",
+			"api repos/{owner}/{repo}/rules/branches/main",
 			"pr checks 42 --json name,bucket,startedAt",
-			"pr checks 42 --required --json name,bucket,startedAt",
-		} {
-			if !slices.Contains(fake.calls, want) {
-				t.Errorf("calls = %v, want %q", fake.calls, want)
+			"pr view 42 --json headRefOid,baseRefName",
+		}
+		if diff := cmp.Diff(wantCalls, fake.calls); diff != "" {
+			t.Fatalf("calls (-want +got):\n%s", diff)
+		}
+		for _, call := range fake.calls {
+			if strings.Contains(call, "--required") {
+				t.Errorf("calls = %v, want no --required", fake.calls)
 			}
 		}
-		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt --watch") ||
-			strings.Contains(strings.Join(fake.calls, " "), "--watch") {
-			t.Errorf("calls = %v, want no --watch", fake.calls)
-		}
-		if len(fake.calls) != 4 {
-			t.Errorf("calls = %v, want head, checks, required, head re-read", fake.calls)
-		}
 	})
 
-	t.Run("skipping counts as pass", func(t *testing.T) {
+	t.Run("waits for pending required check and caches rules context", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("lint", "pass", ""),
-			checkEntry("docs", "skipping", ""),
-		)}}
-
-		status, stdout, _ := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0", status)
-		}
-		if !strings.Contains(stdout, "checks: all pass at "+testHead) {
-			t.Errorf("stdout = %q", stdout)
-		}
-	})
-}
-
-func TestWaitAdvisory(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("lint", "pass", ""))}
-
-	t.Run("advisory failure names the advisory check", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("aaa-pass", "pass", ""),
-			checkEntry("lint", "pass", ""),
-			checkEntry("codecov/patch", "fail", ""),
-		)}}
-		fake.requiredReplies = []ghReply{passAll}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		want := "checks: required checks pass at " + testHead + "; advisory: codecov/patch=fail\n"
-		if stdout != want {
-			t.Errorf("stdout = %q, want %q", stdout, want)
-		}
-		if strings.Contains(stderr, "a check failed") {
-			t.Errorf("stderr = %q, want no failure", stderr)
-		}
-	})
-
-	t.Run("canceled advisory is named and ignored", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("lint", "pass", ""),
-			checkEntry("publish", "cancel", ""),
-		)}}
-		fake.requiredReplies = []ghReply{passAll}
-
-		status, stdout, _ := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0", status)
-		}
-		if !strings.Contains(stdout, "advisory: publish=cancel") {
-			t.Errorf("stdout = %q, want canceled advisory named", stdout)
-		}
-	})
-
-	t.Run("canceled required check fails", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(checkEntry("lint", "cancel", ""))}}
-		fake.requiredReplies = []ghReply{{stdout: checksJSON(checkEntry("lint", "cancel", ""))}}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
-		}
-		if stdout != "" {
-			t.Errorf("stdout = %q, want empty", stdout)
-		}
-		if !strings.Contains(stderr, "a check failed at "+testHead+": lint") {
-			t.Errorf("stderr = %q, want failed check line", stderr)
-		}
-		if len(sleeper.sleeps) != 0 {
-			t.Errorf("sleeps = %v, want no retry after a final failure", sleeper.sleeps)
-		}
-	})
-
-	t.Run("fail wins over pending", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("slow", "pending", ""),
-			checkEntry("test", "fail", ""),
-		)}}
-
-		status, _, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
-		}
-		if !strings.Contains(stderr, "a check failed at "+testHead+": test") {
-			t.Errorf("stderr = %q", stderr)
-		}
-	})
-}
-
-func TestWaitLatestSelection(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("lint", "pass", ""))}
-
-	t.Run("latest per name wins", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("lint", "cancel", "2026-12-17T18:00:00Z"),
-			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
-		)}}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
-		}
-	})
-
-	t.Run("equal non-empty startedAt keeps the later entry", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{{stdout: checksJSON(
-			checkEntry("lint", "cancel", "2026-12-17T19:00:00Z"),
-			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
-		)}}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
-		}
-	})
-
-	t.Run("empty startedAt is newest", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{
-			{stdout: checksJSON(
-				checkEntry("lint", "cancel", "2026-12-17T18:00:00Z"),
-				checkEntry("lint", "pending", ""),
-			)},
-			passAll,
-		}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
-		}
-		if diff := cmp.Diff([]time.Duration{30 * time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want one 30s poll (-want +got):\n%s", sleeper.sleeps, diff)
-		}
-	})
-
-	t.Run("advisory pending waits before passing", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{
-			{stdout: checksJSON(
-				checkEntry("lint", "pass", ""),
-				checkEntry("mutation (changed lines)", "pending", ""),
-			)},
-			{stdout: checksJSON(
-				checkEntry("lint", "pass", ""),
-				checkEntry("mutation (changed lines)", "pass", ""),
-			)},
-		}
-		fake.requiredReplies = []ghReply{passAll, passAll}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if !strings.Contains(stderr, "checks pending; retrying in 30s") {
-			t.Errorf("stderr = %q, want pending diagnostic", stderr)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
-		}
-	})
-
-	t.Run("required check pending during the read retries", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{passAll, passAll}
-		fake.requiredReplies = []ghReply{
+		fake.checksReplies = []ghReply{
 			{stdout: checksJSON(checkEntry("lint", "pending", ""))},
-			passAll,
+			allPass(),
 		}
 
 		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
@@ -430,44 +219,153 @@ func TestWaitLatestSelection(t *testing.T) {
 			t.Errorf("stdout = %q", stdout)
 		}
 		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
+		}
+		ruleCalls := 0
+		for _, call := range fake.calls {
+			if strings.Contains(call, "/rules/branches/") {
+				ruleCalls++
+			}
+		}
+		if ruleCalls != 1 {
+			t.Errorf("rules calls = %d, want 1 cached", ruleCalls)
 		}
 	})
 }
 
-func TestWaitRequiredOnly(t *testing.T) {
-	t.Run("reads only required checks and skips advisory waits", func(t *testing.T) {
+func TestWaitAdvisory(t *testing.T) {
+	t.Run("advisory failure is reported on the success line", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.requiredReplies = []ghReply{{stdout: checksJSON(checkEntry("lint", "pass", ""))}}
-		fake.allReplies = []ghReply{{stdout: checksJSON(
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
 			checkEntry("lint", "pass", ""),
-			checkEntry("mutation (changed lines)", "pending", ""),
+			checkEntry("codecov/patch", "fail", ""),
 		)}}
 
-		status, stdout, stderr := runWait(t, Options{RequiredOnly: true}, fake, clock, sleeper)
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
 
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
 		}
+		want := "checks: required checks pass at " + testHead + "; advisory: codecov/patch=fail\n"
+		if stdout != want {
+			t.Fatalf("stdout = %q, want %q", stdout, want)
+		}
+	})
+
+	t.Run("advisory cancel is reported as advisory", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "pass", ""),
+			checkEntry("codecov/patch", "cancel", ""),
+		)}}
+
+		status, stdout, _ := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 || stdout != "checks: required checks pass at "+testHead+"; advisory: codecov/patch=cancel\n" {
+			t.Fatalf("status/stdout = %d/%q", status, stdout)
+		}
+	})
+
+	t.Run("advisory pending waits in default mode", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{
+			{stdout: checksJSON(
+				checkEntry("lint", "pass", ""),
+				checkEntry("mutation (changed lines)", "pending", ""),
+			)},
+			{stdout: checksJSON(
+				checkEntry("lint", "pass", ""),
+				checkEntry("mutation (changed lines)", "pass", ""),
+			)},
+		}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "checks pending; retrying in 30s") {
+			t.Errorf("stderr = %q, want pending diagnostic", stderr)
+		}
+	})
+
+	t.Run("required-only ignores advisory pending and failures", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "pass", ""),
+			checkEntry("mutation (changed lines)", "pending", ""),
+			checkEntry("codecov/patch", "fail", ""),
+		)}}
+
+		status, stdout, stderr := runWait(
+			t,
+			Options{RequiredOnly: true},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 0 || stderr != "" {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
+		}
 		if stdout != "checks: required checks pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+			t.Fatalf("stdout = %q", stdout)
 		}
 		if strings.Contains(stdout, "advisory:") {
 			t.Errorf("stdout = %q, want no advisory", stdout)
 		}
-		if !slices.Contains(fake.calls, "pr checks 42 --required --json name,bucket,startedAt") {
-			t.Errorf("calls = %v, want required checks read", fake.calls)
+	})
+}
+
+func TestWaitFailure(t *testing.T) {
+	t.Run("failed required check ends without sleeping", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.rulesFallback = nil
+		fake.rulesReplies = []ghReply{rulesReplyFor("lint", "test")}
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "fail", ""),
+			checkEntry("test", "cancel", ""),
+		)}}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
 		}
-		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt") {
-			t.Errorf("calls = %v, want no plain checks read", fake.calls)
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "a check failed at "+testHead+": lint,test") {
+			t.Errorf("stderr = %q", stderr)
+		}
+		if len(sleeper.sleeps) != 0 {
+			t.Errorf("sleeps = %v, want none", sleeper.sleeps)
 		}
 	})
 
+	t.Run("required failure wins over pending required check", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.rulesFallback = nil
+		fake.rulesReplies = []ghReply{rulesReplyFor("lint", "test")}
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "fail", ""),
+			checkEntry("test", "pending", ""),
+		)}}
+
+		status, _, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 1 || !strings.Contains(stderr, "a check failed at "+testHead+": lint") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
+		}
+	})
+}
+
+func TestWaitRequiredOnlyPending(t *testing.T) {
 	t.Run("pending required check retries", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.requiredReplies = []ghReply{
+		fake.checksReplies = []ghReply{
 			{stdout: checksJSON(checkEntry("lint", "pending", ""))},
-			{stdout: checksJSON(checkEntry("lint", "pass", ""))},
+			allPass(),
 		}
 
 		status, stdout, stderr := runWait(
@@ -478,209 +376,175 @@ func TestWaitRequiredOnly(t *testing.T) {
 			sleeper,
 		)
 
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		if status != 0 || stdout != "checks: required checks pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
 		if !strings.Contains(stderr, "checks pending; retrying in 1s") {
-			t.Errorf("stderr = %q, want pending diagnostic", stderr)
-		}
-		if stdout != "checks: required checks pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+			t.Errorf("stderr = %q", stderr)
 		}
 		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
-		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt") {
-			t.Errorf("calls = %v, want no plain checks read", fake.calls)
+	})
+}
+
+func TestWaitLatestSelection(t *testing.T) {
+	t.Run("superseded canceled run is ignored in favor of newer pass", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "cancel", "2026-12-17T18:00:00Z"),
+			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
+		)}}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
+		}
+	})
+
+	t.Run("empty startedAt is newest", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
+			checkEntry("lint", "pending", ""),
+		)}}
+
+		status, _, stderr := runWait(t, Options{Interval: time.Second, Timeout: time.Second}, fake, clock, sleeper)
+
+		if status != 1 || !strings.Contains(stderr, "checks pending") {
+			t.Fatalf("status/stderr = %d/%q, want pending", status, stderr)
+		}
+	})
+
+	t.Run("equal startedAt keeps later entry", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "fail", "2026-12-17T19:00:00Z"),
+			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
+		)}}
+
+		status, stdout, _ := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q", status, stdout)
 		}
 	})
 }
 
 func TestWaitHeadBinding(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("test", "pass", ""))}
-
-	t.Run("refuses a different head before reading checks", func(t *testing.T) {
+	t.Run("stops when the PR head moves during the wait", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testMoved)}}
-		fake.allReplies = []ghReply{passAll}
+		fake.checksReplies = []ghReply{allPass()}
+		fake.refReplies = []ghReply{refReply(testHead, "main"), refReply(testMoved, "main")}
 
 		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
 
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
-		}
-		if stdout != "" {
-			t.Errorf("stdout = %q, want empty", stdout)
-		}
-		if !strings.Contains(stderr, "PR #42 head is "+testMoved+", not "+testHead) {
-			t.Errorf("stderr = %q, want head mismatch", stderr)
-		}
-		for _, call := range fake.calls {
-			if strings.Contains(call, "pr checks") {
-				t.Errorf("calls = %v, want no checks read for a different head", fake.calls)
-			}
-		}
-	})
-
-	t.Run("stops when the head moves during the wait", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{
-			{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testHead)},
-			{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testMoved)},
-		}
-		fake.allReplies = []ghReply{passAll}
-
-		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
-
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
-		}
-		if stdout != "" {
-			t.Errorf("stdout = %q, want empty", stdout)
 		}
 		if !strings.Contains(stderr, "head moved from "+testHead+" to "+testMoved) {
-			t.Errorf("stderr = %q, want head moved", stderr)
-		}
-		if len(sleeper.sleeps) != 0 {
-			t.Errorf("sleeps = %v, want no retry after the head moved", sleeper.sleeps)
-		}
-	})
-
-	t.Run("head re-read failure retries", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{
-			{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testHead)},
-			{err: errors.New("HTTP 502: Bad Gateway")},
-		}
-		fake.allReplies = []ghReply{passAll, passAll}
-
-		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if !strings.Contains(stderr, "could not read the head of PR #42 after reading checks; retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
-		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
 		}
 	})
 
-	t.Run("transient head read failure retries", func(t *testing.T) {
+	t.Run("refuses a head that does not match the requested commit", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{{err: errors.New("HTTP 502: Bad Gateway")}}
-		fake.allReplies = []ghReply{passAll}
+		fake.refReplies = []ghReply{refReply(testMoved, "main")}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 1 || !strings.Contains(stderr, "head is "+testMoved+", not "+testHead) {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if len(fake.calls) != 1 || !strings.HasPrefix(fake.calls[0], "pr view") {
+			t.Errorf("calls = %v, want only the ref read", fake.calls)
+		}
+	})
+
+	t.Run("transient ref read failure retries with backoff", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{allPass()}
+		fake.refReplies = []ghReply{
+			{err: errors.New("HTTP 502: Bad Gateway")},
+			refReply(testHead, "main"),
+			refReply(testHead, "main"),
+		}
 
 		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
 
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
 		if !strings.Contains(stderr, "could not read the head of PR #42; retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
 	})
 
 	t.Run("empty head is a read failure", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{{stdout: `{"headRefOid":""}`}}
-		fake.allReplies = []ghReply{passAll}
-
-		status, _, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if !strings.Contains(stderr, "could not read the head of PR #42; retrying") {
-			t.Errorf("stderr = %q", stderr)
-		}
-	})
-
-	t.Run("persistent head read failure times out", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.headFallback = &ghReply{err: errors.New("HTTP 502: Bad Gateway")}
+		emptyHead := ghReply{stdout: `{"headRefOid":"","baseRefName":"main"}`}
+		fake.refFallback = &emptyHead
 
 		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
 
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
-		}
-		if !strings.Contains(stderr, "timed out after 1s") {
-			t.Errorf("stderr = %q, want timeout", stderr)
-		}
-		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
-		}
-		for _, call := range fake.calls {
-			if strings.Contains(call, "pr checks") {
-				t.Errorf("calls = %v, want no checks read after the head read timed out", fake.calls)
-			}
+		if status != 1 || !strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
 		}
 	})
 
-	t.Run("head re-read sleep failure returns timeout status", func(t *testing.T) {
+	t.Run("empty base branch is a read failure", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.headReplies = []ghReply{
-			{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testHead)},
-			{err: errors.New("HTTP 502: Bad Gateway")},
+		emptyBase := ghReply{stdout: `{"headRefOid":"` + testHead + `","baseRefName":""}`}
+		fake.refFallback = &emptyBase
+
+		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
+
+		if status != 1 || !strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
 		}
-		fake.allReplies = []ghReply{passAll}
-		sleeper.err = errors.New("sleep interrupted")
+	})
+
+	t.Run("ref read error after checks retries", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{allPass(), allPass()}
+		fake.refReplies = []ghReply{
+			refReply(testHead, "main"),
+			{err: errors.New("HTTP 503: Unavailable")},
+			refReply(testHead, "main"),
+			refReply(testHead, "main"),
+		}
 
 		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
 
-		if status != 1 {
-			t.Fatalf("status = %d, want 1; stdout %q stderr %q", status, stdout, stderr)
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
-		if stdout != "" {
-			t.Errorf("stdout = %q, want empty", stdout)
+		if !strings.Contains(stderr, "could not read the head of PR #42 after reading checks; retrying in 1s") {
+			t.Errorf("stderr = %q", stderr)
 		}
-		if !strings.Contains(stderr, "after reading checks; retrying in 1s") {
-			t.Errorf("stderr = %q, want the head re-read retry line", stderr)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
 	})
 }
 
 func TestWaitBackoffAndTimeout(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("test", "pass", ""))}
-	failure := ghReply{err: errors.New("HTTP 500: Internal Server Error")}
-
-	t.Run("transient read failure backs off exponentially", func(t *testing.T) {
+	t.Run("checks read failures back off exponentially", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{failure, failure, failure, failure, failure, failure, passAll}
+		failure := ghReply{err: errors.New("HTTP 500: Internal Server Error")}
+		fake.checksReplies = []ghReply{failure, failure, failure, failure, allPass()}
 
-		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
-		if !strings.Contains(stderr, "checks read failed (checks error); retrying in 1s") {
-			t.Errorf("stderr = %q", stderr)
-		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
-		}
-		want := []time.Duration{
-			time.Second, 2 * time.Second, 4 * time.Second,
-			8 * time.Second, 16 * time.Second, 32 * time.Second,
-		}
-		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
-		}
-	})
-
-	t.Run("backoff stops at max", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{failure, failure, failure, failure, passAll}
-
-		status, _, stderr := runWait(
+		status, stdout, stderr := runWait(
 			t,
 			Options{Interval: time.Second, MaxBackoff: 3 * time.Second},
 			fake,
@@ -688,25 +552,36 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			sleeper,
 		)
 
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
 		want := []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second}
 		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
+		}
+		for _, wantMessage := range []string{
+			"checks read failed (checks error); retrying in 1s",
+			"retrying in 2s",
+			"retrying in 3s",
+		} {
+			if !strings.Contains(stderr, wantMessage) {
+				t.Errorf("stderr = %q, want %q", stderr, wantMessage)
+			}
 		}
 	})
 
-	t.Run("cap is raised to interval", func(t *testing.T) {
+	t.Run("pending resets backoff before an error", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{
-			{stdout: checksJSON(checkEntry("test", "pending", ""))},
-			passAll,
+		fake.checksReplies = []ghReply{
+			{err: errors.New("transient")},
+			{stdout: checksJSON(checkEntry("lint", "pending", ""))},
+			{err: errors.New("transient again")},
+			allPass(),
 		}
 
 		status, _, stderr := runWait(
 			t,
-			Options{Interval: 7 * time.Second, MaxBackoff: 3 * time.Second},
+			Options{Interval: time.Second, MaxBackoff: 10 * time.Second},
 			fake,
 			clock,
 			sleeper,
@@ -715,175 +590,132 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
 		}
-		if diff := cmp.Diff([]time.Duration{7 * time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("sleeps = %v, want [7s] (-want +got):\n%s", sleeper.sleeps, diff)
-		}
-	})
-
-	t.Run("pending resets backoff", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{
-			failure,
-			{stdout: checksJSON(checkEntry("test", "pending", ""))},
-			failure,
-			passAll,
-		}
-
-		status, _, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-		}
 		want := []time.Duration{time.Second, time.Second, time.Second}
 		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("times out while pending", func(t *testing.T) {
+	t.Run("pending checks time out at the deadline", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
-
-		status, stdout, stderr := runWait(
-			t,
-			Options{Timeout: 3 * time.Second, Interval: time.Second},
-			fake,
-			clock,
-			sleeper,
-		)
-
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
-		}
-		if stdout != "" {
-			t.Errorf("stdout = %q, want empty", stdout)
-		}
-		if !strings.Contains(stderr, "timed out after 3s before every check settled") {
-			t.Errorf("stderr = %q, want timeout", stderr)
-		}
-		want := []time.Duration{time.Second, time.Second, time.Second}
-		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
-		}
-	})
-
-	t.Run("final sleep is clamped to remaining time", func(t *testing.T) {
-		fake, clock, sleeper := newWaitHarness()
-		fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
+		checks := ghReply{stdout: checksJSON(checkEntry("lint", "pending", ""))}
+		fake.checksFallback = &checks
 
 		status, _, stderr := runWait(
 			t,
-			Options{Timeout: 3 * time.Second, Interval: 2 * time.Second},
+			Options{Timeout: 5 * time.Second, Interval: 30 * time.Second},
 			fake,
 			clock,
 			sleeper,
 		)
 
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
+		if status != 1 || !strings.Contains(stderr, "timed out after 5s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
 		}
-		if !strings.Contains(stderr, "timed out after 3s") {
-			t.Errorf("stderr = %q, want timeout", stderr)
-		}
-		want := []time.Duration{2 * time.Second, time.Second}
+		want := []time.Duration{5 * time.Second}
 		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("sleeps a nanosecond remaining budget", func(t *testing.T) {
+	t.Run("timeout expires while sleeping", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
+		failure := ghReply{err: errors.New("HTTP 500")}
+		fake.checksFallback = &failure
 
-		status, _, _ := runWait(
+		status, _, stderr := runWait(
 			t,
-			Options{Timeout: time.Second, Interval: time.Second - time.Nanosecond},
+			Options{Timeout: time.Second, Interval: 5 * time.Second},
 			fake,
 			clock,
 			sleeper,
 		)
 
-		if status != 1 {
-			t.Fatalf("status = %d, want 1", status)
+		if status != 1 || !strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
 		}
-		want := []time.Duration{time.Second - time.Nanosecond, time.Nanosecond}
+		want := []time.Duration{time.Second}
 		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
-			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
+			t.Errorf("sleeps (-want +got):\n%s", diff)
 		}
 	})
 }
 
 func TestWaitReadFailures(t *testing.T) {
-	passAll := ghReply{stdout: checksJSON(checkEntry("test", "pass", ""))}
-
-	t.Run("malformed and empty payloads retry", func(t *testing.T) {
-		cases := map[string]string{
-			"empty array":            `[]`,
-			"not json":               `not json`,
-			"object instead of list": `{"name":"test","bucket":"pass"}`,
-			"null":                   `null`,
-			"missing name":           `[{"bucket":"pass"}]`,
-			"null name":              `[{"name":null,"bucket":"pass"}]`,
-			"non-string name":        `[{"name":1,"bucket":"pass"}]`,
-			"unrecognized bucket":    `[{"name":"test","bucket":"weird"}]`,
-			"missing bucket":         `[{"name":"test"}]`,
-			"non-string startedAt":   `[{"name":"test","bucket":"pass","startedAt":5}]`,
-		}
-		for name, payload := range cases {
-			t.Run(name, func(t *testing.T) {
-				fake, clock, sleeper := newWaitHarness()
-				fake.allReplies = []ghReply{{stdout: payload}, passAll}
-
-				status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-
-				if status != 0 {
-					t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
-				}
-				if !strings.Contains(stderr, "checks read failed (checks error); retrying in 1s") {
-					t.Errorf("stderr = %q, want retry diagnostic", stderr)
-				}
-				if stdout != "checks: all pass at "+testHead+"\n" {
-					t.Errorf("stdout = %q", stdout)
-				}
-				if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
-					t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
-				}
-			})
-		}
-	})
-
-	t.Run("required read failure retries", func(t *testing.T) {
+	t.Run("malformed checks payload retries then passes", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allReplies = []ghReply{passAll, passAll}
-		fake.requiredReplies = []ghReply{
-			{err: errors.New("HTTP 500: Internal Server Error")},
-			passAll,
-		}
+		fake.checksReplies = []ghReply{{stdout: "not json"}, allPass()}
 
 		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
 
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
 		}
 		if !strings.Contains(stderr, "checks read failed (checks error); retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
-		if stdout != "checks: all pass at "+testHead+"\n" {
-			t.Errorf("stdout = %q", stdout)
+	})
+
+	t.Run("rules API failure retries then passes", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.rulesReplies = []ghReply{{err: errors.New("rules failed")}, rulesReplyFor("lint")}
+		fake.checksReplies = []ghReply{allPass()}
+
+		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
+
+		if status != 0 || stdout != "checks: all pass at "+testHead+"\n" {
+			t.Fatalf("status/stdout = %d/%q; stderr %q", status, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "checks read failed") {
+			t.Errorf("stderr = %q", stderr)
+		}
+	})
+
+	t.Run("empty required contexts is an error not a pass", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		empty := ghReply{stdout: `[]`}
+		fake.rulesFallback = &empty
+
+		status, stdout, stderr := runWait(
+			t,
+			Options{Timeout: time.Second, Interval: time.Second},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 1 || stdout != "" || !strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stdout/stderr = %d/%q/%q", status, stdout, stderr)
 		}
 	})
 
 	t.Run("read failure then timeout", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		fake.allFallback = &ghReply{err: errors.New("HTTP 500: Internal Server Error")}
+		failure := ghReply{err: errors.New("HTTP 500: Internal Server Error")}
+		fake.checksFallback = &failure
 
-		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
+		status, _, stderr := runWait(
+			t,
+			Options{Timeout: time.Second, Interval: time.Second},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 1 || !strings.Contains(stderr, "timed out after 1s") {
+			t.Fatalf("status/stderr = %d/%q", status, stderr)
+		}
+	})
+
+	t.Run("sleeper failure ends the wait", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{{stdout: checksJSON(checkEntry("lint", "pending", ""))}}
+		sleeper.err = errors.New("sleep canceled")
+
+		status, _, _ := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
 
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
-		}
-		if !strings.Contains(stderr, "timed out after 1s") {
-			t.Errorf("stderr = %q, want timeout", stderr)
 		}
 	})
 }
@@ -908,53 +740,10 @@ func TestWaitDefaults(t *testing.T) {
 	}
 }
 
-func TestWaitReadFailureBranches(t *testing.T) {
-	fake, clock, sleeper := newWaitHarness()
-	fake.requiredReplies = []ghReply{{err: errors.New("required failed")}}
-	status, _, stderr := runWait(
-		t,
-		Options{RequiredOnly: true, Timeout: time.Second, Interval: time.Second},
-		fake,
-		clock,
-		sleeper,
-	)
-	if status != 1 || !strings.Contains(stderr, "timed out") {
-		t.Fatalf("required-only failure = %d, %q", status, stderr)
-	}
-
-	fake, clock, sleeper = newWaitHarness()
-	fake.allReplies = []ghReply{
-		{stdout: checksJSON(checkEntry("lint", "pass", ""))},
-		{stdout: checksJSON(checkEntry("lint", "pass", ""))},
-	}
-	fake.requiredReplies = []ghReply{{stdout: "not json"}, {stdout: checksJSON(checkEntry("lint", "pass", ""))}}
-	status, stdout, _ := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
-	if status != 0 || !strings.Contains(stdout, "checks: all pass") {
-		t.Fatalf("required parse retry = %d, %q", status, stdout)
-	}
-}
-
-func TestParseChecksEdgeCases(t *testing.T) {
-	if _, err := decodeRequiredString(
-		map[string]json.RawMessage{"name": json.RawMessage(`"unterminated`)},
-		"name",
-	); err == nil {
-		t.Fatal("decodeRequiredString accepted invalid JSON")
-	}
-	if candidateSupersedes("2026-01-01T00:00:00Z", "") {
-		t.Fatal("non-empty candidate replaced empty existing")
-	}
-	all := []check{{Name: "lint", Bucket: "fail", StartedAt: "2026-01-02T00:00:00Z"}}
-	required := []check{{Name: "lint", Bucket: "pass", StartedAt: "2026-01-01T00:00:00Z"}}
-	verdict := evaluateVerdict(all, required, false)
-	if verdict.kind != verdictPass || len(verdict.advisory) != 0 {
-		t.Fatalf("verdict = %+v, want pass with no advisory", verdict)
-	}
-}
-
 func TestWaitNilSleeperUsesRealSleeper(t *testing.T) {
 	fake, _, _ := newWaitHarness()
-	fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
+	checks := ghReply{stdout: checksJSON(checkEntry("lint", "pending", ""))}
+	fake.checksFallback = &checks
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
@@ -990,63 +779,29 @@ func TestDefaultDeps(t *testing.T) {
 	}
 }
 
-func TestReadHeadErrorPropagation(t *testing.T) {
+func TestReadRefErrorPropagation(t *testing.T) {
 	sentinel := errors.New("head read failed")
-	fake := &fakeGH{headFallback: &ghReply{err: sentinel}}
+	fake := &fakeGH{refFallback: &ghReply{err: sentinel}}
 	deadline := poll.NewDeadline(nil, time.Minute)
-	if _, err := readHead(context.Background(), fake, deadline, 42); !errors.Is(err, sentinel) {
+	if _, err := readRef(context.Background(), fake, deadline, 42); !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v, want the head read error", err)
 	}
 }
 
 func TestChecksVerdictReadErrors(t *testing.T) {
-	pass := checksJSON(checkEntry("test", "pass", ""))
-	readFailure := errors.New("gh read failed")
 	deadline := poll.NewDeadline(nil, time.Minute)
-
-	t.Run("required-only read error wins over valid stdout", func(t *testing.T) {
-		fake := &fakeGH{}
-		fake.requiredReplies = []ghReply{{stdout: pass, err: readFailure}}
-		got := checksVerdict(
-			context.Background(),
-			Options{PullRequest: 42, RequiredOnly: true},
-			fake,
-			deadline,
-		)
-		if got.kind != verdictError {
-			t.Fatalf("kind = %v, want verdictError", got.kind)
-		}
-	})
-
-	t.Run("all-checks read error wins over valid stdout", func(t *testing.T) {
-		fake := &fakeGH{}
-		fake.allReplies = []ghReply{{stdout: pass, err: readFailure}}
-		fake.requiredReplies = []ghReply{{stdout: pass}}
-		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
-		if got.kind != verdictError {
-			t.Fatalf("kind = %v, want verdictError", got.kind)
-		}
-	})
-
-	t.Run("required-checks read error wins over valid stdout", func(t *testing.T) {
-		fake := &fakeGH{}
-		fake.allReplies = []ghReply{{stdout: pass}}
-		fake.requiredReplies = []ghReply{{stdout: pass, err: readFailure}}
-		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
-		if got.kind != verdictError {
-			t.Fatalf("kind = %v, want verdictError", got.kind)
-		}
-	})
-
-	t.Run("malformed all-checks payload fails even with valid required checks", func(t *testing.T) {
-		fake := &fakeGH{}
-		fake.allReplies = []ghReply{{stdout: "not json"}}
-		fake.requiredReplies = []ghReply{{stdout: pass}}
-		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
-		if got.kind != verdictError {
-			t.Fatalf("kind = %v, want verdictError", got.kind)
-		}
-	})
+	monitor := NewMonitor(&fakeGH{checksFallback: &ghReply{err: errors.New("gh read failed")},
+		rulesFallback: &ghReply{stdout: rulesReplyFor("lint").stdout}})
+	got := checksVerdict(
+		context.Background(),
+		Options{PullRequest: 42},
+		monitor,
+		gh.PullRequestRef{HeadSHA: testHead, BaseRef: "main"},
+		deadline,
+	)
+	if got.kind != verdictError {
+		t.Fatalf("kind = %v, want verdictError", got.kind)
+	}
 }
 
 func TestParseChecks(t *testing.T) {
@@ -1149,31 +904,6 @@ func TestCandidateSupersedesOlderAndEqual(t *testing.T) {
 	}
 	if !candidateSupersedes("2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z") {
 		t.Fatal("equal candidate did not supersede the existing check")
-	}
-}
-
-func TestEvaluateVerdictRequiredOnlyIgnoresAdvisory(t *testing.T) {
-	all := []check{{Name: "codecov/patch", Bucket: bucketFail}}
-	required := []check{{Name: "lint", Bucket: bucketPass}}
-	got := evaluateVerdict(all, required, true)
-	if got.kind != verdictPass || len(got.advisory) != 0 {
-		t.Fatalf("verdict = %+v, want pass with no advisory", got)
-	}
-}
-
-func TestEvaluateVerdictSkipsRequiredNameInAllAndKeepsLaterAdvisory(t *testing.T) {
-	all := []check{
-		{Name: "aaa-lint", Bucket: bucketFail},
-		{Name: "codecov/patch", Bucket: bucketFail},
-	}
-	required := []check{{Name: "aaa-lint", Bucket: bucketPass}}
-	got := evaluateVerdict(all, required, false)
-	if got.kind != verdictPass || cmp.Diff([]string{"codecov/patch=fail"}, got.advisory) != "" {
-		t.Fatalf(
-			"verdict = %+v, want pass with codecov/patch=fail advisory (-want +got):\n%s",
-			got,
-			cmp.Diff([]string{"codecov/patch=fail"}, got.advisory),
-		)
 	}
 }
 
