@@ -403,6 +403,10 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			document: `{"markdown":{"codeBlockIndent":"${piSecretsToken}"}}`,
 			refusals: []string{"markdown.codeBlockIndent: unauthorized-reference"},
 		},
+		"a reference at the project-trust row": {
+			document: `{"defaultProjectTrust":"${MSB_NOT_THERE}"}`,
+			refusals: []string{"defaultProjectTrust: unauthorized-reference"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -973,6 +977,14 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	require.True(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("acme/model"), emptyDocument))
 	require.True(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("claude-opus-4-6"),
 		&PolicyContext{Document: piDocument(t, `{"defaultProvider":"acme"}`)}))
+	// The consent reads the pair's provider out of the reviewed document, so
+	// a wrong kind beside one still grants nothing, and neither a context
+	// with no document nor one the walk hands none of does.
+	require.False(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("corp/model"), nil))
+	require.False(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, stringAt("corp/model"),
+		&PolicyContext{}))
+	require.False(t, consentOf(piDefaultModelConsent, []string{"defaultModel"}, numberAt("1"),
+		&PolicyContext{Document: piDocument(t, `{"defaultProvider":"corp"}`)}))
 	// enabledModels asks for a qualified entry the baseline holds none of.
 	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"}, numberAt("1"), nil))
 	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"}, entries(numberAt("1")), nil))
@@ -988,6 +1000,23 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 			heldContext,
 		),
 	)
+	// The qualified entries an unreviewed term beside still leaves the user
+	// tier's: an entry whose provider the value spells empty and one whose
+	// term is outside pi's model grammar grant no consent, while the scan
+	// keeps going past a skipped entry and without a baseline names the
+	// provider the first unheld entry introduces.
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("/no-provider")), allowedContext))
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("stub/-dash")), allowedContext))
+	require.False(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("plain")), allowedContext))
+	require.True(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("/no-provider"), stringAt("acme/model")), allowedContext),
+		"a skipped entry continues the scan")
+	require.True(t, consentOf(piEnabledModelsConsent, []string{"enabledModels"},
+		entries(stringAt("acme/model")), nil),
+		"a consent the walk hands no baseline for is granted on a named provider")
 	// A thinking key asks when it names its provider, never for a plain id.
 	require.False(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "qwen3:8b"}, nil, nil))
 	require.True(t, consentOf(piThinkingLevelConsent, []string{"modelThinkingLevels", "corp/model"}, nil, nil))
@@ -1001,6 +1030,14 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 		entries(stringAt("+grep")), emptyTools))
 	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, stringAt("-bash"), emptyTools))
 	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, numberAt("1"), emptyTools))
+	// A wrong-kind entry of the list is the walk's to refuse, so the consent
+	// skips it and keeps scanning: a list of one it grants nothing for, and
+	// one beside a tool the baseline does not hold asks.
+	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(numberAt("1")), emptyTools))
+	require.True(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"},
+		entries(numberAt("1"), stringAt("+grep")), emptyTools),
+		"a skipped entry continues the scan")
 	require.False(t, consentOf(piDefaultToolsConsent, []string{"defaultTools"}, entries(stringAt("read")), nil),
 		"the consent reads the baseline, and the walk always hands one")
 	heldTools := &PolicyContext{Baseline: piConsentFingerprint(t, map[string]string{
@@ -1051,6 +1088,14 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 		t,
 		consentOf(piImageBlockingConsent, []string{"images", "blockImages"}, boolAt(jsonFalse), allowedContext),
 	)
+	// What the row asks about is the boolean false the baseline holds as
+	// true: any other kind, value, or missing context grants none.
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"},
+		stringAt("false"), allowedContext))
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"},
+		boolAt(jsonTrue), heldContext))
+	require.False(t, consentOf(piImageBlockingConsent, []string{"images", "blockImages"},
+		boolAt(jsonFalse), nil))
 	// The provider and key consents hold only on their own paths.
 	require.False(t, consentOf(piNewProviderConsent, []string{"providers"}, nil, nil))
 	require.False(t, consentOf(piNewProviderConsent, []string{"modelThinkingLevels", "stub"}, nil, nil))
@@ -1059,18 +1104,61 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	require.False(t, consentOf(piNewKeyConsent, []string{"providers", "acme", "headers"}, nil, nil))
 	require.True(t, consentOf(piNewKeyConsent, []string{"providers", "acme", "apiKey"}, nil,
 		&PolicyContext{Document: piDocument(t, `{"providers":{"acme":{"baseUrl":"https://llm.example.net/v1"}}}`)}))
+	require.False(t, consentOf(piNewKeyConsent, []string{"modelThinkingLevels", "stub", "apiKey"}, nil, nil),
+		"the key consent holds on the provider paths alone")
 	// A plain header, and a server header over an entry the rules review, are
 	// the consent's own kinds; a hostless one names no host.
 	require.False(t, consentOf(piHeaderConsent, []string{"providers", "acme", "headers", "X-Title"},
 		stringAt("agents-sandbox journeys"), &PolicyContext{Document: acmeDocument}))
 	require.True(t, consentOf(piHeaderConsent, []string{"providers", "acme", "headers", "Authorization"},
 		stringAt("Bearer token"), &PolicyContext{Document: acmeDocument}))
+	// The header consent names the host the secret is scoped to: the owner's
+	// own endpoint decides, the provider's baseUrl and the server's url
+	// respectively, never the other lookup's.
+	providerHeaderConsent, ok := piHeaderConsent(
+		opencode2Policy{}, []string{"providers", "acme", "headers", "Authorization"}, stringAt("Bearer token"),
+		&PolicyContext{Document: acmeDocument},
+	)
+	require.True(t, ok)
+	require.Equal(t, "llm.example.net", providerHeaderConsent.Host, "the provider's baseUrl scopes the secret")
+	docsServerDocument := piDocument(t, `{"mcpServers":{"docs":{"url":"https://mcp.example.net/mcp"}}}`)
+	mcpHeaderConsent, ok := piHeaderConsent(
+		opencode2Policy{}, []string{piMCPServersKey, "docs", "headers", "Authorization"}, stringAt("Bearer token"),
+		&PolicyContext{Document: docsServerDocument},
+	)
+	require.True(t, ok)
+	require.Equal(t, "mcp.example.net", mcpHeaderConsent.Host, "the server's url scopes the secret")
 	require.False(t, consentOf(piMCPServerConsent, []string{"mcpServers"}, nil, nil))
 	require.True(t, consentOf(piMCPServerConsent, []string{"mcpServers", "docs"}, &configdecode.TransferValue{
 		Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{
 			{Key: piMCPEndpointKey, Value: stringAt("https://mcp.example.net/mcp")},
 		},
 	}, nil))
+	// The integration names the server's url, of the string spelling pi's
+	// schema reads: an entry without one, and the entry-beside path's owner,
+	// still name no setting for it.
+	require.False(t, consentOf(piMCPServerConsent, []string{"providers", "acme"},
+		&configdecode.TransferValue{Kind: configdecode.TransferObject, Members: []configdecode.TransferMember{
+			{Key: piMCPEndpointKey, Value: stringAt("https://mcp.example.net/mcp")},
+		}}, nil))
+	urllessServer := &configdecode.TransferValue{
+		Kind:    configdecode.TransferObject,
+		Members: []configdecode.TransferMember{{Key: "enabled", Value: boolAt(jsonTrue)}},
+	}
+	urllessConsent, ok := piMCPServerConsent(
+		opencode2Policy{}, []string{"mcpServers", "docs"}, urllessServer, nil,
+	)
+	require.True(t, ok)
+	require.Equal(t, Consent{Kind: ConsentMCP, Integration: ""}, urllessConsent)
+	serverWithNumberURL := &configdecode.TransferValue{
+		Kind:    configdecode.TransferObject,
+		Members: []configdecode.TransferMember{{Key: piMCPEndpointKey, Value: numberAt("7")}},
+	}
+	numberedConsent, ok := piMCPServerConsent(
+		opencode2Policy{}, []string{"mcpServers", "docs"}, serverWithNumberURL, nil,
+	)
+	require.True(t, ok)
+	require.Equal(t, Consent{Kind: ConsentMCP, Integration: ""}, numberedConsent)
 	// A provider without a reviewed endpoint names no host on its consent.
 	consent, ok := piCredentialConsent(
 		&PolicyContext{Document: piDocument(t, `{"providers":{"corp":{}}}`)},
@@ -1079,4 +1167,127 @@ func TestPiWriteBackConsentsJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	)
 	require.True(t, ok)
 	require.Empty(t, consent.Host)
+	// The consent names the secret's endpoint host only where the rules
+	// review one: a host-gateway baseUrl is no remote endpoint, so it names
+	// none.
+	gatewayConsent, ok := piCredentialConsent(
+		&PolicyContext{
+			Document: piDocument(t, `{"providers":{"corp":{"baseUrl":"http://host.microsandbox.internal:8080"}}}`),
+		},
+		"corp",
+		false,
+	)
+	require.True(t, ok)
+	require.Empty(t, gatewayConsent.Host)
+}
+
+// TestPiLeftOutRowsRefuseWithoutASaveAndNameTheirLeftOutValueOnOne pins the
+// left-out rows: a nil context is no save and keeps the seed refusal, and a
+// write-back context is the user-tier value the save names and leaves out.
+func TestPiLeftOutRowsRefuseWithoutASaveAndNameTheirLeftOutValueOnOne(t *testing.T) {
+	t.Parallel()
+	numberAt := func(scalar string) *configdecode.TransferValue {
+		return &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: scalar}
+	}
+	rows := map[string]struct {
+		keyPath     []string
+		node        *configdecode.TransferValue
+		seedRefusal Decision
+	}{
+		"the skills row refuses its wrong kind": {
+			keyPath: []string{"skills"}, node: numberAt("1"), seedRefusal: refuse(ReasonValueOutsideDomain),
+		},
+		"the packages row refuses with its meaning": {
+			keyPath: []string{"packages"}, node: numberAt("1"),
+			seedRefusal: refuseOutsideDomain("runs pi packages; install them in the sandbox"),
+		},
+		"the MCP command row refuses with its meaning": {
+			keyPath: []string{"mcpServers", "docs", "args"}, node: numberAt("1"),
+			seedRefusal: refuseOutsideDomain(piMCPRunsProgram),
+		},
+	}
+	writeBack := &PolicyContext{Direction: TransferWriteBack}
+	leftOut := unreviewed()
+	leftOut.LeftOutSetting = true
+	for name, testCase := range rows {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, testCase.seedRefusal, piTable.decide(testCase.keyPath, testCase.node, nil),
+				"a nil context is no save")
+			require.Equal(t, leftOut, piTable.decide(testCase.keyPath, testCase.node, writeBack),
+				"a save leaves the value out of the effect and names it")
+		})
+	}
+}
+
+// TestPiProjectTrustRowJudgesItsBaselineWord pins the unknown-word contract of
+// pi's project-trust row: a word no context holds, or one the walk hands no
+// baseline for, stays the user tier's, and a word the baseline holds the same
+// way does that too, so the save names it only beside its change.
+// pi's own words and values of the wrong shape refuse or admit before this.
+func TestPiProjectTrustRowJudgesItsBaselineWord(t *testing.T) {
+	t.Parallel()
+	someday := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "someday"}
+	held := EffectFingerprint{}
+	digest, err := valueDigest(someday)
+	require.NoError(t, err)
+	held[pathDigest([]string{"defaultProjectTrust"})] = FingerprintEntry{Value: digest}
+
+	require.Equal(t, unreviewed(), piTable.decide([]string{"defaultProjectTrust"}, someday, nil),
+		"a nil context is no save")
+	require.Equal(t, unreviewed(), piTable.decide([]string{"defaultProjectTrust"}, someday, &PolicyContext{}),
+		"a word the baseline does not hold is the user tier's")
+	require.Equal(t, unreviewed(), piTable.decide([]string{"defaultProjectTrust"}, someday,
+		&PolicyContext{Direction: TransferWriteBack, Baseline: held}),
+		"the unchanged word saves itself as the user tier's")
+	// A reference in the word position is never an unreviewed word: the
+	// decision rows refuse it as they judge the value, before any baseline
+	// lookup, whatever the walk already said about the leaf shape.
+	require.Equal(t, refuse(ReasonUnauthorizedReference),
+		piProjectTrustDecision([]string{"defaultProjectTrust"},
+			&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${MSB_NOT_THERE}"}, nil))
+}
+
+// TestPiForeignSettingsTablesRefuseOnlyAWriteBackThatChangesThem pins the
+// foreign-table refusal: the providers and mcpServers tables pi reads from its
+// other files alone refuse a write-back that changes them against the
+// baseline, and nothing else does — an import, a nil context, another member
+// file, a table the client holds elsewhere, or an unchanged table.
+func TestPiForeignSettingsTablesRefuseOnlyAWriteBackThatChangesThem(t *testing.T) {
+	t.Parallel()
+	baseline := piConsentFingerprint(
+		t,
+		map[string]string{
+			piModelsPath: `{"providers":{"stub":{"baseUrl":"https://stub.example/v1","apiKey":"sk-stub"}}}`,
+		},
+	)
+	changed := lookupMember(
+		piDocument(t, `{"providers":{"stub":{"baseUrl":"https://other.example/v1","apiKey":"sk-stub"}}}`),
+		"providers",
+	)
+	require.NotNil(t, changed)
+	unchanged := lookupMember(
+		piDocument(t, `{"providers":{"stub":{"baseUrl":"https://stub.example/v1","apiKey":"sk-stub"}}}`),
+		"providers",
+	)
+
+	writeBack := &PolicyContext{Direction: TransferWriteBack, File: piSettingsPath, Baseline: baseline}
+	require.True(t, piRefusesForeignSettingsTable(writeBack, []string{"providers"}, changed))
+	require.False(t, piRefusesForeignSettingsTable(writeBack, []string{"providers"}, unchanged),
+		"the baseline's unchanged table keeps its own rows")
+	require.False(t, piRefusesForeignSettingsTable(
+		&PolicyContext{Direction: TransferSeed, File: piSettingsPath, Baseline: baseline},
+		[]string{"providers"}, changed,
+	), "an import never refuses a foreign table's change")
+	require.False(t, piRefusesForeignSettingsTable(nil, []string{"providers"}, changed),
+		"a nil context is no save")
+	require.False(t, piRefusesForeignSettingsTable(writeBack, []string{"defaultTools"}, changed))
+
+	// The tables pi reads from its provider and MCP files alone, and nothing
+	// else: a table member and any other path name none, nor the empty path.
+	require.False(t, piForeignSettingsTable(nil))
+	require.True(t, piForeignSettingsTable([]string{"providers"}))
+	require.True(t, piForeignSettingsTable([]string{piMCPServersKey}))
+	require.False(t, piForeignSettingsTable([]string{piMCPServersKey, "docs"}))
+	require.False(t, piForeignSettingsTable([]string{"defaultTools"}))
 }

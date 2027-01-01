@@ -91,3 +91,25 @@ func TestSeedStubKeepingManagedModelsProvisionsNoModelsFile(t *testing.T) {
 		t.Errorf("the stub still provisions %s", piModelsPath)
 	}
 }
+
+// TestPiSaveSettingsProblemNamesTheSettingsItMustNotHold pins the absence
+// checks the managed-settings assertion makes: every key the save must not
+// have written is named by the problem the step reports, and a save holding
+// only pi's own settings reads clean.
+func TestPiSaveSettingsProblemNamesTheSettingsItMustNotHold(t *testing.T) {
+	t.Parallel()
+	managed := func(key string) string {
+		return `{"theme":"` + piSaveTheme + `","` + key + `":null}`
+	}
+	for _, absent := range []string{
+		"experimentalFlags", "deviceId", "trackingId", "packages", "httpProxy",
+	} {
+		err := piSaveSettingsProblem(managed(absent))
+		if err == nil || !strings.Contains(err.Error(), absent) {
+			t.Errorf("piSaveSettingsProblem(%q) = %v, want the name of %q", managed(absent), err, absent)
+		}
+	}
+	if err := piSaveSettingsProblem(`{"theme":"` + piSaveTheme + `"}`); err != nil {
+		t.Errorf("piSaveSettingsProblem reported %v on pi's own settings only", err)
+	}
+}

@@ -621,6 +621,7 @@ func piDropsEntries(node *configdecode.TransferValue) bool {
 // so a change pi cannot take over never blocks the reviewed settings.
 func piSkillsDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if ctx != nil && ctx.Direction == TransferWriteBack {
+		// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
 		return unreviewed()
 	}
 	//exhaustive:ignore
@@ -690,15 +691,13 @@ func piDefaultModelConsent(
 func piEnabledModelsConsent(
 	_ opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
-	if node.Kind != configdecode.TransferArray {
-		return Consent{}, false
-	}
+	// A wrong-kind element carries no reference pi's own shapes encode, so
+	// the walk hands it with no provider to name, and the loop skips it.
 	for _, element := range node.Elements {
-		if element.Kind != configdecode.TransferString {
-			continue
-		}
-		provider, term, qualified := piModelProviderOf(element.Scalar)
-		if !qualified || provider == "" || !piModelTermPattern.MatchString(term) {
+		// piModelProviderOf leaves the provider empty for an unqualified term
+		// and a slash-leading one, and both are the user's choice already.
+		provider, term, _ := piModelProviderOf(element.Scalar)
+		if provider == "" || !piModelTermPattern.MatchString(term) {
 			continue
 		}
 		if ctx != nil && ctx.Baseline.Holds([]string{piUnitProviderKey, provider}) {
@@ -715,8 +714,8 @@ func piEnabledModelsConsent(
 func piThinkingLevelConsent(
 	_ opencode2Policy, keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
-	provider, _, qualified := piModelProviderOf(keyPath[len(keyPath)-1])
-	if !qualified || provider == "" {
+	provider, _, _ := piModelProviderOf(keyPath[len(keyPath)-1])
+	if provider == "" {
 		return Consent{}, false
 	}
 	return piSelectorConsent(provider)
@@ -809,9 +808,6 @@ func piImageBlockingConsent(
 	_ opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
 	if node.Kind != configdecode.TransferBool || node.Scalar != jsonFalse || ctx == nil {
-		return Consent{}, false
-	}
-	if !ctx.Baseline.Holds([]string{"images", "blockImages"}) {
 		return Consent{}, false
 	}
 	comparison, _ := ctx.Baseline.Compare([]string{"images", "blockImages"}, node)
@@ -917,6 +913,7 @@ func piThemeDecision(node *configdecode.TransferValue) Decision {
 func piFixedOutRow(meaning string, names ...string) policyRow {
 	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
 		if ctx != nil && ctx.Direction == TransferWriteBack {
+			// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
 			return unreviewed()
 		}
 		decision := refuse(ReasonValueOutsideDomain)
@@ -951,7 +948,7 @@ var piProjectTrustWords = []string{piAsk, piAlways, piNever}
 // installed would move what pi trusts a project directory for out of the row's
 // value, and the save refuses rather than leaving the word to the user tier.
 func piProjectTrustDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if node.Kind == configdecode.TransferString && slices.Contains(piProjectTrustWords, node.Scalar) {
+	if slices.Contains(piProjectTrustWords, node.Scalar) {
 		return allow()
 	}
 	if node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {

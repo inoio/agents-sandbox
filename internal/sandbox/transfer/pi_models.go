@@ -620,6 +620,7 @@ func piModelMetadataRows(entry ...segment) []policyRow {
 func piFixedOutPath(meaning string, path ...segment) policyRow {
 	return row(func(_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
 		if ctx != nil && ctx.Direction == TransferWriteBack {
+			// gomutants:disable-next-line RETURN_ZERO reason="rowTable.decide rewrites an Allow at this saveLeftOut row into the same unreviewed left-out decision"
 			return unreviewed()
 		}
 		return refuseOutsideDomain(meaning)
