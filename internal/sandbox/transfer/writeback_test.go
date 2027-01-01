@@ -2111,6 +2111,18 @@ func TestWriteBackRefusesALocalMCPCwdOutsideTheWorkspace(t *testing.T) {
 	}
 }
 
+func TestWriteBackRefusesALocalMCPDollarEnvironmentReference(t *testing.T) {
+	t.Parallel()
+	candidate := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+		`"environment":{"LOG_LEVEL":"${LOG_LEVEL}"}}}}}`
+	result := writeBackOf(t, `{}`, candidate)
+
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, refusalReasons(result))
+	require.Contains(t, result.Refusals[0].Refusal.Meaning, "`{env:NAME}`")
+	require.Empty(t, result.Consents)
+	require.Empty(t, writtenEffect(t, result))
+}
+
 func TestWriteBackRefusesALocalMCPEnvironmentCredentialAndNeverPrintsIt(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-live-abc123def456"

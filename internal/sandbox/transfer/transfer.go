@@ -1116,10 +1116,10 @@ func holdsReference(text string) bool {
 		strings.Contains(text, referenceOpenFile) || strings.Contains(text, referenceOpenIdentity)
 }
 
-// sandboxReferencePolicy marks reference paths that resolve from the sandbox's
-// own environment rather than a declared secret.
+// sandboxReferencePolicy marks reference values that resolve from the
+// sandbox's own environment rather than a declared secret.
 type sandboxReferencePolicy interface {
-	sandboxReference(keyPath []string) bool
+	sandboxReference(keyPath []string, value string) bool
 }
 
 // ReferenceNames returns the env-var names every ${NAME} and {env:NAME}
@@ -1133,7 +1133,7 @@ func ReferenceNames(node *configdecode.TransferValue) []string {
 func ReferenceNamesExcept(
 	policy TransferPolicy, keyPath []string, node *configdecode.TransferValue,
 ) []string {
-	skip := func([]string) bool { return false }
+	skip := func([]string, string) bool { return false }
 	if sandbox, ok := policy.(sandboxReferencePolicy); ok {
 		skip = sandbox.sandboxReference
 	}
@@ -1150,7 +1150,7 @@ func ReferenceNamesExcept(
 				visit(path, element)
 			}
 		case configdecode.TransferString:
-			if !skip(path) {
+			if !skip(path, value.Scalar) {
 				names = append(names, namesIn(value.Scalar)...)
 			}
 		case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:

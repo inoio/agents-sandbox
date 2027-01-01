@@ -420,17 +420,23 @@ func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 	return !secretshape.LooksLikeSecretValue(keyPath[len(keyPath)-1]) && p.table().shownSegment(keyPath)
 }
 
-// sandboxReference reports whether keyPath is a local MCP server environment
-// entry, whose whole {env:NAME} or ${NAME} value resolves from the sandbox
-// environment instead of a declared secret.
-func (opencode2Policy) sandboxReference(keyPath []string) bool {
+// sandboxReference reports whether keyPath holds a local MCP server
+// environment value that opencode2 expands from the sandbox environment: a
+// whole {env:NAME} reference. A ${NAME} value stays a dependency.
+func (opencode2Policy) sandboxReference(keyPath []string, value string) bool {
 	switch len(keyPath) {
 	case 5:
-		return keyPath[0] == keyMCP && keyPath[1] == keyMCPServers && keyPath[3] == keyEnvironment
+		if keyPath[0] != keyMCP || keyPath[1] != keyMCPServers || keyPath[3] != keyEnvironment {
+			return false
+		}
 	case 4:
-		return keyPath[0] == keyMCP && keyPath[2] == keyEnvironment
+		if keyPath[0] != keyMCP || keyPath[2] != keyEnvironment {
+			return false
+		}
+	default:
+		return false
 	}
-	return false
+	return localMCPEnvironmentReference(value)
 }
 
 // OmittableEntries names the whole entries an import may leave out: the MCP

@@ -13,6 +13,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
+// localMCPDollarReferenceMeaning explains why a local MCP server environment
+// entry refuses a ${NAME} value.
+const localMCPDollarReferenceMeaning = "opencode2 sends `${NAME}` verbatim; write `{env:NAME}`"
+
 // Command is one local MCP server command a host config offers to import. Shown
 // is safe to print and Slot names the server entry. Position is the entry's
 // place in the review.
@@ -150,9 +154,17 @@ func localMCPServerEnvironmentValid(node *configdecode.TransferValue) bool {
 	return true
 }
 
+// localMCPEnvironmentReference reports whether value is a whole {env:NAME}
+// reference, the only reference form opencode2 expands in a server's
+// environment.
+func localMCPEnvironmentReference(value string) bool {
+	form, _, isReference := authorizableReference(value)
+	return isReference && form == ReferenceEnv
+}
+
 // localMCPEnvironmentEntryAllowed reports whether an environment entry is
 // admitted: the env-table rule clears it, and a reference is a whole
-// {env:NAME} or ${NAME} value.
+// {env:NAME} value.
 func localMCPEnvironmentEntryAllowed(key, value string) bool {
 	if !secretshape.IsConfigEnvEntry(key, value) {
 		return false
@@ -160,8 +172,7 @@ func localMCPEnvironmentEntryAllowed(key, value string) bool {
 	if !holdsReference(value) {
 		return true
 	}
-	_, _, isReference := authorizableReference(value)
-	return isReference
+	return localMCPEnvironmentReference(value)
 }
 
 func localMCPServerDisabled(node *configdecode.TransferValue) bool {
@@ -219,7 +230,7 @@ func localMCPServerDetail(node *configdecode.TransferValue) (string, bool, []str
 				return "", false, nil, nil, false
 			}
 			line := entry.Key + "=" + entry.Value.Scalar
-			if _, _, isReference := authorizableReference(entry.Value.Scalar); isReference {
+			if localMCPEnvironmentReference(entry.Value.Scalar) {
 				line = entry.Key + " from " + entry.Value.Scalar
 			}
 			environment = append(environment, line)
@@ -527,7 +538,8 @@ func localMCPServerEnvironmentDecision(
 }
 
 // localMCPServerEnvironmentEntryDecision decides one environment entry by the
-// env-table rule; a whole {env:NAME} or ${NAME} value imports as written.
+// env-table rule; a whole {env:NAME} value imports as written, and a whole
+// ${NAME} refuses because opencode2 sends it verbatim.
 func localMCPServerEnvironmentEntryDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
@@ -544,9 +556,14 @@ func localMCPServerEnvironmentEntryDecision(
 		return refuse(ReasonExcludedPath)
 	}
 	if holdsReference(node.Scalar) {
-		if _, _, isReference := authorizableReference(node.Scalar); isReference {
+		if localMCPEnvironmentReference(node.Scalar) {
 			decision := allow()
 			decision.ChildrenDecided = true
+			return decision
+		}
+		if form, _, isReference := authorizableReference(node.Scalar); isReference && form == ReferenceDollar {
+			decision := refuse(ReasonUnauthorizedReference)
+			decision.Meaning = localMCPDollarReferenceMeaning
 			return decision
 		}
 	}

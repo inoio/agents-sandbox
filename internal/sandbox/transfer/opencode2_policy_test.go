@@ -3211,11 +3211,12 @@ func TestOpencode2LocalMCPServerEnvironmentUsesTheEnvTableRule(t *testing.T) {
 		"legacy": `{"mcp":{"tool":%s}}`,
 	} {
 		for environment, wantReason := range map[string]TransferReason{
-			`{}`:                                  "",
-			`{"LOG_LEVEL":"info"}`:                "",
-			`{"MCP_API_KEY":"{env:MCP_API_KEY}"}`: "",
-			`{"MCP_API_KEY":"${MCP_API_KEY}"}`:    "",
-			`{"SSH_KEY_FILE":"/home/dev/.ssh/id_ed25519"}`: "",
+			`{}`:                                            "",
+			`{"LOG_LEVEL":"info"}`:                          "",
+			`{"MCP_API_KEY":"{env:MCP_API_KEY}"}`:           "",
+			`{"MCP_API_KEY":"${MCP_API_KEY}"}`:              ReasonUnauthorizedReference,
+			`{"LOG_LEVEL":"${LOG_LEVEL}"}`:                  ReasonUnauthorizedReference,
+			`{"SSH_KEY_FILE":"/home/dev/.ssh/id_ed25519"}`:  "",
 			`{"EMPTY":""}`:                                  "",
 			`{"PATH":"/usr/bin"}`:                           "",
 			`{"LD_LIBRARY_PATH":"/usr/lib"}`:                "",
@@ -3319,11 +3320,41 @@ func TestOpencode2LocalMCPEnvironmentReferenceIsNotASecretDependency(t *testing.
 	t.Parallel()
 	result := opencode2Seed(t,
 		`{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],`+
-			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"${OTHER_KEY}"}}}}}`)
+			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"{env:OTHER_KEY}"}}}}}`)
 
 	require.Empty(t, result.Refusals)
 	require.NotContains(t, result.Dependencies, "MCP_API_KEY")
 	require.NotContains(t, result.Dependencies, "OTHER_KEY")
+}
+
+func TestOpencode2LocalMCPEnvironmentRefusesADollarReference(t *testing.T) {
+	t.Parallel()
+	for name, documentFormat := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":%s}}}`,
+		"legacy": `{"mcp":{"tool":%s}}`,
+	} {
+		document := fmt.Sprintf(documentFormat,
+			`{"type":"local","command":["echo"],"environment":{"LOG_LEVEL":"${LOG_LEVEL}"}}`)
+		result := opencode2Seed(t, document)
+
+		require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasons(result.Refusals), name)
+		require.Contains(t, result.Refusals[0].Meaning, "`{env:NAME}`", name)
+		require.Nil(t, result.Content, name)
+	}
+}
+
+func TestOpencode2SandboxReferenceOnlyMatchesBraceEnv(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+	for name, document := range map[string]string{
+		"native": `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"EXPANDED":"{env:EXPANDED}","LITERAL":"${LITERAL}","PLAIN":"info"}}}}}`,
+		"legacy": `{"mcp":{"tool":{"type":"local","command":["echo"],` +
+			`"environment":{"EXPANDED":"{env:EXPANDED}","LITERAL":"${LITERAL}","PLAIN":"info"}}}}`,
+	} {
+		root := parsedEffect(t, document).Root
+		require.Equal(t, []string{"LITERAL"}, ReferenceNamesExcept(policy, nil, root), name)
+	}
 }
 
 func TestOpencode2LocalMCPServerEnvironmentMustBeAnObject(t *testing.T) {
@@ -3349,7 +3380,7 @@ func TestOpencode2LocalMCPEnvironmentReferenceIsNotASecretDependencyLegacy(t *te
 	t.Parallel()
 	result := opencode2Seed(t,
 		`{"mcp":{"tool":{"type":"local","command":["echo"],`+
-			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"${OTHER_KEY}"}}}}`)
+			`"environment":{"MCP_API_KEY":"{env:MCP_API_KEY}","OTHER":"{env:OTHER_KEY}"}}}}`)
 
 	require.Empty(t, result.Refusals)
 	require.NotContains(t, result.Dependencies, "MCP_API_KEY")

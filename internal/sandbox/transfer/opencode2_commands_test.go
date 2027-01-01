@@ -682,6 +682,7 @@ func TestReviewCommandsSkipsEnvironmentThePolicyRefuses(t *testing.T) {
 	for _, environment := range []string{
 		`{"MCP_API_KEY":"sk-live-abc123def456"}`,
 		`{"MCP_API_KEY":"{file:/etc/key}"}`,
+		`{"LOG_LEVEL":"${LOG_LEVEL}"}`,
 		`{"LOG_LEVEL":5}`,
 	} {
 		document := `{"mcp":{"servers":{"tool":{"type":"local","command":["echo"],` +
@@ -728,6 +729,8 @@ func TestLocalMCPHelpersGuardMalformedInputs(t *testing.T) {
 	require.False(t, reviewedLocalMCPServer(tool(`{"type":"local","command":["echo"],"cwd":5}`)))
 	require.False(t, localMCPServerEnvironmentValid(
 		tool(`{"type":"local","command":["echo"],"environment":"x"}`)))
+	require.True(t, localMCPEnvironmentEntryAllowed("MCP_API_KEY", "{env:MCP_API_KEY}"))
+	require.False(t, localMCPEnvironmentEntryAllowed("LOG_LEVEL", "${LOG_LEVEL}"))
 
 	for name, content := range map[string]string{
 		"environment not an object":    `{"type":"local","command":["echo"],"environment":"x"}`,
