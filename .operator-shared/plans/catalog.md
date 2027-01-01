@@ -44,9 +44,6 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2027-01-01-claude-mcp-import.md`
   - Description: Plan for #1772: import claude-code's user-scope MCP servers into a launcher `mcp.json` merged into the VM `~/.claude.json`.
   - Read If: #1772; claude-code MCP servers; a host import or launcher write involving `~/.claude.json`.
-- `plans/2027-01-01-ci-capacity-pr-cache.md`
-  - Description: CI-capacity subspec 2: draft/ready-PR gating, image-affecting cache-writer narrowing, and a public read-only BuildKit cache so fork PRs get warm builds.
-  - Read If: Draft PR CI gating; ready_for_review; classify image output; integration-cache-writer narrowing; public GHCR cache and fork PR login.
 - `plans/2027-01-01-ci-capacity-merge-queue.md`
   - Description: CI-capacity subspec 3: label preflight semantics, integration build on the merge queue, release-branch merge queue parity, and a 120m queue timeout.
   - Read If: run-integration/run-msb-journeys labels; integration on merge_group; release/* merge queue; check_response_timeout_minutes; ruleset required contexts.
