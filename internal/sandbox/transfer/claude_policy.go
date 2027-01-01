@@ -410,6 +410,12 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
+// NotRead reports a refusal of an entry the harness does not read from the file,
+// which an import may leave out without asking.
+func (r TransferRefusal) NotRead() bool {
+	return r.Meaning == claudeMCPServersNotReadMeaning
+}
+
 // claudeMCPServersNotRead decides the mcpServers table itself. The seed
 // refuses it: claude-code does not read servers from settings.json, so the
 // import lists the table's servers as not imported instead of offering them.

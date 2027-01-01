@@ -57,6 +57,22 @@ func TestStrictSeedLeavesOutTheClaudeMCPServersItDoesNotRead(t *testing.T) {
 	require.NotContains(t, string(managed), "npx")
 }
 
+// A saved mcpServers pattern must not turn the entries the import does not read
+// into a refusal of the whole unit when nobody is there to ask.
+func TestStrictSeedWithoutATerminalLeavesOutTheClaudeMCPServers(t *testing.T) {
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","mcpServers":{"jira":{"command":"npx"}}}`, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
+	require.Len(t, result.NotImported, 1)
+	require.Contains(t, result.NotImported[0].Reason, "does not read servers from settings.json")
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "mcpServers")
+}
+
 func TestStrictSeedListsEveryHookTheUserDeclinedBesideTheBlockedOnes(t *testing.T) {
 	slugDir, result, err := claudeCodeStrictSeedWith(t, mixedHooks, SeedOptions{
 		SelectHooks:    importNoHooks,
