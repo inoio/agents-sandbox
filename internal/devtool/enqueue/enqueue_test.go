@@ -112,10 +112,6 @@ func (f *fakeGH) hasCall(fragment string) bool {
 	return false
 }
 
-func (f *fakeGH) countWatchCalls() int {
-	return f.countCalls("--watch --fail-fast")
-}
-
 func (f *fakeGH) countCalls(fragment string) int {
 	count := 0
 	for _, call := range f.joinedCalls() {

@@ -12,11 +12,10 @@ import (
 )
 
 type requiredWaitFake struct {
-	refs        []ghReply
-	checks      []ghReply
-	rules       []ghReply
-	calls       []string
-	defaultBase string
+	refs   []ghReply
+	checks []ghReply
+	rules  []ghReply
+	calls  []string
 }
 
 func (f *requiredWaitFake) Run(_ context.Context, args ...string) (string, error) {

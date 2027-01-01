@@ -438,18 +438,26 @@ func (r *runner) watchChecks(pr int) (string, bool) {
 	return "", false
 }
 
+type snapshotAction int
+
+const (
+	snapshotReady snapshotAction = iota
+	snapshotRetry
+	snapshotFail
+)
+
+type watchRefsAction int
+
+const (
+	watchRefsStable watchRefsAction = iota
+	watchRefsRetryAttempt
+	watchRefsFail
+)
+
 func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	headBefore := r.headCommit(pr)
-	base, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
-	if r.ctx.Err() != nil {
-		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
-		return "", true, false
-	}
-	if err != nil || base == "" {
-		if err != nil {
-			writeCommandStderr(r.stderr, err)
-		}
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+	base, ok := r.readWatchBase(pr)
+	if !ok {
 		return "", true, false
 	}
 	noChecksAttempts := 0
@@ -457,58 +465,22 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 		if !r.refuseIfConflicted(pr) {
 			return "", true, false
 		}
-		snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
-		if r.ctx.Err() != nil {
-			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		snapshot, action := r.acquireSnapshot(pr, base, &noChecksAttempts)
+		switch action {
+		case snapshotRetry:
+			continue
+		case snapshotFail:
 			return "", true, false
+		case snapshotReady:
 		}
-		if err != nil {
-			if strings.Contains(err.Error(), "no checks reported") {
-				noChecksAttempts++
-				if noChecksAttempts > waitForChecksAttempts {
-					fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
-					return "", true, false
-				}
-				if !r.sleep(r.options.RetryDelay) {
-					return "", true, false
-				}
-				continue
-			}
-			writeCommandStderr(r.stderr, err)
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
-			return "", true, false
-		}
-		noChecksAttempts = 0
-		headNow := r.headCommit(pr)
-		if headNow == "" || headNow != headBefore {
-			r.reportMovedHead(pr, headNow)
-			if !r.refuseIfConflicted(pr) {
-				return "", true, false
-			}
+		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base)
+		switch refsAction {
+		case watchRefsRetryAttempt:
 			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 			return "", false, false
-		}
-		baseNow, baseErr := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
-		if r.ctx.Err() != nil {
-			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		case watchRefsFail:
 			return "", true, false
-		}
-		if baseErr != nil || baseNow == "" {
-			if baseErr != nil {
-				writeCommandStderr(r.stderr, baseErr)
-			}
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
-			return "", true, false
-		}
-		if baseNow != base {
-			fmt.Fprintf(
-				r.stdout,
-				"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
-				pr,
-				baseNow,
-			)
-			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
-			return "", false, false
+		case watchRefsStable:
 		}
 		switch snapshot.Required {
 		case checks.RequiredPending:
@@ -521,6 +493,78 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 			return headNow, true, true
 		}
 	}
+}
+
+func (r *runner) readWatchBase(pr int) (string, bool) {
+	base, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	if r.ctx.Err() != nil {
+		return "", false
+	}
+	if err != nil || base == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return "", false
+	}
+	return base, true
+}
+
+func (r *runner) acquireSnapshot(pr int, base string, noChecksAttempts *int) (checks.Snapshot, snapshotAction) {
+	snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
+	if r.ctx.Err() != nil {
+		return checks.Snapshot{}, snapshotFail
+	}
+	if err == nil {
+		*noChecksAttempts = 0
+		return snapshot, snapshotReady
+	}
+	if strings.Contains(err.Error(), "no checks reported") {
+		*noChecksAttempts++
+		if *noChecksAttempts > waitForChecksAttempts {
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+			return checks.Snapshot{}, snapshotFail
+		}
+		if !r.sleep(r.options.RetryDelay) {
+			return checks.Snapshot{}, snapshotFail
+		}
+		return checks.Snapshot{}, snapshotRetry
+	}
+	writeCommandStderr(r.stderr, err)
+	fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+	return checks.Snapshot{}, snapshotFail
+}
+
+func (r *runner) verifyWatchRefs(pr int, headBefore, base string) (string, watchRefsAction) {
+	headNow := r.headCommit(pr)
+	if headNow == "" || headNow != headBefore {
+		r.reportMovedHead(pr, headNow)
+		if !r.refuseIfConflicted(pr) {
+			return "", watchRefsFail
+		}
+		return "", watchRefsRetryAttempt
+	}
+	baseNow, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	if r.ctx.Err() != nil {
+		return "", watchRefsFail
+	}
+	if err != nil || baseNow == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return "", watchRefsFail
+	}
+	if baseNow != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+			pr,
+			baseNow,
+		)
+		return "", watchRefsRetryAttempt
+	}
+	return headNow, watchRefsStable
 }
 
 func (r *runner) settleFailedAttempt(

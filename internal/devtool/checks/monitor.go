@@ -112,6 +112,7 @@ func evaluateSnapshot(expected []string, entries []check) Snapshot {
 		PendingRequired: make([]string, 0),
 		AdvisoryFailed:  make([]string, 0),
 		AdvisoryPending: make([]string, 0),
+		AnyPending:      false,
 	}
 	for _, name := range expected {
 		entry, ok := latestByName[name]
