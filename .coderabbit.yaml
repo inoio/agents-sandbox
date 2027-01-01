@@ -23,9 +23,10 @@ reviews:
     drafts: false
     # `base_branches` and `ignore_usernames` filter the label-triggered reviews;
     # an explicit `@coderabbitai review` request still reviews the pull request.
+    # Every base branch is accepted so the label path also reaches stacked pull
+    # requests; which PRs receive the label stays the sweep's decision.
     base_branches:
-      - "^main$"
-      - "^release/.*$"
+      - ".*"
     ignore_usernames:
       - "dependabot[bot]"
       - "github-actions[bot]"

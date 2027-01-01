@@ -995,7 +995,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 	})
 
 	t.Run(
-		"treats a pull request based on another open pull request as a stack member and comments",
+		"treats a pull request based on another open pull request as a stack member and labels",
 		func(t *testing.T) {
 			h := newSweepHarness(t)
 			old := sweepNow.Add(-30 * time.Minute)
@@ -1008,8 +1008,8 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 			if status != 0 {
 				t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 			}
-			if !strings.Contains(h.stdout.String(), "PR #2: commented @coderabbitai review") {
-				t.Errorf("stdout = %q, want the commented line", h.stdout.String())
+			if !strings.Contains(h.stdout.String(), "PR #2: labelled review-ready") {
+				t.Errorf("stdout = %q, want the labelled line", h.stdout.String())
 			}
 			foundList := false
 			for _, call := range h.fake.recordedCalls() {
@@ -1024,7 +1024,7 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 			if !foundList {
 				t.Error("pr list was not called")
 			}
-			h.assertWrites("pr comment 2 --body @coderabbitai review")
+			h.assertWrites("pr edit 2 --add-label review-ready")
 		},
 	)
 
@@ -1553,7 +1553,7 @@ func TestRequestCoderabbitReviewListStackMember(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 	}
-	want := "12:00:00 PR #2: would comment @coderabbitai review\n"
+	want := "12:00:00 PR #2: would label review-ready\n"
 	if h.stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 	}
