@@ -64,8 +64,8 @@ func rulesReply(contexts ...string) monitorReply {
 	for index, context := range contexts {
 		checks[index] = `{"context":"` + context + `"}`
 	}
-	return monitorReply{stdout: `[{"type":"required_status_checks","parameters":{"required_status_checks":[` +
-		strings.Join(checks, ",") + `]}}]`}
+	return monitorReply{stdout: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[` +
+		strings.Join(checks, ",") + `]}}]]`}
 }
 
 func TestMonitorSnapshot(t *testing.T) {

@@ -634,21 +634,25 @@ func TestPullRequestBase(t *testing.T) {
 }
 
 func TestBranchRequiredCheckContexts(t *testing.T) {
-	t.Run("unions sorts dedupes and filters rule types", func(t *testing.T) {
+	t.Run("unions sorts dedupes and filters rule types across pages", func(t *testing.T) {
 		var gotArgs string
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			gotArgs = fmt.Sprint(args)
 			return `[
-				{"type":"deletion"},
-				{"type":"required_status_checks","parameters":{"required_status_checks":[
-					{"context":"test","integration_id":15368},
-					{"context":"lint","integration_id":15368},
-					{"context":"test","integration_id":15368}
-				]}},
-				{"type":"required_status_checks","parameters":{"required_status_checks":[
-					{"context":"hermetic"},
-					{"context":"integration (docker build)"}
-				]}}
+				[
+					{"type":"deletion"},
+					{"type":"required_status_checks","parameters":{"required_status_checks":[
+						{"context":"test","integration_id":15368},
+						{"context":"lint","integration_id":15368},
+						{"context":"test","integration_id":15368}
+					]}}
+				],
+				[
+					{"type":"required_status_checks","parameters":{"required_status_checks":[
+						{"context":"hermetic"},
+						{"context":"integration (docker build)"}
+					]}}
+				]
 			]`, nil
 		})
 		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "release/1.2")
@@ -659,14 +663,14 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 		if !slices.Equal(contexts, want) {
 			t.Fatalf("contexts = %v, want %v", contexts, want)
 		}
-		if gotArgs != "[api repos/{owner}/{repo}/rules/branches/release%2F1.2]" {
+		if gotArgs != "[api repos/{owner}/{repo}/rules/branches/release%2F1.2 --paginate --slurp]" {
 			t.Fatalf("args = %s", gotArgs)
 		}
 	})
 
 	t.Run("no matching rules returns empty", func(t *testing.T) {
 		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
-			return `[{"type":"deletion"}]`, nil
+			return `[[{"type":"deletion"}]]`, nil
 		})
 		contexts, err := BranchRequiredCheckContexts(context.Background(), runner, "main")
 		if err != nil || len(contexts) != 0 {
@@ -674,12 +678,11 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects null malformed and empty context", func(t *testing.T) {
+	t.Run("rejects malformed and empty context", func(t *testing.T) {
 		cases := map[string]string{
-			"null":          `null`,
 			"malformed":     `{`,
-			"empty context": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":""}]}}]`,
-			"number":        `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":5}]}}]`,
+			"empty context": `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":""}]}}]]`,
+			"number":        `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":5}]}}]]`,
 		}
 		for name, body := range cases {
 			t.Run(name, func(t *testing.T) {

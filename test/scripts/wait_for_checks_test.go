@@ -225,6 +225,68 @@ func TestWaitForChecks(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "--required")
 	})
 
+	t.Run("default mode waits for a missing required context", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRules("lint", "test")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRead(2, `[{"name":"lint","bucket":"pass"},{"name":"test","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "checks pending; retrying in 1s")
+		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
+		if got := h.plainReads(); got != 2 {
+			t.Errorf("checks reads = %d, want 2", got)
+		}
+	})
+
+	t.Run("rules API failure retries until timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.extraEnv = map[string]string{}
+		writeDoc(t, filepath.Join(h.dataDir, "rules.error"), "gh: rules failed\n")
+
+		result := h.run("42", head, "--required", "--timeout", "1", "--interval", "1")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "checks read failed (checks error)")
+		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
+		if got := h.plainReads(); got != 0 {
+			t.Errorf("checks reads = %d, want 0", got)
+		}
+	})
+
+	t.Run("empty ruleset is an error not a pass", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRules()
+
+		result := h.run("42", head, "--required", "--timeout", "1", "--interval", "1")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
+		if result.Stdout != "" {
+			t.Errorf("stdout = %q, want empty", result.Stdout)
+		}
+	})
+
+	t.Run("base movement refuses the verdict", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRules("test")
+		h.writeBase(1, "main")
+		h.writeBase(2, "release/1.0")
+		h.writeRead(1, `[{"name":"test","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--required")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "base moved from main to release/1.0")
+		assertNotContains(t, "stdout", result.Stdout, "checks: required checks pass")
+	})
+
 	t.Run("-h prints usage", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -322,8 +384,8 @@ func (h *waitForChecksHarness) writeRules(contexts ...string) {
 	writeDoc(
 		h.t,
 		filepath.Join(h.dataDir, "rules.json"),
-		`[{"type":"required_status_checks","parameters":{"required_status_checks":[`+
-			strings.Join(entries, ",")+`]}}]`+"\n",
+		`[[{"type":"required_status_checks","parameters":{"required_status_checks":[`+
+			strings.Join(entries, ",")+`]}}]]`+"\n",
 	)
 }
 
@@ -336,6 +398,11 @@ func (h *waitForChecksHarness) writeReadFailing(attempt int, message string) {
 func (h *waitForChecksHarness) writeHead(view int, sha string) {
 	h.t.Helper()
 	writeDoc(h.t, filepath.Join(h.dataDir, "head-"+itoa(view)), sha+"\n")
+}
+
+func (h *waitForChecksHarness) writeBase(view int, base string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "base-"+itoa(view)), base+"\n")
 }
 
 // plainReads returns how many non-required checks reads the command made.
@@ -357,10 +424,13 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 	}
 	dir := envOption("WAIT_FOR_CHECKS_DIR")
 	if args[0] == "api" && strings.Contains(args[1], "/rules/branches/") {
+		if message := waitForChecksReadOptional(filepath.Join(dir, "rules.error")); message != "" {
+			return true, "", message, 1
+		}
 		if body, ok := waitForChecksReadFixture(filepath.Join(dir, "rules.json")); ok {
 			return true, body, "", 0
 		}
-		return true, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]` + "\n", "", 0
+		return true, `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]]` + "\n", "", 0
 	}
 	if args[0] != "pr" {
 		return false, "", "", 0
@@ -427,20 +497,34 @@ func waitForChecksHeadResponse(dir string) (bool, string, string, int) {
 	if message := waitForChecksReadOptional(filepath.Join(dir, "head-"+itoa(view)+".error")); message != "" {
 		return true, "", message, 1
 	}
+	head := defaultWaitForChecksHead
 	for _, path := range []string{
 		filepath.Join(dir, "head-"+itoa(view)),
 		filepath.Join(dir, "head"),
 	} {
-		head, ok := waitForChecksReadFixture(path)
+		fixture, ok := waitForChecksReadFixture(path)
 		if !ok {
 			continue
 		}
 		if status := waitForChecksReadStatus(path + ".status"); status != 0 {
-			return true, "", head, status
+			return true, "", fixture, status
 		}
-		return true, `{"headRefOid":"` + strings.TrimSpace(head) + `","baseRefName":"main"}` + "\n", "", 0
+		head = strings.TrimSpace(fixture)
+		break
 	}
-	return true, `{"headRefOid":"` + defaultWaitForChecksHead + `","baseRefName":"main"}` + "\n", "", 0
+	base := "main"
+	for _, path := range []string{
+		filepath.Join(dir, "base-"+itoa(view)),
+		filepath.Join(dir, "base"),
+	} {
+		fixture, ok := waitForChecksReadFixture(path)
+		if !ok {
+			continue
+		}
+		base = strings.TrimSpace(fixture)
+		break
+	}
+	return true, `{"headRefOid":` + strconv.Quote(head) + `,"baseRefName":` + strconv.Quote(base) + `}` + "\n", "", 0
 }
 
 const defaultWaitForChecksHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

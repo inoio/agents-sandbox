@@ -429,6 +429,20 @@ func (r *runner) watchChecks(pr int) (string, bool) {
 			return head, ok
 		}
 	}
+	return r.giveUpWatching(pr)
+}
+
+func (r *runner) watchChecksOnBase(pr int, base string) (string, bool) {
+	for range watchAttempts {
+		head, finished, ok := r.watchAttemptOnBase(pr, base, false)
+		if finished {
+			return head, ok
+		}
+	}
+	return r.giveUpWatching(pr)
+}
+
+func (r *runner) giveUpWatching(pr int) (string, bool) {
 	fmt.Fprintf(
 		r.stderr,
 		"enqueue-pr: PR #%d: gave up after %d watches; its head or checks kept changing\n",
@@ -455,11 +469,15 @@ const (
 )
 
 func (r *runner) watchAttempt(pr int) (string, bool, bool) {
-	headBefore := r.headCommit(pr)
 	base, ok := r.readWatchBase(pr)
 	if !ok {
 		return "", true, false
 	}
+	return r.watchAttemptOnBase(pr, base, true)
+}
+
+func (r *runner) watchAttemptOnBase(pr int, base string, trackBase bool) (string, bool, bool) {
+	headBefore := r.headCommit(pr)
 	noChecksAttempts := 0
 	for {
 		if !r.refuseIfConflicted(pr) {
@@ -473,7 +491,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 			return "", true, false
 		case snapshotReady:
 		}
-		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base)
+		headNow, refsAction := r.verifyWatchRefs(pr, headBefore, base, trackBase)
 		switch refsAction {
 		case watchRefsRetryAttempt:
 			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
@@ -488,7 +506,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 				return "", true, false
 			}
 		case checks.RequiredFail:
-			return r.settleFailedAttempt(pr, headBefore, base, snapshot.FailedRequired)
+			return r.settleFailedAttempt(pr, headBefore, base, snapshot.FailedRequired, trackBase)
 		case checks.RequiredPass:
 			return headNow, true, true
 		}
@@ -535,7 +553,7 @@ func (r *runner) acquireSnapshot(pr int, base string, noChecksAttempts *int) (ch
 	return checks.Snapshot{}, snapshotFail
 }
 
-func (r *runner) verifyWatchRefs(pr int, headBefore, base string) (string, watchRefsAction) {
+func (r *runner) verifyWatchRefs(pr int, headBefore, base string, trackBase bool) (string, watchRefsAction) {
 	headNow := r.headCommit(pr)
 	if headNow == "" || headNow != headBefore {
 		r.reportMovedHead(pr, headNow)
@@ -543,6 +561,9 @@ func (r *runner) verifyWatchRefs(pr int, headBefore, base string) (string, watch
 			return "", watchRefsFail
 		}
 		return "", watchRefsRetryAttempt
+	}
+	if !trackBase {
+		return headNow, watchRefsStable
 	}
 	baseNow, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
 	if r.ctx.Err() != nil {
@@ -571,6 +592,7 @@ func (r *runner) settleFailedAttempt(
 	pr int,
 	headBefore, base string,
 	failed []string,
+	trackBase bool,
 ) (string, bool, bool) {
 	fmt.Fprintf(
 		r.stderr,
@@ -598,27 +620,16 @@ func (r *runner) settleFailedAttempt(
 		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 		return "", false, false
 	}
-	baseAfter, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
-	if r.ctx.Err() != nil {
-		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
-		return "", true, false
-	}
-	if err != nil || baseAfter == "" {
-		if err != nil {
-			writeCommandStderr(r.stderr, err)
+	if trackBase {
+		switch r.verifySettleBase(pr, base) {
+		case watchRefsFail:
+			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+			return "", true, false
+		case watchRefsRetryAttempt:
+			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+			return "", false, false
+		case watchRefsStable:
 		}
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
-		return "", true, false
-	}
-	if baseAfter != base {
-		fmt.Fprintf(
-			r.stdout,
-			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
-			pr,
-			baseAfter,
-		)
-		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
-		return "", false, false
 	}
 	confirm, err := r.monitor.Snapshot(r.ctx, pr, base)
 	if r.ctx.Err() != nil {
@@ -640,6 +651,30 @@ func (r *runner) settleFailedAttempt(
 	}
 	// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 	return "", false, false
+}
+
+func (r *runner) verifySettleBase(pr int, base string) watchRefsAction {
+	baseAfter, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+	if r.ctx.Err() != nil {
+		return watchRefsFail
+	}
+	if err != nil || baseAfter == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return watchRefsFail
+	}
+	if baseAfter != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+			pr,
+			baseAfter,
+		)
+		return watchRefsRetryAttempt
+	}
+	return watchRefsStable
 }
 
 func (r *runner) reportMovedHead(pr int, headAfter string) {
@@ -685,11 +720,18 @@ func (r *runner) requestAsyncMerge(pr int, head string) (string, error) {
 }
 
 func (r *runner) prepareHead(pr int) (string, bool) {
+	return r.prepareHeadOnBase(pr, "")
+}
+
+func (r *runner) prepareHeadOnBase(pr int, base string) (string, bool) {
 	if r.options.Force {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: skipping check wait (--force)\n", pr)
 		return r.headCommit(pr), true
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: waiting for checks\n", pr)
+	if base != "" {
+		return r.watchChecksOnBase(pr, base)
+	}
 	return r.watchChecks(pr)
 }
 
@@ -1274,8 +1316,11 @@ func (r *runner) nativeStackNumber(pr int) (int, bool, error) {
 	return *view.Stack.Number, true, nil
 }
 
-func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
+func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, string, bool) {
 	var stack struct {
+		Base *struct {
+			Ref *string `json:"ref"`
+		} `json:"base"`
 		PullRequests *[]struct {
 			Number   *int    `json:"number"`
 			State    *string `json:"state"`
@@ -1291,17 +1336,17 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
 		r.reportStackMembersReadFailure(stackNumber)
-		return nil, false
+		return nil, "", false
 	}
 	if stack.PullRequests == nil {
 		r.reportStackMembersReadFailure(stackNumber)
-		return nil, false
+		return nil, "", false
 	}
 	members := make([]int, 0, len(*stack.PullRequests))
 	for _, member := range *stack.PullRequests {
 		if member.Number == nil || *member.Number <= 0 || member.State == nil || *member.State == "" {
 			r.reportStackMembersReadFailure(stackNumber)
-			return nil, false
+			return nil, "", false
 		}
 		number := *member.Number
 		state := *member.State
@@ -1311,21 +1356,28 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 				"enqueue-pr: PR #%d was closed without merging; the stack cannot land\n",
 				number,
 			)
-			return nil, false
+			return nil, "", false
 		}
 		if member.MergedAt != "" {
 			continue
 		}
 		members = append(members, number)
 	}
-	return members, true
+	if len(members) == 0 {
+		return members, "", true
+	}
+	if stack.Base == nil || stack.Base.Ref == nil || *stack.Base.Ref == "" {
+		r.reportStackMembersReadFailure(stackNumber)
+		return nil, "", false
+	}
+	return members, *stack.Base.Ref, true
 }
 
 func (r *runner) reportStackMembersReadFailure(stackNumber int) {
 	fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
 }
 
-func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
+func (r *runner) watchNativeMembers(members []int, base string) ([]string, bool) {
 	heads := make([]string, 0, len(members))
 	for _, pr := range members {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
@@ -1338,7 +1390,7 @@ func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
 		if !r.refuseIfUnreviewed(pr) {
 			return nil, false
 		}
-		head, ready := r.prepareHead(pr)
+		head, ready := r.prepareHeadOnBase(pr, base)
 		if !ready {
 			return nil, false
 		}
@@ -1398,7 +1450,7 @@ func (r *runner) landNativeStack(prNumber int) int {
 		)
 		return 1
 	}
-	members, ok := r.nativeStackPendingMembers(stackNumber)
+	members, stackBase, ok := r.nativeStackPendingMembers(stackNumber)
 	if !ok {
 		return 1
 	}
@@ -1407,7 +1459,7 @@ func (r *runner) landNativeStack(prNumber int) int {
 		return 0
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: stack %d: landing %s\n", stackNumber, joinPullRequests(members))
-	heads, watched := r.watchNativeMembers(members)
+	heads, watched := r.watchNativeMembers(members, stackBase)
 	if !watched {
 		return 1
 	}

@@ -344,7 +344,7 @@ func checksReadRoute(pr int, results ...fakeResult) *ghRoute {
 func rulesBranchRoute() *ghRoute {
 	return newRoute(
 		containsArgs("/rules/branches/"),
-		okResult(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]`),
+		okResult(`[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]]`),
 	)
 }
 
@@ -358,20 +358,6 @@ func checksPending() fakeResult {
 
 func checksFail() fakeResult {
 	return okResult(`[{"name":"lint","bucket":"fail"}]`)
-}
-
-func checksWatchRoute(pr int, results ...fakeResult) *ghRoute {
-	return newRoute(
-		exactArgs("pr", "checks", strconv.Itoa(pr), "--required", "--watch", "--fail-fast"),
-		results...,
-	)
-}
-
-func checksPlainRoute(pr int, results ...fakeResult) *ghRoute {
-	return newRoute(
-		exactArgs("pr", "checks", strconv.Itoa(pr), "--required"),
-		results...,
-	)
 }
 
 func mergeAsyncRoute(pr int, status string) *ghRoute {
@@ -1879,10 +1865,16 @@ const testStackNumber = 900
 
 func stackRoute(members ...stackFixtureMember) *ghRoute {
 	encoded, err := json.Marshal(struct {
-		Number       int                  `json:"number"`
+		Number int `json:"number"`
+		Base   struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		PullRequests []stackFixtureMember `json:"pull_requests"`
 	}{
-		Number:       testStackNumber,
+		Number: testStackNumber,
+		Base: struct {
+			Ref string `json:"ref"`
+		}{Ref: "main"},
 		PullRequests: members,
 	})
 	if err != nil {
@@ -3297,7 +3289,7 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 			stackRoute(stackMember(41, "open", "")),
 			decisionRoute(41, "APPROVED", "CHANGES_REQUESTED"),
 			reviewsRoute(41, "[]"),
-			checksWatchRoute(41, okResult("pass")),
+			checksReadRoute(41, checksPass()),
 		)
 		gate := &gateStub{calls: nil, results: nil}
 
@@ -3366,7 +3358,7 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 		fake := newMulti([]int{41},
 			pullStackRoute(41),
 			stackRoute(stackMember(41, "open", "")),
-			checksWatchRoute(41, okResult("pass")),
+			checksReadRoute(41, checksPass()),
 			newRoute(containsArgs("/pulls/41/merge-async"), okResult("")),
 			queueRoute(41, queuedOpen, mergedQueue),
 		)
@@ -3459,10 +3451,10 @@ func TestRunNilGateUsesDefaultGate(t *testing.T) {
 func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
 	options := testOptions(42)
 	options.RetryDelay = 0
-	fake := newSingle(checksPlainRoute(
+	fake := newSingle(checksReadRoute(
 		42,
 		failResult(1, "no checks reported\n"),
-		okResult("pass"),
+		checksPass(),
 	))
 	gate := &gateStub{calls: nil, results: nil}
 	var stdout, stderr bytes.Buffer
@@ -3477,6 +3469,9 @@ func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
 
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	if count := fake.countExact("pr", "checks", "42", "--json", "name,bucket,startedAt"); count < 2 {
+		t.Errorf("checks reads = %d, want at least 2 (failed read and retry)", count)
 	}
 	if !fake.hasCall("merge-async") {
 		t.Errorf("PR was not enqueued with a nil sleeper: %v", fake.joinedCalls())
@@ -3733,7 +3728,7 @@ func TestRunUnreadableHeadDuringWatchRewatchesUntilGaveUp(t *testing.T) {
 			containsArgs("pr view 42 --json headRefOid"),
 			failResult(1, "gh: head failed\n"),
 		),
-		checksWatchRoute(42, okResult("pass")),
+		checksReadRoute(42, checksPass()),
 	)
 
 	result := runSingle(t, fake, nil)
@@ -3813,10 +3808,10 @@ func TestNativeStackPendingMembersAcceptsNumberOne(t *testing.T) {
 	fake := newFakeGH(stackRoute(stackMember(1, "open", "")))
 	r := &runner{ctx: context.Background(), ghRunner: fake}
 
-	members, ok := r.nativeStackPendingMembers(testStackNumber)
+	members, base, ok := r.nativeStackPendingMembers(testStackNumber)
 
-	if !ok || !slices.Equal(members, []int{1}) {
-		t.Fatalf("nativeStackPendingMembers = (%v, %t), want ([1], true)", members, ok)
+	if !ok || base != "main" || !slices.Equal(members, []int{1}) {
+		t.Fatalf("nativeStackPendingMembers = (%v, %q, %t), want ([1], main, true)", members, base, ok)
 	}
 }
 

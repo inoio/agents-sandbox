@@ -114,8 +114,8 @@ func rulesReplyFor(contexts ...string) ghReply {
 	for index, check := range contexts {
 		entries[index] = `{"context":` + quote(check) + `}`
 	}
-	return ghReply{stdout: `[{"type":"required_status_checks","parameters":{"required_status_checks":[` +
-		strings.Join(entries, ",") + `]}}]`}
+	return ghReply{stdout: `[[{"type":"required_status_checks","parameters":{"required_status_checks":[` +
+		strings.Join(entries, ",") + `]}}]]`}
 }
 
 func newWaitHarness() (*fakeGH, *fakeClock, *recordingSleeper) {
@@ -186,7 +186,7 @@ func TestWaitPass(t *testing.T) {
 		}
 		wantCalls := []string{
 			"pr view 42 --json headRefOid,baseRefName",
-			"api repos/{owner}/{repo}/rules/branches/main",
+			"api repos/{owner}/{repo}/rules/branches/main --paginate --slurp",
 			"pr checks 42 --json name,bucket,startedAt",
 			"pr view 42 --json headRefOid,baseRefName",
 		}

@@ -320,19 +320,16 @@ func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullReq
 // the effective rulesets of branch.
 func BranchRequiredCheckContexts(ctx context.Context, runner Runner, branch string) ([]string, error) {
 	path := fmt.Sprintf("repos/{owner}/{repo}/rules/branches/%s", url.PathEscape(branch))
-	var rules []struct {
+	rules, err := APIPaginatedSlurp[struct {
 		Type       string `json:"type"`
 		Parameters struct {
 			RequiredStatusChecks []struct {
 				Context string `json:"context"`
 			} `json:"required_status_checks"`
 		} `json:"parameters"`
-	}
-	if err := RunJSON(ctx, runner, &rules, apiCommand, path); err != nil {
+	}](ctx, runner, path)
+	if err != nil {
 		return nil, err
-	}
-	if rules == nil {
-		return nil, errors.New("unrecognized rules payload")
 	}
 	seen := make(map[string]struct{})
 	contexts := make([]string, 0)

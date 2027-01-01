@@ -91,6 +91,9 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
 		assertContains(t, "argv", h.argv(), "merge-async")
+		if reads := strings.Count(h.argv(), "pr checks 42 --json name,bucket,startedAt"); reads != 4 {
+			t.Errorf("checks reads = %d, want 4 (gate, pending, pass, gate):\n%s", reads, h.argv())
+		}
 	})
 
 	t.Run("merge conflict refuses before checks and enqueue", func(t *testing.T) {
@@ -220,6 +223,36 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/rules/branches/main")
 		assertContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
 		assertContains(t, "argv", h.argv(), "merge-async")
+		if reads := strings.Count(h.argv(), "pr checks 42 --json name,bucket,startedAt"); reads != 4 {
+			t.Errorf("checks reads = %d, want 4 (gate, missing, pass, gate):\n%s", reads, h.argv())
+		}
+	})
+
+	t.Run("empty ruleset refuses required checks", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_31","headRefOid":"same-head"}`, nil, map[string]string{
+			"GH_RULES_EMPTY": "1",
+		}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read its required checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("rules API failure refuses required checks", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_32","headRefOid":"same-head"}`, nil, map[string]string{
+			"GH_RULES_EXIT": "1",
+		}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "gh: rules failed")
+		assertContains(t, "stderr", result.Stderr, "could not read its required checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
 	t.Run("already merged", func(t *testing.T) {
@@ -1152,9 +1185,16 @@ func nativeStackMembers(stack string) []int {
 
 // nativeView is a `gh pr view` payload for a pull request in stack 900.
 func nativeView(number int, branch, head string) string {
+	base := "main"
+	switch branch {
+	case "feat-b":
+		base = "feat-a"
+	case "feat-c":
+		base = "feat-b"
+	}
 	return fmt.Sprintf(
-		`{"state":"OPEN","id":"PR_%d","baseRefName":"main","headRefName":%q,"headRefOid":%q,"stack":{"number":900}}`,
-		number, branch, head,
+		`{"state":"OPEN","id":"PR_%d","baseRefName":%q,"headRefName":%q,"headRefOid":%q,"stack":{"number":900}}`,
+		number, base, branch, head,
 	)
 }
 
@@ -1291,7 +1331,13 @@ func enqueuePrDispatch(args []string) (bool, string, string, int) {
 		stdout, stderr, status := enqueuePrIssueView(args)
 		return true, stdout, stderr, status
 	case args[0] == "api" && strings.Contains(joined, "/rules/branches/"):
-		return true, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]` + "\n", "", 0
+		if enqueuePrEnvInt("GH_RULES_EXIT") != 0 {
+			return true, "", "gh: rules failed\n", 1
+		}
+		if envOption("GH_RULES_EMPTY") != "" {
+			return true, "[[]]\n", "", 0
+		}
+		return true, `[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]]` + "\n", "", 0
 	case args[0] == "api" && strings.Contains(joined, "/merge-async"):
 		stdout, stderr, status := enqueuePrMergeAsync(args)
 		return true, stdout, stderr, status
@@ -1598,13 +1644,6 @@ func enqueuePrMovingHead(args []string, moves int) (string, string, int) {
 // checks reported" and exits 1; otherwise it prints a passing check line and
 // exits GH_CHECKS_EXIT.
 func enqueuePrChecks(args []string) (string, string, int) {
-	if dir := envOption("PR_REVIEW_GATE_DIR"); dir != "" {
-		path := filepath.Join(dir, "checks.json")
-		if _, err := os.Stat(path); err == nil {
-			_, stdout, stderr, status := prReviewGateServe(args, path)
-			return stdout, stderr, status
-		}
-	}
 	if threshold := enqueuePrEnvInt("GH_CHECKS_NOREPORT"); threshold > 0 {
 		path := envOption("GH_CHECKS_NOREPORT_FILE")
 		count := enqueuePrReadCount(path)
@@ -1632,6 +1671,13 @@ func enqueuePrChecks(args []string) (string, string, int) {
 		return `[{"name":"lint","bucket":"fail"}]` + "\n", "", 0
 	case 8:
 		return `[{"name":"lint","bucket":"pending"}]` + "\n", "", 0
+	}
+	if dir := envOption("PR_REVIEW_GATE_DIR"); dir != "" {
+		path := filepath.Join(dir, "checks.json")
+		if _, err := os.Stat(path); err == nil {
+			_, stdout, stderr, status := prReviewGateServe(args, path)
+			return stdout, stderr, status
+		}
 	}
 	return `[{"name":"lint","bucket":"pass"}]` + "\n", "", 0
 }
