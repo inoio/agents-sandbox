@@ -7,7 +7,7 @@ import (
 
 func TestWorkflowJobs(t *testing.T) {
 	t.Parallel()
-	content := "on:\n  push:\n\njobs:\n  lint:\n    needs: [changes]\n# comment\n    timeout-minutes: 5\n  test:\n    runs-on: ubuntu-latest\n"
+	content := "on:\n  push:\n\njobs:\n  lint:\n    needs: [changes]\n# comment\n    timeout-minutes: 5\n  test:\n    runs-on: ubuntu-latest\npermissions:\n  contents: read\n"
 	jobs := parseWorkflowJobs(content)
 	if !slices.Equal(jobs.names(), []string{"lint", "test"}) {
 		t.Fatalf("job names = %q", jobs.names())

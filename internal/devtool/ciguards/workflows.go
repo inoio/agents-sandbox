@@ -11,6 +11,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
+var readWorkflowFile = os.ReadFile
+
 func declaredEvents(ciContent string) []string {
 	var events []string
 	inOn := false
@@ -334,9 +336,6 @@ func presenceCode(code string) string {
 	var current strings.Builder
 	started := false
 	flush := func() {
-		if !started {
-			return
-		}
 		chunk := current.String()
 		if presenceStepPattern.MatchString(chunk) {
 			chunks = append(chunks, chunk)
@@ -396,7 +395,7 @@ func (c *checker) checkWorkflowTimeouts() {
 		if !isRegularFile(file) {
 			continue
 		}
-		data, readErr := os.ReadFile(file)
+		data, readErr := readWorkflowFile(file)
 		if readErr != nil {
 			c.reportf("%s: cannot read workflow file: %v", entry.Name(), readErr)
 			continue

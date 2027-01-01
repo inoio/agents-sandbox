@@ -727,6 +727,25 @@ func TestAddNamedTargets(t *testing.T) {
 	}
 }
 
+func TestCIGuardsTargets(t *testing.T) {
+	for _, path := range []string{
+		"internal/devtool/ciguards/ciguards.go",
+		"internal/devtool/ciguards/check_flow_test.go",
+		"cmd/devtool/ci_guards.go",
+		"cmd/devtool/ci_guards_test.go",
+	} {
+		var added []string
+		if !addNamedTargets(path, func(targets ...string) { added = append(added, targets...) }) {
+			t.Fatalf("addNamedTargets(%q) = false, want true", path)
+		}
+		slices.Sort(added)
+		want := []string{"ci-guards-check", "ci-guards-check-test"}
+		if diff := cmp.Diff(want, added); diff != "" {
+			t.Fatalf("addNamedTargets(%q) = %v, want %v (-want +got):\n%s", path, added, want, diff)
+		}
+	}
+}
+
 func TestBrainCheckTargets(t *testing.T) {
 	for _, path := range []string{
 		"cmd/devtool/brain_check.go",

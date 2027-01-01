@@ -36,6 +36,9 @@ func TestJoinContinuations(t *testing.T) {
 	if got != want {
 		t.Fatalf("joinContinuations = %q, want %q", got, want)
 	}
+	if got := joinContinuations("git diff \\\n"); got != "git diff  " {
+		t.Fatalf("joinContinuations trailing continuation = %q", got)
+	}
 }
 
 func TestPresenceCode(t *testing.T) {
