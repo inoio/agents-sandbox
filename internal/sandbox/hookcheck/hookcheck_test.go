@@ -57,6 +57,8 @@ func TestCallsNodeProgram(t *testing.T) {
 		`$NPX x`:                 false,
 		`n${EMPTY}px x`:          false,
 		`FOO=1`:                  false,
+		`npx`:                    true,
+		"npx a\nb 'open":         false,
 		`npx a; git status`:      true,
 	} {
 		require.Equal(t, wants, hookcheck.CallsNodeProgram(command), command)
