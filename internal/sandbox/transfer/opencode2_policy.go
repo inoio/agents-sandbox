@@ -1129,9 +1129,7 @@ func permissionResourceValue(node *configdecode.TransferValue) Decision {
 // per-resource effects.
 func v1PermissionRuleDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferObject {
-		decision := allow()
-		decision.ChildrenDecided = true
-		return decision
+		return allow()
 	}
 	decision := wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
 	decision.ChildrenDecided = decision.Disposition == Allow
