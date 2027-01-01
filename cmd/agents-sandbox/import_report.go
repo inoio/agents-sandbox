@@ -15,6 +15,8 @@ const (
 	// maxReportedLineRunes the length of each, as both come from the host.
 	maxReportedPerFile   = 20
 	maxReportedLineRunes = 200
+	// maxReportedItemRunes leaves the rest of a line to the reason.
+	maxReportedItemRunes = 80
 	truncationMark       = "..."
 )
 
@@ -46,8 +48,13 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 		if !slices.Contains(files, part.File) {
 			files = append(files, part.File)
 		}
-		perFile[part.File] = append(perFile[part.File],
-			reportLine(termio.EscapeControl(part.Item)+": "+termio.EscapeControl(part.Reason)))
+		perFile[part.File] = append(
+			perFile[part.File],
+			reportLine(
+				cutOff(termio.EscapeControl(part.Item), maxReportedItemRunes),
+				termio.EscapeControl(part.Reason),
+			),
+		)
 	}
 	lines := notImportedHeader(agentName)
 	for _, file := range files {
@@ -62,10 +69,15 @@ func notImportedReport(agentName string, seeded firstrun.SeedResult) string {
 }
 
 // reportLine indents one part and cuts it off at maxReportedLineRunes.
-func reportLine(text string) string {
-	line := []rune("    " + text)
-	if len(line) <= maxReportedLineRunes {
-		return string(line)
+func reportLine(item, reason string) string {
+	return cutOff("    "+item+": "+reason, maxReportedLineRunes)
+}
+
+// cutOff is text within limit runes, marked where it was shortened.
+func cutOff(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
 	}
-	return string(line[:maxReportedLineRunes-len(truncationMark)]) + truncationMark
+	return string(runes[:limit-len(truncationMark)]) + truncationMark
 }

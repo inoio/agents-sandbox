@@ -84,3 +84,12 @@ func TestNotImportedReportBoundsLongListsAndLines(t *testing.T) {
 		require.LessOrEqual(t, utf8.RuneCountInString(line), maxReportedLineRunes)
 	}
 }
+
+func TestNotImportedReportKeepsTheReasonOfALongItem(t *testing.T) {
+	t.Parallel()
+	part := firstrun.NotImported{Item: strings.Repeat("é", 500), Reason: "say drives the host desktop", File: "/c/f"}
+
+	report := notImportedReport("codex", firstrun.SeedResult{NotImported: []firstrun.NotImported{part}})
+
+	require.Contains(t, report, "é...: say drives the host desktop")
+}
