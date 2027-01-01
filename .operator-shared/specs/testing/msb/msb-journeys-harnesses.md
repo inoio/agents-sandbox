@@ -24,7 +24,10 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   session.
 - **codex:** a Responses provider in a `config*.toml` snippet (it ignores `OPENAI_BASE_URL`, and `-c` switches it
   to embedded mode), a dummy `auth.json` past its sign-in screen; `exec_command` with a quoted shell line;
-  `resume --last`; its title is a tool-less main-model request. Its logins are the login journey's (below).
+  `resume --last`; its title is a tool-less main-model request. Its startup draft paints a provisional composer
+  before the live status line appears; an Enter there only records a submission intent and keeps the text,
+  which blocks Ctrl-D, so `Drive.ReadyMarker` waits for the status line's `· /workspace` item before a journey
+  types a prompt. Its logins are the login journey's (below).
 - **pi:** a `models.json` provider through `home:`, `--model stub/stub`, `write` with `path`, `--continue`.
   A `settings-journeys.json` launcher snippet sets `radiusIntroShown`, so pi 1.9.1's one-time full-screen Pi → Radius
   intro does not take the keyboard on a fresh home and hide the stub's reply. Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
