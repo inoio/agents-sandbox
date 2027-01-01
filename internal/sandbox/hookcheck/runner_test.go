@@ -20,6 +20,7 @@ func TestExecCommandAdmitsTheNodeFamilyAndWorkspaceArguments(t *testing.T) {
 		{"nodejs", []string{"a", "bare-word", "./y"}},
 		{"echo", []string{"./tools/x.js", "journeys-formatted.txt", "/workspace/x", "/tmp/y"}},
 		{"echo", []string{"", "https://example.com/x", "-I/tmp/x", "/tmp", "/dev/null"}},
+		{"echo", []string{"--prefix=/workspace", "--out=/tmp/x", "--device=/dev/null"}},
 		{"git", nil},
 		{"git", []string{"branch", "--show-current"}},
 	} {
@@ -40,6 +41,9 @@ func TestExecCommandBlocksProgramsAndHostPaths(t *testing.T) {
 		reason  string
 	}{
 		{"deno", []string{"fmt"}, "deno is not in the sandbox image"},
+		{"cd", []string{"/workspace"}, "cd is not in the sandbox image"},
+		{"export", []string{"X=1"}, "export is not in the sandbox image"},
+		{":", nil, "a program is not in the sandbox image"},
 		{"bash", []string{"-c", "echo hi"}, "bash runs other code"},
 		{"node", []string{"~/tools/fix.js"}, outside},
 		{"npx", []string{"-y", "$HOME/tools/x.js"}, outside},
@@ -59,6 +63,7 @@ func TestExecCommandBlocksProgramsAndHostPaths(t *testing.T) {
 		{"echo", []string{"https://a?next=~/x"}, outside},
 		{"echo", []string{"https://a?path=/etc/passwd"}, outside},
 		{"echo", []string{"--file=/etc/x"}, outside},
+		{"echo", []string{"--prefix=/workspace/../etc"}, outside},
 		{"git", []string{"commit"}, "git may run other code or change the repository with these arguments"},
 		{"curl", []string{"-K", "cfg"}, "curl -K runs other code"},
 		{"osascript", []string{"-e", "x"}, "osascript drives the host desktop"},

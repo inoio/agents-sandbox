@@ -13,11 +13,17 @@ import (
 
 const unanalysable = "the command cannot be analysed"
 
-// available are the shell builtins and the programs of the managed base image
-// that do not run code named by their arguments. awk, sed, find, tar, and
-// rsync do, so they are not listed.
+// shellBuiltins are the builtins of the shell that have no program of their
+// own, so only a shell can run them.
+var shellBuiltins = strings.Fields(`
+	: break cd continue exit export local read return set shift unset
+`)
+
+// available are the programs of the managed base image that do not run code
+// named by their arguments. awk, sed, find, tar, and rsync do, so they are not
+// listed.
 var available = strings.Fields(`
-	: [ break cd continue echo exit export false local printf pwd read return set shift test true unset
+	[ echo false printf pwd test true
 	basename cat column cp curl cut date dig dirname file git grep head jq ls mkdir mv nc notify-send
 	openssl pgrep
 	pkill ps realpath rg rm sleep sort sponge tail tee touch tr tree uniq uuidgen wc wget yq
@@ -171,7 +177,7 @@ func call(words []*syntax.Word) string {
 		return called + " drives the host desktop"
 	case slices.Contains(runsOtherCode, name):
 		return called + " runs other code"
-	case !slices.Contains(available, name):
+	case !slices.Contains(available, name) && !slices.Contains(shellBuiltins, name):
 		return called + " is not in the sandbox image"
 	}
 	return arguments(name, words[1:])

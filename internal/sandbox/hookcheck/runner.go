@@ -66,6 +66,9 @@ func argvOutside(word string) bool {
 	if strings.HasPrefix(checked, "/") {
 		return !sandboxAbsolute(checked)
 	}
+	if _, value, ok := strings.Cut(checked, "="); ok && strings.HasPrefix(value, "/") {
+		return !sandboxAbsolute(value)
+	}
 	if absPathMarker.MatchString(checked) {
 		return true
 	}
