@@ -3583,6 +3583,28 @@ func TestBaseChangedSince(t *testing.T) {
 			}},
 			want: false,
 		},
+		{
+			name: "unrelated event before base change after review",
+			events: []gh.IssueEvent{
+				{
+					Event:     "labeled",
+					CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+				},
+				{
+					Event:     "base_ref_changed",
+					CreatedAt: sweepNow.Add(-time.Minute).Format(time.RFC3339),
+				},
+			},
+			want: true,
+		},
+		{
+			name: "event exactly at review epoch",
+			events: []gh.IssueEvent{{
+				Event:     "base_ref_changed",
+				CreatedAt: sweepNow.Add(-time.Hour).Format(time.RFC3339),
+			}},
+			want: false,
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

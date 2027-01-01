@@ -194,8 +194,10 @@ func patchChangedLines(patch string) []string {
 }
 
 func orderedLineDifference(previous, current []string) int {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
 	previousLCS := make([]int, len(current)+1)
 	for _, previousLine := range previous {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="the extra trailing slot is never read; DP indices cover 0..len(current)"
 		currentLCS := make([]int, len(current)+1)
 		for index, currentLine := range current {
 			if previousLine == currentLine {
