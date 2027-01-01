@@ -58,6 +58,14 @@ redundant code either: dropping it would ignore an error, so record it as equiva
 - **`INTEGER_INCREMENT` / `INTEGER_DECREMENT` / `ARITHMETIC_BASE` on a defensive `http.Client{Timeout: …}`** cannot be
   observed against a local server that answers immediately, and the value is not a contract. Record it:
   `// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="…"`.
+- **A string `+=` onto a field the record literal already filled dies to a prefix assertion.** Unlike the accumulator
+  trap (Traps below), one pass suffices because the receiver starts non-empty — but the assertion must pin the base
+  text: a Contains check matching only the appended notice (`interceptionFinding`'s bypassed-hosts write) passes under
+  `=`.
+- **A sentinel `if x > 0` guard (zero means unknown) carries two boundary mutants that need two distinct cases.**
+  `>`→`>=` (`CONDITIONALS_BOUNDARY`) is observable only at `x == 0`, where the clamp becomes a clamp to zero
+  (`reconfig`'s `HostMaxMemoryMiB`); `0`→`1` (`INTEGER_INCREMENT`) is observable only at `x == 1`, where the real code
+  clamps to one and the mutant skips the clamp. No single case kills both.
 
 ### Traps
 

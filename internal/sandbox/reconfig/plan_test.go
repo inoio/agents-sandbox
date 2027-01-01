@@ -888,6 +888,32 @@ func TestPlanReconfigNamesTheChangedImageDigest(t *testing.T) {
 	}
 }
 
+// TestPlanReconfigKeepsTheImageChangeBareWithoutADigestDelta pins that the
+// digest pair is named only when the old digest is recorded and differs from
+// the new one: an unrecorded old digest or an unchanged one keeps the bare
+// image label.
+func TestPlanReconfigKeepsTheImageChangeBareWithoutADigestDelta(t *testing.T) {
+	cfg := &msb.SandboxConfig{Image: planImage().Ref()}
+	cases := []struct {
+		name           string
+		imageDigestOld string
+		imageDigestNew string
+	}{
+		{"old digest not recorded", "", "sha256:new"},
+		{"digest unchanged", "sha256:same", "sha256:same"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := PlanReconfig(cfg, planImage(), options.RunOptions{}, ChangeFlags{
+				Image: true, ImageDigestOld: tc.imageDigestOld, ImageDigestNew: tc.imageDigestNew,
+			}, "")
+			if diff := cmp.Diff([]Change{{Label: changeLabelImage}}, d.Changes); diff != "" {
+				t.Errorf("changes (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestPlanReconfigNamesTheChangedMemory pins that a memory recreate above the
 // boot maximum shows the old and new memory values in the change list.
 func TestPlanReconfigNamesTheChangedMemory(t *testing.T) {
@@ -916,6 +942,32 @@ func TestPlanReconfigClampsTheNamedMemoryToTheHostMaximum(t *testing.T) {
 		{Label: changeLabelMemoryAboveBootMax, Old: "4096M", New: "16384M"},
 	}, d.Changes); diff != "" {
 		t.Errorf("changes (-want +got):\n%s", diff)
+	}
+}
+
+// TestPlanReconfigClampsTheNamedMemoryOnlyToAKnownHostMaximum pins the clamp
+// boundary: a zero host maximum is unknown and leaves the requested memory as
+// asked, while the smallest known maximum clamps to it.
+func TestPlanReconfigClampsTheNamedMemoryOnlyToAKnownHostMaximum(t *testing.T) {
+	cfg := &msb.SandboxConfig{MemoryMiB: 4096, MaxMemoryMiB: 8192}
+	cases := []struct {
+		name          string
+		hostMaxMemory uint32
+		wantNew       string
+	}{
+		{"host maximum unknown", 0, "16G"},
+		{"host maximum one MiB", 1, "1M"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := PlanReconfig(cfg, planImage(), options.RunOptions{Memory: "16G"},
+				ChangeFlags{BootMaxMemoryGrew: true, HostMaxMemoryMiB: tc.hostMaxMemory}, "")
+			if diff := cmp.Diff([]Change{
+				{Label: changeLabelMemoryAboveBootMax, Old: "4096M", New: tc.wantNew},
+			}, d.Changes); diff != "" {
+				t.Errorf("changes (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

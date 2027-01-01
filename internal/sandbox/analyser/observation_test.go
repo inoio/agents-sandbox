@@ -641,6 +641,8 @@ func TestInterceptionFindingNamesBypassedHosts(t *testing.T) {
 
 	require.Contains(t, finding.Writes[0].Text, "api.pinned.example")
 	require.Contains(t, finding.Writes[0].Text, "tls-bypass")
+	require.Contains(t, finding.Writes[0].Text, "A hostname entry works on plain HTTP",
+		"the bypassed-hosts notice appends to the interception sentence, it does not replace it")
 }
 
 // TestObservationNetworkLockIsSilentOnANarrowInterceptedPolicy: a policy
