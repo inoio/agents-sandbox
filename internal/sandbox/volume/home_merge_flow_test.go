@@ -387,6 +387,37 @@ func TestSyncHomeManifestOnKeep_WaitsForVolumeWriteLock(t *testing.T) {
 	reacquire()
 }
 
+func TestSyncHomeManifestOnKeep_AnnouncesLockWaitAndFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := mergeTestKey()
+	require.NoError(t, seedHomeState(k, state.HomeState{
+		HomeVolume:  mergeTestOldVolume,
+		ImageDigest: mergeTestOldDigest,
+	}))
+	mock := newMergeMock(nil)
+	forbidVolumeOperations(t, mock)
+	ui := &termiotest.Mock{}
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		_ context.Context, _ state.Key, _ string, onWait func(),
+	) (func(), error) {
+		if onWait != nil {
+			onWait()
+		}
+		return nil, errors.New("lock busy")
+	}
+
+	_, err := applyKeep(t, k, mock, ui, false)
+	require.ErrorContains(t, err, "wait for home volume")
+	require.ErrorContains(t, err, "lock busy")
+	require.Contains(t, ui.InfoCalls, fmt.Sprintf(
+		"waiting for the volume edit session on %q to finish before merging the home volume",
+		mergeTestOldVolume,
+	))
+	require.Empty(t, mock.CreatedSandboxCalls)
+}
+
 func TestSyncHomeManifestOnKeep_PreManifestMergesWithNoBaseAndSummarizes(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string

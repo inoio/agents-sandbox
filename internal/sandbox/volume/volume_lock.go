@@ -28,3 +28,7 @@ func acquireHomeVolumeWriteLock(
 ) (func(), error) {
 	return state.AcquireSlugLockContext(ctx, k.Slug, homeVolumeWriteLockName(volume), onWait)
 }
+
+// acquireVolumeWriteLock is the seam production paths call; tests replace it
+// to simulate contention or acquisition failures.
+var acquireVolumeWriteLock = acquireHomeVolumeWriteLock

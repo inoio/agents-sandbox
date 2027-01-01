@@ -417,7 +417,7 @@ func acquireSourceVolumeWriteLock(
 	oldVolume string,
 	ui OpsUI,
 ) (func(), error) {
-	release, err := acquireHomeVolumeWriteLock(ctx, k, oldVolume, func() {
+	release, err := acquireVolumeWriteLock(ctx, k, oldVolume, func() {
 		ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
 	})
 	if err != nil {

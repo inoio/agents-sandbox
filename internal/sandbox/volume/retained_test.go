@@ -279,6 +279,32 @@ func TestClearRetainedRecordClearsOnlyTheMatchingVolume(t *testing.T) {
 	}
 }
 
+func TestClearRetainedRecordClearsManifestMapWhenLastEntryRemoved(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	key := state.Key{Slug: "clear-last-aBc1234D", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:                  "recorded-vol",
+		RetainedHomeVolumes:         []string{"kept-vol"},
+		RetainedHomeVolumeManifests: map[string]string{"kept-vol": "manifest"},
+	}); err != nil {
+		t.Fatalf("seed home state: %v", err)
+	}
+
+	clearRetainedRecord(key, "kept-vol", ui)
+
+	st, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if len(st.RetainedHomeVolumes) != 0 || st.RetainedHomeVolumeManifests != nil {
+		t.Errorf(
+			"retained state = (%v, %v), want both cleared",
+			st.RetainedHomeVolumes, st.RetainedHomeVolumeManifests,
+		)
+	}
+}
+
 func TestClearRetainedRecordWarnsOnWriteFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}

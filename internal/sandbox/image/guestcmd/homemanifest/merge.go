@@ -41,16 +41,17 @@ var imageHomePath = "/home/dev"
 
 // Filesystem operations are variables so tests can exercise their error paths.
 var (
-	removePath     = os.Remove
-	createTempFile = os.CreateTemp
-	closeTempFile  = func(file *os.File) error { return file.Close() }
-	chtimesPath    = os.Chtimes
-	chmodPath      = os.Chmod
-	renamePath     = os.Rename
-	symlinkPath    = os.Symlink
-	makeDirectory  = os.Mkdir
-	removeTree     = os.RemoveAll
-	syncJournal    = func(file *os.File) error { return file.Sync() }
+	removePath      = os.Remove
+	createTempFile  = os.CreateTemp
+	closeTempFile   = func(file *os.File) error { return file.Close() }
+	chtimesPath     = os.Chtimes
+	chmodPath       = os.Chmod
+	renamePath      = os.Rename
+	symlinkPath     = os.Symlink
+	makeDirectory   = os.Mkdir
+	removeTree      = os.RemoveAll
+	readJournalFile = os.ReadFile
+	syncJournal     = func(file *os.File) error { return file.Sync() }
 )
 
 const (
@@ -62,13 +63,7 @@ const (
 
 // replacementRandomSuffix generates the random part of a replacement backup or
 // journal name. It is a variable so tests can force a name collision.
-var replacementRandomSuffix = func() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
-}
+var replacementRandomSuffix = rand.Text
 
 // Merge applies the three-way merge of Theirs against Base onto the home tree
 // at root, reading image file contents from imageHomePath.
@@ -386,11 +381,7 @@ type replacementJournalRecord struct {
 func allocateReplacementPath(root, relative, prefix string) (string, error) {
 	directory := filepath.Join(root, filepath.Dir(filepath.FromSlash(relative)))
 	for range replacementNameAttempts {
-		suffix, err := replacementRandomSuffix()
-		if err != nil {
-			return "", fmt.Errorf("allocate %s path for %s: %w", prefix, relative, err)
-		}
-		candidate := filepath.Join(directory, prefix+suffix)
+		candidate := filepath.Join(directory, prefix+replacementRandomSuffix())
 		if _, err := lstatPath(candidate); errors.Is(err, fs.ErrNotExist) {
 			return candidate, nil
 		} else if err != nil {
@@ -401,19 +392,13 @@ func allocateReplacementPath(root, relative, prefix string) (string, error) {
 }
 
 func writeReplacementJournal(root, relative, backup string) (string, error) {
-	backupRelative, err := filepath.Rel(root, backup)
-	if err != nil {
-		return "", fmt.Errorf("resolve replacement backup for %s: %w", relative, err)
-	}
 	record := replacementJournalRecord{
 		Version: replacementJournalVersion,
 		Target:  relative,
-		Backup:  filepath.ToSlash(backupRelative),
+		Backup:  path.Join(path.Dir(relative), filepath.Base(backup)),
 	}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return "", fmt.Errorf("encode replacement journal for %s: %w", relative, err)
-	}
+	// A record of strings always encodes.
+	data, _ := json.Marshal(record)
 	file, err := createTempFile(root, replacementJournalPrefix+"*")
 	if err != nil {
 		return "", fmt.Errorf("create replacement journal for %s: %w", relative, err)
@@ -477,7 +462,7 @@ func recoverInterruptedReplacements(root string) error {
 }
 
 func readReplacementJournal(journalPath string) (replacementJournalRecord, bool, error) {
-	data, err := os.ReadFile(journalPath)
+	data, err := readJournalFile(journalPath)
 	if err != nil {
 		return replacementJournalRecord{}, false, fmt.Errorf("read replacement journal: %w", err)
 	}

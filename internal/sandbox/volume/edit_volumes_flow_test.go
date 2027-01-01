@@ -860,6 +860,39 @@ func TestCmdEditPreservesTheReplacementWhenTheCommitFails(t *testing.T) {
 // its successful commit records it as the project's home ("recovering"), and
 // the spent keep record is cleared. The selected source and the recorded
 // volume survive until the operator confirms removal.
+func TestCmdEditReportsSourceVolumeLockFailure(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-editLockFail", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:abc"})
+	original := acquireVolumeWriteLock
+	t.Cleanup(func() { acquireVolumeWriteLock = original })
+	acquireVolumeWriteLock = func(
+		_ context.Context, _ state.Key, _ string, onWait func(),
+	) (func(), error) {
+		if onWait != nil {
+			onWait()
+		}
+		return nil, errors.New("volume busy")
+	}
+
+	err := CmdEdit(context.Background(), docker.Get(), k, "",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil {
+		t.Fatal("CmdEdit error = nil, want source volume lock failure")
+	}
+	if !strings.Contains(err.Error(), "start volume edit on") || !strings.Contains(err.Error(), "volume busy") {
+		t.Fatalf("CmdEdit error = %v, want source volume lock failure", err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "waiting for another home-volume operation") {
+		t.Errorf("info calls = %v, want the edit wait announcement", ui.InfoCalls)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none after lock failure", mock.CreatedSandboxes)
+	}
+}
+
 func TestCmdEditReusesTheRetainedReplacement(t *testing.T) {
 	mock, ui := setupVolumeOpsFixtures(t)
 	k := state.Key{Slug: "testproj-editReuse", Agent: "opencode"}
