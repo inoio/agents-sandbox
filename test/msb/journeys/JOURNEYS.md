@@ -61,7 +61,7 @@ Scenario: uc4-learn-from-host
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
   When the user switches the raw host-config copy off for learning
-  And the user accepts what a strict import asks, if the harness has one, except on codex
+  And the user answers what a strict import asks, if the harness has one, except on codex
   And the user declines a new home volume, if the launcher offers one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up

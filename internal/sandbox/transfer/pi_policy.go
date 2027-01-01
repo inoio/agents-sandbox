@@ -21,12 +21,14 @@ const piPolicyName = "pi"
 // The words pi's lists carry beside the other policies' lists, so the rows
 // share one spelling and the tables stay data.
 const (
-	piLevelHigh   = "high"
-	piLevelLow    = "low"
-	piLevelMedium = "medium"
-	piLevelOff    = "off"
-	piToolBash    = "bash"
-	piIDOpenAI    = "openai"
+	piLevelHigh    = "high"
+	piLevelLow     = "low"
+	piLevelMedium  = "medium"
+	piLevelOff     = "off"
+	piToolBash     = "bash"
+	piToolCodemode = "codemode"
+	piToolSearch   = "tool_search"
+	piIDOpenAI     = "openai"
 )
 
 // piBuiltinProviders pins getBuiltinProviders()'s sorted ids at
@@ -65,7 +67,7 @@ var (
 	// read), CODEMODE_TOOL_NAME (dist/extensions/codemode/tool.js) and
 	// TOOL_SEARCH_TOOL_NAME (dist/extensions/tool-search/tool.js), sorted.
 	piBuiltInToolNames = []string{
-		piToolBash, "codemode", "edit", "find", "grep", "ls", "powershell", "read", "tool_search", "write",
+		piToolBash, piToolCodemode, "edit", "find", "grep", "ls", "powershell", "read", piToolSearch, "write",
 	}
 	// piState is what pi records in its settings about its own use, which the
 	// walk removes from the unit before it decides anything.
@@ -84,6 +86,14 @@ var piModelTermPattern = regexp.MustCompile(
 // piModelID matches a per-model settings key: the model id without a glob and
 // without a thinking suffix, which a key carries none.
 var piModelID = regexp.MustCompile(`^[A-Za-z0-9.~][A-Za-z0-9._~/-]{0,127}$`)
+
+// piModelGlob reports whether a term carries the glob characters pi's model
+// patterns resolve with (minimatch `*` and `?` case-insensitively,
+// resolveModelScopeFromModels): no id pi matches exact carries one, so a glob
+// defaultModel refuses and a glob list entry asks instead of being taken over.
+func piModelGlob(term string) bool {
+	return strings.ContainsAny(term, "*?")
+}
 
 // piReviewModelKey matches a per-model thinking key: a model id whose provider
 // pi builds in. The thinking level of a model another provider supplies is not
@@ -177,14 +187,19 @@ func piNumberOrWordRow(low, high float64, integer bool, words ...string) rowDeci
 	})
 }
 
-// piPlainStringRow admits one plain string without a reference, for settings
-// whose domain is the string itself and carries no meaning pi reads beyond it.
+// piPlainStringRow admits one plain string without a reference that is no
+// opaque run, for settings whose domain is the string itself and carries no
+// meaning pi reads beyond it: an opaque run the row copies wordlessly could be
+// a credential, so it stays with the user tier.
 var piPlainStringRow = valueRow(func(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && !holdsReference(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
+	return wordIn(node, piReviewedPlainString(node.Scalar))
 })
+
+// piReviewedPlainString reports whether text is a plain string of that shape
+// and no opaque run, around 32 reference-free characters that read as a token.
+func piReviewedPlainString(text string) bool {
+	return !holdsReference(text) && !opaqueModelName.MatchString(text)
+}
 
 // piProviderDecision admits the pinned built-in provider ids.
 func piProviderDecision(node *configdecode.TransferValue) Decision {
@@ -225,21 +240,32 @@ func piTokenShapedModel(term string) bool {
 	})
 }
 
-// piModelTermDecision admits the model terms whose provider pi builds in or
-// that name none, leaves an off-allowlist provider to the user tier, and
-// refuses wrong sorts of model terms.
-func piModelTermDecision(node *configdecode.TransferValue) Decision {
+// piDefaultModelDecision judges a defaultModel value: the id pi reads as one
+// exact term beside defaultProvider.
+func piDefaultModelDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	return piModelTerm(node.Scalar)
+	return piDefaultModelTerm(node.Scalar)
 }
 
-// piModelTerm decides one model reference as a string.
-func piModelTerm(reference string) Decision {
+// piDefaultModelTerm decides one defaultModel value. pi 1.12.0 resolves the
+// setting as the model id to restore beside defaultProvider only:
+// findInitialModel calls restore only when both are set, and restore looks the
+// pair up by exact provider and id (model-runtime.getModel), with provider
+// defaults in its place when defaultProvider is unset. No pattern resolution
+// runs on this path, so a plain term of provider grammar names one model
+// inside the provider named beside it, and no term pi reads exact carries a
+// glob.
+func piDefaultModelTerm(reference string) Decision {
 	provider, term, qualified := piModelProviderOf(reference)
 	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
 		return refuse(ReasonValueOutsideDomain)
+	}
+	if piModelGlob(reference) {
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = "pi reads defaultModel as one exact model id, never a pattern"
+		return decision
 	}
 	if qualified && !slices.Contains(piBuiltinProviders, provider) {
 		return unreviewed()
@@ -247,9 +273,13 @@ func piModelTerm(reference string) Decision {
 	return allow()
 }
 
-// piModelTermEffect asks about a model term that names a provider outside
-// the allowlist and takes pi's own terms over.
-func piModelTermEffect(_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+// piDefaultModelEffect asks about a defaultModel outside the pinned provider
+// allowlist and takes pi's exact ids over.
+func piDefaultModelEffect(
+	_ []string,
+	node *configdecode.TransferValue,
+	_ *configdecode.TransferDocument,
+) settingEffect {
 	if node.Kind == configdecode.TransferString {
 		provider, _, qualified := piModelProviderOf(node.Scalar)
 		if qualified && !slices.Contains(piBuiltinProviders, provider) {
@@ -257,6 +287,23 @@ func piModelTermEffect(_ []string, node *configdecode.TransferValue, _ *configde
 		}
 	}
 	return harmless
+}
+
+// piModelTerm decides one model-reference entry of pi's lists. pi resolves the
+// list against every provider it has, its built-in catalog and its models.json
+// together (resolveModelScopeFromModels): a provider-qualified entry matches
+// inside the provider it names, an unqualified term matches ids of every
+// provider, fuzzily and case-insensitively by glob, and the first match
+// becomes the startup model — so an unqualified term asks, whatever it spells.
+func piModelTerm(reference string) Decision {
+	provider, term, qualified := piModelProviderOf(reference)
+	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	if qualified && slices.Contains(piBuiltinProviders, provider) {
+		return allow()
+	}
+	return unreviewed()
 }
 
 // piModelTermEntry is piModelTerm for a list's entry.
@@ -268,17 +315,31 @@ func piModelsDecision(keyPath []string, node *configdecode.TransferValue, ctx *P
 	return piListDecision(keyPath, node, ctx, piModelTermEntry)
 }
 
-// piEnabledModelsEffect asks about a custom provider among the entries and
-// takes pi's own models over.
+// piEnabledModelsEffect asks about a model list pi resolves wider than one
+// provider, and takes pi's provider-qualified entries over.
 func piEnabledModelsEffect(
 	_ []string,
 	node *configdecode.TransferValue,
 	_ *configdecode.TransferDocument,
 ) settingEffect {
-	if node.Kind == configdecode.TransferArray && piAsksProviderOf(node) {
-		return piCustomProviderNote()
+	if node.Kind == configdecode.TransferArray {
+		if piAsksProviderOf(node) {
+			return piCustomProviderNote()
+		}
+		if piAsksUnqualifiedOf(node) {
+			return piUnqualifiedModelNote()
+		}
 	}
 	return harmless
+}
+
+// piUnqualifiedModelNote is the warning a list with an unqualified term
+// brings: pi matches it against every provider it has, so the import does not
+// review the models the match picks.
+func piUnqualifiedModelNote() settingEffect {
+	return chosenEveryTime(
+		"pi resolves it against every provider it has, so agents-sandbox does not review the models it picks",
+	)
 }
 
 // piAsksProviderOf reports whether any element of the array names a provider
@@ -290,6 +351,18 @@ func piAsksProviderOf(node *configdecode.TransferValue) bool {
 		}
 		provider, _, qualified := piModelProviderOf(element.Scalar)
 		return qualified && !slices.Contains(piBuiltinProviders, provider)
+	})
+}
+
+// piAsksUnqualifiedOf reports whether any element of the list names no
+// provider, which pi matches against every provider it has.
+func piAsksUnqualifiedOf(node *configdecode.TransferValue) bool {
+	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+		if element.Kind != configdecode.TransferString {
+			return false
+		}
+		_, _, qualified := piModelProviderOf(element.Scalar)
+		return !qualified
 	})
 }
 
@@ -342,22 +415,64 @@ func piListDecision(
 	return piEntryList(node, entry)
 }
 
-// piDefaultToolsEffect restricts the import when pi drops startup tools, and is
-// harmless when it keeps or adds them.
+// piDefaultToolsEffect restricts the import when pi drops startup tools, is
+// harmless when it keeps or adds pi's own active ones, and leaves a list out
+// by default when it activates a tool pi's built-in extensions register
+// inactive: resolveDefaultTools replaces the startup set with plain entries
+// or adds to it with +name (settings-manager.ts), and codemode and tool_search
+// answer to that activation (extensions/codemode/index.ts,
+// extensions/tool-search/index.ts), so plain and + entries of both widen what
+// pi runs inside the sandbox.
 func piDefaultToolsEffect(
 	_ []string,
 	node *configdecode.TransferValue,
 	_ *configdecode.TransferDocument,
 ) settingEffect {
-	if node.Kind != configdecode.TransferArray || !piDropsEntries(node) {
-		return harmless
+	if node.Kind == configdecode.TransferArray {
+		if reason := piInactiveToolReason(node); reason != "" {
+			return loosens(reason)
+		}
+		if piDropsEntries(node) {
+			return restricts("pi drops tools from the set it starts with")
+		}
 	}
-	return restricts("pi drops tools from the set it starts with")
+	return harmless
+}
+
+// piInactiveToolReason is the widening reason when the list names an inactive
+// tool, or empty when it names none. codemode names the tools first, since
+// execution is the wider of the two.
+func piInactiveToolReason(node *configdecode.TransferValue) string {
+	codemode, toolSearch := false, false
+	for _, element := range node.Elements {
+		if element.Kind != configdecode.TransferString {
+			continue
+		}
+		switch strings.TrimPrefix(element.Scalar, "+") {
+		case piToolCodemode:
+			codemode = true
+		case piToolSearch:
+			toolSearch = true
+		}
+	}
+	switch {
+	case codemode && toolSearch:
+		return "switches on pi's JavaScript code-execution tool and its tool-search tool"
+	case codemode:
+		return "switches on pi's JavaScript code-execution tool"
+	case toolSearch:
+		return "switches on pi's tool-search tool"
+	default:
+		// gomutants:disable-next-line RETURN_EMPTY_STRING reason="no named tool widens the startup set, so empty is the reason marker"
+		return ""
+	}
 }
 
 // piExtensionEntry judges one extensions entry: the +builtin:<id> form loads
-// one extension pi ships itself, removals only disable or exclude, and any
-// other form loads code nobody reviewed, so the entry refuses the list.
+// one extension pi ships itself — pi enables every built-in extension by
+// default (package-manager.ts), so the + form only re-enables one a removal
+// excluded and never loads new code — removals only disable or exclude, and
+// any other form loads code nobody reviewed, so the entry refuses the list.
 func piExtensionEntry(entry string) Decision {
 	if piBuiltinExtension(entry) || piRemovesTool(entry) {
 		return allow()
@@ -417,11 +532,18 @@ func piSkillsEffect(_ []string, node *configdecode.TransferValue, _ *configdecod
 	return chosenEveryTime("is the legacy table pi still reads")
 }
 
+// piReviewedTheme reports whether name is a theme id that is no opaque run,
+// whose value that row's import would otherwise copy silently.
+func piReviewedTheme(name string) bool {
+	return piThemeName.MatchString(name) && !opaqueModelName.MatchString(name)
+}
+
 // piThemeDecision admits a theme id and leaves any other plain string to the
-// user tier; wrong kinds and references refuse.
+// user tier, with the value withheld on the off-list ones, which may be a
+// credential rather than a theme id; wrong kinds and references refuse.
 func piThemeDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferString {
-		return wordIn(node, piThemeName.MatchString(node.Scalar))
+		return wordIn(node, piReviewedTheme(node.Scalar))
 	}
 	return refuseNonString(node)
 }
@@ -504,12 +626,14 @@ func (piPolicy) DropState(document *configdecode.TransferDocument) [][]string {
 // host copy may run code or leak keys through, which stay out. Every path no
 // row decides stays unreviewed.
 var piRows = []policyRow{
-	// Model selectors: everything pi names a provider or a model through is
-	// pi's own choice, and a provider outside the pinned allowlist asks.
+	// Model selectors: a selector pi resolves inside one summarised provider
+	// stays pi's own choice, and anything pi resolves wider — a provider
+	// outside the pinned allowlist, an unqualified list entry, a pattern in
+	// a place pi reads exact — asks about the import or refuses it.
 	row(valueRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
 	row(wordRow(piThinkingLevels...), named("defaultThinkingLevel")).
 		havingWordList(piThinkingLevels, harmless),
-	row(valueRow(piModelTermDecision), named("defaultModel")).havingEffect(piModelTermEffect),
+	row(valueRow(piDefaultModelDecision), named("defaultModel")).havingEffect(piDefaultModelEffect),
 	row(pathRow(piModelsDecision), named("enabledModels")).havingEffect(piEnabledModelsEffect),
 	row(objectRow, named("modelThinkingLevels")).having(harmless),
 	row(wordRow(piThinkingLevels...), named("modelThinkingLevels"), matching(piReviewModelKey)).
@@ -558,7 +682,7 @@ var piRows = []policyRow{
 	}, undecided),
 	row(valueRow(piThemeDecision), named("theme")).havingWordKnown(
 		func(word string, _ *configdecode.TransferDocument) bool {
-			return piThemeName.MatchString(word)
+			return piReviewedTheme(word)
 		}, harmless),
 
 	row(objectRow, named("images")).having(harmless),
@@ -569,9 +693,9 @@ var piRows = []policyRow{
 	row(numberRow(0, maxPiJSONInt, true),
 		named("compaction"), named("reserveTokens", "keepRecentTokens")).having(harmless),
 	row(objectRow, named("compaction"), named("modelOverrides")).having(harmless),
-	row(objectRow, named("compaction"), named("modelOverrides"), matching(piModelID.MatchString)).having(harmless),
+	row(objectRow, named("compaction"), named("modelOverrides"), matching(piReviewModelKey)).having(harmless),
 	row(numberRow(0, maxPiJSONInt, true), named("compaction"), named("modelOverrides"),
-		matching(piModelID.MatchString), named("reserveTokens", "keepRecentTokens")).having(harmless),
+		matching(piReviewModelKey), named("reserveTokens", "keepRecentTokens")).having(harmless),
 
 	row(objectRow, named("branchSummary")).having(harmless),
 	row(piNonNegativeNumber, named("branchSummary"), named("reserveTokens")).having(harmless),
@@ -595,11 +719,18 @@ var piRows = []policyRow{
 		havingWordList([]string{claudeAutoMode}, harmless),
 
 	row(objectRow, named("markdown")).having(harmless),
-	row(piPlainStringRow, named("markdown"), named("codeBlockIndent")).having(harmless),
+	row(piPlainStringRow, named("markdown"), named("codeBlockIndent")).havingWordKnown(
+		func(word string, _ *configdecode.TransferDocument) bool {
+			return piReviewedPlainString(word)
+		}, harmless),
 	row(wordRow("off", "final", "streaming"), named("markdown"), named("mermaid")).
 		havingWordList([]string{"off", "final", "streaming"}, harmless),
 	row(boolRow, named("markdown"), named("showLinkUrls")).having(harmless),
 
+	// codemode.mode never switches the codemode tool on: pi registers the tool
+	// inactive and only defaultTools/--tools/setActiveTools activate it
+	// (extensions/codemode/index.ts), so either admitted value is the pinned
+	// default spelling or the section spell of a tool that is not running.
 	row(objectRow, named("codemode")).having(harmless),
 	row(wordRow("on", "only"), named("codemode"), named("mode")).
 		havingWordList([]string{"on", "only"}, harmless),

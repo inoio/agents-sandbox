@@ -107,15 +107,17 @@ func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
 		},
 		"model selectors of pi's own providers": {
 			document: `{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6",` +
-				`"enabledModels":["anthropic/claude-opus-4-6","stub"],"defaultThinkingLevel":"high",` +
+				`"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"],"defaultThinkingLevel":"high",` +
 				`"modelThinkingLevels":{"anthropic/claude-haiku-4-5":"low"}}`,
 			content: `{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6",` +
-				`"enabledModels":["anthropic/claude-opus-4-6","stub"],"defaultThinkingLevel":"high",` +
+				`"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"],"defaultThinkingLevel":"high",` +
 				`"modelThinkingLevels":{"anthropic/claude-haiku-4-5":"low"}}`,
 		},
 		"model terms behind a thinking suffix": {
-			document: `{"defaultModel":"anthropic/claude-opus-4-6:high","enabledModels":["stub:low"]}`,
-			content:  `{"defaultModel":"anthropic/claude-opus-4-6:high","enabledModels":["stub:low"]}`,
+			document: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
+				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
+			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
+				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
 		},
 		"restrictions": {
 			document: `{"images":{"blockImages":true},"defaultProjectTrust":"never",` +
@@ -278,6 +280,12 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			document: `{"defaultModel":"abcdef0123456789abcdef0123456789abcdef"}`,
 			refusals: []string{"defaultModel: value-outside-domain"},
 		},
+		"a pattern as a default model": {
+			document: `{"defaultModel":"gpt-*"}`,
+			refusals: []string{
+				"defaultModel: value-outside-domain: pi reads defaultModel as one exact model id, never a pattern",
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -309,16 +317,22 @@ func TestPiSeedRefusesTheSharedSessionDestination(t *testing.T) {
 func TestPiSeedAsksAboutTheSettingsNobodyReviewed(t *testing.T) {
 	t.Parallel()
 	for name, document := range map[string]string{
-		"a custom provider":       `{"defaultProvider":"corp"}`,
-		"a custom model":          `{"defaultModel":"corp/claude"}`,
-		"a custom enabled model":  `{"enabledModels":["corp/*","stub"]}`,
-		"a custom thinking key":   `{"modelThinkingLevels":{"corp/model":"high"}}`,
-		"a legacy migration key":  `{"queueMode":"one-at-a-time","websockets":false,` + `"showCacheMissNotices":false,"retry":{"maxDelayMs":2000}}`,
-		"the legacy skills table": `{"skills":{"enableSkillCommands":true}}`,
-		"an unreviewed tool name": `{"defaultTools":["read","bash","journeys-search"]}`,
-		"an off-list preference":  `{"tuiMode":"someday"}`,
-		"an off-list theme":       `{"theme":"MyTheme"}`,
-		"an off-list value":       `{"compaction":{"enabled":true,"reserveTokens":16384,"experimentalFlags":1}}`,
+		"a custom provider":                   `{"defaultProvider":"corp"}`,
+		"a custom model":                      `{"defaultModel":"corp/claude"}`,
+		"a custom enabled model":              `{"enabledModels":["corp/*","stub"]}`,
+		"a custom thinking key":               `{"modelThinkingLevels":{"corp/model":"high"}}`,
+		"a legacy migration key":              `{"queueMode":"one-at-a-time","websockets":false,` + `"showCacheMissNotices":false,"retry":{"maxDelayMs":2000}}`,
+		"the legacy skills table":             `{"skills":{"enableSkillCommands":true}}`,
+		"an unreviewed tool name":             `{"defaultTools":["read","bash","journeys-search"]}`,
+		"an unqualified enabled model":        `{"enabledModels":["stub"]}`,
+		"a glob enabled model":                `{"enabledModels":["claude-*"]}`,
+		"an unqualified enabled model suffix": `{"enabledModels":["stub:low"]}`,
+		"an opaque theme":                     `{"theme":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}`,
+		"an opaque indent":                    `{"markdown":{"codeBlockIndent":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}`,
+		"an opaque override key":              `{"compaction":{"modelOverrides":{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"keepRecentTokens":1}}}}`,
+		"an off-list preference":              `{"tuiMode":"someday"}`,
+		"an off-list theme":                   `{"theme":"MyTheme"}`,
+		"an off-list value":                   `{"compaction":{"enabled":true,"reserveTokens":16384,"experimentalFlags":1}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -394,6 +408,24 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			keyPath:  []string{"defaultTools"},
 			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
 		},
+		"activating pi's code execution": {
+			document: `{"defaultTools":["read","bash","+codemode"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's JavaScript code-execution tool",
+		},
+		"activating tool search": {
+			document: `{"defaultTools":["tool_search"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's tool-search tool",
+		},
+		"activating both inactive tools": {
+			document: `{"defaultTools":["codemode","tool_search"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectLoosens, recommend: AdviseLeaveOut,
+			reason: "switches on pi's JavaScript code-execution tool and its tool-search tool",
+		},
 		"switching a built-in extension out": {
 			document: `{"extensions":["-builtin:mcp"]}`,
 			keyPath:  []string{"extensions"},
@@ -420,13 +452,30 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
 		},
 		"pi's own enabled models": {
-			document: `{"enabledModels":["stub","claude-opus-4-6"]}`, keyPath: []string{"enabledModels"},
-			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+			document: `{"enabledModels":["anthropic/claude-opus-4-6","google/gemini-4-argon"]}`,
+			keyPath:  []string{"enabledModels"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an unqualified enabled model": {
+			document: `{"enabledModels":["stub"]}`, keyPath: []string{"enabledModels"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "pi resolves it against every provider it has, so agents-sandbox does not review the models it picks",
 		},
 		"an enabled model of another provider": {
 			document: `{"enabledModels":["corp/*","stub"]}`, keyPath: []string{"enabledModels"},
 			effect: EffectUndecided, recommend: AdviseNothing,
 			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
+		},
+		"pi's own indent": {
+			document: `{"markdown":{"codeBlockIndent":"  "}}`,
+			keyPath:  []string{"markdown", "codeBlockIndent"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"an indent value nobody reviewed": {
+			document: `{"markdown":{"codeBlockIndent":"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"}}`,
+			keyPath:  []string{"markdown", "codeBlockIndent"},
+			effect:   EffectUndecided, recommend: AdviseNothing,
+			reason: "uses a value agents-sandbox has not reviewed",
 		},
 		"a legacy key": {
 			document: `{"queueMode":"one-at-a-time"}`, keyPath: []string{"queueMode"},
@@ -610,6 +659,11 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	require.False(t, piAsksProviderOf(entries()), "an empty list names no provider")
 
 	require.NotNil(t, piTransferPolicy().(tabledPolicy).table().rows)
+
+	require.Equal(t, harmless, piEnabledModelsEffect(nil, entries(wrongKind), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
+	require.Equal(t, harmless, piDefaultToolsEffect(nil, entries(wrongKind), nil),
+		"a wrong-kind entry is the walk's to refuse, so the effect judges none of it")
 
 	require.Nil(t, piTransferPolicy().SpellingPairs())
 	require.Equal(t, CompareNone, piTransferPolicy().Compare([]string{"settings"}))
