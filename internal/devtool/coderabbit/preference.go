@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -213,6 +215,23 @@ func changedFileLines(oldFile, file sweepFileContribution) int {
 	return symmetricLineDifference(oldFile.changed, file.changed)
 }
 
+func matchStoredRenameSource(
+	previous sweepContribution,
+	previousFilename string,
+	consumed map[string]bool,
+) (string, sweepFileContribution, bool) {
+	for _, oldFilename := range slices.Sorted(maps.Keys(previous.files)) {
+		if consumed[oldFilename] {
+			continue
+		}
+		oldFile := previous.files[oldFilename]
+		if oldFile.previousFilename == previousFilename {
+			return oldFilename, oldFile, true
+		}
+	}
+	return "", sweepFileContribution{}, false
+}
+
 func (current sweepContribution) changedSince(previous sweepContribution) (int, bool) {
 	semantic := false
 	lines := 0
@@ -222,12 +241,16 @@ func (current sweepContribution) changedSince(previous sweepContribution) (int, 
 			consumed[filename] = true
 		}
 	}
-	for filename, file := range current.files {
+	for _, filename := range slices.Sorted(maps.Keys(current.files)) {
+		file := current.files[filename]
 		oldFilename := filename
 		oldFile, ok := previous.files[filename]
 		if !ok && file.previousFilename != "" && !consumed[file.previousFilename] {
 			oldFilename = file.previousFilename
 			oldFile, ok = previous.files[oldFilename]
+		}
+		if !ok && file.previousFilename != "" {
+			oldFilename, oldFile, ok = matchStoredRenameSource(previous, file.previousFilename, consumed)
 		}
 		if !ok {
 			semantic = true

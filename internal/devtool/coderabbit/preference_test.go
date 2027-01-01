@@ -362,6 +362,30 @@ func TestCompareContributionChangedSinceRenames(t *testing.T) {
 			t.Fatalf("changedSince() = %d/%v, want 4/true", lines, semantic)
 		}
 	})
+
+	t.Run("chained rename matches previous entry by stored rename source", func(t *testing.T) {
+		shared := numberedLines("+line", 59)
+		previous := contribution(map[string]sweepFileContribution{
+			"b.go": {
+				fingerprint:      "fp1",
+				lines:            60,
+				changed:          append(append([]string{}, shared...), "+old"),
+				previousFilename: "a.go",
+			},
+		})
+		current := contribution(map[string]sweepFileContribution{
+			"c.go": {
+				fingerprint:      "fp2",
+				lines:            60,
+				changed:          append(append([]string{}, shared...), "+new"),
+				previousFilename: "a.go",
+			},
+		})
+		lines, semantic := current.changedSince(previous)
+		if lines != 2 || !semantic {
+			t.Fatalf("changedSince() = %d/%v, want 2/true", lines, semantic)
+		}
+	})
 }
 
 type compareFakeRunner struct {
