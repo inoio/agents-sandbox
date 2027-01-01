@@ -16,6 +16,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -167,7 +168,7 @@ func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
 		return &lockCheckingAttachSandbox{
 			MockSandbox: &msbtest.MockSandbox{},
 			onAttach: func(ctx context.Context) (int, error) {
-				_, lockErr := acquireHomeVolumeWriteLock(ctx, k, "old-vol", nil)
+				_, lockErr := acquireHomeVolumeWriteLock(ctx, "old-vol", nil)
 				if lockErr == nil {
 					t.Error("edit session ran without holding the source volume write lock")
 				} else if !strings.Contains(lockErr.Error(), "already held") {
@@ -196,7 +197,7 @@ func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
 	if !sessionChecked {
 		t.Fatal("edit session did not run")
 	}
-	release, lockErr := acquireHomeVolumeWriteLock(context.Background(), k, "old-vol", nil)
+	release, lockErr := acquireHomeVolumeWriteLock(context.Background(), "old-vol", nil)
 	if lockErr != nil {
 		t.Fatalf("source volume lock still held after CmdEdit: %v", lockErr)
 	}
@@ -209,6 +210,32 @@ func TestCmdEditHoldsHomeVolumeWriteLockDuringSession(t *testing.T) {
 		t.Fatal("project-VM lifecycle lock still held after CmdEdit")
 	}
 	projectRelease()
+}
+
+func TestCmdEditSelectingAnotherSlugsVolumeWaitsOnVolumeWriteLock(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-selectShared", Agent: "opencode"}
+	seedHomeState(k, state.HomeState{HomeVolume: "own-vol", ImageDigest: "sha256:abc"})
+
+	release, err := acquireHomeVolumeWriteLock(context.Background(), "shared-vol", nil)
+	if err != nil {
+		t.Fatalf("acquireHomeVolumeWriteLock: %v", err)
+	}
+	defer release()
+
+	err = CmdEdit(context.Background(), docker.Get(), k, "shared-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
+		false, false, ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), `start volume edit on "shared-vol"`) {
+		t.Fatalf("CmdEdit error = %v, want the held per-volume lock refusal", err)
+	}
+	if !strings.Contains(err.Error(), "already held") {
+		t.Errorf("CmdEdit error = %v, want held-lock cause", err)
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none while the volume lock is held", mock.CreatedSandboxes)
+	}
 }
 
 func TestAcquireWritableSourceLeaseProjectLockWaitIsCancellable(t *testing.T) {
@@ -229,11 +256,20 @@ func TestAcquireWritableSourceLeaseProjectLockWaitIsCancellable(t *testing.T) {
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	acquireVolumeWriteLock = func(
-		context.Context, state.Key, string, func(),
+		context.Context, string, func(),
 	) (func(), error) {
 		volumeLockAttempted = true
 		return func() {}, nil
 	}
+
+	contended := make(chan struct{}, 1)
+	previousHook := hostlock.SetWaitAttemptHookForTest(func() {
+		select {
+		case contended <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() { hostlock.SetWaitAttemptHookForTest(previousHook) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -250,7 +286,11 @@ func TestAcquireWritableSourceLeaseProjectLockWaitIsCancellable(t *testing.T) {
 		}
 		result <- leaseErr
 	}()
-	time.Sleep(20 * time.Millisecond) //testenv:allow let the waiter goroutine block on the lock before cancelling
+	select {
+	case <-contended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter never reached project-VM lock contention")
+	}
 	cancel()
 
 	select {
@@ -293,7 +333,7 @@ func TestAcquireWritableSourceLeaseTakesProjectLockBeforeVolumeLock(t *testing.T
 		return func() { events = append(events, "release-project") }, nil
 	}
 	acquireVolumeWriteLock = func(
-		context.Context, state.Key, string, func(),
+		context.Context, string, func(),
 	) (func(), error) {
 		events = append(events, "volume")
 		return func() { events = append(events, "release-volume") }, nil
@@ -1080,7 +1120,7 @@ func TestCmdEditReportsSourceVolumeLockFailure(t *testing.T) {
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	acquireVolumeWriteLock = func(
-		_ context.Context, _ state.Key, _ string, onWait func(),
+		_ context.Context, _ string, onWait func(),
 	) (func(), error) {
 		if onWait != nil {
 			onWait()
@@ -1128,7 +1168,7 @@ func TestCmdEditReReadsStateAfterWaitingForLock(t *testing.T) {
 	t.Cleanup(func() { acquireVolumeWriteLock = originalAcquire })
 	var lockVolumes []string
 	acquireVolumeWriteLock = func(
-		_ context.Context, _ state.Key, volume string, _ func(),
+		_ context.Context, volume string, _ func(),
 	) (func(), error) {
 		lockVolumes = append(lockVolumes, volume)
 		if len(lockVolumes) == 1 {

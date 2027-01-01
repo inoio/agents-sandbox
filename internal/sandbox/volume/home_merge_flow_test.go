@@ -369,7 +369,7 @@ func TestSyncHomeManifestOnKeep_WaitsForVolumeWriteLock(t *testing.T) {
 	forbidVolumeOperations(t, mock)
 	ui := &termiotest.Mock{}
 
-	release, err := acquireHomeVolumeWriteLock(context.Background(), k, mergeTestOldVolume, nil)
+	release, err := acquireHomeVolumeWriteLock(context.Background(), mergeTestOldVolume, nil)
 	require.NoError(t, err)
 	_, err = applyKeep(t, k, mock, ui, false)
 	require.ErrorContains(t, err, "wait for home volume")
@@ -391,7 +391,7 @@ func TestSyncHomeManifestOnKeep_WaitsForVolumeWriteLock(t *testing.T) {
 	require.Equal(t, mergeTestNewDigest, st.ImageDigest)
 	require.Equal(t, theirsEncoded, st.HomeManifest)
 
-	reacquire, err := acquireHomeVolumeWriteLock(context.Background(), k, mergeTestOldVolume, nil)
+	reacquire, err := acquireHomeVolumeWriteLock(context.Background(), mergeTestOldVolume, nil)
 	require.NoError(t, err)
 	reacquire()
 }
@@ -410,7 +410,7 @@ func TestSyncHomeManifestOnKeep_AnnouncesLockWaitAndFails(t *testing.T) {
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	lockErr := errors.New("lock busy")
 	acquireVolumeWriteLock = func(
-		_ context.Context, _ state.Key, _ string, onWait func(),
+		_ context.Context, _ string, onWait func(),
 	) (func(), error) {
 		if onWait != nil {
 			onWait()

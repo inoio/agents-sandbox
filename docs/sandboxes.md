@@ -290,8 +290,12 @@ existing volume per file before the sandbox starts:
   as a conflict.
 - A file the image changes at a path you deleted is left absent: your deletion wins, and it is not reported as a
   conflict.
-- A file the image changes at a path you did not change in your volume is updated to the image's version.
+- A file the image changes at a path you did not change in your volume is updated to the image's version, unless the
+  image changes the path's filesystem type (for example replacing an unchanged file with a symlink): then the merge
+  keeps your file and reports the path as a conflict instead of updating it.
 - A file the image removes at a path you did not change in your volume is removed from your volume.
+- A file the image removes at a path you changed in your volume keeps your version, and agents-sandbox reports it as a
+  conflict.
 - A path changed in both the image and your volume keeps your version, and agents-sandbox prints one line naming the
   path.
 
@@ -317,12 +321,13 @@ the project's VM lifecycle lock and the source volume's write lock, so a concurr
 finish instead of racing saves in `/src` and cannot start the project VM meanwhile. Your current home is not copied
 automatically. A freshly seeded `/dst` is built from the image first, so the image's version of every changed or
 conflicting file is already at its path in `/dst`; leave the image's conflicting file in `/dst` unchanged, because
-copying your old version over it brings back the file you are trying to replace. A `/dst` reused from an interrupted
-earlier edit may instead retain an older version of the file, so verify the file in `/dst` before confirming the
-transfer. In the shell, copy only the other files you need (for example credentials) from `/src` to `/dst`. Check
-`/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a confirmed transfer
-records the new volume. Your current home stays on disk until you remove it, so `volume list` still shows it after the
-switch.
+copying your old version over it brings back the file you are trying to replace. If the image removed a file you
+changed, that path is absent from a freshly seeded `/dst`; leave it absent in that case. A `/dst` reused from an
+interrupted earlier edit may instead retain an older version of the file, so verify the file in `/dst` before
+confirming the transfer. In the shell, copy only the other files you need (for example credentials) from `/src` to
+`/dst`. Check `/dst` before you leave: after a clean exit, the edit asks you to confirm the transfer, and only a
+confirmed transfer records the new volume. Your current home stays on disk until you remove it, so `volume list` still
+shows it after the switch.
 
 ### Managing volumes
 

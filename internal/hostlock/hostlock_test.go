@@ -358,6 +358,15 @@ func TestAcquireExclusiveContextCancelsWait(t *testing.T) {
 	}
 	defer release()
 
+	contended := make(chan struct{}, 1)
+	previousHook := SetWaitAttemptHookForTest(func() {
+		select {
+		case contended <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() { SetWaitAttemptHookForTest(previousHook) })
+
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -367,7 +376,11 @@ func TestAcquireExclusiveContextCancelsWait(t *testing.T) {
 		}
 		result <- acquireErr
 	}()
-	time.Sleep(20 * time.Millisecond) //testenv:allow let the waiter goroutine block on the lock before cancelling
+	select {
+	case <-contended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter never reached lock contention")
+	}
 	cancel()
 	select {
 	case err := <-result:

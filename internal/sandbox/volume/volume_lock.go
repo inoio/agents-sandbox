@@ -8,25 +8,26 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
-// homeVolumeWriteLockName returns the per-volume advisory lock name shared by a
-// keep merge that writes the volume and a volume edit session that mounts the
-// source volume writable. The edit takes the project-VM lifecycle lock before
-// this lock. The volume name is hashed so any name is a safe lock file name.
+// homeVolumeWriteLockName returns the host-global per-volume advisory lock name
+// shared by a keep merge that writes the volume and a volume edit session that
+// mounts the source volume writable, whichever project slug recorded it. The
+// edit takes the project-VM lifecycle lock before this lock. The volume name
+// is hashed so any name is a safe lock file name.
 func homeVolumeWriteLockName(volume string) string {
 	sum := sha256.Sum256([]byte(volume))
 	return "home-volume-write-" + hex.EncodeToString(sum[:16]) + ".lock"
 }
 
-// acquireHomeVolumeWriteLock takes the slug lock protecting volume from
-// concurrent writers. onWait, if set, runs once before blocking when another
-// process holds the lock. The lock auto-releases when the holder exits.
+// acquireHomeVolumeWriteLock takes the host-global per-volume advisory lock
+// protecting volume from concurrent writers across project slugs. onWait, if
+// set, runs once before blocking when another process holds the lock. The lock
+// auto-releases when the holder exits.
 func acquireHomeVolumeWriteLock(
 	ctx context.Context,
-	k state.Key,
 	volume string,
 	onWait func(),
 ) (func(), error) {
-	return state.AcquireSlugLockContext(ctx, k.Slug, homeVolumeWriteLockName(volume), onWait)
+	return state.AcquireGlobalLockContext(ctx, homeVolumeWriteLockName(volume), onWait)
 }
 
 // acquireVolumeWriteLock is the seam production paths call; tests replace it

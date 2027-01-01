@@ -441,3 +441,70 @@ func TestAcquireSlugLockContextReportsAFailedWait(t *testing.T) {
 	}
 	release()
 }
+
+// TestAcquireGlobalLockContextSerializesOneName pins the host-global lock: a
+// second acquire of the same name in this process is refused as already held,
+// a different name is independent, the file lives directly under locksDir, and
+// the release makes the lock available again.
+func TestAcquireGlobalLockContextSerializesOneName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	release, err := AcquireGlobalLockContext(context.Background(), "shared.lock", nil)
+	if err != nil {
+		t.Fatalf("AcquireGlobalLockContext: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(locksDir(), "shared.lock")); err != nil {
+		t.Fatalf("global lock path: %v", err)
+	}
+
+	if _, err := AcquireGlobalLockContext(context.Background(), "shared.lock", nil); err == nil {
+		t.Fatal("second acquire of the same global lock: err = nil, want already held")
+	} else if !strings.Contains(err.Error(), "already held") {
+		t.Fatalf("second acquire err = %v; want already held", err)
+	}
+
+	other, err := AcquireGlobalLockContext(context.Background(), "other.lock", nil)
+	if err != nil {
+		t.Fatalf("a different global lock name should be independent: %v", err)
+	}
+	other()
+
+	release()
+	again, err := AcquireGlobalLockContext(context.Background(), "shared.lock", nil)
+	if err != nil {
+		t.Fatalf("reacquire after release: %v", err)
+	}
+	again()
+}
+
+// TestAcquireGlobalLockContextNeedsAName pins that an empty lock name is
+// refused instead of opening an ambiguous lock file.
+func TestAcquireGlobalLockContextNeedsAName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	release, err := AcquireGlobalLockContext(context.Background(), "", nil)
+	if release != nil {
+		release()
+		t.Fatal("AcquireGlobalLockContext returned a release for an empty name")
+	}
+	if err == nil || !strings.Contains(err.Error(), "needs a name") {
+		t.Fatalf("AcquireGlobalLockContext error = %v, want a rejected identity", err)
+	}
+}
+
+// TestAcquireGlobalLockContextRejectsARelativeStateRoot pins that the global
+// acquire fails before touching the filesystem when the state root is not
+// absolute.
+func TestAcquireGlobalLockContextRejectsARelativeStateRoot(t *testing.T) {
+	withRelativeStateRoot(t)
+	release, err := AcquireGlobalLockContext(context.Background(), "shared.lock", nil)
+	if release != nil {
+		release()
+		t.Fatal("AcquireGlobalLockContext returned a release for a relative state root")
+	}
+	if err == nil || !strings.Contains(err.Error(), "is not absolute") {
+		t.Fatalf("AcquireGlobalLockContext error = %v, want the absolute-path rejection", err)
+	}
+	if _, statErr := os.Stat("state"); !os.IsNotExist(statErr) {
+		t.Fatalf("relative state tree was created despite the rejection (stat err = %v)", statErr)
+	}
+}

@@ -2,12 +2,14 @@ package volume
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
 func TestHomeVolumeWriteLockNameDependsOnVolume(t *testing.T) {
@@ -23,21 +25,36 @@ func TestHomeVolumeWriteLockNamePinsTruncatedDigest(t *testing.T) {
 	}
 }
 
+func TestAcquireHomeVolumeWriteLockLivesAtGlobalPath(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	release, err := acquireHomeVolumeWriteLock(context.Background(), "vol-a", nil)
+	require.NoError(t, err)
+	defer release()
+
+	path := filepath.Join(
+		configpaths.Get().UserStateDir(),
+		"locks",
+		homeVolumeWriteLockName("vol-a"),
+	)
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Fatalf("per-volume lock file %s: %v", path, statErr)
+	}
+}
+
 func TestAcquireHomeVolumeWriteLockExcludesConcurrentWriter(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "lockproj", Agent: "opencode"}
-	release, err := acquireHomeVolumeWriteLock(context.Background(), k, "vol-a", nil)
+	release, err := acquireHomeVolumeWriteLock(context.Background(), "vol-a", nil)
 	require.NoError(t, err)
 
-	_, err = acquireHomeVolumeWriteLock(context.Background(), k, "vol-a", nil)
+	_, err = acquireHomeVolumeWriteLock(context.Background(), "vol-a", nil)
 	require.ErrorContains(t, err, "already held")
 
-	otherRelease, err := acquireHomeVolumeWriteLock(context.Background(), k, "vol-b", nil)
+	otherRelease, err := acquireHomeVolumeWriteLock(context.Background(), "vol-b", nil)
 	require.NoError(t, err)
 	otherRelease()
 
 	release()
-	again, err := acquireHomeVolumeWriteLock(context.Background(), k, "vol-a", nil)
+	again, err := acquireHomeVolumeWriteLock(context.Background(), "vol-a", nil)
 	require.NoError(t, err)
 	again()
 }

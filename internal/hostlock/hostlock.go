@@ -16,6 +16,10 @@ import (
 // a substitute reaches the failure path.
 var flock = syscall.Flock
 
+// waitAttemptHook is a test seam invoked after a context-aware acquire finds
+// the lock contended, before the poll waits. Production leaves it nil.
+var waitAttemptHook func()
+
 // AcquireExclusive creates dir (0700) if needed, opens dir/name (0600) and
 // blocks until it holds an exclusive flock on it. The returned function
 // releases the lock.
@@ -39,6 +43,9 @@ func AcquireExclusiveContext(ctx context.Context, dir, name string) (func(), err
 			return release, true, nil
 		}
 		if IsContention(lockErr) {
+			if waitAttemptHook != nil {
+				waitAttemptHook()
+			}
 			return nil, false, nil
 		}
 		// gomutants:disable-next-line RETURN_TRUE reason="PollAcquire returns on err before reading acquired, so the acquired flag on the error return cannot change behaviour"

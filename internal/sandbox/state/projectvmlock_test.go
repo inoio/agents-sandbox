@@ -523,6 +523,15 @@ func TestAcquireProjectVMLockContextCancelsWaitWithoutTakingTheLock(t *testing.T
 		}
 	})
 
+	contended := make(chan struct{}, 1)
+	previousHook := hostlock.SetWaitAttemptHookForTest(func() {
+		select {
+		case contended <- struct{}{}:
+		default:
+		}
+	})
+	t.Cleanup(func() { hostlock.SetWaitAttemptHookForTest(previousHook) })
+
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -532,7 +541,11 @@ func TestAcquireProjectVMLockContextCancelsWaitWithoutTakingTheLock(t *testing.T
 		}
 		result <- acquireErr
 	}()
-	time.Sleep(20 * time.Millisecond) //testenv:allow let the waiter goroutine block on the lock before cancelling
+	select {
+	case <-contended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter never reached lock contention")
+	}
 	cancel()
 
 	select {

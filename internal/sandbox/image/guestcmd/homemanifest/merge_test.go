@@ -1352,7 +1352,7 @@ func TestWriteDirectoryEntryErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("chmod failure", func(t *testing.T) {
+	t.Run("chmod failure on pre-existing directory preserves it", func(t *testing.T) {
 		root := t.TempDir()
 		makeMergeDir(t, root, "p", 0o755)
 		chmodErr := errors.New("chmod boom")
@@ -1363,6 +1363,60 @@ func TestWriteDirectoryEntryErrors(t *testing.T) {
 		err := writeDirectoryEntry(root, entry, filepath.Join(root, "p"))
 		if !errors.Is(err, chmodErr) || !strings.Contains(err.Error(), "chmod p") {
 			t.Fatalf("writeDirectoryEntry error = %v, want wrapped chmod p error", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "p")); statErr != nil {
+			t.Fatalf("pre-existing directory was removed after chmod failure: %v", statErr)
+		}
+	})
+
+	t.Run("chmod failure removes newly created directory", func(t *testing.T) {
+		root := t.TempDir()
+		chmodErr := errors.New("chmod boom")
+		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+			return chmodErr
+		})
+		entry := mergeDirEntry("new")
+		err := writeDirectoryEntry(root, entry, filepath.Join(root, "new"))
+		if !errors.Is(err, chmodErr) || !strings.Contains(err.Error(), "chmod new") {
+			t.Fatalf("writeDirectoryEntry error = %v, want wrapped chmod new error", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "new")); !os.IsNotExist(statErr) {
+			t.Fatalf("newly created directory lstat error = %v, want not exist", statErr)
+		}
+	})
+
+	t.Run("chmod failure keeps populated newly created directory", func(t *testing.T) {
+		root := t.TempDir()
+		chmodErr := errors.New("chmod boom")
+		stubHomemanifestHook(t, &chmodPath, func(name string, _ fs.FileMode) error {
+			if writeErr := os.WriteFile(filepath.Join(name, "keep"), []byte("x"), 0o600); writeErr != nil {
+				t.Fatalf("populate new directory: %v", writeErr)
+			}
+			return chmodErr
+		})
+		entry := mergeDirEntry("new")
+		err := writeDirectoryEntry(root, entry, filepath.Join(root, "new"))
+		if !errors.Is(err, chmodErr) {
+			t.Fatalf("writeDirectoryEntry error = %v, want wrapped chmod error", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "new", "keep")); statErr != nil {
+			t.Fatalf("populated new directory was removed after chmod failure: %v", statErr)
+		}
+	})
+
+	t.Run("chmod failure reports failed cleanup", func(t *testing.T) {
+		root := t.TempDir()
+		removeErr := errors.New("remove boom")
+		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+			return errors.New("chmod boom")
+		})
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return removeErr
+		})
+		entry := mergeDirEntry("new")
+		err := writeDirectoryEntry(root, entry, filepath.Join(root, "new"))
+		if !errors.Is(err, removeErr) || !strings.Contains(err.Error(), "remove created directory new") {
+			t.Fatalf("writeDirectoryEntry error = %v, want joined cleanup failure", err)
 		}
 	})
 }
@@ -1670,7 +1724,7 @@ func TestEnsureParentDirectoriesErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("chmod failure", func(t *testing.T) {
+	t.Run("chmod failure removes newly created directory", func(t *testing.T) {
 		root := t.TempDir()
 		chmodErr := errors.New("chmod boom")
 		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
@@ -1679,6 +1733,46 @@ func TestEnsureParentDirectoriesErrors(t *testing.T) {
 		err := ensureParentDirectories(root, "a/b", nil)
 		if !errors.Is(err, chmodErr) || !strings.Contains(err.Error(), "chmod parent directory a") {
 			t.Fatalf("ensureParentDirectories error = %v, want wrapped chmod error", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "a")); !os.IsNotExist(statErr) {
+			t.Fatalf("newly created parent directory lstat error = %v, want not exist", statErr)
+		}
+	})
+
+	t.Run("chmod failure preserves pre-existing directory and removes new child", func(t *testing.T) {
+		root := t.TempDir()
+		makeMergeDir(t, root, "a", 0o755)
+		chmodErr := errors.New("chmod boom")
+		stubHomemanifestHook(t, &chmodPath, func(name string, _ fs.FileMode) error {
+			if filepath.Base(name) != "b" {
+				t.Fatalf("chmod called on %q, want only the newly created a/b", name)
+			}
+			return chmodErr
+		})
+		err := ensureParentDirectories(root, "a/b/leaf.txt", nil)
+		if !errors.Is(err, chmodErr) || !strings.Contains(err.Error(), "chmod parent directory a/b") {
+			t.Fatalf("ensureParentDirectories error = %v, want wrapped chmod error", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "a")); statErr != nil {
+			t.Fatalf("pre-existing parent directory was removed after chmod failure: %v", statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "a", "b")); !os.IsNotExist(statErr) {
+			t.Fatalf("newly created child directory lstat error = %v, want not exist", statErr)
+		}
+	})
+
+	t.Run("chmod failure reports failed cleanup", func(t *testing.T) {
+		root := t.TempDir()
+		removeErr := errors.New("remove boom")
+		stubHomemanifestHook(t, &chmodPath, func(string, fs.FileMode) error {
+			return errors.New("chmod boom")
+		})
+		stubHomemanifestHook(t, &removePath, func(string) error {
+			return removeErr
+		})
+		err := ensureParentDirectories(root, "a/b", nil)
+		if !errors.Is(err, removeErr) || !strings.Contains(err.Error(), "remove created parent directory a") {
+			t.Fatalf("ensureParentDirectories error = %v, want joined cleanup failure", err)
 		}
 	})
 
@@ -2326,6 +2420,27 @@ func TestAncestorBlocksChecksOnlyProperAncestors(t *testing.T) {
 		blocked, err := ancestorBlocks(root, "a/b")
 		if blocked || !errors.Is(err, statErr) || !strings.Contains(err.Error(), "stat a") {
 			t.Fatalf("ancestorBlocks stat failure = (%v, %v), want (false, wrapped stat a)", blocked, err)
+		}
+	})
+}
+
+func TestRemoveEmptyDirectory(t *testing.T) {
+	t.Run("missing directory is success", func(t *testing.T) {
+		root := t.TempDir()
+		if err := removeEmptyDirectory(filepath.Join(root, "missing")); err != nil {
+			t.Fatalf("removeEmptyDirectory missing = %v, want nil", err)
+		}
+	})
+
+	t.Run("read failure is returned", func(t *testing.T) {
+		root := t.TempDir()
+		readErr := errors.New("readdir boom")
+		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
+			return nil, readErr
+		})
+		err := removeEmptyDirectory(filepath.Join(root, "dir"))
+		if !errors.Is(err, readErr) {
+			t.Fatalf("removeEmptyDirectory read failure = %v, want readdir boom", err)
 		}
 	})
 }

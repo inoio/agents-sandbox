@@ -494,7 +494,7 @@ func acquireSourceVolumeLease(
 	ui OpsUI,
 ) (sourceVolumeLease, error) {
 	for {
-		release, err := acquireSourceVolumeWriteLock(ctx, k, oldVolume, ui)
+		release, err := acquireSourceVolumeWriteLock(ctx, oldVolume, ui)
 		if err != nil {
 			return sourceVolumeLease{}, err
 		}
@@ -536,11 +536,10 @@ func acquireSourceVolumeLease(
 
 func acquireSourceVolumeWriteLock(
 	ctx context.Context,
-	k state.Key,
 	oldVolume string,
 	ui OpsUI,
 ) (func(), error) {
-	release, err := acquireVolumeWriteLock(ctx, k, oldVolume, func() {
+	release, err := acquireVolumeWriteLock(ctx, oldVolume, func() {
 		ui.Infof("waiting for another home-volume operation on %q to finish", oldVolume)
 	})
 	if err != nil {

@@ -1384,7 +1384,7 @@ func TestAcquireWritableSourceLeaseReleasesProjectVMLockWhenSourceLeaseFails(t *
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	acquireVolumeWriteLock = func(
-		context.Context, state.Key, string, func(),
+		context.Context, string, func(),
 	) (func(), error) {
 		return nil, errors.New("volume busy")
 	}
@@ -1413,7 +1413,7 @@ func TestAcquireSourceVolumeLeaseReleasesLockBeforeRetryingNewSource(t *testing.
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	acquireVolumeWriteLock = func(
-		_ context.Context, _ state.Key, volume string, _ func(),
+		_ context.Context, volume string, _ func(),
 	) (func(), error) {
 		events = append(events, "acquire:"+volume)
 		return func() { events = append(events, "release:"+volume) }, nil
@@ -1437,17 +1437,16 @@ func TestAcquireSourceVolumeLeaseReleasesLockBeforeRetryingNewSource(t *testing.
 
 func TestAcquireSourceVolumeWriteLockWrapsCause(t *testing.T) {
 	ui := &termiotest.Mock{}
-	key := state.Key{Slug: "lease-lockerror", Agent: "opencode"}
 	cause := errors.New("lock busy")
 	original := acquireVolumeWriteLock
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	acquireVolumeWriteLock = func(
-		context.Context, state.Key, string, func(),
+		context.Context, string, func(),
 	) (func(), error) {
 		return nil, cause
 	}
 
-	_, err := acquireSourceVolumeWriteLock(context.Background(), key, "old-vol", ui)
+	_, err := acquireSourceVolumeWriteLock(context.Background(), "old-vol", ui)
 
 	require.ErrorContains(t, err, "start volume edit on")
 	require.ErrorIs(t, err, cause)
@@ -1462,7 +1461,7 @@ func TestCmdEditClearsStaleRetainedRecordDiscoveredUnderLock(t *testing.T) {
 	t.Cleanup(func() { acquireVolumeWriteLock = original })
 	var lockCalls int
 	acquireVolumeWriteLock = func(
-		_ context.Context, _ state.Key, _ string, _ func(),
+		_ context.Context, _ string, _ func(),
 	) (func(), error) {
 		lockCalls++
 		if err := seedHomeState(k, state.HomeState{
@@ -1548,7 +1547,7 @@ func TestAcquireSourceVolumeLeaseReleasesLockOnFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			released := false
 			acquireVolumeWriteLock = func(
-				_ context.Context, _ state.Key, _ string, _ func(),
+				_ context.Context, _ string, _ func(),
 			) (func(), error) {
 				return func() { released = true }, nil
 			}

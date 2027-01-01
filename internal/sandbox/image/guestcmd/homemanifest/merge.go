@@ -400,6 +400,7 @@ func writeDirectoryEntry(root string, entry Entry, fullPath string) error {
 		return err
 	}
 	info, err := lstatPath(fullPath)
+	created := false
 	switch {
 	case err == nil:
 		if !info.IsDir() {
@@ -409,11 +410,19 @@ func writeDirectoryEntry(root string, entry Entry, fullPath string) error {
 		if mkdirErr := makeDirectory(fullPath, entry.Mode); mkdirErr != nil {
 			return fmt.Errorf("create directory %s: %w", entry.Path, mkdirErr)
 		}
+		created = true
 	default:
 		return fmt.Errorf("stat %s: %w", entry.Path, err)
 	}
 	if chmodErr := chmodPath(fullPath, entry.Mode); chmodErr != nil {
-		return fmt.Errorf("chmod %s: %w", entry.Path, chmodErr)
+		chmodFailure := fmt.Errorf("chmod %s: %w", entry.Path, chmodErr)
+		if !created {
+			return chmodFailure
+		}
+		if removeErr := removeEmptyDirectory(fullPath); removeErr != nil {
+			return errors.Join(chmodFailure, fmt.Errorf("remove created directory %s: %w", entry.Path, removeErr))
+		}
+		return chmodFailure
 	}
 	return nil
 }
@@ -521,11 +530,37 @@ func ensureParentDirectories(root, relative string, directoryModes map[string]fs
 				return fmt.Errorf("create parent directory for %s: %w", relative, mkdirErr)
 			}
 			if chmodErr := chmodPath(fullPath, mode); chmodErr != nil {
-				return fmt.Errorf("chmod parent directory %s: %w", prefix, chmodErr)
+				chmodFailure := fmt.Errorf("chmod parent directory %s: %w", prefix, chmodErr)
+				if removeErr := removeEmptyDirectory(fullPath); removeErr != nil {
+					return errors.Join(
+						chmodFailure,
+						fmt.Errorf("remove created parent directory %s: %w", prefix, removeErr),
+					)
+				}
+				return chmodFailure
 			}
 		default:
 			return fmt.Errorf("stat parent directory %s: %w", prefix, err)
 		}
+	}
+	return nil
+}
+
+// removeEmptyDirectory removes fullPath only when it is still an empty
+// directory, so failure cleanup never removes a pre-existing or populated one.
+func removeEmptyDirectory(fullPath string) error {
+	children, err := readDirectory(fullPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(children) > 0 {
+		return nil
+	}
+	if err := removePath(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
