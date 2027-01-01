@@ -13,9 +13,12 @@ import (
 const (
 	// maxReportedPerFile bounds the parts listed per file, and
 	// maxReportedLineRunes the length of each, as both come from the host.
-	maxReportedPerFile   = 20
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the report's display bound, which the tests measure the list against the constant, so its exact value is not an asserted contract"
+	maxReportedPerFile = 20
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the report's display bound, which the tests measure the line against the constant, so its exact value is not an asserted contract"
 	maxReportedLineRunes = 200
 	// maxReportedItemRunes leaves the rest of a line to the reason.
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the report's display bound, which the tests measure the item against the constant, so its exact value is not an asserted contract"
 	maxReportedItemRunes = 80
 	truncationMark       = "..."
 )

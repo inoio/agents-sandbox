@@ -331,9 +331,15 @@ func (s *importSummary) leftOutReasons() map[int]string {
 // still holds: what it could not stay without is not back.
 func (s *importSummary) stillForced(index int, leftOut []int) bool {
 	forced, ok := s.forced[index]
-	return ok && (len(forced.needs) == 0 || slices.ContainsFunc(forced.needs, func(needed int) bool {
+	if !ok {
+		return false
+	}
+	if len(forced.needs) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(forced.needs, func(needed int) bool {
 		return slices.Contains(leftOut, needed)
-	}))
+	})
 }
 
 // notSelected is the reason of a setting the user left out, with what the
