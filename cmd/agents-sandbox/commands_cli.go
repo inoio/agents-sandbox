@@ -809,7 +809,7 @@ func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bo
 			"repository and sent only to the named host; the value is never copied into the VM, but a "+
 			"variable of that name exists there holding a placeholder, so other tools reading it see the "+
 			"placeholder. Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), true)
 	return err == nil && accepted
 }
 

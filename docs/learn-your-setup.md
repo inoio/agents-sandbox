@@ -435,7 +435,7 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
   with no `header_fields` or a list that includes `authorization`. A declaration in the project's
   `.agents-sandbox/env.secret.yaml` does not count.
 - If nothing declares the variable and it is set on your host, an interactive import offers to create the secret from
-  it. The prompt names the variable and the provider's host, never the value. The secret goes into the
+  it. The prompt names the variable and the provider's host, never the value, and Enter accepts it. The secret goes into the
   `env.secret.yaml` your user config keeps for this project, is sent only to that host in the `authorization` header,
   and the sandbox sees a placeholder. The name must be upper-case words joined by `_`, such as `CORP_API_KEY`, and the
   provider must use port 443.
