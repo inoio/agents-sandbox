@@ -119,6 +119,14 @@ func TestPiSeedAdmitsTheSettingsItReviews(t *testing.T) {
 			content: `{"defaultModel":"anthropic/claude-opus-4-6:high",` +
 				`"enabledModels":["anthropic/claude-haiku-4-5:low"]}`,
 		},
+		"a model id of the sibling provider": {
+			document: `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+			content:  `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+		},
+		"a narrowed tools list": {
+			document: `{"defaultTools":["read"]}`,
+			content:  `{"defaultTools":["read"]}`,
+		},
 		"restrictions": {
 			document: `{"images":{"blockImages":true},"defaultProjectTrust":"never",` +
 				`"defaultTools":["read","bash","-powershell"],"extensions":["-builtin:mcp"]}`,
@@ -319,6 +327,7 @@ func TestPiSeedAsksAboutTheSettingsNobodyReviewed(t *testing.T) {
 	for name, document := range map[string]string{
 		"a custom provider":                   `{"defaultProvider":"corp"}`,
 		"a custom model":                      `{"defaultModel":"corp/claude"}`,
+		"a model beside a custom provider":    `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`,
 		"a custom enabled model":              `{"enabledModels":["corp/*","stub"]}`,
 		"a custom thinking key":               `{"modelThinkingLevels":{"corp/model":"high"}}`,
 		"a legacy migration key":              `{"queueMode":"one-at-a-time","websockets":false,` + `"showCacheMissNotices":false,"retry":{"maxDelayMs":2000}}`,
@@ -408,6 +417,16 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 			keyPath:  []string{"defaultTools"},
 			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
 		},
+		"a narrowed starting set": {
+			document: `{"defaultTools":["read"]}`, keyPath: []string{"defaultTools"},
+			effect: EffectRestricts, recommend: AdviseTakeOver,
+			reason: "pi starts with only the tools the list names",
+		},
+		"the full starting set spelled plain": {
+			document: `{"defaultTools":["bash","edit","find","grep","ls","powershell","read","write"]}`,
+			keyPath:  []string{"defaultTools"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
 		"activating pi's code execution": {
 			document: `{"defaultTools":["read","bash","+codemode"]}`,
 			keyPath:  []string{"defaultTools"},
@@ -440,6 +459,16 @@ func TestPiSettingsStateTheirEffect(t *testing.T) {
 		"a model of pi's own provider": {
 			document: `{"defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
 			effect: EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a model of the sibling provider": {
+			document: `{"defaultProvider":"openrouter","defaultModel":"meta-llama/llama-3.3-70b-instruct"}`,
+			keyPath:  []string{"defaultModel"},
+			effect:   EffectHarmless, recommend: AdviseTakeOver, reason: "",
+		},
+		"a plain model beside a custom provider": {
+			document: `{"defaultProvider":"corp","defaultModel":"claude-opus-4-6"}`, keyPath: []string{"defaultModel"},
+			effect: EffectUndecided, recommend: AdviseNothing,
+			reason: "names a provider pi does not build in; agents-sandbox does not review pi's custom providers yet",
 		},
 		"a model of another provider": {
 			document: `{"defaultModel":"corp/claude"}`, keyPath: []string{"defaultModel"},

@@ -242,24 +242,51 @@ func piTokenShapedModel(term string) bool {
 
 // piDefaultModelDecision judges a defaultModel value: the id pi reads as one
 // exact term beside defaultProvider.
-func piDefaultModelDecision(node *configdecode.TransferValue) Decision {
+func piDefaultModelDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind != configdecode.TransferString {
 		return refuseNonString(node)
 	}
-	return piDefaultModelTerm(node.Scalar)
+	return piDefaultModelTerm(node.Scalar, piDefaultModelReviewed(ctx.Document, node.Scalar))
 }
 
-// piDefaultModelTerm decides one defaultModel value. pi 1.12.0 resolves the
-// setting as the model id to restore beside defaultProvider only:
-// findInitialModel calls restore only when both are set, and restore looks the
-// pair up by exact provider and id (model-runtime.getModel), with provider
-// defaults in its place when defaultProvider is unset. No pattern resolution
-// runs on this path, so a plain term of provider grammar names one model
-// inside the provider named beside it, and no term pi reads exact carries a
-// glob.
-func piDefaultModelTerm(reference string) Decision {
-	provider, term, qualified := piModelProviderOf(reference)
-	if !piModelTermPattern.MatchString(term) || piTokenShapedModel(term) || (qualified && provider == "") {
+// piPairProviderOf is the provider pi pairs a defaultModel value with, and
+// whether the document names it in defaultProvider: defaultProvider's value
+// when the document holds one, and the value's own leading segment when it
+// does not. pi restores the pair by exact provider and id
+// (model-runtime.getModel), and pi's model ids carry slashes, so the slash
+// inside an id never names the provider.
+func piPairProviderOf(document *configdecode.TransferDocument, reference string) (string, bool) {
+	if sibling := lookupMember(document, "defaultProvider"); sibling != nil &&
+		sibling.Kind == configdecode.TransferString {
+		return sibling.Scalar, true
+	}
+	provider, _, _ := piModelProviderOf(reference)
+	return provider, false
+}
+
+// piDefaultModelReviewed reports whether the pair pi restores a defaultModel
+// value into uses a provider whose models the import reviews: the sibling
+// defaultProvider decides when the document names one, and the value's own
+// leading segment does when it does not (pi restores an unpaired plain term
+// inside its provider default).
+func piDefaultModelReviewed(document *configdecode.TransferDocument, reference string) bool {
+	provider, sibling := piPairProviderOf(document, reference)
+	if !sibling {
+		if _, _, qualified := piModelProviderOf(reference); !qualified {
+			return true
+		}
+	}
+	return slices.Contains(piBuiltinProviders, provider)
+}
+
+// piDefaultModelTerm decides one defaultModel value. pi 1.12.0 restores the
+// setting as one exact id beside defaultProvider only (model-runtime
+// .getModel), and pi's model ids carry slashes
+// (meta-llama/llama-3.3-70b-instruct), so the pair's provider decides and the
+// value itself is one term of pi's model grammar: no glob and no token-shaped
+// piece, which no id pi matches exact carries.
+func piDefaultModelTerm(reference string, reviewed bool) Decision {
+	if !piModelTermPattern.MatchString(reference) || piTokenShapedModel(reference) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	if piModelGlob(reference) {
@@ -267,26 +294,23 @@ func piDefaultModelTerm(reference string) Decision {
 		decision.Meaning = "pi reads defaultModel as one exact model id, never a pattern"
 		return decision
 	}
-	if qualified && !slices.Contains(piBuiltinProviders, provider) {
+	if !reviewed {
 		return unreviewed()
 	}
 	return allow()
 }
 
-// piDefaultModelEffect asks about a defaultModel outside the pinned provider
-// allowlist and takes pi's exact ids over.
+// piDefaultModelEffect asks about a defaultModel whose pair names a provider
+// pi does not build in and takes pi's exact ids over.
 func piDefaultModelEffect(
 	_ []string,
 	node *configdecode.TransferValue,
-	_ *configdecode.TransferDocument,
+	document *configdecode.TransferDocument,
 ) settingEffect {
-	if node.Kind == configdecode.TransferString {
-		provider, _, qualified := piModelProviderOf(node.Scalar)
-		if qualified && !slices.Contains(piBuiltinProviders, provider) {
-			return piCustomProviderNote()
-		}
+	if node.Kind != configdecode.TransferString || piDefaultModelReviewed(document, node.Scalar) {
+		return harmless
 	}
-	return harmless
+	return piCustomProviderNote()
 }
 
 // piModelTerm decides one model-reference entry of pi's lists. pi resolves the
@@ -415,14 +439,23 @@ func piListDecision(
 	return piEntryList(node, entry)
 }
 
-// piDefaultToolsEffect restricts the import when pi drops startup tools, is
-// harmless when it keeps or adds pi's own active ones, and leaves a list out
-// by default when it activates a tool pi's built-in extensions register
-// inactive: resolveDefaultTools replaces the startup set with plain entries
-// or adds to it with +name (settings-manager.ts), and codemode and tool_search
-// answer to that activation (extensions/codemode/index.ts,
-// extensions/tool-search/index.ts), so plain and + entries of both widen what
-// pi runs inside the sandbox.
+// piStartupTools are the tools pi starts with: its own active tools
+// (piBuiltInToolNames) without the two pi's built-in extensions register
+// inactive, which defaultTools switches on instead of replacing.
+var piStartupTools = slices.DeleteFunc(slices.Clone(piBuiltInToolNames), func(name string) bool {
+	return name == piToolCodemode || name == piToolSearch
+})
+
+// piDefaultToolsEffect restricts the import when pi drops startup tools or
+// replaces the set it starts with by a narrower one, is harmless when it keeps
+// or adds pi's own active ones, and leaves a list out by default when it
+// activates a tool pi's built-in extensions register inactive:
+// resolveDefaultTools replaces the startup set with plain entries or adds to
+// it with +name (settings-manager.ts), and codemode and tool_search answer to
+// that activation (extensions/codemode/index.ts,
+// extensions/tool-search/index.ts), so a plain list of some of pi's tools
+// starts pi narrower, and + entries of both widen what pi runs inside the
+// sandbox.
 func piDefaultToolsEffect(
 	_ []string,
 	node *configdecode.TransferValue,
@@ -435,26 +468,55 @@ func piDefaultToolsEffect(
 		if piDropsEntries(node) {
 			return restricts("pi drops tools from the set it starts with")
 		}
+		if piNarrowsStartupTools(node) {
+			return restricts("pi starts with only the tools the list names")
+		}
 	}
 	return harmless
+}
+
+// piNamedInactiveTool reports whether the tools list names one of pi's
+// inactive tools in the plain or added form its activation carries; a
+// wrong-kind entry is the walk's to refuse, so it names none.
+func piNamedInactiveTool(node *configdecode.TransferValue, tool string) bool {
+	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+		return element.Kind == configdecode.TransferString &&
+			strings.TrimPrefix(element.Scalar, "+") == tool
+	})
+}
+
+// piNarrowsStartupTools reports whether a tools list of plain names replaces
+// the set pi starts with without one of its tools: resolveDefaultTools
+// rebuilds the starting set from the list's plain names and only adds to it
+// for a + entry, so a list that adds names pi's own set again and a plain list
+// of some of pi's tools starts pi narrower.
+func piNarrowsStartupTools(node *configdecode.TransferValue) bool {
+	if slices.ContainsFunc(node.Elements, piNotAPlainTool) {
+		return false
+	}
+	return slices.ContainsFunc(piStartupTools, func(tool string) bool {
+		return !slices.ContainsFunc(node.Elements, piNamesTool(tool))
+	})
+}
+
+// piNotAPlainTool reports whether an entry is none of the plain names
+// resolveDefaultTools rebuilds the startup set from: a + entry adds to the set
+// it names, and a wrong-kind entry is the walk's to refuse, so both leave the
+// set un-narrowed.
+func piNotAPlainTool(element *configdecode.TransferValue) bool {
+	return element.Kind != configdecode.TransferString || strings.HasPrefix(element.Scalar, "+")
+}
+
+// piNamesTool is the entries test of the tool a plain list entry names.
+func piNamesTool(tool string) func(*configdecode.TransferValue) bool {
+	return func(element *configdecode.TransferValue) bool { return element.Scalar == tool }
 }
 
 // piInactiveToolReason is the widening reason when the list names an inactive
 // tool, or empty when it names none. codemode names the tools first, since
 // execution is the wider of the two.
 func piInactiveToolReason(node *configdecode.TransferValue) string {
-	codemode, toolSearch := false, false
-	for _, element := range node.Elements {
-		if element.Kind != configdecode.TransferString {
-			continue
-		}
-		switch strings.TrimPrefix(element.Scalar, "+") {
-		case piToolCodemode:
-			codemode = true
-		case piToolSearch:
-			toolSearch = true
-		}
-	}
+	codemode, toolSearch := piNamedInactiveTool(node, piToolCodemode), piNamedInactiveTool(node, piToolSearch)
 	switch {
 	case codemode && toolSearch:
 		return "switches on pi's JavaScript code-execution tool and its tool-search tool"
@@ -633,7 +695,7 @@ var piRows = []policyRow{
 	row(valueRow(piProviderDecision), named("defaultProvider")).havingEffect(piProviderEffect),
 	row(wordRow(piThinkingLevels...), named("defaultThinkingLevel")).
 		havingWordList(piThinkingLevels, harmless),
-	row(valueRow(piDefaultModelDecision), named("defaultModel")).havingEffect(piDefaultModelEffect),
+	row(pathRow(piDefaultModelDecision), named("defaultModel")).havingEffect(piDefaultModelEffect),
 	row(pathRow(piModelsDecision), named("enabledModels")).havingEffect(piEnabledModelsEffect),
 	row(objectRow, named("modelThinkingLevels")).having(harmless),
 	row(wordRow(piThinkingLevels...), named("modelThinkingLevels"), matching(piReviewModelKey)).
