@@ -328,6 +328,18 @@ func TestPiSeedRefusesTheHostSettingsThatRunOrLeak(t *testing.T) {
 			document: `{"defaultModel":"abcdef0123456789abcdef0123456789abcdef"}`,
 			refusals: []string{"defaultModel: value-outside-domain"},
 		},
+		"a token-shaped model name behind a colon": {
+			document: `{"defaultModel":"qwen3:abcdef0123456789abcdef0123456789abcdef"}`,
+			refusals: []string{"defaultModel: value-outside-domain"},
+		},
+		"a token-shaped list entry behind a colon": {
+			document: `{"enabledModels":["anthropic/qwen3:abcdef0123456789abcdef0123456789abcdef"]}`,
+			refusals: []string{"enabledModels: value-outside-domain"},
+		},
+		"a token-shaped thinking key behind a colon": {
+			document: `{"modelThinkingLevels":{"anthropic/qwen3:abcdef0123456789abcdef0123456789abcdef":"high"}}`,
+			refusals: []string{"modelThinkingLevels.<key 1>: unsupported-path"},
+		},
 		"a pattern as a default model": {
 			document: `{"defaultModel":"gpt-*"}`,
 			refusals: []string{
@@ -830,6 +842,10 @@ func TestPiPolicyHelpersJudgeTheValuesTheWalkMayHandThem(t *testing.T) {
 	require.True(t, piReviewModelKey("corp/qwen3:8b"), "a provider file's colon id names a key too")
 	require.False(t, piReviewModelKey("corp/model*"), "a thinking key carries no glob")
 	require.False(t, piReviewModelKey("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"), "a token-shaped key is no model id")
+	require.False(t, piReviewModelKey("qwen3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"),
+		"a token-shaped key behind a colon is no model id")
+	require.False(t, piReviewModelKey("corp/qwen3:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"),
+		"a token-shaped key behind a colon and a provider is no model id")
 
 	require.Equal(t, undecided, piSkillsEffect(nil, wrongKind, nil))
 	require.True(t, piSkillsEffect(

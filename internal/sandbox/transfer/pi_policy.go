@@ -261,10 +261,11 @@ func piModelProviderOf(reference string) (string, string, bool) {
 
 // piTokenShapedModel reports whether any segment of term is a long
 // separator-free run, a raw credential rather than a model id, whatever
-// punctuation the id carries around it.
+// punctuation the id carries around it. The selector grammar splits an id on
+// "/" and ":", so every part between them is checked.
 func piTokenShapedModel(term string) bool {
-	base, _, _ := strings.Cut(term, ":")
-	return slices.ContainsFunc(strings.Split(base, "/"), holdsOpaqueRun)
+	parts := strings.FieldsFunc(term, func(r rune) bool { return r == '/' || r == ':' })
+	return slices.ContainsFunc(parts, holdsOpaqueRun)
 }
 
 // piDefaultModelDecision judges a defaultModel value: the id pi reads as one
