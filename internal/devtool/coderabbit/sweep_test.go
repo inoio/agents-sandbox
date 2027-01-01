@@ -1570,7 +1570,8 @@ func TestRequestCoderabbitReviewListStackMember(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 	}
-	want := "12:00:00 PR #2: would comment @coderabbitai review\n"
+	want := "12:00:00 PR #2: would comment @coderabbitai review" +
+		" (score 5: stack -2, functional +4, semantic +3, diff +0)\n"
 	if h.stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 	}
@@ -1730,14 +1731,44 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
-		want := "12:00:00 PR #5: would comment @coderabbitai review\n" +
-			"12:00:00 PR #2: would label review-ready\n" +
-			"12:00:00 PR #3: would label review-ready\n"
+		want := "12:00:00 PR #5: would comment @coderabbitai review" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n" +
+			"12:00:00 PR #2: would label review-ready" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n" +
+			"12:00:00 PR #3: would label review-ready" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n"
 		if h.stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 		}
 		if len(h.sleeper.delays) != 0 {
 			t.Errorf("sleeps = %v, want none", h.sleeper.delays)
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("list orders higher preference score first and shows its breakdown", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{
+			number: 3, head: "head3", files: []string{"internal/a.go"},
+			headDate: sweepNow.Add(-40 * time.Minute),
+		})
+		h.addPR(sweepPRFixture{
+			number: 2, head: "head2", files: []string{"internal/b.go"},
+			headDate: sweepNow.Add(-20 * time.Minute),
+		})
+		h.setCompare("main", "head2", sweepComparePayload(25, "larger"))
+
+		status := h.run(RequestReviewOptions{List: true, SettleWindow: 900 * time.Second})
+
+		if status != 0 {
+			t.Fatalf("status = %d; stderr: %s", status, h.stderr.String())
+		}
+		want := "12:00:00 PR #2: would label review-ready" +
+			" (score 10: stack 0, functional +4, semantic +3, diff +3)\n" +
+			"12:00:00 PR #3: would label review-ready" +
+			" (score 7: stack 0, functional +4, semantic +3, diff +0)\n"
+		if h.stdout.String() != want {
+			t.Fatalf("stdout = %q, want %q", h.stdout.String(), want)
 		}
 		h.assertNoWrites()
 	})

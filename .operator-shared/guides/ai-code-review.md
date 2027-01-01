@@ -111,8 +111,10 @@ outside fences and active skip or rate-limit notices excluded). It mirrors
 PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
-CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
-head, then lowest PR number. It labels an unlabelled non-stack PR whose base is `main`/`release/*`
+CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then the
+highest preference score (lower stack depth, functional changes, semantic changes since the last
+review, larger diff since the last review), then oldest head, then lowest PR number; `--list` shows
+each score's breakdown. It labels an unlabelled non-stack PR whose base is `main`/`release/*`
 `review-ready` (keeping the label path's filters), comments `@coderabbitai review` on an already-labelled
 PR or an unlabelled stack member (whose non-`main`/`release/*` base the label path's `base_branches`
 filter ignores), and re-reads the head and landing state

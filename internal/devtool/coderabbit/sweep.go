@@ -169,10 +169,15 @@ func (r *sweepRun) runPass() int {
 	r.sortEligible()
 	if r.options.List {
 		for _, candidate := range r.eligible {
+			breakdown := fmt.Sprintf(
+				" (score %d: %s)",
+				candidate.score.total(),
+				candidate.score.breakdown(),
+			)
 			if candidate.commentTrigger {
-				r.messagef("PR #%d: would comment @coderabbitai review", candidate.number)
+				r.messagef("PR #%d: would comment @coderabbitai review%s", candidate.number, breakdown)
 			} else {
-				r.messagef("PR #%d: would label review-ready", candidate.number)
+				r.messagef("PR #%d: would label review-ready%s", candidate.number, breakdown)
 			}
 		}
 		return 0
