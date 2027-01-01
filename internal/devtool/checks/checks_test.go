@@ -449,6 +449,9 @@ func TestWaitHeadBinding(t *testing.T) {
 		if stdout != "" {
 			t.Errorf("stdout = %q, want empty", stdout)
 		}
+		if len(sleeper.sleeps) != 0 {
+			t.Errorf("sleeps = %v, want none after head movement", sleeper.sleeps)
+		}
 	})
 
 	t.Run("refuses a head that does not match the requested commit", func(t *testing.T) {
@@ -785,6 +788,87 @@ func TestReadRefErrorPropagation(t *testing.T) {
 	deadline := poll.NewDeadline(nil, time.Minute)
 	if _, err := readRef(context.Background(), fake, deadline, 42); !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v, want the head read error", err)
+	}
+}
+
+func TestReadRefNormalizesAndValidatesRef(t *testing.T) {
+	deadline := poll.NewDeadline(nil, time.Minute)
+	t.Run("strips line breaks and lowercases the head", func(t *testing.T) {
+		fake := &fakeGH{refFallback: &ghReply{
+			stdout: `{"headRefOid":"ABCDEF\r\n","baseRefName":"Release/1.0\r\n"}`,
+		}}
+		ref, err := readRef(context.Background(), fake, deadline, 42)
+		if err != nil {
+			t.Fatalf("readRef: %v", err)
+		}
+		if ref.HeadSHA != "abcdef" || ref.BaseRef != "Release/1.0" {
+			t.Fatalf("ref = %+v, want head abcdef and base Release/1.0", ref)
+		}
+	})
+
+	t.Run("empty base branch is rejected", func(t *testing.T) {
+		fake := &fakeGH{refFallback: &ghReply{
+			stdout: `{"headRefOid":"` + testHead + `","baseRefName":""}`,
+		}}
+		if _, err := readRef(
+			context.Background(),
+			fake,
+			deadline,
+			42,
+		); err == nil ||
+			err.Error() != "empty base branch" {
+			t.Fatalf("err = %v, want empty base branch", err)
+		}
+	})
+}
+
+func TestWaitForHeadReturnsNoRefWhenRetryStops(t *testing.T) {
+	fake := &fakeGH{refFallback: &ghReply{err: errors.New("head down")}}
+	clock := &fakeClock{now: time.Unix(1000, 0)}
+	var stdout, stderr bytes.Buffer
+	w := &waiter{
+		ctx: context.Background(),
+		options: Options{
+			PullRequest: 42,
+			HeadSHA:     testHead,
+			Timeout:     time.Second,
+			Interval:    time.Second,
+			MaxBackoff:  time.Second,
+		},
+		runner:   fake,
+		monitor:  NewMonitor(fake),
+		sleeper:  &recordingSleeper{clock: clock},
+		stdout:   &stdout,
+		stderr:   &stderr,
+		headSHA:  testHead,
+		deadline: poll.NewDeadline(clock, time.Second),
+		backoff:  poll.NewBackoff(time.Second, time.Second),
+	}
+
+	ref, ok := w.waitForHead()
+
+	if ok || ref != (gh.PullRequestRef{}) {
+		t.Fatalf("waitForHead = (%+v, %t), want zero ref and false", ref, ok)
+	}
+}
+
+func TestChecksVerdictRequiredOnlyOmitsAdvisory(t *testing.T) {
+	fake := &fakeGH{
+		rulesFallback: &ghReply{stdout: rulesReplyFor("lint").stdout},
+		checksFallback: &ghReply{stdout: checksJSON(
+			checkEntry("lint", "pass", ""),
+			checkEntry("codecov/patch", "fail", ""),
+		)},
+	}
+	got := checksVerdict(
+		context.Background(),
+		Options{PullRequest: 42, RequiredOnly: true},
+		NewMonitor(fake),
+		gh.PullRequestRef{HeadSHA: testHead, BaseRef: "main"},
+		poll.NewDeadline(nil, time.Minute),
+	)
+	if got.kind != verdictPass || len(got.advisory) != 0 || len(got.failed) != 0 {
+		t.Fatalf("verdict = %+v, want pass with no advisory or failed names", got)
 	}
 }
 

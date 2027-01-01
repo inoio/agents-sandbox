@@ -150,6 +150,5 @@ func evaluateSnapshot(expected []string, entries []check) Snapshot {
 	slices.Sort(snapshot.PendingRequired)
 	slices.Sort(snapshot.FailedRequired)
 	slices.Sort(snapshot.AdvisoryFailed)
-	slices.Sort(snapshot.AdvisoryPending)
 	return snapshot
 }

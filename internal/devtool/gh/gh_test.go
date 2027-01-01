@@ -640,11 +640,11 @@ func TestBranchRequiredCheckContexts(t *testing.T) {
 			gotArgs = fmt.Sprint(args)
 			return `[
 				[
-					{"type":"deletion"},
+					{"type":"deletion","parameters":{"required_status_checks":[{"context":"ignored"}]}},
 					{"type":"required_status_checks","parameters":{"required_status_checks":[
 						{"context":"test","integration_id":15368},
-						{"context":"lint","integration_id":15368},
-						{"context":"test","integration_id":15368}
+						{"context":"test","integration_id":15368},
+						{"context":"lint","integration_id":15368}
 					]}}
 				],
 				[

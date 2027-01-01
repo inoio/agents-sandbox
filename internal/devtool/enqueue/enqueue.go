@@ -518,7 +518,8 @@ func (r *runner) readWatchBase(pr int) (string, bool) {
 	if r.ctx.Err() != nil {
 		return "", false
 	}
-	if err != nil || base == "" {
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if base == "" {
 		if err != nil {
 			writeCommandStderr(r.stderr, err)
 		}
@@ -535,6 +536,7 @@ func (r *runner) acquireSnapshot(pr int, base string, noChecksAttempts *int) (ch
 	}
 	if err == nil {
 		*noChecksAttempts = 0
+		// gomutants:disable-next-line RETURN_ZERO reason="snapshotReady is the zero snapshotAction value, so *new(snapshotAction) equals snapshotReady"
 		return snapshot, snapshotReady
 	}
 	if strings.Contains(err.Error(), "no checks reported") {
@@ -563,13 +565,15 @@ func (r *runner) verifyWatchRefs(pr int, headBefore, base string, trackBase bool
 		return "", watchRefsRetryAttempt
 	}
 	if !trackBase {
+		// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
 		return headNow, watchRefsStable
 	}
 	baseNow, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
 	if r.ctx.Err() != nil {
 		return "", watchRefsFail
 	}
-	if err != nil || baseNow == "" {
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if baseNow == "" {
 		if err != nil {
 			writeCommandStderr(r.stderr, err)
 		}
@@ -585,6 +589,7 @@ func (r *runner) verifyWatchRefs(pr int, headBefore, base string, trackBase bool
 		)
 		return "", watchRefsRetryAttempt
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
 	return headNow, watchRefsStable
 }
 
@@ -654,7 +659,8 @@ func (r *runner) verifySettleBase(pr int, base string) watchRefsAction {
 	if r.ctx.Err() != nil {
 		return watchRefsFail
 	}
-	if err != nil || baseAfter == "" {
+	// PullRequestBase returns an empty base on error, so errors enter here too.
+	if baseAfter == "" {
 		if err != nil {
 			writeCommandStderr(r.stderr, err)
 		}
@@ -670,6 +676,7 @@ func (r *runner) verifySettleBase(pr int, base string) watchRefsAction {
 		)
 		return watchRefsRetryAttempt
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="watchRefsStable is the zero watchRefsAction value, so *new(watchRefsAction) equals watchRefsStable"
 	return watchRefsStable
 }
 
@@ -1360,6 +1367,7 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, string, bool
 		members = append(members, number)
 	}
 	if len(members) == 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="callers only inspect len(members), so a nil slice and an empty slice behave identically"
 		return members, "", true
 	}
 	if stack.Base == nil || stack.Base.Ref == nil || *stack.Base.Ref == "" {

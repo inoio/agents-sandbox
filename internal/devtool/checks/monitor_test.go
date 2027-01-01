@@ -138,6 +138,13 @@ func TestMonitorSnapshot(t *testing.T) {
 		if !slices.Equal(snapshot.PendingRequired, []string{"test"}) {
 			t.Fatalf("PendingRequired = %v", snapshot.PendingRequired)
 		}
+		if len(snapshot.AdvisoryFailed) != 0 || len(snapshot.AdvisoryPending) != 0 {
+			t.Fatalf(
+				"advisory = %v/%v, want none for required checks",
+				snapshot.AdvisoryFailed,
+				snapshot.AdvisoryPending,
+			)
+		}
 	})
 
 	t.Run("pending required check is pending", func(t *testing.T) {
@@ -274,16 +281,17 @@ func TestMonitorRulesCacheAndErrors(t *testing.T) {
 	})
 
 	t.Run("failed rules read is not cached", func(t *testing.T) {
+		sentinel := errors.New("rules down")
 		fake := newMonitorFake()
 		fake.setRules("main",
-			monitorReply{err: errors.New("rules down")},
+			monitorReply{err: sentinel},
 			rulesReply("lint"),
 		)
 		fake.checks = []monitorReply{{stdout: checksJSON(checkEntry("lint", "pass", ""))}}
 		monitor := NewMonitor(fake)
 
-		if _, err := monitor.Snapshot(context.Background(), 42, "main"); err == nil {
-			t.Fatal("Snapshot accepted failed rules read")
+		if _, err := monitor.Snapshot(context.Background(), 42, "main"); !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want the rules read error", err)
 		}
 		if _, err := monitor.Snapshot(context.Background(), 42, "main"); err != nil {
 			t.Fatalf("retry Snapshot: %v", err)
@@ -293,9 +301,20 @@ func TestMonitorRulesCacheAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("checks read and parse errors propagate", func(t *testing.T) {
+	t.Run("checks read error preserves the cause", func(t *testing.T) {
+		sentinel := errors.New("checks down")
+		fake := newMonitorFake()
+		fake.setRules("main", rulesReply("lint"))
+		fake.checks = []monitorReply{{err: sentinel}}
+		monitor := NewMonitor(fake)
+
+		if _, err := monitor.Snapshot(context.Background(), 42, "main"); !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want the checks read error", err)
+		}
+	})
+
+	t.Run("checks parse errors propagate", func(t *testing.T) {
 		for name, reply := range map[string]monitorReply{
-			"read error":     {err: errors.New("checks down")},
 			"invalid json":   {stdout: "not json"},
 			"unknown bucket": {stdout: checksJSON(checkEntry("lint", "weird", ""))},
 		} {
@@ -314,6 +333,44 @@ func TestMonitorRulesCacheAndErrors(t *testing.T) {
 	t.Run("nil runner uses default", func(t *testing.T) {
 		if NewMonitor(nil).runner == nil {
 			t.Fatal("NewMonitor(nil) has nil runner")
+		}
+	})
+}
+
+func TestEvaluateSnapshotSortsResults(t *testing.T) {
+	t.Run("required buckets are sorted by name", func(t *testing.T) {
+		snapshot := evaluateSnapshot(
+			[]string{"pending-b", "failed-b", "pending-a", "failed-a", "missing-b", "missing-a"},
+			[]check{
+				{Name: "pending-a", Bucket: bucketPending},
+				{Name: "pending-b", Bucket: bucketPending},
+				{Name: "failed-a", Bucket: bucketFail},
+				{Name: "failed-b", Bucket: bucketCancel},
+			},
+		)
+		if !slices.Equal(snapshot.MissingRequired, []string{"missing-a", "missing-b"}) {
+			t.Fatalf("MissingRequired = %v, want sorted names", snapshot.MissingRequired)
+		}
+		if !slices.Equal(snapshot.PendingRequired, []string{"pending-a", "pending-b"}) {
+			t.Fatalf("PendingRequired = %v, want sorted names", snapshot.PendingRequired)
+		}
+		if !slices.Equal(snapshot.FailedRequired, []string{"failed-a", "failed-b"}) {
+			t.Fatalf("FailedRequired = %v, want sorted names", snapshot.FailedRequired)
+		}
+	})
+
+	t.Run("advisory failures sort with their bucket suffix", func(t *testing.T) {
+		snapshot := evaluateSnapshot(
+			[]string{"required"},
+			[]check{
+				{Name: "required", Bucket: bucketPass},
+				{Name: "lint", Bucket: bucketFail},
+				{Name: "lint-extra", Bucket: bucketFail},
+			},
+		)
+		want := []string{"lint-extra=fail", "lint=fail"}
+		if !slices.Equal(snapshot.AdvisoryFailed, want) {
+			t.Fatalf("AdvisoryFailed = %v, want %v", snapshot.AdvisoryFailed, want)
 		}
 	})
 }
