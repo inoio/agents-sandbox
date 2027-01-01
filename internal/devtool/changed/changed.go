@@ -303,30 +303,24 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/drift/*", path),
 		path == "cmd/devtool/upstream_drift.go",
 		path == "cmd/devtool/upstream_drift_test.go":
-		add(upstreamDriftTest)
-		return true
+		return addAndReport(add, upstreamDriftTest)
 	case shellMatch("internal/devtool/changelog/check*.go", path):
-		add("changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
-		return true
+		return addAndReport(add, "changelog-check", "changelog-checker-test", "changelog-check-test", ciGuardsCheck)
 	case path == "cmd/devtool/check_changelog.go",
 		path == "cmd/devtool/check_changelog_test.go":
-		add("changelog-check", "changelog-check-test")
-		return true
+		return addAndReport(add, "changelog-check", "changelog-check-test")
 	case shellMatch("internal/devtool/changelog/*", path),
 		path == "cmd/devtool/new_changelog_fragment.go",
 		path == "cmd/devtool/new_changelog_fragment_test.go":
-		add(newChangelogFragmentTest)
-		return true
+		return addAndReport(add, newChangelogFragmentTest)
 	case shellMatch("internal/devtool/ciguards/*", path),
 		path == "cmd/devtool/ci_guards.go",
 		path == "cmd/devtool/ci_guards_test.go":
-		add(ciGuardsCheck, "ci-guards-check-test")
-		return true
+		return addAndReport(add, ciGuardsCheck, "ci-guards-check-test")
 	case shellMatch("internal/devtool/docscheck/*", path):
 		return addAndReport(add, docsLinkcheck, docsLinkcheckTest)
 	case shellMatch("internal/devtool/classify/*", path):
-		add("classify-changes-test", ciGuardsCheck)
-		return true
+		return addAndReport(add, "classify-changes-test", ciGuardsCheck)
 	case path == "cmd/devtool/classify_changes.go",
 		path == "cmd/devtool/classify_changes_test.go":
 		add("classify-changes-test")
@@ -334,8 +328,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("internal/devtool/cleanup/*", path),
 		path == "cmd/devtool/cleanup_merged_branches.go",
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
-		add("cleanup-branches-test")
-		return true
+		return addAndReport(add, "cleanup-branches-test")
 	case shellMatch("internal/devtool/coveragepatch/*", path),
 		path == "cmd/devtool/coverage_patch.go",
 		path == "cmd/devtool/coverage_patch_test.go":

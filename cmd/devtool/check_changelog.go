@@ -53,16 +53,17 @@ func runCheckChangelog(
 	var options changelog.CheckOptions
 	root := ""
 	rootSet := false
-	for index := 0; index < len(args); {
-		argument := args[index]
+	remaining := args
+	for len(remaining) > 0 {
+		argument := remaining[0]
 		switch {
 		case argument == "--changed-status", argument == "--pr", argument == "--author":
-			if index+1 >= len(args) {
+			if len(remaining) < 2 {
 				fmt.Fprintf(stderr, "check-changelog: %s requires a value\n", argument)
 				fmt.Fprint(stderr, checkChangelogUsage)
 				return 2
 			}
-			value := args[index+1]
+			value := remaining[1]
 			switch argument {
 			case "--changed-status":
 				options.ChangedFile = value
@@ -71,7 +72,7 @@ func runCheckChangelog(
 			case "--author":
 				options.Author = value
 			}
-			index += 2
+			remaining = remaining[2:]
 		case strings.HasPrefix(argument, "-"):
 			fmt.Fprintf(stderr, "check-changelog: unknown flag: %s\n", argument)
 			fmt.Fprint(stderr, checkChangelogUsage)
@@ -84,7 +85,7 @@ func runCheckChangelog(
 			}
 			root = argument
 			rootSet = true
-			index++
+			remaining = remaining[1:]
 		}
 	}
 	if root == "" {

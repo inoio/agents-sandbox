@@ -12,66 +12,78 @@ import (
 func TestCheckShape(t *testing.T) {
 	t.Parallel()
 	t.Run("valid names", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.md", "431.fixed.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("valid ordinal names", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "103.added-1.md", "103.added-2.md", "103.changed-1.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("non-numeric ordinal", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "103.changed-x.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "changelog.d/103.changed-x.md: does not match")
 	})
 	t.Run("unknown type", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.feature.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "changelog.d/432.feature.md: unknown type 'feature'")
 	})
 	t.Run("missing type", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "does not match")
 	})
 	t.Run("wrong suffix", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.txt")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "does not match")
 	})
 	t.Run("empty directory", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("absent directory", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("ignored names", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "README.md", ".gitkeep")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("valid held names", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/1001.changed.md", "held/1033.fixed-1.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("held unknown type", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/1001.feature.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "changelog.d/held/1001.feature.md: unknown type")
 	})
 	t.Run("held malformed name", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/note.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
@@ -79,6 +91,7 @@ func TestCheckShape(t *testing.T) {
 	})
 	for _, name := range []string{"432.added.md", "held/432.added.md"} {
 		t.Run("list marker: "+name, func(t *testing.T) {
+			t.Parallel()
 			dir := newCheckFixture(t, name)
 			writeCheckFile(t, filepath.Join(dir, "changelog.d", name), "- An entry. (#432)\n")
 			result := runCheck(t, CheckOptions{Root: dir})
@@ -87,18 +100,21 @@ func TestCheckShape(t *testing.T) {
 		})
 	}
 	t.Run("list marker below the first line", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		writeCheckFile(t, filepath.Join(dir, "changelog.d", "432.added.md"), "An entry:\n  - a detail. (#432)\n")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("unexpected subdirectory", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "sub/432.added.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "changelog.d/sub/: only held/ may be a subdirectory")
 	})
 	t.Run("subdirectory below held", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/sub/432.added.md")
 		result := runCheck(t, CheckOptions{Root: dir})
 		assertCheckStatus(t, result, 1)
@@ -109,12 +125,14 @@ func TestCheckShape(t *testing.T) {
 func TestCheckPresenceAndSlug(t *testing.T) {
 	t.Parallel()
 	t.Run("code, no fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: changedStatusFile(t, "A\tinternal/foo/foo.go")})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("dependency bot author, no fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -124,6 +142,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("dependency bot app author", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -133,6 +152,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("dependency bot still checks fragment shape", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.feature.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -143,6 +163,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "unknown type")
 	})
 	t.Run("human author still needs a fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -153,6 +174,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("code, with fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -177,12 +199,14 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 	}
 	for name, paths := range exempt {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := newCheckFixture(t)
 			result := runCheck(t, CheckOptions{Root: dir, ChangedFile: addedStatusFile(t, paths...)})
 			assertCheckStatus(t, result, 0)
 		})
 	}
 	t.Run("workflow change", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -192,6 +216,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("code plus test", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -201,6 +226,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("code, only changelog README", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "README.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -210,6 +236,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("code, only held fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/432.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -219,6 +246,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("code, fragment only deleted", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -228,6 +256,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("slug matches the PR number", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -237,6 +266,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("slug is not the PR number", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "431.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -247,6 +277,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "changelog.d/431.added.md: slug '431' is not the pull-request number '432'")
 	})
 	t.Run("release PR deleting fragments", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -256,6 +287,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("status form requires a fragment for code", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -265,6 +297,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "no changelog.d")
 	})
 	t.Run("status form counts an added fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -273,6 +306,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("status form counts an untracked fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "432.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -282,6 +316,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 	})
 	for _, status := range []string{"M", "T"} {
 		t.Run("accepts an existing fragment changed under any slug: "+status, func(t *testing.T) {
+			t.Parallel()
 			dir := newCheckFixture(t, "1187.fixed.md", "held/1188.fixed.md", "1288.added.md")
 			result := runCheck(t, CheckOptions{
 				Root: dir,
@@ -296,6 +331,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 			assertCheckStatus(t, result, 0)
 		})
 		t.Run("does not count an existing fragment as the change's own: "+status, func(t *testing.T) {
+			t.Parallel()
 			dir := newCheckFixture(t, "1187.fixed.md")
 			result := runCheck(t, CheckOptions{
 				Root:        dir,
@@ -306,6 +342,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		})
 	}
 	t.Run("holds an unknown status to the slug and does not count it", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "1187.fixed.md")
 		result := runCheck(t, CheckOptions{
 			Root: dir,
@@ -320,28 +357,33 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "not the pull-request number")
 	})
 	t.Run("fails closed on a changed line without a status", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: changedStatusFile(t, "docs/index.md")})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "'docs/index.md': changed-list line has no status")
 	})
 	t.Run("blank changed line is ignored", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: changedStatusFile(t, "", "A\tdocs/index.md", "")})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("unreadable changed file fails", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: filepath.Join(dir, "missing.txt")})
 		assertCheckStatus(t, result, 1)
 		assertCheckContains(t, result, "cannot read changed-status file")
 	})
 	t.Run("status form ignores a modified non-fragment file", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "README.md")
 		result := runCheck(t, CheckOptions{Root: dir, ChangedFile: changedStatusFile(t, "M\tchangelog.d/README.md")})
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("status form checks an added fragment slug", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "431.added.md")
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -352,6 +394,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckContains(t, result, "not the pull-request number")
 	})
 	t.Run("status form skips a deleted fragment", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t)
 		result := runCheck(t, CheckOptions{
 			Root:        dir,
@@ -361,6 +404,7 @@ func TestCheckPresenceAndSlug(t *testing.T) {
 		assertCheckStatus(t, result, 0)
 	})
 	t.Run("unreadable held fragment fails", func(t *testing.T) {
+		t.Parallel()
 		dir := newCheckFixture(t, "held/432.added.md")
 		if err := os.Chmod(filepath.Join(dir, "changelog.d", "held", "432.added.md"), 0o000); err != nil {
 			t.Fatalf("chmod fragment: %v", err)

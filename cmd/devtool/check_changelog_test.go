@@ -10,10 +10,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/changelog"
 )
 
-type checkChangelogCall struct {
-	options changelog.CheckOptions
-}
-
 func stubCheckChangelog(
 	t *testing.T,
 	run func(changelog.CheckOptions, io.Writer, io.Writer) int,

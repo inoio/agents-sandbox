@@ -60,7 +60,10 @@ type checkRun struct {
 // Check validates the changelog fragment shape and, when a changed list is
 // supplied, fragment presence and pull-request slugs.
 func Check(options CheckOptions, stdout, stderr io.Writer) int {
-	run := &checkRun{changelogDirectory: filepath.Join(options.Root, changelogDirectoryName)}
+	run := &checkRun{
+		changelogDirectory: filepath.Join(options.Root, changelogDirectoryName),
+		violations:         nil,
+	}
 	run.checkShape()
 	if options.ChangedFile != "" {
 		content, err := os.ReadFile(options.ChangedFile)
