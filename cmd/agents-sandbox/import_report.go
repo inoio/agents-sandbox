@@ -26,10 +26,12 @@ const (
 // notImportedHeading introduces the list.
 const notImportedHeading = "These parts of your host config were not imported:"
 
-// notImportedAdvice follows the list with what the reader can do.
+// notImportedAdvice follows the list with what the reader can do; a line that
+// already says how to add its part stands for itself.
 func notImportedAdvice(agentName string) []string {
 	return []string{
-		"To add one, edit the file it is listed under; for a skill or local plugin, copy it into the listed directory.",
+		"To add one, edit the file it is listed under, unless its line already says how; " +
+			"for a skill or local plugin, copy it into the listed directory.",
 		"Keep keys in `env.secret.yaml`. To choose again, delete what this import wrote, " +
 			"then run `agents-sandbox run --agent " + agentName + " --setup`.",
 	}
