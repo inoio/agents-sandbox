@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -352,11 +351,15 @@ func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.Plug
 	question := fmt.Sprintf("`%s`: import the plugin `%s`? opencode2 then downloads it and runs it in the sandbox; "+
 		"agents-sandbox has not reviewed it.", offer.HostPath, plugin.Shown)
 	answerNo := "No leaves it out of the sandbox: " + lost + ". It stays in your host config."
+	// An entry that cannot be imported defaults to going on without it: the rest
+	// of the config keeps importing, and only an explicit refusal ends it. How
+	// to use the entry anyway stays with the left-out report and the docs.
+	keepRest := false
 	if plugin.Kind != transfer.PluginImportable {
-		reason, hint := pluginRefusal(offer)
-		question = fmt.Sprintf("`%s`: the plugin `%s` cannot be imported: %s.", offer.HostPath, plugin.Shown, reason)
-		lines = append(lines, hint)
+		question = fmt.Sprintf("`%s`: the plugin `%s` cannot be imported: %s.",
+			offer.HostPath, plugin.Shown, firstrun.PluginKindReason(plugin.Kind))
 		answerNo = "Import the rest without it? It stays in your host config; " + lost + "."
+		keepRest = true
 	}
 	if plugin.Notifier {
 		lines = append(
@@ -367,7 +370,7 @@ func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.Plug
 		)
 	}
 	lines = append([]string{question}, append(lines, answerNo)...)
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), keepRest)
 	switch {
 	case err != nil:
 		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
@@ -379,28 +382,6 @@ func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.Plug
 		return firstrun.PluginImport
 	default:
 		return firstrun.PluginLeaveOut
-	}
-}
-
-// pluginRefusal says why a plugin cannot be imported and how to use it anyway.
-func pluginRefusal(offer firstrun.PluginOffer) (string, string) {
-	byHand := fmt.Sprintf("To use it, add it to `%s` yourself after the import; "+
-		"learn mode then refuses to save changes to that file",
-		filepath.Join(offer.ScopeDir, filepath.Base(offer.HostPath)))
-	reason := firstrun.PluginKindReason(offer.Plugin.Kind)
-	switch offer.Plugin.Kind {
-	case transfer.PluginLocalPath:
-		return reason, fmt.Sprintf(
-			"To use it, copy the plugin file or directory into `%s/` on your host; that directory is "+
-				"copied into the sandbox, where opencode2 loads it.",
-			filepath.Join(offer.ScopeDir, "plugins"),
-		)
-	case transfer.PluginWithOptions:
-		return reason, byHand + "."
-	case transfer.PluginImportable, transfer.PluginOtherSource:
-		fallthrough
-	default:
-		return reason, byHand + "; a plain package name needs `" + offer.Plugin.List + ".**` in `learn.safe-key-patterns`."
 	}
 }
 
