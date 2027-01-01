@@ -207,7 +207,7 @@ Leave out:
 
 You decide:
    10  spinnerTips              true or false, line 14                    not reviewed
-   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+   11  fooPolicy                a table with 1 entry: `a`, line 15        not reviewed
 
 Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
 
