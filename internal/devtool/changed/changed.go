@@ -216,6 +216,7 @@ const (
 	rebaseStatusTest         = "rebase-status-test"
 	upstreamDriftTest        = "upstream-drift-test"
 	newChangelogFragmentTest = "new-changelog-fragment-test"
+	fetchBaseTest            = "fetch-base-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -265,7 +266,6 @@ var exactTargetGroups = map[string][]string{
 	".codecov.yml":                                  {coveragePatchTest},
 	"scripts/check-base-merge.sh":                   {"check-base-merge-test"},
 	"test/scripts/check_base_merge_test.go":         {"check-base-merge-test"},
-	"scripts/fetch-base.sh":                         {"fetch-base-test"},
 	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
 	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
 	"scripts/devtool.sh":                            {"devtool-test"},
@@ -333,6 +333,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		path == "cmd/devtool/cleanup_merged_branches_test.go":
 		add("cleanup-branches-test")
 		return true
+	case shellMatch("internal/devtool/basefetch/*", path):
+		add(fetchBaseTest)
+		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
 			"backport-audit-test",
@@ -340,6 +343,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-packages-test",
 			"changed-targets-test",
 			docsLinkcheckTest,
+			fetchBaseTest,
 			"open-backport-pr-test",
 			prReviewGateTest,
 			prReviewStateTest,

@@ -166,7 +166,7 @@ if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
       remote_branch="${symbolic_target#refs/remotes/origin/}"
     fi
   fi
-  if ! fetched_ref="$("$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch")"; then
+  if ! fetched_ref="$("$script_dir/devtool.sh" fetch-base --repo "$repo" origin "$remote_branch")"; then
     printf 'coverage-patch: git fetch origin %s failed (set COVERAGE_PATCH_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 2
   fi

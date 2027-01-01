@@ -16,11 +16,11 @@ func TestFetchBase(t *testing.T) {
 		t.Parallel()
 		repo, advanced := seedFetchBaseRepo(t)
 
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "fetch-base.sh"),
+			"fetch-base",
 			"--repo",
 			repo.Dir(),
 			"origin",
@@ -41,11 +41,11 @@ func TestFetchBase(t *testing.T) {
 		t.Parallel()
 		repo, _ := seedFetchBaseRepo(t)
 
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			repo.Dir(),
 			map[string]string{"GIT_TRACE": "1"},
-			repositoryScript(t, "fetch-base.sh"),
+			"fetch-base",
 			"origin",
 			"main",
 		)
@@ -66,11 +66,11 @@ func TestFetchBase(t *testing.T) {
 		}
 		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"))
 
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			repo.Dir(),
 			nil,
-			repositoryScript(t, "fetch-base.sh"),
+			"fetch-base",
 			"origin",
 			"main",
 		)
@@ -88,35 +88,66 @@ func TestFetchBase(t *testing.T) {
 		}
 	})
 
+	t.Run("ignores inherited git location variables", func(t *testing.T) {
+		t.Parallel()
+		repo, advanced := seedFetchBaseRepo(t)
+		decoy := t.TempDir()
+
+		result := RunDevtool(
+			t,
+			t.TempDir(),
+			map[string]string{
+				"GIT_DIR":              filepath.Join(decoy, ".git"),
+				"GIT_WORK_TREE":        decoy,
+				"GIT_COMMON_DIR":       filepath.Join(decoy, ".git"),
+				"GIT_INDEX_FILE":       filepath.Join(decoy, ".git", "index"),
+				"GIT_OBJECT_DIRECTORY": filepath.Join(decoy, "objects"),
+			},
+			"fetch-base",
+			"--repo",
+			repo.Dir(),
+			"origin",
+			"main",
+		)
+
+		assertStatus(t, result, 0)
+		if strings.TrimSpace(result.Stdout) != "refs/remotes/origin/main" {
+			t.Errorf("stdout = %q, want tracking ref", result.Stdout)
+		}
+		fetched := strings.TrimSpace(gitRun(t, repo.Dir(), "rev-parse", "refs/remotes/origin/main"))
+		if fetched != advanced {
+			t.Errorf("refs/remotes/origin/main = %s, want %s", fetched, advanced)
+		}
+	})
+
 	t.Run("usage and fetch errors exit two", func(t *testing.T) {
 		t.Parallel()
 		repo, _ := seedFetchBaseRepo(t)
-		script := repositoryScript(t, "fetch-base.sh")
 
-		if result := RunScript(t, repo.Dir(), nil, script, "--help"); result.Status != 0 {
+		if result := RunDevtool(t, repo.Dir(), nil, "fetch-base", "--help"); result.Status != 0 {
 			t.Errorf("--help status = %d, want 0", result.Status)
 		}
-		if result := RunScript(t, repo.Dir(), nil, script); result.Status != 2 {
+		if result := RunDevtool(t, repo.Dir(), nil, "fetch-base"); result.Status != 2 {
 			t.Errorf("missing arguments status = %d, want 2", result.Status)
 		}
-		if result := RunScript(t, repo.Dir(), nil, script, "--repo"); result.Status != 2 {
+		if result := RunDevtool(t, repo.Dir(), nil, "fetch-base", "--repo"); result.Status != 2 {
 			t.Errorf("missing --repo value status = %d, want 2", result.Status)
 		}
-		if result := RunScript(t, repo.Dir(), nil, script, "--unknown"); result.Status != 2 {
+		if result := RunDevtool(t, repo.Dir(), nil, "fetch-base", "--unknown"); result.Status != 2 {
 			t.Errorf("unknown option status = %d, want 2", result.Status)
 		}
-		if result := RunScript(t, repo.Dir(), nil, script, "", "main"); result.Status != 2 {
+		if result := RunDevtool(t, repo.Dir(), nil, "fetch-base", "", "main"); result.Status != 2 {
 			t.Errorf("empty remote status = %d, want 2", result.Status)
 		}
 		missingRepo := filepath.Join(t.TempDir(), "missing-repo")
-		result := RunScript(t, repo.Dir(), nil, script, "--repo", missingRepo, "origin", "main")
+		result := RunDevtool(t, repo.Dir(), nil, "fetch-base", "--repo", missingRepo, "origin", "main")
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "directory not found: "+missingRepo)
 		outside := t.TempDir()
-		if result := RunScript(t, outside, nil, script, "origin", "main"); result.Status != 2 {
+		if result := RunDevtool(t, outside, nil, "fetch-base", "origin", "main"); result.Status != 2 {
 			t.Errorf("non-repository status = %d, want 2", result.Status)
 		}
-		result = RunScript(t, repo.Dir(), nil, script, "origin", "no-such-branch")
+		result = RunDevtool(t, repo.Dir(), nil, "fetch-base", "origin", "no-such-branch")
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "git fetch origin no-such-branch failed")
 	})
