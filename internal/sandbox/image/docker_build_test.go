@@ -2073,3 +2073,22 @@ func TestBuildContextCarriesALargeBuildCACertificateForBuildKit(t *testing.T) {
 		t.Errorf("%s carries %d bytes, want the %d-byte bundle", buildCACertificatesAsset, len(got), len(bundle))
 	}
 }
+
+func TestDiscoversBuildCAOnlyWithACertificateAtADiscoveredSource(t *testing.T) {
+	directory := t.TempDir()
+	empty := filepath.Join(directory, "empty.pem")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := writeCertificatePEM(t, directory, "ca.pem", "discovered")
+
+	stubBuildCASources(t, []string{filepath.Join(directory, "absent.pem"), empty})
+	if DiscoversBuildCA() {
+		t.Error("DiscoversBuildCA() = true without a certificate at any source")
+	}
+
+	stubBuildCASources(t, []string{certificate})
+	if !DiscoversBuildCA() {
+		t.Error("DiscoversBuildCA() = false with a certificate at a source")
+	}
+}
