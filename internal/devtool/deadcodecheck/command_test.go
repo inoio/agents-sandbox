@@ -115,6 +115,18 @@ func matrixReports(report string) map[string]string {
 	return reports
 }
 
+func TestExitStatuses(t *testing.T) {
+	t.Parallel()
+	if exitClean != 0 || exitDiagnosis != 1 || exitError != 2 {
+		t.Fatalf(
+			"exit statuses = (%d, %d, %d), want (0, 1, 2)",
+			exitClean,
+			exitDiagnosis,
+			exitError,
+		)
+	}
+}
+
 func TestConfigurationName(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
@@ -169,7 +181,9 @@ func TestRunCleanMatrix(t *testing.T) {
 	if !slices.Equal(gitCall.argv, []string{"git", "ls-files", "*.go"}) {
 		t.Errorf("git argv = %v", gitCall.argv)
 	}
-	if gitCall.options.Dir != repo || !containsEntry(gitCall.options.Env, "CGO_ENABLED=1") {
+	if gitCall.options.Dir != repo || gitCall.options.Stdin != nil ||
+		gitCall.options.Grace != 0 || gitCall.options.Interactive ||
+		!containsEntry(gitCall.options.Env, "CGO_ENABLED=1") {
 		t.Errorf("git options = %+v", gitCall.options)
 	}
 }
@@ -319,6 +333,27 @@ func TestRunSkipsTestSources(t *testing.T) {
 		status, stdout, stderr := runFixture(t, runner, standardOptions(repo))
 		if status != exitClean || stdout != "" || stderr != "" {
 			t.Fatalf("Run = (%d, %q, %q), want clean", status, stdout, stderr)
+		}
+	})
+
+	t.Run("test path before a source path does not stop scanning", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		writeSource(t, repo, "test/msb/driver/spec.go", unmarkedSource())
+		writeSource(t, repo, "a.go", markedSource())
+		runner := fixtureRunner(
+			t,
+			matrixReports(emptyReport()),
+			"test/msb/driver/spec.go",
+			"a.go",
+		)
+
+		status, stdout, stderr := runFixture(t, runner, standardOptions(repo))
+		if status != exitDiagnosis {
+			t.Fatalf("Run status = %d, want %d; stdout=%q stderr=%q", status, exitDiagnosis, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "a.go:3") || !strings.Contains(stdout, "stale") {
+			t.Errorf("stdout = %q, want stale marker at a.go:3", stdout)
 		}
 	})
 }
