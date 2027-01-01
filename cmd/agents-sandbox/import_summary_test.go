@@ -738,6 +738,39 @@ func TestReportLeftOutSettingsShowsTheCollisionHint(t *testing.T) {
 	require.Contains(t, ui.InfoCalls, "first-run setup: "+hint)
 }
 
+func TestImportSummaryShowsAReviewedCodexMCPServerAndItsURL(t *testing.T) {
+	t.Parallel()
+	const address = "https://mcp.example.com/gw/0123456789abcdef0123456789abcdef/mcp"
+	ui := scripted("a")
+	policy, ok := transfer.PolicyFor("codex")
+	require.True(t, ok)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed,
+		Files: []transfer.UnitFile{{
+			Path: "/home/u/.codex/config.toml",
+			Content: []byte("[mcp_servers.remote]\nurl = \"" + address +
+				"\"\nbearer_token_env_var = \"MCP_TOKEN\"\n"),
+		}},
+		Shared: transfer.TransferRequest{
+			Direction: transfer.TransferSeed, DeclaredEnvVars: map[string][]string{"MCP_TOKEN": {"mcp.example.com"}},
+		},
+	}
+	offer := firstrun.SummaryOffer{
+		Agent: "codex", HostPaths: []string{"/home/u/.codex/config.toml"}, Hidden: nil,
+		Review: func(leftOut []int, approvals []transfer.PlainTextOccurrence) transfer.ImportReview {
+			withApprovals := request
+			withApprovals.PlainTextApprovals = approvals
+			return transfer.ReviewImport(withApprovals, leftOut)
+		},
+	}
+
+	chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[0], "Take over:")
+	require.Contains(t, ui.questions[0], address)
+	require.NotContains(t, ui.questions[0], "harmless:")
+}
+
 func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
 	t.Parallel()
 	ui := scripted("n")

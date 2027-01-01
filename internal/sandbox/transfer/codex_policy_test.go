@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -1169,6 +1170,251 @@ func TestCodexEnvKeyOffersNoSecret(t *testing.T) {
 	} {
 		require.Empty(t, codexSeed(t, config).Missing, name)
 	}
+}
+
+func codexMCPConfigWith(address, bearer string) string {
+	return fmt.Sprintf("[mcp_servers.remote]\nurl = %q\nbearer_token_env_var = %q\n", address, bearer)
+}
+
+// A reviewed MCP server's bearer_token_env_var follows the env_key rules with
+// the server's url host and the authorization header.
+func TestCodexReviewedMCPBearerTokenIsScopedToTheServerHost(t *testing.T) {
+	t.Parallel()
+	const host = "mcp.example.com"
+	limited := func(host, field string) map[string]envsecret.HeaderScope {
+		return map[string]envsecret.HeaderScope{"MCP_TOKEN": {Hosts: []string{host}, Fields: []string{field}}}
+	}
+	for name, test := range map[string]struct {
+		hosts   map[string][]string
+		headers map[string]envsecret.HeaderScope
+		reason  TransferReason
+	}{
+		"declared for the host":        {hosts: map[string][]string{"MCP_TOKEN": {host}}},
+		"declared for a wildcard":      {hosts: map[string][]string{"MCP_TOKEN": {"*.example.com"}}},
+		"limited to its header":        {headers: limited(host, "Authorization")},
+		"limited to another header":    {headers: limited(host, "x-api-key"), reason: ReasonCredentialConflict},
+		"declared for another host":    {hosts: map[string][]string{"MCP_TOKEN": {"x.example"}}, reason: ReasonCredentialConflict},
+		"header-limited to other host": {headers: limited("x.example", "authorization"), reason: ReasonCredentialConflict},
+		"not declared":                 {reason: ReasonDependencyMissing},
+	} {
+		request := codexRequest(codexMCPConfigWith("https://"+host+"/mcp", "MCP_TOKEN"))
+		request.DeclaredEnvVars, request.HeaderScopes = test.hosts, test.headers
+
+		result := Transfer(request)
+
+		if test.reason == ReasonDependencyMissing {
+			require.Empty(t, cmp.Diff([]MissingSecret{{
+				EnvVar: "MCP_TOKEN", Host: host, HeaderFields: []string{"authorization"},
+				Path: []string{"mcp_servers", "remote", "bearer_token_env_var"},
+			}}, result.Missing), name)
+		} else {
+			require.Empty(t, result.Missing, "%s: no secret is offered", name)
+		}
+		if test.reason != "" {
+			require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
+			require.Equal(t, test.reason == ReasonDependencyMissing, result.Refusals[0].Lacks != nil, name)
+			meaning := ""
+			if name == "limited to another header" {
+				meaning = "it references a secret whose `header_fields` must cover `authorization`, or be removed"
+			}
+			require.Equal(t, meaning, result.Refusals[0].Meaning, name)
+			continue
+		}
+		require.Empty(t, result.Refusals, name)
+		require.Empty(t, cmp.Diff(map[string]any{
+			"mcp_servers": map[string]any{"remote": map[string]any{
+				"url": "https://" + host + "/mcp", "bearer_token_env_var": "MCP_TOKEN",
+			}},
+		}, codexSettings(t, result)), name)
+		require.Equal(t, []string{"MCP_TOKEN"}, result.Dependencies, name)
+		require.Len(t, result.References, 1, name)
+		require.True(t, result.References[0].BoundBy(test.hosts, test.headers, nil), name)
+	}
+}
+
+// The URL of a reviewed MCP server is https and names its host literally: no
+// loopback or address literal, no reference or dollar expansion, no userinfo,
+// query or fragment.
+func TestCodexMCPURLRequiresALiteralHTTPSHost(t *testing.T) {
+	t.Parallel()
+	parseURL := func(address string) *configdecode.TransferValue {
+		parsed, err := configdecode.ParseTransfer(
+			configdecode.FormatTOML, []byte(codexMCPConfigWith(address, "MCP_TOKEN")), readback.MaxHashedBytes,
+		)
+		require.NoError(t, err)
+		return lookupMember(parsed, "mcp_servers", "remote", "url")
+	}
+	for address, reason := range map[string]TransferReason{
+		"https://mcp.example.com/mcp":            "",
+		"https://MCP.Example.COM/mcp":            "",
+		"https://mcp.example.com:8443/mcp":       "",
+		"https://mcp.example.com/tenant/mcp":     "",
+		"http://mcp.example.com/mcp":             ReasonValueOutsideDomain,
+		"http://localhost:1234/mcp":              ReasonValueOutsideDomain,
+		"https://localhost/mcp":                  ReasonValueOutsideDomain,
+		"https://127.0.0.1/mcp":                  ReasonValueOutsideDomain,
+		"https://mcp.example.com./mcp":           ReasonValueOutsideDomain,
+		"https://*.example.com/mcp":              ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp?x=1":        ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp#x":          ReasonValueOutsideDomain,
+		"https://user@mcp.example.com/mcp":       ReasonValueOutsideDomain,
+		"https://${MCP_HOST}/mcp":                ReasonUnauthorizedReference,
+		"https://mcp.example.com/${MCP_PATH}":    ReasonUnauthorizedReference,
+		"https://mcp.example.com/$MCP_PATH":      ReasonUnauthorizedReference,
+		"https://mcp.example.com/mcp/{env:MCP}":  ReasonUnauthorizedReference,
+		"https://mcp.example.com/mcp\n":          ReasonValueOutsideDomain,
+		"https://mcp.example.com:bad/mcp":        ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp with space": ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp?":           ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp#":           ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp\x7f":        ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp/%zz":        ReasonValueOutsideDomain,
+		"https://mcp.example.com/mcp/xxx":        "",
+		"https://mcp.example.com/":               "",
+		"https://mcp.example.com":                "",
+		"https://mcp.example.com:443/mcp":        "",
+	} {
+		want := allow()
+		if reason != "" {
+			want = refuse(reason)
+		}
+		require.Empty(t, cmp.Diff(want, codexMCPURLDecision(parseURL(address))), address)
+	}
+	require.Equal(t, refuse(ReasonValueOutsideDomain),
+		codexMCPURLDecision(&configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: jsonTrue}))
+}
+
+// A reviewed MCP server stays visible in the import summary with its URL, so
+// a token in the URL path cannot be copied unseen, while its bearer token
+// variable is still attributed and offered as before.
+func TestCodexReviewedMCPServerURLIsVisibleInTheImportSummary(t *testing.T) {
+	t.Parallel()
+	const address = "https://mcp.example.com/gw/0123456789abcdef0123456789abcdef/mcp"
+	request := codexRequest(codexMCPConfigWith(address, "MCP_TOKEN"))
+	request.DeclaredEnvVars = map[string][]string{"MCP_TOKEN": {"mcp.example.com"}}
+
+	result := ReviewImport(UnitWalkRequest{
+		Policy: codexTransferPolicy(), Direction: TransferSeed,
+		Files:  []UnitFile{{Path: codexConfigPath, Content: request.Content}},
+		Shared: request,
+	}, nil)
+
+	require.Empty(t, result.Refusals)
+	setting := namedSetting(t, result, "mcp_servers.remote")
+	require.Nil(t, setting.Refusal)
+	require.Equal(t, AdviseTakeOver, setting.Advice)
+	require.Contains(t, setting.Reason, address)
+	require.Empty(t, setting.Consent)
+}
+
+// Other credential fields of an MCP server stay refused, whether their values
+// look like credentials or only like plain configuration.
+func TestCodexMCPCredentialFieldsStayRefused(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		extra  string
+		reason TransferReason
+	}{
+		"literal header": {
+			extra:  `http_headers = { Authorization = "Bearer opaque-token-value" }`,
+			reason: ReasonExcludedPath,
+		},
+		"plain header": {
+			extra:  `http_headers = { Accept = "application/json" }`,
+			reason: ReasonValueOutsideDomain,
+		},
+		"environment header": {
+			extra:  `env_http_headers = { Authorization = "MCP_TOKEN" }`,
+			reason: ReasonValueOutsideDomain,
+		},
+		"plain environment header": {
+			extra:  `env_http_headers = { Accept = "MCP_TOKEN" }`,
+			reason: ReasonValueOutsideDomain,
+		},
+		"literal environment": {
+			extra:  `env = { MCP_TOKEN = "opaque-token-value" }`,
+			reason: ReasonExcludedPath,
+		},
+		"plain environment": {
+			extra:  `env = { LOG_LEVEL = "debugging" }`,
+			reason: ReasonValueOutsideDomain,
+		},
+	} {
+		request := codexRequest(codexMCPConfigWith("https://mcp.example.com/mcp", "MCP_TOKEN") + test.extra + "\n")
+		request.DeclaredEnvVars = map[string][]string{"MCP_TOKEN": {"mcp.example.com"}}
+
+		result := Transfer(request)
+
+		require.Contains(t, reasons(result.Refusals), test.reason, name)
+		require.Empty(t, result.Content, name)
+	}
+}
+
+// A server is reviewed only with a fixed https url and bearer_token_env_var
+// alone; any other server entry stays an import-summary choice.
+func TestCodexMCPReviewedServerShape(t *testing.T) {
+	t.Parallel()
+	request := codexRequest(codexMCPConfigWith("https://mcp.example.com/mcp", "MCP_TOKEN"))
+	request.DeclaredEnvVars = map[string][]string{"MCP_TOKEN": {"mcp.example.com"}}
+	require.Empty(t, Transfer(request).Refusals)
+
+	extra := codexRequest(codexMCPConfigWith("https://mcp.example.com/mcp", "MCP_TOKEN") + "enabled = false\n")
+	extra.DeclaredEnvVars = map[string][]string{"MCP_TOKEN": {"mcp.example.com"}}
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(Transfer(extra).Refusals))
+
+	urlOnly := codexRequest("[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\n")
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(Transfer(urlOnly).Refusals))
+
+	badBearer := codexRequest(
+		"[mcp_servers.remote]\nurl = \"https://mcp.example.com/mcp\"\nbearer_token_env_var = true\n",
+	)
+	require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(badBearer).Refusals))
+
+	badURL := codexRequest(codexMCPConfigWith("http://mcp.example.com/mcp", "MCP_TOKEN"))
+	require.ElementsMatch(t,
+		[]TransferReason{ReasonValueOutsideDomain, ReasonCredentialUnclassified},
+		reasons(Transfer(badURL).Refusals))
+}
+
+// A system variable, a name that may be a pasted key, a local host and an
+// unintercepted port are never turned into a secret offer for an MCP server,
+// while a declared secret stays on any port.
+func TestCodexMCPBearerTokenOffersNoSecretOnInvalidShapes(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]string{
+		"a system variable":   codexMCPConfigWith("https://mcp.example.com/mcp", "NODE_OPTIONS"),
+		"no upper-case words": codexMCPConfigWith("https://mcp.example.com/mcp", "mcptoken"),
+		"a pasted key":        codexMCPConfigWith("https://mcp.example.com/mcp", "sk-abcdefgh1234567890abcdef"),
+		"an unintercepted port": codexMCPConfigWith(
+			"https://mcp.example.com:8443/mcp", "MCP_TOKEN",
+		),
+		"a host gateway": codexMCPConfigWith("https://host.microsandbox.internal/mcp", "MCP_TOKEN"),
+	} {
+		result := codexSeed(t, config)
+		require.NotEmpty(t, result.Refusals, name)
+		require.Empty(t, result.Missing, name)
+	}
+	for name, config := range map[string]string{
+		"an unintercepted port with a declared secret": codexMCPConfigWith(
+			"https://mcp.example.com:8443/mcp", "MCP_TOKEN",
+		),
+		"a host gateway never takes a secret": codexMCPConfigWith(
+			"https://host.microsandbox.internal/mcp", "MCP_TOKEN",
+		),
+	} {
+		request := codexRequest(config)
+		request.DeclaredEnvVars = map[string][]string{
+			"MCP_TOKEN": {"mcp.example.com", "host.microsandbox.internal"},
+		}
+		result := Transfer(request)
+		if name == "an unintercepted port with a declared secret" {
+			require.Empty(t, result.Refusals, name)
+			continue
+		}
+		require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(result.Refusals), name)
+	}
+	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort},
+		reasons(codexSeed(t, codexMCPConfigWith("https://mcp.example.com:8443/mcp", "MCP_TOKEN")).Refusals))
 }
 
 // The prompt prints host and name, so both are bounded, and a host holding

@@ -448,7 +448,8 @@ key from the variable, and the VM only sees its placeholder. Codex does not expa
 literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
 from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
-[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
+[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` or an MCP server's
+`bearer_token_env_var` nothing declares. With
 [`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session saves only its
 reviewed plain settings; provider entries and keys stay fixed, and changing either refuses the save. Learn mode still
 offers a literal key as a secret, but set `env_key` in your own `config.toml`.

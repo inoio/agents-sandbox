@@ -44,9 +44,9 @@ type SeedOptions struct {
 	// each named with its command; false leaves them out. nil imports them.
 	ImportNodeSettings func(settings []string) bool
 	// CreateSecrets offers to create the secrets the config's references
-	// ({env:NAME}, codex's env_key) lack, each filled from the host environment variable of that
-	// name, and reports whether the user accepted. nil is non-interactive: no
-	// secret is created.
+	// ({env:NAME}, codex's env_key or bearer_token_env_var) lack, each filled
+	// from the host environment variable of that name, and reports whether the
+	// user accepted. nil is non-interactive: no secret is created.
 	CreateSecrets func(SecretOffer) bool
 	// SelectPlugin asks whether to import or leave out one plugin entry. nil is
 	// non-interactive: plugin lists are not split.

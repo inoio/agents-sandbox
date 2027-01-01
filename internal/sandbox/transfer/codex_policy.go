@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -408,13 +409,27 @@ var codexRows = func() []policyRow {
 		// A helper that prints headers or a token yields a credential.
 		rowAndBelow(credentialHelper, named(keyCodexMCP), id, headersHelpers),
 		rowAndBelow(credentialHelper, named("otel"), headersHelpers),
+		// Other credential fields of an MCP server stay refused, also when their
+		// values look like plain configuration.
+		rowAndBelow(
+			pathRow(unsupportedSetting),
+			named(keyCodexMCP),
+			id,
+			named("http_headers", keyCodexEnvHTTPHeaders, "env"),
+		),
 		// Profile-scoped helpers can redirect credentials, so they refuse even in
 		// write-back rather than being left out while another setting is saved.
 		rowAndBelow(excluded, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
 		rowAndBelow(excluded, named("profiles"), id, named("otel"), headersHelpers),
 		rowAndBelow(excluded, named("profiles"), id, providers, id, named("auth")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
-		unreviewedRow(named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
+		row(valueRow(codexMCPServerDecision), named(keyCodexMCP), id).
+			asMCPServer(codexMCPServerEffect).
+			uncompared(),
+		row(valueRow(codexMCPURLDecision), named(keyCodexMCP), id, named("url")).
+			having(harmless),
+		row(pathRow(codexMCPBearerEnvVarDecision), named(keyCodexMCP), id, named(keyCodexBearerEnvVar)).
+			having(harmless),
 		unreviewedRowAndBelow(named(keyCodexMCP), id),
 		unreviewedRowAndBelow(named("notify")).having(runsProgram("runs a program")),
 		unreviewedRowAndBelow(named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),
@@ -692,12 +707,47 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
 }
 
+// codexMCPKeyBinding is the secret an MCP server's bearer_token_env_var binds:
+// it is sent to the host of the server's url, in codex's authorization header.
+func codexMCPKeyBinding(
+	document *configdecode.TransferDocument, server []string,
+) (CredentialBinding, bool) {
+	endpoint, ok := codexMCPServerURL(lookupMember(document, append(slices.Clone(server), "url")...))
+	if !ok {
+		return CredentialBinding{}, false
+	}
+	host := strings.ToLower(endpoint.Hostname())
+	return CredentialBinding{
+		Provider: "mcp-" + server[1], EnvVar: "", Hosts: []string{host}, Host: host,
+		HeaderField: codexAuthHeader, Form: ReferenceVariable,
+	}, true
+}
+
 // codexEnvKeyDecision admits the name of a variable a declared secret fills for
 // the provider's host and codex's credential header.
 func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	name := node.Scalar
 	binding, ok := codexKeyBinding(ctx.Document, keyPath[:2])
-	if !ok || node.Kind != configdecode.TransferString || !isEnvVarName(name) ||
+	return codexVariableKeyDecision(keyPath, node, ctx, binding, ok, keyCodexBaseURL)
+}
+
+// codexMCPBearerEnvVarDecision admits the name of a variable a declared secret
+// fills for the MCP server's url host and codex's authorization header.
+func codexMCPBearerEnvVarDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	binding, ok := codexMCPKeyBinding(ctx.Document, keyPath[:2])
+	return codexVariableKeyDecision(keyPath, node, ctx, binding, ok, "url")
+}
+
+// codexVariableKeyDecision applies the env_key rules to a bare variable name a
+// codex credential path names, bound to its endpoint host and authorization
+// header.
+func codexVariableKeyDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+	binding CredentialBinding, bindingOK bool, addressMember string,
+) Decision {
+	name := node.Scalar
+	if !bindingOK || node.Kind != configdecode.TransferString || !isEnvVarName(name) ||
 		secretshape.LooksLikeSecretValue(name) {
 		// What is no variable name may be the key itself.
 		return refuse(ReasonCredentialUnclassified)
@@ -714,7 +764,7 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		conflict.Meaning = headerLimitMeaning(binding.HeaderFields())
 		return conflict
 	case !declared && ctx.Direction == TransferSeed &&
-		uninterceptedPortEndpoint(ctx.Document, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
+		uninterceptedPortEndpoint(ctx.Document, append(slices.Clone(keyPath[:2]), addressMember)...):
 		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.EnvVar = name
@@ -723,6 +773,77 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		decision.Binding = &binding
 	}
 	return decision
+}
+
+// codexMCPServerURL parses an MCP server URL that names its https host
+// literally: a plain DNS name with no userinfo, query or fragment, and no
+// reference or dollar expansion.
+func codexMCPServerURL(node *configdecode.TransferValue) (*url.URL, bool) {
+	if node == nil || node.Kind != configdecode.TransferString || holdsReference(node.Scalar) ||
+		strings.Contains(node.Scalar, "$") ||
+		strings.ContainsFunc(node.Scalar, func(character rune) bool {
+			return unicode.IsSpace(character) || unicode.IsControl(character)
+		}) {
+		return nil, false
+	}
+	endpoint, err := url.Parse(node.Scalar)
+	if err != nil || endpoint.Scheme != schemeHTTPS || endpoint.User != nil ||
+		strings.ContainsAny(node.Scalar, "?#") {
+		return nil, false
+	}
+	host := strings.ToLower(endpoint.Hostname())
+	if !plainDNSName.MatchString(host) || ambiguousHostSpelling(host) {
+		return nil, false
+	}
+	return endpoint, true
+}
+
+// codexMCPURLDecision admits the URL of an MCP server only with a literal
+// https host and no reference expansion; any other value refuses.
+func codexMCPURLDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferString &&
+		(holdsReference(node.Scalar) || strings.Contains(node.Scalar, "$")) {
+		return refuse(ReasonUnauthorizedReference)
+	}
+	if _, ok := codexMCPServerURL(node); !ok {
+		return refuseNonString(node)
+	}
+	return allow()
+}
+
+// codexReviewedMCPServer reports whether the entry is a reviewed remote server:
+// exactly a fixed url and bearer_token_env_var.
+func codexReviewedMCPServer(node *configdecode.TransferValue) bool {
+	if node == nil || node.Kind != configdecode.TransferObject || len(node.Members) != 2 {
+		return false
+	}
+	address := lookupChild(node, "url")
+	if _, ok := codexMCPServerURL(address); !ok {
+		return false
+	}
+	bearer := lookupChild(node, keyCodexBearerEnvVar)
+	return bearer != nil && bearer.Kind == configdecode.TransferString
+}
+
+// codexMCPServerDecision admits a reviewed server and leaves every other server
+// entry to the user tier.
+func codexMCPServerDecision(node *configdecode.TransferValue) Decision {
+	if codexReviewedMCPServer(node) {
+		return allow()
+	}
+	return unreviewed()
+}
+
+// codexMCPServerEffect names a reviewed server and its URL in the import
+// summary, since the URL path may hold a token; another entry is judged like
+// any other server.
+func codexMCPServerEffect(
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	if codexReviewedMCPServer(node) {
+		return loosensByChoice("connects to " + inASCII(lookupChild(node, "url").Scalar))
+	}
+	return mcpServerEffect(nil, node, document)
 }
 
 // codexQueryParamsDecision admits a provider's query_params table when it holds
