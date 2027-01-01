@@ -1,8 +1,10 @@
 package homemanifest
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +50,25 @@ var (
 	symlinkPath    = os.Symlink
 	makeDirectory  = os.Mkdir
 	removeTree     = os.RemoveAll
+	syncJournal    = func(file *os.File) error { return file.Sync() }
 )
+
+const (
+	replacementBackupPrefix   = ".home-merge-backup-"
+	replacementJournalPrefix  = ".home-merge-journal-"
+	replacementJournalVersion = 1
+	replacementNameAttempts   = 8
+)
+
+// replacementRandomSuffix generates the random part of a replacement backup or
+// journal name. It is a variable so tests can force a name collision.
+var replacementRandomSuffix = func() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
 
 // Merge applies the three-way merge of Theirs against Base onto the home tree
 // at root, reading image file contents from imageHomePath.
@@ -64,6 +84,7 @@ type mergePlan struct {
 	requiredDirRemovals map[string]struct{}
 	replacementRemovals map[string]struct{}
 	replacementBackups  map[string]string
+	replacementJournals map[string]string
 	directoryModes      map[string]fs.FileMode
 	deletedPaths        map[string]struct{}
 	conflicts           []string
@@ -92,6 +113,7 @@ func newMergePlan() mergePlan {
 		requiredDirRemovals: map[string]struct{}{},
 		replacementRemovals: map[string]struct{}{},
 		replacementBackups:  map[string]string{},
+		replacementJournals: map[string]string{},
 		directoryModes:      map[string]fs.FileMode{},
 		deletedPaths:        map[string]struct{}{},
 	}
@@ -112,7 +134,7 @@ func mergeFrom(root, source string, req MergeRequest) (MergeResult, error) {
 
 	baseEntries, theirsEntries, paths := buildMergeIndex(req)
 	if req.Base != nil {
-		if err := recoverInterruptedReplacements(root, paths); err != nil {
+		if err := recoverInterruptedReplacements(root); err != nil {
 			return MergeResult{}, err
 		}
 	}
@@ -352,45 +374,156 @@ func applyPlan(root, source string, plan *mergePlan) error {
 	return commitReplacements(plan)
 }
 
-func replacementBackupPath(root, relative string) string {
-	sum := sha256.Sum256([]byte(relative))
-	return filepath.Join(
-		root,
-		filepath.Dir(filepath.FromSlash(relative)),
-		".home-merge-backup-"+hex.EncodeToString(sum[:16]),
-	)
+// replacementJournalRecord records one replacement backup owned by an
+// interrupted merge: the target path whose base entry was moved aside and the
+// sibling backup path it was moved to.
+type replacementJournalRecord struct {
+	Version int    `json:"v"`
+	Target  string `json:"target"`
+	Backup  string `json:"backup"`
 }
 
-// recoverInterruptedReplacements rolls back a replacement interrupted between
-// its rename-aside and the commitment of its new entry. The backup preserves
-// the pre-merge base entry, so the next merge sees the path as unchanged and
-// retries the replacement instead of treating its absence as a user deletion.
-func recoverInterruptedReplacements(root string, paths []string) error {
-	for _, relative := range paths {
-		blocked, err := ancestorBlocks(root, relative)
+func allocateReplacementPath(root, relative, prefix string) (string, error) {
+	directory := filepath.Join(root, filepath.Dir(filepath.FromSlash(relative)))
+	for range replacementNameAttempts {
+		suffix, err := replacementRandomSuffix()
+		if err != nil {
+			return "", fmt.Errorf("allocate %s path for %s: %w", prefix, relative, err)
+		}
+		candidate := filepath.Join(directory, prefix+suffix)
+		if _, err := lstatPath(candidate); errors.Is(err, fs.ErrNotExist) {
+			return candidate, nil
+		} else if err != nil {
+			return "", fmt.Errorf("stat %s path for %s: %w", prefix, relative, err)
+		}
+	}
+	return "", fmt.Errorf("could not allocate a unique %s path for %s", prefix, relative)
+}
+
+func writeReplacementJournal(root, relative, backup string) (string, error) {
+	backupRelative, err := filepath.Rel(root, backup)
+	if err != nil {
+		return "", fmt.Errorf("resolve replacement backup for %s: %w", relative, err)
+	}
+	record := replacementJournalRecord{
+		Version: replacementJournalVersion,
+		Target:  relative,
+		Backup:  filepath.ToSlash(backupRelative),
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return "", fmt.Errorf("encode replacement journal for %s: %w", relative, err)
+	}
+	file, err := createTempFile(root, replacementJournalPrefix+"*")
+	if err != nil {
+		return "", fmt.Errorf("create replacement journal for %s: %w", relative, err)
+	}
+	journalPath := file.Name()
+	if _, err := file.Write(data); err != nil {
+		_ = closeTempFile(file)
+		_ = removePath(journalPath)
+		return "", fmt.Errorf("write replacement journal for %s: %w", relative, err)
+	}
+	if err := syncJournal(file); err != nil {
+		_ = closeTempFile(file)
+		_ = removePath(journalPath)
+		return "", fmt.Errorf("sync replacement journal for %s: %w", relative, err)
+	}
+	if err := closeTempFile(file); err != nil {
+		_ = removePath(journalPath)
+		return "", fmt.Errorf("close replacement journal for %s: %w", relative, err)
+	}
+	return journalPath, nil
+}
+
+func removeReplacementJournal(journalPath string) error {
+	if journalPath == "" {
+		return nil
+	}
+	if err := removePath(journalPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove replacement journal: %w", err)
+	}
+	return nil
+}
+
+// recoverInterruptedReplacements rolls back replacements recorded in the merge
+// journal. Only journaled backups are recovered: a user entry that merely looks
+// like a backup sibling is never touched. The backup preserves the pre-merge
+// base entry, so the next merge sees the path as unchanged and retries the
+// replacement instead of treating its absence as a user deletion.
+func recoverInterruptedReplacements(root string) error {
+	entries, err := readDirectory(root)
+	if err != nil {
+		return fmt.Errorf("read home root for replacement journals: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, replacementJournalPrefix) || !entry.Type().IsRegular() {
+			continue
+		}
+		journalPath := filepath.Join(root, name)
+		record, ok, err := readReplacementJournal(journalPath)
 		if err != nil {
 			return err
 		}
-		if blocked {
+		if !ok {
 			continue
 		}
-		backup := replacementBackupPath(root, relative)
-		if _, err := lstatPath(backup); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			continue
-		} else if err != nil {
-			return fmt.Errorf("stat replacement backup for %s: %w", relative, err)
+		if err := recoverReplacementJournal(root, journalPath, record); err != nil {
+			return err
 		}
-		target := filepath.Join(root, filepath.FromSlash(relative))
-		if _, targetErr := lstatPath(target); targetErr == nil {
-			if removeErr := removeTree(target); removeErr != nil {
-				return fmt.Errorf("remove unfinished replacement %s: %w", relative, removeErr)
-			}
-		} else if !errors.Is(targetErr, fs.ErrNotExist) {
-			return fmt.Errorf("stat unfinished replacement %s: %w", relative, targetErr)
+	}
+	return nil
+}
+
+func readReplacementJournal(journalPath string) (replacementJournalRecord, bool, error) {
+	data, err := os.ReadFile(journalPath)
+	if err != nil {
+		return replacementJournalRecord{}, false, fmt.Errorf("read replacement journal: %w", err)
+	}
+	var record replacementJournalRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return replacementJournalRecord{}, false, nil
+	}
+	if record.Version != replacementJournalVersion || validatePath(record.Target) != nil ||
+		validatePath(record.Backup) != nil ||
+		path.Dir(record.Target) != path.Dir(record.Backup) ||
+		!strings.HasPrefix(path.Base(record.Backup), replacementBackupPrefix) {
+		return replacementJournalRecord{}, false, nil
+	}
+	return record, true, nil
+}
+
+func recoverReplacementJournal(root, journalPath string, record replacementJournalRecord) error {
+	blocked, err := ancestorBlocks(root, record.Target)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return nil
+	}
+	backup := filepath.Join(root, filepath.FromSlash(record.Backup))
+	if _, err := lstatPath(backup); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if err := removeReplacementJournal(journalPath); err != nil {
+			return fmt.Errorf("remove stale replacement journal for %s: %w", record.Target, err)
 		}
-		if err := renamePath(backup, target); err != nil {
-			return fmt.Errorf("restore interrupted replacement %s: %w", relative, err)
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("stat replacement backup for %s: %w", record.Target, err)
+	}
+	target := filepath.Join(root, filepath.FromSlash(record.Target))
+	if _, targetErr := lstatPath(target); targetErr == nil {
+		if removeErr := removeTree(target); removeErr != nil {
+			return fmt.Errorf("remove unfinished replacement %s: %w", record.Target, removeErr)
 		}
+	} else if !errors.Is(targetErr, fs.ErrNotExist) {
+		return fmt.Errorf("stat unfinished replacement %s: %w", record.Target, targetErr)
+	}
+	if err := renamePath(backup, target); err != nil {
+		return fmt.Errorf("restore interrupted replacement %s: %w", record.Target, err)
+	}
+	if err := removeReplacementJournal(journalPath); err != nil {
+		return fmt.Errorf("remove replacement journal for %s: %w", record.Target, err)
 	}
 	return nil
 }
@@ -401,11 +534,23 @@ func renameAsideReplacement(root string, plan *mergePlan, relative, fullPath str
 	} else if err != nil {
 		return fmt.Errorf("stat %s: %w", relative, err)
 	}
-	backup := replacementBackupPath(root, relative)
+	backup, err := allocateReplacementPath(root, relative, replacementBackupPrefix)
+	if err != nil {
+		return err
+	}
+	journalPath, err := writeReplacementJournal(root, relative, backup)
+	if err != nil {
+		return err
+	}
 	if err := renamePath(fullPath, backup); err != nil {
-		return fmt.Errorf("set aside %s for replacement: %w", relative, err)
+		setAsideErr := fmt.Errorf("set aside %s for replacement: %w", relative, err)
+		if journalErr := removeReplacementJournal(journalPath); journalErr != nil {
+			return errors.Join(setAsideErr, journalErr)
+		}
+		return setAsideErr
 	}
 	plan.replacementBackups[relative] = backup
+	plan.replacementJournals[relative] = journalPath
 	return nil
 }
 
@@ -415,7 +560,11 @@ func commitReplacements(plan *mergePlan) error {
 		if err := removePath(plan.replacementBackups[relative]); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove replacement backup for %s: %w", relative, err)
 		}
+		if err := removeReplacementJournal(plan.replacementJournals[relative]); err != nil {
+			return fmt.Errorf("remove replacement journal for %s: %w", relative, err)
+		}
 		delete(plan.replacementBackups, relative)
+		delete(plan.replacementJournals, relative)
 	}
 	return nil
 }
@@ -439,7 +588,11 @@ func rollbackReplacements(root string, plan *mergePlan) error {
 			errs = append(errs, fmt.Errorf("restore replacement %s: %w", relative, renameErr))
 			continue
 		}
+		if journalErr := removeReplacementJournal(plan.replacementJournals[relative]); journalErr != nil {
+			errs = append(errs, fmt.Errorf("remove replacement journal for %s: %w", relative, journalErr))
+		}
 		delete(plan.replacementBackups, relative)
+		delete(plan.replacementJournals, relative)
 	}
 	return errors.Join(errs...)
 }

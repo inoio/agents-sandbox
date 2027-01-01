@@ -70,10 +70,16 @@ removed only when the merge emptied a base directory; a non-empty directory is n
 path is not revived to hold a new image child. A symlink or other non-directory in the volume blocks writes beneath it
 instead of being followed. Pre-manifest mode does not report blocked children as conflicts; they count as kept.
 
-Type replacements (directory↔file or directory↔symlink) rename the old entry aside to a deterministic sibling backup
-before installing the new entry. All backups are removed only after every write succeeds. A write failure rolls the
-replacements back immediately; a crash that leaves a backup behind is rolled back at the start of the next merge, so
-the retry sees the base entry again and retries the replacement instead of treating the absent path as a user deletion.
+Type replacements (directory↔file or directory↔symlink) record a pending replacement in a collision-safe journal
+before renaming the old entry aside to a unique, non-clobbering sibling backup, then installing the new entry. The
+journal (a per-replacement `.home-merge-journal-*` file in the volume root with a versioned record naming the target
+and backup) is written and synced before the rename; the backup name is freshly allocated and checked absent, never a
+deterministic name a user entry could occupy. All backups and their journal records are removed only after every
+write succeeds. A write failure rolls the replacements back immediately. At the start of the next merge only
+journaled backups are recovered: a backup that still exists is restored over the unfinished target (or stale journal
+removed when its backup is already gone), so the retry sees the base entry again and retries the replacement instead of
+treating the absent path as a user deletion. A user file that merely has a backup- or journal-like name is never
+interpreted as merge ownership, overwritten, or deleted.
 
 ## Pre-manifest state
 
