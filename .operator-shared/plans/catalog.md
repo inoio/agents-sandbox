@@ -41,6 +41,3 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 - `plans/2026-12-31-opencode2-commands.md`
   - Description: Plan for #1407: opencode2 local MCP commands first, `cwd`/`environment` right after so the docs example imports, `formatter` entries next, scripts import last.
   - Read If: #1407 or #1458 step M; opencode2 strict-transfer `mcp`/`formatter` rows; the command offer; a per-profile hookcheck agent.
-- `plans/2027-01-01-check-deadcode-devtool.md`, `plans/2027-01-01-check-deadcode-devtool-plan.md`
-  - Description: Design and TDD plan for porting ci/check-deadcode.sh and ci/deadcodecheck to devtool check-deadcode over internal/devtool/deadcodecheck.
-  - Read If: Porting check-deadcode; dead-code analysis matrix, marker scanning, report parsing, removed test seams, or the fake-go temp-repo harness.
