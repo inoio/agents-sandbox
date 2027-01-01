@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
@@ -124,6 +125,7 @@ type runner struct {
 	ctx      context.Context
 	options  Options
 	ghRunner gh.Runner
+	monitor  *checks.Monitor
 	gate     prreview.GateEvaluator
 	gateDeps prreview.Deps
 	sleeper  poll.Sleeper
@@ -152,6 +154,7 @@ func Run(
 		ctx:      ctx,
 		options:  options,
 		ghRunner: deps.GH,
+		monitor:  checks.NewMonitor(deps.GH),
 		gate:     deps.Gate,
 		gateDeps: deps.GateDeps,
 		sleeper:  deps.Sleeper,
@@ -419,42 +422,7 @@ func (r *runner) refuseIfUnreviewed(pr int) bool {
 	return false
 }
 
-func (r *runner) waitForChecks(pr int) bool {
-	for range waitForChecksAttempts {
-		if !r.refuseIfConflicted(pr) {
-			return false
-		}
-		output, err := gh.Combined(
-			r.ctx,
-			r.ghRunner,
-			"pr",
-			"checks",
-			strconv.Itoa(pr),
-			"--required",
-		)
-		if err == nil {
-			return true
-		}
-		if r.ctx.Err() != nil {
-			return false
-		}
-		if !strings.Contains(output, "no checks reported") {
-			return true
-		}
-		if !r.sleep(r.options.RetryDelay) {
-			return false
-		}
-	}
-	return true
-}
-
 func (r *runner) watchChecks(pr int) (string, bool) {
-	if !r.refuseIfConflicted(pr) {
-		return "", false
-	}
-	if !r.waitForChecks(pr) {
-		return "", false
-	}
 	for range watchAttempts {
 		head, finished, ok := r.watchAttempt(pr)
 		if finished {
@@ -472,76 +440,162 @@ func (r *runner) watchChecks(pr int) (string, bool) {
 
 func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	headBefore := r.headCommit(pr)
-	status, err := r.runChecksCommand(pr, true)
+	base, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
 	if r.ctx.Err() != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
 		return "", true, false
 	}
-	if status != 0 && status != 1 && status != 8 {
-		writeCommandStderr(r.stderr, err)
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+	if err != nil || base == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
 		return "", true, false
 	}
-	if status == 8 {
-		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is not ready: its checks are still pending\n", pr)
+	noChecksAttempts := 0
+	for {
+		if !r.refuseIfConflicted(pr) {
+			return "", true, false
+		}
+		snapshot, err := r.monitor.Snapshot(r.ctx, pr, base)
+		if r.ctx.Err() != nil {
+			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+			return "", true, false
+		}
+		if err != nil {
+			if strings.Contains(err.Error(), "no checks reported") {
+				noChecksAttempts++
+				if noChecksAttempts > waitForChecksAttempts {
+					fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+					return "", true, false
+				}
+				if !r.sleep(r.options.RetryDelay) {
+					return "", true, false
+				}
+				continue
+			}
+			writeCommandStderr(r.stderr, err)
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
+			return "", true, false
+		}
+		noChecksAttempts = 0
+		headNow := r.headCommit(pr)
+		if headNow == "" || headNow != headBefore {
+			r.reportMovedHead(pr, headNow)
+			if !r.refuseIfConflicted(pr) {
+				return "", true, false
+			}
+			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+			return "", false, false
+		}
+		baseNow, baseErr := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
+		if r.ctx.Err() != nil {
+			// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+			return "", true, false
+		}
+		if baseErr != nil || baseNow == "" {
+			if baseErr != nil {
+				writeCommandStderr(r.stderr, baseErr)
+			}
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+			return "", true, false
+		}
+		if baseNow != base {
+			fmt.Fprintf(
+				r.stdout,
+				"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+				pr,
+				baseNow,
+			)
+			// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+			return "", false, false
+		}
+		switch snapshot.Required {
+		case checks.RequiredPending:
+			if !r.sleep(r.options.RetryDelay) {
+				return "", true, false
+			}
+		case checks.RequiredFail:
+			return r.settleFailedAttempt(pr, headBefore, base, snapshot.FailedRequired)
+		case checks.RequiredPass:
+			return headNow, true, true
+		}
+	}
+}
+
+func (r *runner) settleFailedAttempt(
+	pr int,
+	headBefore, base string,
+	failed []string,
+) (string, bool, bool) {
+	fmt.Fprintf(
+		r.stderr,
+		"enqueue-pr: PR #%d: required checks failed: %s\n",
+		pr,
+		strings.Join(failed, ","),
+	)
+	if r.prIsClosed(pr) {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
 		return "", true, false
 	}
-	if status != 0 {
-		writeCommandStderr(r.stderr, err)
-		if r.prIsClosed(pr) {
-			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
-			return "", true, false
-		}
-		if !r.sleep(r.options.SettleDelay) {
-			return "", true, false
-		}
+	if !r.sleep(r.options.SettleDelay) {
+		return "", true, false
+	}
+	if r.ctx.Err() != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		return "", true, false
 	}
 	headAfter := r.headCommit(pr)
-	if headBefore == "" || headAfter != headBefore {
+	if headAfter == "" || headAfter != headBefore {
 		r.reportMovedHead(pr, headAfter)
-		if !r.waitForChecks(pr) {
-			// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
+		if !r.refuseIfConflicted(pr) {
 			return "", true, false
 		}
 		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 		return "", false, false
 	}
-	if status == 0 {
-		return headBefore, true, true
-	}
-	confirmStatus, confirmErr := r.runChecksCommand(pr, false)
+	baseAfter, err := gh.PullRequestBase(r.ctx, r.ghRunner, pr)
 	if r.ctx.Err() != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
 		return "", true, false
 	}
-	if confirmStatus != 0 && confirmStatus != 1 && confirmStatus != 8 {
-		writeCommandStderr(r.stderr, confirmErr)
+	if err != nil || baseAfter == "" {
+		if err != nil {
+			writeCommandStderr(r.stderr, err)
+		}
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return "", true, false
+	}
+	if baseAfter != base {
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: its base moved to %s; waiting on the new base\n",
+			pr,
+			baseAfter,
+		)
+		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
+		return "", false, false
+	}
+	confirm, err := r.monitor.Snapshot(r.ctx, pr, base)
+	if r.ctx.Err() != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		return "", true, false
+	}
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
 		return "", true, false
 	}
-	if confirmStatus == 1 {
-		writeCommandStderr(r.stderr, confirmErr)
+	if confirm.Required == checks.RequiredFail {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d checks did not pass\n", pr)
 		return "", true, false
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: its checks changed after the watch; watching again\n", pr)
-	if !r.waitForChecks(pr) {
-		// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
+	if !r.refuseIfConflicted(pr) {
 		return "", true, false
 	}
 	// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 	return "", false, false
-}
-
-func (r *runner) runChecksCommand(pr int, watch bool) (int, error) {
-	args := []string{"pr", "checks", strconv.Itoa(pr), "--required"}
-	if watch {
-		args = append(args, "--watch", "--fail-fast")
-	}
-	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
-		return proc.ExitStatus(err), err
-	}
-	return 0, nil
 }
 
 func (r *runner) reportMovedHead(pr int, headAfter string) {

@@ -611,6 +611,28 @@ func TestPullRequestHeadAndBase(t *testing.T) {
 	})
 }
 
+func TestPullRequestBase(t *testing.T) {
+	var gotArgs string
+	runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		gotArgs = fmt.Sprint(args)
+		return `{"baseRefName":"main"}`, nil
+	})
+	base, err := PullRequestBase(context.Background(), runner, 7)
+	if err != nil || base != "main" {
+		t.Fatalf("PullRequestBase = %q, %v", base, err)
+	}
+	if gotArgs != "[pr view 7 --json baseRefName]" {
+		t.Fatalf("args = %s", gotArgs)
+	}
+	wantErr := errors.New("gh failed")
+	failing := RunnerFunc(func(context.Context, ...string) (string, error) {
+		return "", wantErr
+	})
+	if _, err := PullRequestBase(context.Background(), failing, 7); !errors.Is(err, wantErr) {
+		t.Fatalf("error = %v, want %v", err, wantErr)
+	}
+}
+
 func TestBranchRequiredCheckContexts(t *testing.T) {
 	t.Run("unions sorts dedupes and filters rule types", func(t *testing.T) {
 		var gotArgs string

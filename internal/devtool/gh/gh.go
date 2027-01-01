@@ -267,6 +267,17 @@ func RepoNameWithOwner(ctx context.Context, runner Runner) (string, error) {
 	return repo.NameWithOwner, nil
 }
 
+// PullRequestBase returns the base branch GitHub reports for pr.
+func PullRequestBase(ctx context.Context, runner Runner, pr int) (string, error) {
+	var view struct {
+		BaseRefName string `json:"baseRefName"`
+	}
+	if err := RunJSON(ctx, runner, &view, "pr", "view", strconv.Itoa(pr), "--json", "baseRefName"); err != nil {
+		return "", err
+	}
+	return view.BaseRefName, nil
+}
+
 // PullRequestHead returns the head commit GitHub reports for pr.
 func PullRequestHead(ctx context.Context, runner Runner, pr int) (string, error) {
 	var view struct {
