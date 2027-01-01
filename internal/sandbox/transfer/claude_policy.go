@@ -416,7 +416,7 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 // The write-back leaves it to the user tier like any other unreviewed setting,
 // so a session's own table never refuses a save.
 func claudeMCPServersNotRead(_ []string, _ *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if ctx != nil && ctx.Direction == TransferWriteBack {
+	if ctx.Direction == TransferWriteBack {
 		return unreviewed()
 	}
 	decision := refuse(ReasonValueOutsideDomain)
