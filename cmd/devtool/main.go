@@ -27,6 +27,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/rebase"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 	"github.com/inoio/agents-sandbox/internal/devtool/reviewed"
+	"github.com/inoio/agents-sandbox/internal/devtool/updateprs"
 )
 
 var (
@@ -66,6 +67,7 @@ var (
 	upstreamDrift        = drift.Run
 	reviewedReleases     = reviewed.Run
 	runChangelogFragment = changelog.Run
+	updatePRs            = updateprs.Run
 
 	cleanupBuildPlan        = cleanup.BuildPlan
 	cleanupExecute          = cleanup.Execute

@@ -276,8 +276,11 @@ Changing a PR's base — retargeting it, or dissolving a stack — fires `pull_r
 persists until the branch is updated. `gh pr update-branch <n>` merges the current base into the
 branch and re-reports the checks, and it also clears the stale-branch `codecov/patch` miss (codecov
 measures the head merged with the base, so a branch behind `main` shows a spurious patch miss — see
-`specs/testing/test-coverage.md`). `scripts/devtool.sh enqueue-pr` retargets a base but does not update the
-branch, so update each upper PR after the one below merges before enqueueing it.
+`specs/testing/test-coverage.md`). `scripts/devtool.sh update-prs [<n>...]` runs that across your open
+pull requests (or the named ones), updating bases before dependents so a stack updates bottom-up and
+reporting conflicts and failures with a non-zero exit; it creates merge commits and re-runs CI on each
+updated PR. `scripts/devtool.sh enqueue-pr` retargets a base but does not update the branch, so update
+each upper PR after the one below merges before enqueueing it.
 
 The `changelog` slug gate diffs each PR against the branch it directly targets (the CI job passes
 `GH_PR_BASE_REF`), so a mid-stack PR's diff no longer carries the lower PRs' fragments and their slugs
