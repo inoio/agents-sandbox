@@ -608,3 +608,21 @@ func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
 		t.Fatal("HostFiles blocked on a FIFO unit member")
 	}
 }
+
+// TestHostFilesKeepsOneEntryForAPathTwoRulesSelect pins the probe's
+// single-entry rule: a second rule that selects a file the first one already
+// put on the list keeps the list at one entry.
+func TestHostFilesKeepsOneEntryForAPathTwoRulesSelect(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/widget/a.json", `{"a":1}`)
+	a := provisionProfile{rules: []agent.ProvisionRule{
+		{Dir: ".config/widget", Patterns: []string{"*.json"}},
+		{Dir: ".config/widget", Patterns: []string{"*.json", "b.json"}},
+	}}
+
+	files, _ := HostFiles(a, hostHome, true)
+
+	require.Equal(t,
+		[]string{filepath.Join(hostHome, ".config/widget/a.json")}, files,
+		"the probe lists the file the two rules share once")
+}

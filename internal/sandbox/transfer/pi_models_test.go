@@ -347,6 +347,16 @@ func TestPiBaseURLRowJudgesTheEndpoints(t *testing.T) {
 			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
 				"to an endpoint whose host cannot be read"},
 		},
+		"a fragment spelling refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1#read"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
+		"a scheme pi does not speak refuses": {
+			document: `{"providers":{"corp":{"baseUrl":"ftp://llm.example.net/v1"}}}`,
+			refusals: []string{"providers.corp.baseUrl: value-outside-domain: sends requests and any key " +
+				"to an endpoint whose host cannot be read"},
+		},
 		"a built-in id on its own host keeps the built-in default reviewed": {
 			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com"}}}`,
 			refusals: []string{},
@@ -889,43 +899,44 @@ func TestPiSelectorsFollowTheProvidersTheUnitTakesOver(t *testing.T) {
 
 // TestPiModelThinkingKeyEffectStatesItsDoc pins the effects of a per-model
 // thinking key, judged against the merged document the effect sees: the
-// provider the import takes over stays harmless, a wrong kind stays undecided,
-// and a provider the import never adds is named.
+// provider the import takes over stays harmless, a value nobody reviewed asks
+// with its name withheld, a provider the import never adds is named, and a
+// wrong kind stays undecided.
 func TestPiModelThinkingKeyEffectStatesItsDoc(t *testing.T) {
 	t.Parallel()
 	modelsDocument := piDocument(t, piCorpProviderDocument())
+	settingsDocument := piDocument(t, `{"modelThinkingLevels":{"corp/model":"high",`+
+		`"corp/called":"mega","corp/studio":5,"anthropic/claude-max":"low"}}`)
 	withoutImported := piDocument(t, `{"modelThinkingLevels":{"corp/model":"high"}}`)
 	for name, test := range map[string]struct {
 		keyPath    []string
-		document   *configdecode.TransferDocument
 		effect     EffectKind
 		askAlways  bool
 		withholds  bool
 		reasonPart string
 	}{
 		"the provider the import takes over": {
-			keyPath:  []string{"modelThinkingLevels", "corp/model"},
-			document: modelsDocument, effect: EffectHarmless,
+			keyPath: []string{"modelThinkingLevels", "corp/model"}, effect: EffectHarmless,
+		},
+		"a value nobody reviewed": {
+			keyPath: []string{"modelThinkingLevels", "corp/called"},
+			effect:  EffectUndecided, askAlways: true, withholds: true,
+			reasonPart: "uses a value agents-sandbox has not reviewed",
 		},
 		"a provider the import never adds": {
-			keyPath:  []string{"modelThinkingLevels", "corp/model"},
-			document: withoutImported, effect: EffectUndecided, askAlways: true,
+			keyPath: []string{"modelThinkingLevels", "corp/model"},
+			effect:  EffectUndecided, askAlways: true,
 			reasonPart: "names a provider pi does not build in and the models import never adds: corp",
 		},
-		"a wrong kind of thinking value": {
-			keyPath:  []string{"modelThinkingLevels", "corp/studio"},
-			document: modelsDocument,
-		},
 	} {
-		document := test.document
-		if test.keyPath[1] == "corp/studio" {
-			document = piDocument(t, `{"modelThinkingLevels":{"corp/studio":5}}`)
+		document := modelsDocument
+		if test.keyPath[1] == "corp/model" &&
+			test.reasonPart == "names a provider pi does not build in and the models import never adds: corp" {
+			document = withoutImported
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			parsed := piDocument(t, `{"modelThinkingLevels":{"corp/model":"high","corp/studio":5,`+
-				`"corp/called":"mega"}}`)
-			node := lookupMember(parsed, test.keyPath...)
+			node := lookupMember(settingsDocument, test.keyPath...)
 			require.NotNil(t, node, test.keyPath)
 			effect := piTable.effectOf(test.keyPath, node, document)
 			require.Equal(t, test.effect, effect.kind)
@@ -975,6 +986,57 @@ func TestPiModelRowsStateTheirEffects(t *testing.T) {
 		"a stored credential": {
 			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "apiKey"},
 			effect: EffectHarmless,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			effect := settingEffectAt(t, piPolicyName, test.document, test.keyPath...)
+			require.Equal(t, test.effect, effect.kind)
+			require.Equal(t, test.askAlways, effect.askAlways, effect.reason)
+			if test.reasonPart != "" {
+				require.Contains(t, effect.reason, test.reasonPart)
+			}
+			if test.effect == EffectHarmless {
+				require.Empty(t, effect.reason)
+			}
+		})
+	}
+}
+
+// TestPiEndpointEffectsStateWhatTheImportAsks pins the effects the import
+// summary states for a reviewed endpoint row: an unreviewed remote host asks
+// at every import with its host, a host-gateway endpoint carries the network
+// note, a value nobody reviewed hides its spelling, and the undecided
+// branches behind refusals and same-host reroutes stay theirs.
+func TestPiEndpointEffectsStateWhatTheImportAsks(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document   string
+		keyPath    []string
+		effect     EffectKind
+		askAlways  bool
+		reasonPart string
+	}{
+		"a custom remote endpoint": {
+			document: piCorpProviderDocument(), keyPath: []string{"providers", "corp", "baseUrl"},
+			askAlways: true, effect: EffectUndecided,
+			reasonPart: "a host nobody reviewed for this provider",
+		},
+		"a same-host built-in endpoint": {
+			document: `{"providers":{"anthropic":{"baseUrl":"https://api.anthropic.com"}}}`,
+			keyPath:  []string{"providers", "anthropic", "baseUrl"},
+			effect:   EffectHarmless,
+		},
+		"a wrong kind of endpoint": {
+			document: `{"providers":{"corp":{"baseUrl":7}}}`, keyPath: []string{"providers", "corp", "baseUrl"},
+		},
+		"a URL pi cannot spell remotely": {
+			document: `{"providers":{"corp":{"baseUrl":"https://[bad::1888"}}}`,
+			keyPath:  []string{"providers", "corp", "baseUrl"},
+		},
+		"the VM loopback": {
+			document: `{"providers":{"corp":{"baseUrl":"http://localhost:11434/v1"}}}`,
+			keyPath:  []string{"providers", "corp", "baseUrl"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
