@@ -51,15 +51,12 @@ var claudeCodeHarness = Harness{
 		SignInMarker: "Not logged in",
 	},
 	MCP: &MCPFacts{
-		// claude-code reads its servers from the project's .mcp.json, and a
-		// settings snippet approves them without the per-project prompt.
-		ProjectFiles: func(name, url string) map[string]string {
-			return map[string]string{".mcp.json": mustJSON(map[string]any{
+		// claude-code's launcher mcp.json merges its servers into the VM's
+		// user-scope ~/.claude.json.
+		LauncherFiles: func(name, url string) map[string]string {
+			return map[string]string{"mcp.json": mustJSON(map[string]any{
 				"mcpServers": map[string]any{name: map[string]any{"type": "http", "url": url}},
 			})}
-		},
-		Snippets: func(string, string) map[string]string {
-			return map[string]string{claudeCodeMCPSnippet: `{"enableAllProjectMcpServers": true}`}
 		},
 		// run passes LaunchArgs before any subcommand, so the sign-in runs in
 		// the shell.
@@ -168,7 +165,3 @@ func claudeCodeStubEndpoint(addr string) map[string]string {
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 	}
 }
-
-// claudeCodeMCPSnippet is the launcher settings snippet that approves the
-// project's MCP servers.
-const claudeCodeMCPSnippet = "settings-journeys-mcp.json"

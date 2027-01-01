@@ -492,7 +492,11 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 		}
 	}
 	if len(hosts) > 0 {
-		parts = append(parts, "stored as a secret for "+strings.Join(hosts, ", "))
+		text := "stored as a secret for " + strings.Join(hosts, ", ")
+		if scope := headerScopeText(setting.Secrets); scope != "" {
+			text += scope
+		}
+		parts = append(parts, text)
 	}
 	if setting.Shown != "" {
 		parts = append(parts, setting.Shown)
@@ -504,6 +508,26 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 		parts = append(parts, "in "+filepath.Base(setting.File))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// headerScopeText is the header limit the stored secrets share: the one
+// header's name, or a note that several headers hold it, the way the
+// secret-offer prompt names it. No limit and scopes that differ show none.
+func headerScopeText(secrets []transfer.HeaderSecret) string {
+	fields := secrets[0].HeaderFields
+	for _, secret := range secrets {
+		if !slices.Equal(secret.HeaderFields, fields) {
+			return ""
+		}
+	}
+	switch {
+	case len(fields) == 0:
+		return ""
+	case len(fields) == 1:
+		return " (" + fields[0] + " header only)"
+	default:
+		return " (authentication headers only)"
+	}
 }
 
 // reason says what the setting does, what leaving it out changes, and what
@@ -541,7 +565,11 @@ func (s *importSummary) reason(index int, state settingState) string {
 func fixedReason(setting transfer.ImportSetting) string {
 	var reason string
 	if setting.Refusal != nil {
-		reason = "cannot be taken over: " + setting.Refusal.Explanation()
+		reason = "cannot be taken over: " + setting.Refusal.Explanation() +
+			refusalFieldClause(setting)
+		if setting.Refusal.Reason == transfer.ReasonValueOutsideDomain && setting.Refusal.Meaning == "" {
+			reason += "; change or remove the value on your host"
+		}
 	} else {
 		host := ""
 		if setting.Missing[0].Host != "" {
@@ -556,6 +584,20 @@ func fixedReason(setting transfer.ImportSetting) string {
 		reason += "; without it: " + setting.Default
 	}
 	return reason
+}
+
+// refusalFieldClause names the setting or field the refusal points at, when
+// the row's name names a setting above it. The walk renders the location and
+// hides a key that is not plain, so no secret value reaches the line. An
+// empty location matches the row's paths at depth 0, so the loop decides it.
+func refusalFieldClause(setting transfer.ImportSetting) string {
+	location := setting.Refusal.Location
+	for _, path := range setting.Paths {
+		if len(location) <= len(path) && slices.Equal(path[:len(location)], location) {
+			return ""
+		}
+	}
+	return " (at `" + strings.Join(location, ".") + "`)"
 }
 
 func (s *importSummary) choices() []termio.Choice {

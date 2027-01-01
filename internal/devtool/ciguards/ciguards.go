@@ -68,6 +68,8 @@ var (
 	changelogDisableErrexitPattern = regexp.MustCompile(`set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+errexit)`)
 	changesDiffFallbackPattern     = regexp.MustCompile(`git diff.*\|\|[[:space:]]*true`)
 	noRenamesDiffPattern           = regexp.MustCompile(`git diff[^|]*--no-renames`)
+	stepLevelGithubShaPattern      = regexp.MustCompile(`^[[:space:]]*GITHUB_SHA:`)
+	changelogHeadDiffPattern       = regexp.MustCompile(`git diff[^|]*"\$PR_HEAD_SHA"`)
 )
 
 // Check runs every CI guard invariant against root and returns one message per

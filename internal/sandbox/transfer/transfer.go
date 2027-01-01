@@ -371,11 +371,12 @@ type TransferRequest struct {
 	Baseline EffectFingerprint
 }
 
-// HeaderSecret is one request header whose literal credential a transfer stores
-// as a secret for Host.
+// HeaderSecret is one request header whose literal credential a transfer
+// stores as a secret for Host, limited to HeaderFields (empty for any header).
 type HeaderSecret struct {
-	Path []string
-	Host string
+	Path         []string
+	Host         string
+	HeaderFields []string
 }
 
 // TransferRefusal is one value-free refusal.
@@ -564,7 +565,9 @@ func Transfer(req TransferRequest) TransferResult {
 		result.storedValues = append(result.storedValues, static.value)
 		// A literal bound to no secret refuses and stores nothing.
 		if len(static.binding.Hosts) > 0 {
-			result.stored = append(result.stored, HeaderSecret{Path: static.path, Host: static.binding.Hosts[0]})
+			result.stored = append(result.stored, HeaderSecret{
+				Path: static.path, Host: static.binding.Hosts[0], HeaderFields: static.binding.HeaderFields(),
+			})
 		}
 	}
 	if len(walk.refusals) > 0 {

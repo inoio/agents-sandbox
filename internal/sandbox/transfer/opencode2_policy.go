@@ -66,6 +66,7 @@ const (
 	keyModel             = "model"
 	keyCompaction        = "compaction"
 	keyFormatter         = "formatter"
+	keyAutomations       = "automations"
 	keyModels            = "models"
 	keyAPIKey            = "apiKey"
 	keyCost              = "cost"
@@ -125,13 +126,17 @@ var (
 var (
 	opencode2SchemaURLs = []string{"https://opencode.ai/config.json", "https://v2.opencode.ai/config.json"}
 	opencode2Effects    = []string{"allow", claudePermissionAsk, claudePermissionDeny}
-	// opencode2Actions are the permission actions observed in v2.2.5, minus
-	// mcp.use, plugin.use, and integration.connect, which may belong to the
-	// separate policies vocabulary.
+	// opencode2Actions are the permission actions observed in v2.2.5 and the
+	// names v2.7.0 adds, minus mcp.use, plugin.use, and integration.connect,
+	// which may belong to the separate policies vocabulary.
 	opencode2Actions = []string{
-		"browser", "edit", "execute", "external_directory", "glob", "grep", "opencode_list_mcp_resources",
-		"opencode_read_mcp_resource", "provider.use", "question", "read", keyShell, "skill", "skill.use",
-		"subagent", "tool.use", "webfetch", keyWebsearch, "*",
+		"artifact_publish", "browser", "edit", "execute", "external_directory", "generate_image",
+		"generate_video", "glob", "grep", "handoff", "machine_forward", "opencode_api",
+		"opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_read_mcp_resource",
+		"opencode_session_create", "opencode_session_interrupt", "opencode_session_move",
+		"opencode_session_prompt", "opencode_session_rename", "opencode_watch_mcp_event", "provider.use",
+		"question", "read", keyShell, "skill", "skill.use", "subagent", "tool.use", "webfetch",
+		keyWebsearch, "*",
 	}
 	// opencode2V1Aliases are the v1 permission keys opencode2 translates.
 	opencode2V1Aliases = []string{"bash", "write", "patch", "task"}
@@ -1126,7 +1131,9 @@ func v1PermissionRuleDecision(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferObject {
 		return allow()
 	}
-	return wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
+	decision := wordIn(node, slices.Contains(opencode2Effects, node.Scalar))
+	decision.ChildrenDecided = decision.Disposition == Allow
+	return decision
 }
 
 // v1PermissionResourceDecision admits one per-resource effect of a v1 action.

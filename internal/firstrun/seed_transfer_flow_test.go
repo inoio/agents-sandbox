@@ -1693,7 +1693,9 @@ func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []transfer.HeaderSecret{{
-		Path: []string{"mcp", "servers", "jira", "headers", "Authorization"}, Host: "mcp.example.com",
+		Path:         []string{"mcp", "servers", "jira", "headers", "Authorization"},
+		Host:         "mcp.example.com",
+		HeaderFields: []string{"authorization"},
 	}}, offered)
 	require.Equal(t, 1, result.Secrets)
 	require.Equal(t, offered, result.HeaderSecrets)
@@ -2087,15 +2089,14 @@ func TestStrictSeedLeavesOutASettingWhoseWordARuleHolds(t *testing.T) {
 	require.Equal(t, []string{"statusLine"}, result.LeftOutSettings)
 }
 
-// A rule keeps the name of a left-out server.
-func TestStrictSeedKeepsARuleNamingALeftOutClaudeCodeServer(t *testing.T) {
-	var offers []SummaryOffer
+// A rule keeps the name of a server the import does not read.
+func TestStrictSeedKeepsARuleNamingAClaudeCodeServer(t *testing.T) {
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
-		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
+		SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
-	require.Len(t, result.LeftOutSettings, 1)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), "mcp__jira__search")
@@ -2204,6 +2205,87 @@ func TestSeedNamesTheCollisionAndCredentialSourceWhenARecurringValueRefuses(t *t
 	}
 }
 
+// TestSeedImportsThePiMCPMembers pins the MCP servers import: a remote HTTP
+// server installs with its credential header stored as a header-scoped secret,
+// its plain fields kept, and a stdio server left out whole with its program
+// reason; the schema link drops.
+func TestSeedImportsThePiMCPMembers(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"mcp.json": `{
+			"$schema": "https://pi.dev/schemas/mcp.schema.json",
+			"mcpServers": {
+				"docs": {
+					"type": "http",
+					"url": "https://mcp.example.com/mcp",
+					"description": "Docs server",
+					"headers": {"X-Title": "journeys", "Authorization": "Bearer tok-docs-1234"}
+				},
+				"local": {"command": "npx", "args": ["-y", "server"], "env": {"API_KEY": "sk-local-1234"}},
+				"oauth": {"url": "https://mcp.example.com/oauth", "oauth": {"clientSecret": "secret-1234"}}
+			}
+		}`,
+	}, SeedOptions{ChooseSettings: takeEverySetting})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	managed, ok := managedPi(slugDir, "mcp.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"url": "https://mcp.example.com/mcp"`)
+	require.Contains(t, managed, `"X-Title": "journeys"`)
+	require.Contains(t, managed, `"Authorization": "Bearer ${MCP_DOCS_TOKEN_6912ACF7}"`)
+	require.Contains(t, managed, `"description": "Docs server"`)
+	for _, absent := range []string{"$schema", "tok-docs-1234", "npx", "sk-local-1234", "clientSecret", "secret-1234"} {
+		require.NotContains(t, managed, absent, managed)
+	}
+	require.NotContains(t, managed, `"local"`, managed)
+	require.NotContains(t, managed, `"oauth"`, managed)
+	require.Contains(t, result.LeftOutSettings, "mcpServers.local", result.LeftOutSettings)
+	require.Contains(t, result.LeftOutSettings, "mcpServers.oauth", result.LeftOutSettings)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "MCP_DOCS_TOKEN_6912ACF7")
+	require.Contains(t, string(secrets), "authorization")
+	require.Contains(t, string(secrets), "mcp.example.com")
+}
+
+// TestSeedOffersTheSecretAPiMCPHeaderReferenceLacks pins the secret offer for a
+// pi MCP server's header reference: the created secret is scoped to the
+// server's host and that header, and the copy keeps the reference as written.
+func TestSeedOffersTheSecretAPiMCPHeaderReferenceLacks(t *testing.T) {
+	var offers []SecretOffer
+
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"mcp.json": `{"mcpServers":{"docs":{"url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"Bearer ${JOURNEYS_MCP_TOKEN}"}}}}`,
+	},
+		SeedOptions{
+			ChooseSettings: takeEverySetting,
+			CreateSecrets:  acceptSecretOffers(&offers),
+			LookupEnv:      hostEnvironment(map[string]string{"JOURNEYS_MCP_TOKEN": "mcp-host-token-1234"}),
+		},
+	)
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Secrets, 1)
+	secret := offers[0].Secrets[0]
+	require.Equal(t, "JOURNEYS_MCP_TOKEN", secret.EnvVar)
+	require.Equal(t, "mcp.example.com", secret.Host)
+	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
+	require.Equal(t, []string{"JOURNEYS_MCP_TOKEN"}, result.CreatedSecrets)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "mcp-host-token-1234")
+	require.Contains(t, string(secrets), "mcp.example.com")
+	require.Contains(t, string(secrets), "authorization")
+	managed, ok := managedPi(slugDir, "mcp.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"Authorization": "Bearer ${JOURNEYS_MCP_TOKEN}"`)
+	require.NotContains(t, managed, "mcp-host-token-1234")
+}
+
 // TestSeedImportsThePiModelsMembers pins the providers import: the reviewed
 // provider entries and their chat models install beside the settings, the key
 // value is stored as a per-slug secret and carried as its placeholder, the
@@ -2250,20 +2332,44 @@ func TestSeedImportsThePiModelsMembers(t *testing.T) {
 	require.NotContains(t, managed, "sk-host-lab-key-9881")
 	// The fields pi composes or routes around stay out, and so does the image
 	// provider's models, which refuse their own parts.
-	for _, absent := range []string{"$schema", "headers", "compat", "oauth", "modelOverrides"} {
+	for _, absent := range []string{"$schema", "compat", "oauth"} {
 		require.NotContains(t, managed, absent, managed)
 	}
 	require.Contains(t, managed, `"id": "lab-chat"`)
+	require.Contains(t, managed, `"X-Title": "journeys"`)
+	require.Contains(t, managed, `"name": "Lab Chat"`)
 	require.Contains(t, managed, `"contextWindow": 128000`)
 	settings, ok := managedPi(slugDir, "settings.json")
 	require.True(t, ok)
 	require.Contains(t, settings, `"defaultProvider": "llm-lab"`,
 		"the selector naming the imported provider travels with the settings")
-	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.headers", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.compat", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.oauth", result.LeftOutSettings)
-	require.Contains(t, result.LeftOutSettings, "providers.llm-lab.modelOverrides", result.LeftOutSettings)
 	require.Contains(t, result.LeftOutSettings, "providers.lab-vision.models", result.LeftOutSettings)
+}
+
+// TestSeedStoresAPiProviderHeaderForThatHeaderOnly pins a credential header of
+// a provider: its secret is limited to the endpoint host and that header.
+func TestSeedStoresAPiProviderHeaderForThatHeaderOnly(t *testing.T) {
+	slugDir, result, err := piSeedFiles(t, map[string]string{
+		"settings.json": `{"theme":"dark"}`,
+		"models.json": `{"providers":{"llm-lab":{"baseUrl":"https://llm.example.net/v1",
+			"api":"openai-completions","apiKey":"sk-host-lab-key-9881",
+			"headers":{"X-Tenant-Token":"tenant-host-9881"},"models":[{"id":"lab-chat"}]}}}`,
+	},
+		SeedOptions{ChooseSettings: takeEverySetting},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Secrets)
+	managed, ok := managedPi(slugDir, "models.json")
+	require.True(t, ok)
+	require.Contains(t, managed, `"X-Tenant-Token": "${LLM_LAB_X_TENANT_TOKEN_169BD589}"`)
+	require.NotContains(t, managed, "tenant-host-9881")
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Contains(t, string(secrets), "LLM_LAB_X_TENANT_TOKEN_169BD589")
+	require.Contains(t, string(secrets), "x-tenant-token")
 }
 
 // TestSeedOffersTheSecretAPiReferenceLacks pins the secret offer for pi: a
