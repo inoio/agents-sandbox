@@ -578,6 +578,19 @@ job_block() {
   printf '%s' "$content"
 }
 
+# job_if_expression: print a ci.yml job's job-level `if:` block, comments stripped.
+job_if_expression() {
+  awk '
+    /^    if:/ { in_if = 1 }
+    in_if && /^    [A-Za-z0-9_-]+:/ && !/^    if:/ { exit }
+    in_if {
+      line = $0
+      sub(/[[:space:]]+#.*$/, "", line)
+      print line
+    }
+  ' <<<"$1"
+}
+
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
 job_names() {
@@ -772,7 +785,7 @@ done
 # Post-merge validation is the queue's: a main push re-runs nothing the landed
 # SHA already proved, while PRs, tags, release pushes, and dispatch keep running.
 for job in lint test race deadcode hermetic vulncheck; do
-  has_token "$(job_block "$job")" "github.event_name != 'push' || github.ref != 'refs/heads/main'" \
+  has_token "$(job_if_expression "$(job_block "$job")")" "github.event_name != 'push' || github.ref != 'refs/heads/main'" \
     "ci.yml: '$job' is missing the main-push exclusion (post-merge validation is the queue's)"
 done
 
@@ -977,6 +990,8 @@ if [[ -f "$FUZZ_YML" ]]; then
   if ! block_matches "$fuzz_on" "^[[:space:]]*[\"']?workflow_dispatch[\"']?[[:space:]]*:"; then
     report "fuzz.yml: missing a workflow_dispatch trigger"
   fi
+else
+  report "fuzz.yml: missing"
 fi
 
 codeql_on="$(top_level_on_block "$CODEQL_YML")"
@@ -1004,7 +1019,7 @@ else
       report "nightly.yml: '$job' job is missing"
     fi
   done
-  if block_matches "$(<"$NIGHTLY_YML")" '^[[:space:]]*continue-on-error:[[:space:]]*true[[:space:]]*$'; then
+  if block_matches "$(<"$NIGHTLY_YML")" '^[[:space:]]*continue-on-error:'; then
     report "nightly.yml: sets continue-on-error (a failed job must fail the run)"
   fi
 fi

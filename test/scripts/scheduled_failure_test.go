@@ -138,8 +138,8 @@ func TestScheduledFailureCoversEveryScheduledWorkflow(t *testing.T) {
 }
 
 type scheduledFailureRun struct {
-	result            ScriptResult
-	argv, body, calls string
+	result      ScriptResult
+	argv, calls string
 }
 
 // runScheduledFailure runs the reporter against a fake gh serving the two
@@ -168,9 +168,6 @@ func runScheduledFailure(t *testing.T, issues, jobs string) scheduledFailureRun 
 	script := filepath.Join(repositoryRoot(t), "ci", "report-scheduled-failure.sh")
 	run := scheduledFailureRun{result: RunScript(t, root, env, script)}
 	run.argv = readText(t, argvPath)
-	if body, err := os.ReadFile(bodyPath); err == nil {
-		run.body = string(body)
-	}
 	if calls, err := os.ReadFile(callsPath); err == nil {
 		run.calls = string(calls)
 	}

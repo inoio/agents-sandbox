@@ -71,6 +71,17 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
 	})
 
+	t.Run("nightly.yml setting continue-on-error via expression", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/nightly.yml",
+			"    timeout-minutes: 40\n",
+			"    timeout-minutes: 40\n    continue-on-error: ${{ true }} # keep going\n",
+		)
+		ciGuardsExpect(t, f.root, 1, "nightly.yml: sets continue-on-error (a failed job must fail the run)")
+	})
+
 	t.Run("nightly job missing a timeout", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
@@ -87,6 +98,15 @@ func TestCIGuards(t *testing.T) {
 			"on:\n  push:\n    branches: [main]\n  schedule:\n",
 		)
 		ciGuardsExpect(t, f.root, 1, "fuzz.yml: has a push trigger (fuzzing is nightly and dispatch only)")
+	})
+
+	t.Run("fuzz.yml missing", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		if err := os.Remove(f.path(".github/workflows/fuzz.yml")); err != nil {
+			t.Fatal(err)
+		}
+		ciGuardsExpect(t, f.root, 1, "fuzz.yml: missing")
 	})
 
 	t.Run("codeql.yml reintroducing a push trigger", func(t *testing.T) {
@@ -454,6 +474,24 @@ func TestCIGuards(t *testing.T) {
 			f.root,
 			1,
 			"ci.yml: 'test' is missing the main-push exclusion (post-merge validation is the queue's)",
+		)
+	})
+
+	t.Run("ci.yml main-push exclusion only in a comment", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceInJob(
+			"lint",
+			"    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main') }}\n",
+			"    # github.event_name != 'push' || github.ref != 'refs/heads/main'\n"+
+				"    if: ${{ !cancelled() }}\n",
+			false,
+		)
+		ciGuardsExpect(
+			t,
+			f.root,
+			1,
+			"ci.yml: 'lint' is missing the main-push exclusion (post-merge validation is the queue's)",
 		)
 	})
 
