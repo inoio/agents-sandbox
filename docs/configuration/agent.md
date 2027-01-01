@@ -272,7 +272,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.
 - **codex** — from `~/.codex`: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, and the `skills/` directory
-  (sessions, logs, and the `auth.json` login cache are not copied). `config.toml` can hold a provider's
+  (sessions, logs, and the `auth.json` login cache are not copied). `~/.codex/prompts/` is not copied either:
+  Codex removed custom prompts in version 0.118.0 (openai/codex
+  [#16115](https://github.com/openai/codex/pull/16115), March 2026), and 0.118.0 and newer read nothing in that
+  directory. `config.toml` can hold a provider's
   `experimental_bearer_token` and MCP servers' `env` and `http_headers`, which are copied with it.
 - **hermes** — `~/.hermes/config.yaml` (the rest of `~/.hermes` — `state.db`, `sessions/`, `memories/`, `skills/` — is
   runtime state and is not copied; credentials in `~/.hermes/.env` are never copied). `config.yaml` can hold a
@@ -376,8 +379,13 @@ codex logs in inside the VM, and kimi-code, qwen-code, grok-build, and mistral-v
   stores are machine-managed and not hand-provisioned, so env vars are the supported channel here. Don't sign in to a
   Console account with `/login` inside the VM: claude-code keeps that login's OAuth tokens in plain text in
   `~/.config/anthropic/credentials/default.json` on the home volume. Declare a Console API key as an
-  `ANTHROPIC_API_KEY` env secret for `api.anthropic.com` instead; `/logout` removes a login `/login` stored. claude-code asks once whether to use an `ANTHROPIC_API_KEY` from its environment: answer **Yes**,
-  since its preselected **No** leaves the key unused. It remembers the answer in the home volume.
+  `ANTHROPIC_API_KEY` env secret for `api.anthropic.com` instead; `/logout` removes a login `/login` stored. claude-code
+  asks once whether to use an `ANTHROPIC_API_KEY` from its environment, preselecting **No**, and remembers the answer in
+  the home volume; agents-sandbox therefore pre-approves the `${ANTHROPIC_API_KEY}` placeholder in `~/.claude.json`
+  (`customApiKeyResponses`): the placeholder is the only value that variable takes in the VM and no real key can match
+  it, so an injected key is taken without asking. The approval is written only while `~/.claude.json` holds no
+  `customApiKeyResponses` yet, so an answer you already stored there — a stored **No** included — stays as it is, and a
+  key you set another way still asks.
 - **codex** — the interactive Codex CLI reads its login from `~/.codex/auth.json`, not from an env var, so you log in
   once inside the VM (see [Codex login](#codex-login)). The host `auth.json` is not copied because a ChatGPT login
   rotates its refresh token, and a second copy using it would sign the host out.

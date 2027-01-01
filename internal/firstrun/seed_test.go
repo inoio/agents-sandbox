@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -1671,4 +1672,21 @@ func TestInstallAdmittedReportsAnInstalledSecretOnErrInstalledBeforeAConflict(t 
 	require.ErrorContains(t, warning, "conflict")
 	require.ErrorContains(t, warning, "the install wrote A_API_KEY there")
 	require.NotContains(t, warning.Error(), "B_API_KEY")
+}
+
+func TestNotImportedPartsNameNothingForARefusedOrDeclinedUnit(t *testing.T) {
+	t.Parallel()
+	run := seedRun{targetDir: "/target"}
+	decl := declarations{
+		leftOutSettings: []NotImported{{Item: "a", Reason: "you left it out", File: "/h/f"}},
+	}
+
+	require.Empty(t, run.notImportedParts(transferUnit{refusals: []string{"the unit refuses"}}, decl))
+	require.Empty(t, run.notImportedParts(
+		transferUnit{}, declarations{importNothing: true, leftOutSettings: decl.leftOutSettings}))
+	if diff := cmp.Diff([]NotImported{
+		{Item: "a", Reason: "you left it out", File: filepath.Join("/target", "f")},
+	}, run.notImportedParts(transferUnit{}, decl)); diff != "" {
+		t.Errorf("parts (-want +got):\n%s", diff)
+	}
 }

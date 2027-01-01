@@ -3,10 +3,17 @@ package pruning
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	cerrdefs "github.com/containerd/errdefs"
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	imagetypes "github.com/moby/moby/api/types/image"
+	mobyclient "github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -107,6 +114,42 @@ func TestAutoPruneRendersSummary(t *testing.T) {
 
 	if len(testUI.OutCalls) == 0 || !strings.Contains(testUI.OutCalls[0], "Pruned") {
 		t.Errorf("OutCalls = %v, want a prune summary", testUI.OutCalls)
+	}
+}
+
+// TestAutoPruneLogsInUseDockerImageVerboselyWithoutWarning pins that the
+// startup auto-prune treats a still-in-use docker image as an expected skip.
+func TestAutoPruneLogsInUseDockerImageVerboselyWithoutWarning(t *testing.T) {
+	autoPruneOnce = sync.Once{}
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	old := time.Now().Add(-48 * time.Hour)
+	conflict := cerrdefs.ErrConflict.WithMessage(
+		"conflict: unable to delete sha256:inuse - image is being used by stopped container abc",
+	)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			return mobyclient.ImageListResult{Items: []imagetypes.Summary{{
+				ID:      "sha256:inuse",
+				Created: old.Unix(),
+				Labels:  map[string]string{"org.agents-sandbox.managed": "true"},
+			}}}, nil
+		},
+		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
+			return mobyclient.ImageRemoveResult{}, conflict
+		},
+	})
+	testUI := termiotest.NewTestMock(t)
+
+	AutoPrune(context.Background(), docker.Get(), 24*time.Hour, false, &testUI)
+
+	if diff := cmp.Diff([]string(nil), testUI.WarnCalls, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("WarnCalls = %v, want none for an in-use skip (-want +got):\n%s", testUI.WarnCalls, diff)
+	}
+	if !slices.ContainsFunc(testUI.VerboseCalls, func(line string) bool {
+		return strings.Contains(line, "sha256:inuse") && strings.Contains(line, "image is being used")
+	}) {
+		t.Errorf("VerboseCalls = %v, want the in-use conflict named", testUI.VerboseCalls)
 	}
 }
 

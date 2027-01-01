@@ -34,9 +34,10 @@ func AutoPrune(
 	}
 	autoPruneOnce.Do(func() {
 		report, err := Prune(ctx, dclient, PruneOptions{
-			Age:    threshold,
-			DryRun: dryRun,
-			Retain: retain,
+			Age:                      threshold,
+			DryRun:                   dryRun,
+			Retain:                   retain,
+			VerboseInUseDockerImages: true,
 		}, ui)
 		if report != nil {
 			RenderPruneSummary(ui, report, dryRun)

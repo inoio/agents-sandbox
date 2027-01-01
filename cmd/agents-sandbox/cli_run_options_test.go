@@ -610,15 +610,24 @@ func TestRunFirstRunMenuSeedsPiSettingsAndStartsLearning(t *testing.T) {
 		}
 	}
 
+	report := "  " + seeded + "\n    packages: "
 	wantInfos := []string{
-		"first-run setup: left out packages of your host config; it is not part of the import",
-		"first-run setup: left out httpProxy of your host config; it is not part of the import",
 		"first-run setup: left out what pi recorded about its own use on your host: lastChangelogVersion",
 	}
 	for _, want := range wantInfos {
 		if !slices.Contains(ui.InfoCalls, want) {
 			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
 		}
+	}
+	var reports []string
+	for _, info := range ui.InfoCalls {
+		if strings.Contains(info, report) && strings.Contains(info, "\n    httpProxy: ") {
+			reports = append(reports, info)
+		}
+	}
+	// Once at the end of setup and once more after the session.
+	if len(reports) != 2 || reports[0] != reports[1] {
+		t.Errorf("info messages = %q, want the not-imported list twice", ui.InfoCalls)
 	}
 	if !captured().Learn {
 		t.Error("session.Run did not see opts.Learn for the host-seed choice")
@@ -959,8 +968,8 @@ func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(skillsDir, "release")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the declined skill was copied: %v", err)
 			}
-			leftOut := "first-run setup: left out the skill `skills/release`; it stays on your host"
-			if !slices.Contains(ui.InfoCalls, leftOut) {
+			leftOut := "  " + filepath.Join(skillsDir, "release") + "\n    skill `skills/release`: you left it out"
+			if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, leftOut) {
 				t.Errorf("info messages = %q, want %q", ui.InfoCalls, leftOut)
 			}
 		})
@@ -1441,7 +1450,7 @@ func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
 		"accept": {
 			answers:     []string{"a", "l", "l"},
 			wantManaged: []string{"share"}, wantAbsent: []string{"jira", "srv", "theme"},
-			wantInfo: []string{"left out mcp.servers.jira of your host config", "left out mcp.servers.srv"},
+			wantInfo: []string{"    mcp.servers.jira: ", "    mcp.servers.srv: "},
 		},
 		"take everything": {
 			answers:     []string{"c", "a"},
@@ -2039,6 +2048,57 @@ func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *test
 		!strings.Contains(prompt, "  KEY_B -> b.example.com (Authorization header only)\n") ||
 		!strings.Contains(prompt, "  KEY_C -> c.example.com (authentication headers only)\n") {
 		t.Errorf("prompt = %q, want each variable with its host and only the header-limited one marked", prompt)
+	}
+}
+
+// defaultRecorder keeps the default answer each Confirm offers.
+type defaultRecorder struct {
+	*termiotest.Mock
+
+	defaults []bool
+}
+
+func (r *defaultRecorder) Confirm(prompt string, defaultYes bool) (bool, error) {
+	r.defaults = append(r.defaults, defaultYes)
+	return r.Mock.Confirm(prompt, defaultYes)
+}
+
+func TestCreateReferencedSecretsDefaultsToYes(t *testing.T) {
+	ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, defaults: nil}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: nil})
+
+	if !slices.Equal(ui.defaults, []bool{true}) {
+		t.Errorf("defaults = %v, want the offer to default to yes", ui.defaults)
+	}
+}
+
+// Only the secret offer defaults to yes: each of these lets the host's code or
+// an unreviewed file into the sandbox.
+func TestImportQuestionsAboutCodeDefaultToNo(t *testing.T) {
+	var commands firstrun.CommandOffer
+	var hooks firstrun.HookOffer
+	oneCommand, oneHook := commands, hooks
+	oneCommand.Runnable = make([]transfer.Command, 1)
+	oneHook.Runnable = make([]transfer.Hook, 1)
+	questions := map[string]func(ui *defaultRecorder){
+		"skill":               func(ui *defaultRecorder) { importSkill(ui, firstrun.SkillOffer{}) },
+		"plugin":              func(ui *defaultRecorder) { choosePlugin(ui, firstrun.PluginOffer{}) },
+		"no runnable command": func(ui *defaultRecorder) { selectRunnableCommands(ui, commands) },
+		"one command":         func(ui *defaultRecorder) { chooseEachCommand(ui, oneCommand) },
+		"no runnable hook":    func(ui *defaultRecorder) { selectRunnableHooks(ui, hooks) },
+		"one hook":            func(ui *defaultRecorder) { chooseEachHook(ui, oneHook) },
+	}
+	for name, ask := range questions {
+		t.Run(name, func(t *testing.T) {
+			ui := &defaultRecorder{Mock: &termiotest.Mock{IsInteractiveResult: true}, defaults: nil}
+
+			ask(ui)
+
+			if !slices.Equal(ui.defaults, []bool{false}) {
+				t.Errorf("defaults = %v, want one question defaulting to no", ui.defaults)
+			}
+		})
 	}
 }
 
@@ -2655,8 +2715,8 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 
 	infos := strings.Join(ui.InfoCalls, "\n")
 	for _, want := range []string{
-		"left out the Stop hook `say done`: say drives the host desktop",
-		"left out the Notification hook `osascript -e 1`: osascript drives the host desktop",
+		"    Stop hook: say drives the host desktop",
+		"    Notification hook: osascript drives the host desktop",
 	} {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
@@ -2684,15 +2744,19 @@ func TestRunFirstRunSeedAsksPerPluginAndReportsTheOnesLeftOut(t *testing.T) {
 	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled","plugins":["a"]}`)
 	ui.IsInteractiveResult = true
 	ui.ConfirmFn = func(prompt string) bool { return !strings.Contains(prompt, "import the plugin") }
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-		return string(firstrun.ChoiceLearnFromHost), nil
+	ui.SelectFn = func(_ string, choices []termio.Choice, defaultKey string) (string, error) {
+		learn := string(firstrun.ChoiceLearnFromHost)
+		if slices.ContainsFunc(choices, func(choice termio.Choice) bool { return choice.Key == learn }) {
+			return learn, nil
+		}
+		return defaultKey, nil
 	}
 
 	if err := root.Execute(); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
-	const want = "first-run setup: left out the plugin `a`"
+	const want = "    plugin `a`: you left it out"
 	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, want) {
 		t.Errorf("info lines = %q, want %q", infos, want)
 	}
@@ -3596,4 +3660,18 @@ func TestSelectRunnableCommandsChooseEachShowsTheDetail(t *testing.T) {
 			t.Errorf("prompt %d = %q, want the detail line", index, prompt)
 		}
 	}
+}
+
+func TestRunFirstRunSeedAddsDebianNodeWithAConfiguredBuildCA(t *testing.T) {
+	directory := t.TempDir()
+	testutil.WriteFile(t, directory, "ca.pem", "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n")
+	t.Setenv("AGENTS_SANDBOX_BUILD_CA_CERTIFICATES", filepath.Join(directory, "ca.pem"))
+	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
+}
+
+func TestRunFirstRunSeedAddsDebianNodeWithADiscoveredBuildCA(t *testing.T) {
+	previous := discoversBuildCA
+	t.Cleanup(func() { discoversBuildCA = previous })
+	discoversBuildCA = func() bool { return true }
+	runFirstRunSeedWithNodeHook(t, "", image.DebianNodeDockerfile, "added node to ")
 }

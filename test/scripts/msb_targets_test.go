@@ -147,6 +147,17 @@ func TestMsbTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("the journeys shard is forwarded", func(t *testing.T) {
+		t.Parallel()
+		output := dryRunMakeWithEnv(t, map[string]string{
+			"MSB_PARALLEL": "",
+			"SHARD":        "group-a",
+		}, "test-msb-journeys")
+		if !strings.Contains(output, "AGENTS_SANDBOX_JOURNEYS_SHARD=group-a") {
+			t.Errorf("test-msb-journeys does not forward SHARD=group-a:\n%s", output)
+		}
+	})
+
 	t.Run("an explicit parallel is forwarded", func(t *testing.T) {
 		t.Parallel()
 		output := dryRunMakeWithEnv(t, map[string]string{"MSB_PARALLEL": "4"}, "test-msb-startup")
