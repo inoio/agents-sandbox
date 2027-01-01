@@ -623,8 +623,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 - A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
   and runs it in the sandbox. The reviewed plugin is kept without a question.
-- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
-  anyway. For a local plugin, copy the plugin file or directory into
+- A local path, an entry with options, or any other form cannot be imported; the question says why. For a local plugin,
+  copy the plugin file or directory into
   `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
   it. If the plugin imports npm packages, they must also be installed in the sandbox: see
   [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
@@ -633,7 +633,8 @@ file would otherwise import, an interactive run asks about each entry, by name:
 
 An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
 refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
-`learn.safe-key-patterns`. Declining to leave out a plugin that cannot be imported stops the import.
+`learn.safe-key-patterns`. The question about a plugin that cannot be imported defaults to going on without it, so Enter
+leaves it out and the rest of the import goes on; answering `n`, like a prompt that fails, stops the import.
 
 **A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
 The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
