@@ -1,5 +1,5 @@
 ---
-description: 'Plan for #1772: import the user-scope MCP servers of the host ~/.claude.json into a launcher-owned claude/mcp.json and merge them into the VM ~/.claude.json.'
+description: 'Plan for #1772: import the user- and local-scope MCP servers of the host ~/.claude.json into a launcher-owned claude/mcp.json and merge them into the VM ~/.claude.json.'
 read_if: 'Working on #1772, claude-code MCP servers, the host import reading ~/.claude.json, or a launcher write into the VM ~/.claude.json.'
 ---
 
@@ -7,23 +7,26 @@ read_if: 'Working on #1772, claude-code MCP servers, the host import reading ~/.
 
 Issue: #1772.
 
-## Facts (Claude Code documentation, read 2027-01-01, not checked against the 2.1.358 binary)
+## Facts (checked on Claude Code 2.1.358, 2027-01-01)
 
 - User scope is the top-level `mcpServers` of `~/.claude.json`. Local scope, the default of `claude mcp add`, is
-  `projects[<path>].mcpServers` in the same file. Project scope is `.mcp.json` in the project, which the VM already sees
-  through `/workspace`. On a name collision local wins over project, project over user.
-- `${VAR}` and `${VAR:-default}` expand in `command`, `args`, `env`, `url` and `headers`, also for entries in
-  `~/.claude.json`. An unset variable without a default stays as text and the server still loads. Some credential
-  variables read as empty in a remote server's `url` and `headers`.
-- Types are `stdio`, `http` (alias `streamable-http`), `sse`, `ws`. `headersHelper` runs a command; `oauth` holds
-  client settings.
-- Unknown: whether a host `CLAUDE_CONFIG_DIR` moves `.claude.json`.
+  `projects[<root>].mcpServers` in the same file. `<root>` is the directory of the main checkout: linked worktrees share
+  it, and for a bare `.git` with worktrees it is the directory holding `.git`. Project scope is `<project>/.mcp.json`,
+  which the VM already sees through `/workspace`.
+- `${VAR}` and `${VAR:-default}` expand in `args`, `env`, `url` and `headers` (`command` from the documentation, not
+  checked).
+- A host `CLAUDE_CONFIG_DIR` moves the file to `$CLAUDE_CONFIG_DIR/.claude.json`.
+- From the documentation only: on a name collision local wins over project, project over user; types are `stdio`,
+  `http` (alias `streamable-http`), `sse`, `ws`; `headersHelper` runs a command; `oauth` holds client settings; some
+  credential variables read as empty in a remote server's `url` and `headers`.
 
 ## Approach
 
-The seed reads `~/.claude.json`, keeps only the top-level `mcpServers`, reviews that projection with the claude-code
+The seed reads `~/.claude.json` (under `CLAUDE_CONFIG_DIR` when set) and keeps only the top-level `mcpServers` and the
+`mcpServers` of this project's `<root>`, local winning per name. It reviews that projection with the claude-code
 strict policy and writes it to `<per-slug scope>/claude/mcp.json` as `{"mcpServers": {...}}`. Each run merges the
 `mcp.json` of all config scopes (later scope wins per server name) into `mcpServers` of the VM `~/.claude.json`.
+In the VM they are user-scope servers: the VM and its config are per project, so no guest project key is needed.
 
 Writing the VM state file:
 
@@ -46,7 +49,7 @@ accepts only HTTP/SSE servers without `${VAR}`.
 
 ## Security rules
 
-- Only the top-level `mcpServers` leaves the file. Nothing else is copied, logged, shown or hashed.
+- Only those two `mcpServers` objects leave the file; no other project's entry is read into the projection. Nothing else is copied, logged, shown or hashed.
 - The file is read through the in-home symlink rule with a size bound of its own (project history makes it larger than
   `readback.MaxHashedBytes`). An unreadable or invalid file imports no server and says so.
 - `~/.claude.json` never becomes a read-back or write-back path.
@@ -65,16 +68,16 @@ accepts only HTTP/SSE servers without `${VAR}`.
 
 ## What the user sees
 
-- The menu offers "Learn from my host setup" also when the only host config is a non-empty `mcpServers`. The source
-  hash covers the canonical `mcpServers` only, so Claude Code's own state writes do not change it.
-- The import summary lists one line per server, with the command or the URL. Programs the image lacks and the Node
+- The menu offers "Learn from my host setup" also when the only host config is a server in either scope. The source
+  hash covers the canonical projection only, so Claude Code's own state writes do not change it.
+- The import summary lists one line per server, with the scope, the command or the URL. Programs the image lacks and the Node
   question come from the existing `seed_programs.go` checks.
 - The report names the imported servers, the stored header tokens and the left-out servers with the reason.
 - `/mcp` in the VM shows them as user-scope servers.
 
 ## Steps (one PR each, tests first)
 
-1. **Say it is not copied.** When a claude-code host import runs and `~/.claude.json` has user-scope servers, the report
+1. **Say it is not copied.** When a claude-code host import runs and `~/.claude.json` has user- or local-scope servers, the report
    says: "Your MCP servers in ~/.claude.json were not copied. To add one, run `claude mcp add --scope user` in the
    sandbox." Tests: present, absent, invalid file, no other content of the file in the output.
 2. **Launcher `mcp.json`.** Scope merge, write into `~/.claude.json`, base and removal, no mirroring; usable by hand,
@@ -90,15 +93,13 @@ accepts only HTTP/SSE servers without `${VAR}`.
 Each PR carries its changelog fragment and `docs/` change. Step 3 folds the contract into `config-transfer.md`; the last
 step deletes this plan.
 
-Not planned: saving servers added in the VM back to the host, local-scope import, OAuth, import without the strict
-switch, a host `CLAUDE_CONFIG_DIR`.
+Not planned: saving servers added in the VM back to the host, OAuth, import without the strict
+switch.
 
-## Open decisions
+## Decisions (maintainer, 2027-01-01)
 
-| Decision | Recommendation |
-| --- | --- |
-| VM target: merge into `~/.claude.json` or `--mcp-config` | Merge: it works for every `claude` start. |
-| Ownership: re-apply and remove (base), or add only when the name is missing | Base, like the main config. Add-only is smaller but never delivers a changed or removed server. |
-| Local scope of this project (the `claude mcp add` default) | Do not import. Extend the step-1 message to name these servers, so their absence is visible; it reads only their names. |
-| Import with `strict-config-transfer` off | No: `settings.json` is not imported there either. Keep the step-1 message. |
-| Literal `env` credentials of stdio servers | Leave the server out. An automatic secret would need a host the user has not named. |
+- Merge into the VM `~/.claude.json`, not `--mcp-config`: it works for every `claude` start.
+- A base records what the launcher wrote, so changed and removed servers follow, like the main config.
+- Local-scope servers of this project are imported.
+- No import with `strict-config-transfer` off; the step-1 message stays.
+- A stdio server with a literal `env` credential is left out.
