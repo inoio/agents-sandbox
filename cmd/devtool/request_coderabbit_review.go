@@ -24,14 +24,18 @@ first. It cannot be combined with --once, --dry-run, or --list. Each pass select
 at most one open pull request that lacks a CodeRabbit review at its exact head
 commit and triggers it:
 
-  - an unlabelled pull request gets the review-ready label, so the label path in
-    .coderabbit.yaml keeps its base-branch and author filters;
-  - an already-labelled pull request gets a @coderabbitai review comment, the
-    explicit re-request after a push.
+  - an unlabelled pull request whose base is main or release/* gets the
+    review-ready label, so the label path in .coderabbit.yaml keeps its
+    base-branch and author filters;
+  - an already-labelled pull request, or an unlabelled stack member based on
+    another open pull request's head branch, gets a @coderabbitai review
+    comment (the label path's base_branches filter ignores non-main/release
+    bases).
 
 Candidates are filtered like .coderabbit.yaml: drafts, pull requests not
 authored by the gh account, dependabot and github-actions authors (app/ or
-[bot] login), bases outside main or release/*, PRs in the merge queue or with
+[bot] login), bases outside main or release/* unless the base is another open
+pull request's head branch (a stack member), PRs in the merge queue or with
 auto-merge set, review-churn PRs, more than 100 changed files, trivial changes
 (in-process classifier code=false), heads
 quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,

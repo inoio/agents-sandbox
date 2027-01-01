@@ -38,6 +38,7 @@ var refusingRows = map[string][]string{
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.openai_base_url|chatgpt_base_url",
 		"mcp_servers.*.headers_helper|http_headers_helper",
+		"mcp_servers.*.http_headers|env_http_headers|env",
 		"otel.headers_helper|http_headers_helper",
 		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper",
 		"profiles.*.otel.headers_helper|http_headers_helper",
@@ -223,6 +224,17 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		},
 		"codex telemetry": {
 			codexPolicyName, `{"otel":{}}`, []string{"otel"}, EffectUndecided, AdviseNothing,
+		},
+		"codex reviewed MCP server": {
+			codexPolicyName,
+			`{"mcp_servers":{"remote":{"url":"https://mcp.example.com/mcp","bearer_token_env_var":"MCP_TOKEN"}}}`,
+			[]string{"mcp_servers", "remote"},
+			EffectLoosens, AdviseTakeOver,
+		},
+		"codex command MCP server": {
+			codexPolicyName, `{"mcp_servers":{"docs":{"command":"docs"}}}`,
+			[]string{"mcp_servers", "docs"},
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"codex granular approvals": {
 			codexPolicyName, `{"approval_policy":{"granular":{}}}`,

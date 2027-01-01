@@ -41,8 +41,9 @@ func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
 }
 
 // SecretOffer asks the user to create secrets the host config references, by
-// {env:NAME} or codex's env_key, and nothing declares: each is named with the host it would be sent
-// to and the headers it is limited to. Values are never part of the offer.
+// {env:NAME} or codex's env_key or bearer_token_env_var, and nothing declares:
+// each is named with the host it would be sent to and the headers it is limited
+// to. Values are never part of the offer.
 type SecretOffer struct {
 	Agent   string
 	Secrets []transfer.MissingSecret
