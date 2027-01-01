@@ -1973,6 +1973,17 @@ func TestMergeRecoveryErrors(t *testing.T) {
 }
 
 func TestMergeRecoveryFailurePaths(t *testing.T) {
+	t.Run("recovery root read error", func(t *testing.T) {
+		root := t.TempDir()
+		stubHomemanifestHook(t, &readDirectory, func(string) ([]os.DirEntry, error) {
+			return nil, errors.New("root readdir boom")
+		})
+		if err := recoverInterruptedReplacements(root); err == nil ||
+			!strings.Contains(err.Error(), "read home root for replacement journals") {
+			t.Fatalf("recoverInterruptedReplacements error = %v, want root read error", err)
+		}
+	})
+
 	t.Run("recovery propagates journal read error", func(t *testing.T) {
 		root := t.TempDir()
 		writeMergeFile(t, root, ".home-merge-journal-read", "{}", 0o600)
