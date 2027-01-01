@@ -30,7 +30,7 @@ func TestWaitForChecks(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 		assertNotContains(t, "argv", h.argv(), "--watch")
-		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid,baseRefName")
+		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid,baseRefName,state")
 		assertContains(t, "argv", h.argv(), "api repos/{owner}/{repo}/pulls/42")
 		if got := h.plainReads(); got != 1 {
 			t.Errorf("plain reads = %d, want 1", got)
@@ -124,6 +124,22 @@ func TestWaitForChecks(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr,
 			"head moved from "+head+" to "+moved)
 		assertNotContains(t, "stdout", result.Stdout, "checks: all pass")
+	})
+
+	t.Run("stops when the PR is closed without reading checks", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeState(1, "CLOSED")
+		h.writeRead(1, `[{"name":"test","bucket":"pass"}]`)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "PR #42 is CLOSED, not OPEN; stopping")
+		assertNotContains(t, "stdout", result.Stdout, "checks: all pass")
+		if got := h.plainReads(); got != 0 {
+			t.Errorf("plain reads = %d for a closed PR, want 0", got)
+		}
 	})
 
 	t.Run("refuses a head that does not match the requested commit", func(t *testing.T) {
@@ -435,6 +451,11 @@ func (h *waitForChecksHarness) writeBase(view int, base string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "base-"+itoa(view)), base+"\n")
 }
 
+func (h *waitForChecksHarness) writeState(view int, state string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "state-"+itoa(view)), state+"\n")
+}
+
 // plainReads returns how many non-required checks reads the command made.
 func (h *waitForChecksHarness) plainReads() int {
 	h.t.Helper()
@@ -566,7 +587,20 @@ func waitForChecksHeadResponse(dir string) (bool, string, string, int) {
 		base = strings.TrimSpace(fixture)
 		break
 	}
-	return true, `{"headRefOid":` + strconv.Quote(head) + `,"baseRefName":` + strconv.Quote(base) + `}` + "\n", "", 0
+	state := "OPEN"
+	for _, path := range []string{
+		filepath.Join(dir, "state-"+itoa(view)),
+		filepath.Join(dir, "state"),
+	} {
+		fixture, ok := waitForChecksReadFixture(path)
+		if !ok {
+			continue
+		}
+		state = strings.TrimSpace(fixture)
+		break
+	}
+	return true, `{"headRefOid":` + strconv.Quote(head) + `,"baseRefName":` + strconv.Quote(base) +
+		`,"state":` + strconv.Quote(state) + `}` + "\n", "", 0
 }
 
 const defaultWaitForChecksHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

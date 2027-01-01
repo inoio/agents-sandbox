@@ -24,6 +24,7 @@ const (
 	bucketPending  = "pending"
 	bucketSkipping = "skipping"
 	bucketCancel   = "cancel"
+	prStateOpen    = "OPEN"
 )
 
 // Options controls one wait-for-checks run.
@@ -189,6 +190,9 @@ func (w *waiter) waitForHead() (gh.PullRequestRef, bool) {
 			}
 			continue
 		}
+		if !w.requireOpen(ref) {
+			return gh.PullRequestRef{}, false
+		}
 		if ref.HeadSHA != w.headSHA {
 			fmt.Fprintf(
 				w.stderr,
@@ -206,6 +210,20 @@ func (w *waiter) waitForHead() (gh.PullRequestRef, bool) {
 	}
 }
 
+func (w *waiter) requireOpen(ref gh.PullRequestRef) bool {
+	if ref.State == prStateOpen {
+		return true
+	}
+	fmt.Fprintf(
+		w.stderr,
+		"wait-for-checks: PR #%d is %s, not %s; stopping\n",
+		w.options.PullRequest,
+		ref.State,
+		prStateOpen,
+	)
+	return false
+}
+
 func (w *waiter) settle(result verdict) (bool, bool) {
 	refAfter, err := readRef(w.ctx, w.runner, w.deadline, w.options.PullRequest)
 	if err != nil {
@@ -218,6 +236,9 @@ func (w *waiter) settle(result verdict) (bool, bool) {
 				wholeSeconds(delay),
 			),
 		), false
+	}
+	if !w.requireOpen(refAfter) {
+		return false, false
 	}
 	if refAfter.HeadSHA != w.headSHA {
 		fmt.Fprintf(
@@ -322,6 +343,9 @@ func readRef(
 	}
 	ref.HeadSHA = strings.ToLower(strings.NewReplacer("\r", "", "\n", "").Replace(ref.HeadSHA))
 	ref.BaseRef = strings.NewReplacer("\r", "", "\n", "").Replace(ref.BaseRef)
+	if ref.State == "" {
+		return gh.PullRequestRef{}, errors.New("empty state")
+	}
 	if ref.HeadSHA == "" {
 		return gh.PullRequestRef{}, errors.New("empty head")
 	}

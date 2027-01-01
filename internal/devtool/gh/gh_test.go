@@ -582,13 +582,13 @@ func TestTypeQueriesPropagateErrors(t *testing.T) {
 }
 
 func TestPullRequestHeadAndBase(t *testing.T) {
-	t.Run("decodes head and base without a stack", func(t *testing.T) {
+	t.Run("decodes state head and base without a stack", func(t *testing.T) {
 		var calls [][]string
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			calls = append(calls, append([]string(nil), args...))
 			switch {
 			case args[0] == "pr":
-				return `{"headRefOid":"abc123","baseRefName":"main"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"main","state":"OPEN"}`, nil
 			case strings.Contains(args[1], "/pulls/"):
 				return `{"stack":null}`, nil
 			default:
@@ -599,12 +599,29 @@ func TestPullRequestHeadAndBase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PullRequestHeadAndBase: %v", err)
 		}
-		if ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
+		if ref.State != "OPEN" || ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
 			t.Fatalf("PullRequestRef = %+v", ref)
 		}
-		wantCalls := "[[pr view 7 --json headRefOid,baseRefName] [api repos/{owner}/{repo}/pulls/7]]"
+		wantCalls := "[[pr view 7 --json headRefOid,baseRefName,state] " +
+			"[api repos/{owner}/{repo}/pulls/7]]"
 		if got := fmt.Sprint(calls); got != wantCalls {
 			t.Fatalf("calls = %s, want %s", got, wantCalls)
+		}
+	})
+
+	t.Run("decodes a closed state", func(t *testing.T) {
+		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+			if args[0] == "pr" {
+				return `{"headRefOid":"abc123","baseRefName":"main","state":"CLOSED"}`, nil
+			}
+			return `{"stack":null}`, nil
+		})
+		ref, err := PullRequestHeadAndBase(context.Background(), runner, 7)
+		if err != nil {
+			t.Fatalf("PullRequestHeadAndBase: %v", err)
+		}
+		if ref.State != "CLOSED" {
+			t.Fatalf("State = %q, want CLOSED", ref.State)
 		}
 	})
 
@@ -617,6 +634,15 @@ func TestPullRequestHeadAndBase(t *testing.T) {
 			t.Fatalf("error = %v, want %v", err, wantErr)
 		}
 	})
+
+	t.Run("propagates malformed pr view JSON", func(t *testing.T) {
+		runner := RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "{not json", nil
+		})
+		if _, err := PullRequestHeadAndBase(context.Background(), runner, 7); err == nil {
+			t.Fatal("PullRequestHeadAndBase accepted malformed JSON")
+		}
+	})
 }
 
 func TestPullRequestHeadAndBaseStack(t *testing.T) {
@@ -624,7 +650,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			switch {
 			case args[0] == "pr":
-				return `{"headRefOid":"abc123","baseRefName":"release/1.0"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"release/1.0","state":"OPEN"}`, nil
 			case strings.Contains(args[1], "/pulls/"):
 				return `{"stack":{"number":null}}`, nil
 			default:
@@ -646,7 +672,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 			calls = append(calls, append([]string(nil), args...))
 			switch {
 			case args[0] == "pr":
-				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"feat-b","state":"OPEN"}`, nil
 			case strings.Contains(args[1], "/pulls/7"):
 				return `{"stack":{"number":900}}`, nil
 			case strings.Contains(args[1], "/stacks/900"):
@@ -662,7 +688,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 		if ref.HeadSHA != "abc123" || ref.BaseRef != "main" {
 			t.Fatalf("PullRequestRef = %+v, want trunk base main", ref)
 		}
-		wantCalls := "[[pr view 7 --json headRefOid,baseRefName] " +
+		wantCalls := "[[pr view 7 --json headRefOid,baseRefName,state] " +
 			"[api repos/{owner}/{repo}/pulls/7] [api repos/{owner}/{repo}/stacks/900]]"
 		if got := fmt.Sprint(calls); got != wantCalls {
 			t.Fatalf("calls = %s, want %s", got, wantCalls)
@@ -673,7 +699,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 		wantErr := errors.New("gh failed")
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			if args[0] == "pr" {
-				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"feat-b","state":"OPEN"}`, nil
 			}
 			return "", wantErr
 		})
@@ -687,7 +713,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			switch {
 			case args[0] == "pr":
-				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"feat-b","state":"OPEN"}`, nil
 			case strings.Contains(args[1], "/pulls/7"):
 				return `{"stack":{"number":900}}`, nil
 			default:
@@ -703,7 +729,7 @@ func TestPullRequestHeadAndBaseStack(t *testing.T) {
 		runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 			switch {
 			case args[0] == "pr":
-				return `{"headRefOid":"abc123","baseRefName":"feat-b"}`, nil
+				return `{"headRefOid":"abc123","baseRefName":"feat-b","state":"OPEN"}`, nil
 			case strings.Contains(args[1], "/pulls/7"):
 				return `{"stack":{"number":900}}`, nil
 			default:

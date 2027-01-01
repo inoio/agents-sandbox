@@ -289,19 +289,21 @@ func PullRequestHead(ctx context.Context, runner Runner, pr int) (string, error)
 	return view.HeadRefOid, nil
 }
 
-// PullRequestRef is the PR head commit and base branch GitHub reports.
+// PullRequestRef is the PR state, head commit, and base branch GitHub reports.
 type PullRequestRef struct {
+	State   string
 	HeadSHA string
 	BaseRef string
 }
 
-// PullRequestHeadAndBase returns the head commit and base branch GitHub reports
-// for pr. A GitHub native stack member's base is the stack's trunk base rather
-// than its parent branch.
+// PullRequestHeadAndBase returns the state, head commit, and base branch GitHub
+// reports for pr. A GitHub native stack member's base is the stack's trunk base
+// rather than its parent branch.
 func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullRequestRef, error) {
 	var view struct {
 		HeadRefOid  string `json:"headRefOid"`
 		BaseRefName string `json:"baseRefName"`
+		State       string `json:"state"`
 	}
 	if err := RunJSON(
 		ctx,
@@ -311,7 +313,7 @@ func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullReq
 		"view",
 		strconv.Itoa(pr),
 		"--json",
-		"headRefOid,baseRefName",
+		"headRefOid,baseRefName,state",
 	); err != nil {
 		return PullRequestRef{}, err
 	}
@@ -319,7 +321,7 @@ func PullRequestHeadAndBase(ctx context.Context, runner Runner, pr int) (PullReq
 	if err != nil {
 		return PullRequestRef{}, err
 	}
-	return PullRequestRef{HeadSHA: view.HeadRefOid, BaseRef: baseRef}, nil
+	return PullRequestRef{State: view.State, HeadSHA: view.HeadRefOid, BaseRef: baseRef}, nil
 }
 
 // resolveStackTrunkBase returns pr's GitHub native stack trunk base, or

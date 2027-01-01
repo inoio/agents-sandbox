@@ -118,7 +118,12 @@ func quote(value string) string {
 }
 
 func refReply(head, base string) ghReply {
-	return ghReply{stdout: `{"headRefOid":` + quote(head) + `,"baseRefName":` + quote(base) + `}`}
+	return refReplyWithState(head, base, "OPEN")
+}
+
+func refReplyWithState(head, base, state string) ghReply {
+	return ghReply{stdout: `{"headRefOid":` + quote(head) + `,"baseRefName":` + quote(base) +
+		`,"state":` + quote(state) + `}`}
 }
 
 func rulesReplyFor(contexts ...string) ghReply {
@@ -197,11 +202,11 @@ func TestWaitPass(t *testing.T) {
 			t.Fatalf("stdout = %q", stdout)
 		}
 		wantCalls := []string{
-			"pr view 42 --json headRefOid,baseRefName",
+			"pr view 42 --json headRefOid,baseRefName,state",
 			"api repos/{owner}/{repo}/pulls/42",
 			"api repos/{owner}/{repo}/rules/branches/main --paginate --slurp",
 			"pr checks 42 --json name,bucket,startedAt",
-			"pr view 42 --json headRefOid,baseRefName",
+			"pr view 42 --json headRefOid,baseRefName,state",
 			"api repos/{owner}/{repo}/pulls/42",
 		}
 		if diff := cmp.Diff(wantCalls, fake.calls); diff != "" {
@@ -513,7 +518,7 @@ func TestWaitHeadBinding(t *testing.T) {
 			t.Errorf("stdout = %q, want empty", stdout)
 		}
 		wantCalls := []string{
-			"pr view 42 --json headRefOid,baseRefName",
+			"pr view 42 --json headRefOid,baseRefName,state",
 			"api repos/{owner}/{repo}/pulls/42",
 		}
 		if diff := cmp.Diff(wantCalls, fake.calls); diff != "" {
@@ -559,7 +564,7 @@ func TestWaitHeadBinding(t *testing.T) {
 
 	t.Run("empty head is a read failure", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		emptyHead := ghReply{stdout: `{"headRefOid":"","baseRefName":"main"}`}
+		emptyHead := ghReply{stdout: `{"headRefOid":"","baseRefName":"main","state":"OPEN"}`}
 		fake.refFallback = &emptyHead
 
 		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
@@ -571,7 +576,7 @@ func TestWaitHeadBinding(t *testing.T) {
 
 	t.Run("empty base branch is a read failure", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
-		emptyBase := ghReply{stdout: `{"headRefOid":"` + testHead + `","baseRefName":""}`}
+		emptyBase := ghReply{stdout: `{"headRefOid":"` + testHead + `","baseRefName":"","state":"OPEN"}`}
 		fake.refFallback = &emptyBase
 
 		status, _, stderr := runWait(t, Options{Timeout: time.Second, Interval: time.Second}, fake, clock, sleeper)
@@ -859,20 +864,35 @@ func TestReadRefNormalizesAndValidatesRef(t *testing.T) {
 	deadline := poll.NewDeadline(nil, time.Minute)
 	t.Run("strips line breaks and lowercases the head", func(t *testing.T) {
 		fake := &fakeGH{refFallback: &ghReply{
-			stdout: `{"headRefOid":"ABCDEF\r\n","baseRefName":"Release/1.0\r\n"}`,
+			stdout: `{"headRefOid":"ABCDEF\r\n","baseRefName":"Release/1.0\r\n","state":"OPEN"}`,
 		}}
 		ref, err := readRef(context.Background(), fake, deadline, 42)
 		if err != nil {
 			t.Fatalf("readRef: %v", err)
 		}
-		if ref.HeadSHA != "abcdef" || ref.BaseRef != "Release/1.0" {
-			t.Fatalf("ref = %+v, want head abcdef and base Release/1.0", ref)
+		if ref.State != "OPEN" || ref.HeadSHA != "abcdef" || ref.BaseRef != "Release/1.0" {
+			t.Fatalf("ref = %+v, want state OPEN, head abcdef, and base Release/1.0", ref)
+		}
+	})
+
+	t.Run("empty state is rejected", func(t *testing.T) {
+		fake := &fakeGH{refFallback: &ghReply{
+			stdout: `{"headRefOid":"` + testHead + `","baseRefName":"main","state":""}`,
+		}}
+		if _, err := readRef(
+			context.Background(),
+			fake,
+			deadline,
+			42,
+		); err == nil ||
+			err.Error() != "empty state" {
+			t.Fatalf("err = %v, want empty state", err)
 		}
 	})
 
 	t.Run("empty base branch is rejected", func(t *testing.T) {
 		fake := &fakeGH{refFallback: &ghReply{
-			stdout: `{"headRefOid":"` + testHead + `","baseRefName":""}`,
+			stdout: `{"headRefOid":"` + testHead + `","baseRefName":"","state":"OPEN"}`,
 		}}
 		if _, err := readRef(
 			context.Background(),
@@ -882,6 +902,88 @@ func TestReadRefNormalizesAndValidatesRef(t *testing.T) {
 		); err == nil ||
 			err.Error() != "empty base branch" {
 			t.Fatalf("err = %v, want empty base branch", err)
+		}
+	})
+}
+
+func TestWaitStopsWhenPRNotOpen(t *testing.T) {
+	for _, state := range []string{"CLOSED", "MERGED", "UNEXPECTED"} {
+		t.Run(state+" before checks", func(t *testing.T) {
+			fake, clock, sleeper := newWaitHarness()
+			ref := refReplyWithState(testHead, "main", state)
+			fake.refFallback = &ref
+
+			status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+			if status != 1 {
+				t.Fatalf("status = %d, want 1; stderr %q", status, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, "PR #42 is "+state+", not OPEN; stopping") {
+				t.Errorf("stderr = %q, want non-OPEN diagnostic", stderr)
+			}
+			if len(sleeper.sleeps) != 0 {
+				t.Errorf("sleeps = %v, want none for a non-OPEN PR", sleeper.sleeps)
+			}
+			for _, call := range fake.calls {
+				if strings.HasPrefix(call, "pr checks ") {
+					t.Errorf("checks read for a non-OPEN PR: %q", call)
+				}
+			}
+		})
+	}
+
+	t.Run("closed after checks read does not report pass", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.checksReplies = []ghReply{allPass()}
+		fake.refReplies = []ghReply{
+			refReply(testHead, "main"),
+			refReplyWithState(testHead, "main", "CLOSED"),
+		}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr %q", status, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "PR #42 is CLOSED, not OPEN; stopping") {
+			t.Errorf("stderr = %q, want non-OPEN diagnostic", stderr)
+		}
+		if len(sleeper.sleeps) != 0 {
+			t.Errorf("sleeps = %v, want none", sleeper.sleeps)
+		}
+	})
+
+	t.Run("empty state is a read failure", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		emptyState := ghReply{stdout: `{"headRefOid":"` + testHead +
+			`","baseRefName":"main","state":""}`}
+		fake.refFallback = &emptyState
+
+		status, stdout, stderr := runWait(
+			t,
+			Options{Timeout: time.Second, Interval: time.Second},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 1 || stdout != "" {
+			t.Fatalf("status/stdout = %d/%q, want 1/empty", status, stdout)
+		}
+		if !strings.Contains(stderr, "could not read the head or base of PR #42; retrying in 1s") ||
+			!strings.Contains(stderr, "timed out after 1s") {
+			t.Errorf("stderr = %q, want read failure and timeout", stderr)
+		}
+		for _, call := range fake.calls {
+			if strings.HasPrefix(call, "pr checks ") {
+				t.Errorf("checks read with an empty PR state: %q", call)
+			}
 		}
 	})
 }

@@ -34,13 +34,15 @@ advisory checks to settle and names any advisory failures on the success line;
 an unrecognized bucket in the payload, or a failed read is an error that
 retries.
 
-HEAD_SHA is the pushed commit being checked. The PR head and base branch (a
-native-stack member's trunk base, re-resolved each poll) are read before every
-checks read and again before a pass or failure is reported; a failed read
-retries with backoff, while a lagging headRefOid or a head or base that moves
-during the wait is refused rather than certified. The success line
-names the bound head: checks: all pass at <sha> (or checks: required checks
-pass at <sha>).
+HEAD_SHA is the pushed commit being checked. The PR state, head, and base
+branch (a native-stack member's trunk base, re-resolved each poll) are read
+before every checks read and again before a pass or failure is reported; a
+failed read retries with backoff, while a lagging headRefOid or a head or base
+that moves during the wait is refused rather than certified. A PR that is not
+OPEN (closed, merged, or another state) stops the wait with a diagnostic
+instead of reading checks or reporting a pass. The success line names the
+bound head: checks: all pass at <sha> (or checks: required checks pass at
+<sha>).
 
 Usage:
   devtool wait-for-checks <PR> <HEAD_SHA> [--required] [--timeout <SECONDS>] [--interval <SECONDS>]
@@ -57,9 +59,9 @@ Environment:
                                --interval is larger.
 
 Exit status: 0 when the required checks pass at HEAD_SHA; 1 when a required check
-failed, the PR head or base could not be read, the head did not match HEAD_SHA
-or moved, the base moved, the ruleset could not be read or its required set was
-empty, or the wait ran out of time; 2 on a usage error.
+failed, the PR is not OPEN, the PR head or base could not be read, the head did
+not match HEAD_SHA or moved, the base moved, the ruleset could not be read or
+its required set was empty, or the wait ran out of time; 2 on a usage error.
 `
 
 type waitForChecksArgs struct {
