@@ -272,7 +272,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
   directories (runtime state and the machine-managed `.credentials.json` are not copied). `settings.json` can hold keys
   and tokens in its `env` block, which are copied with it.
 - **codex** — from `~/.codex`: `config.toml`, `AGENTS.md`, `AGENTS.override.md`, and the `skills/` directory
-  (sessions, logs, and the `auth.json` login cache are not copied). `config.toml` can hold a provider's
+  (sessions, logs, and the `auth.json` login cache are not copied). `~/.codex/prompts/` is not copied either:
+  Codex removed custom prompts in version 0.118.0 (openai/codex
+  [#16115](https://github.com/openai/codex/pull/16115), March 2026), and 0.118.0 and newer read nothing in that
+  directory. `config.toml` can hold a provider's
   `experimental_bearer_token` and MCP servers' `env` and `http_headers`, which are copied with it.
 - **hermes** — `~/.hermes/config.yaml` (the rest of `~/.hermes` — `state.db`, `sessions/`, `memories/`, `skills/` — is
   runtime state and is not copied; credentials in `~/.hermes/.env` are never copied). `config.yaml` can hold a
