@@ -52,11 +52,11 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		content := f.contents(".github/workflows/nightly.yml")
-		start := strings.Index(content, "\n  vulncheck:\n")
-		if start < 0 {
+		before, _, found := strings.Cut(content, "\n  vulncheck:\n")
+		if !found {
 			t.Fatal("nightly fixture has no vulncheck job")
 		}
-		f.write(".github/workflows/nightly.yml", content[:start]+"\n")
+		f.write(".github/workflows/nightly.yml", before+"\n")
 		ciGuardsExpect(t, f.root, 1, "nightly.yml: 'vulncheck' job is missing")
 	})
 
