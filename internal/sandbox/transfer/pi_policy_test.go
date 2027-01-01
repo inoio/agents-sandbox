@@ -226,11 +226,12 @@ func TestPiSeedDropsItsStateAndSchema(t *testing.T) {
 	result := piSeed(t, document)
 
 	require.Empty(t, result.Refusals)
+	// The dropped paths follow readback.PiSettingsStateKeys, sorted.
 	if diff := cmp.Diff([][]string{
+		{"deviceId"},
+		{"extensionChangelogVersions"},
 		{"lastChangelogVersion"},
 		{"radiusIntroShown"},
-		{"extensionChangelogVersions"},
-		{"deviceId"},
 		{"trackingId"},
 	}, result.DroppedState); diff != "" {
 		t.Errorf("DroppedState (-want +got):\n%s", diff)

@@ -1,6 +1,8 @@
 package transfer
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // piModelSeed walks one provider document the way the host seed does.
@@ -130,11 +133,6 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 		document string
 		refusals []string
 	}{
-		"headers": {
-			document: `{"providers":{"corp":{"headers":{"X-Title":"journeys"}}}}`,
-			refusals: []string{"providers.corp.headers: value-outside-domain: moves host request headers; " +
-				"configure them in the sandbox"},
-		},
 		"compat": {
 			document: `{"providers":{"corp":{"compat":{"imageInput":"images"}}}}`,
 			refusals: []string{"providers.corp.compat: value-outside-domain: compatibility overrides " +
@@ -144,11 +142,6 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 			document: `{"providers":{"corp":{"oauth":"radius"}}}`,
 			refusals: []string{"providers.corp.oauth: value-outside-domain: logs in through pi's Radius; " +
 				"sign in inside the sandbox"},
-		},
-		"modelOverrides": {
-			document: `{"providers":{"corp":{"modelOverrides":{"m":{"name":"M"}}}}}`,
-			refusals: []string{"providers.corp.modelOverrides: value-outside-domain: changes the metadata of " +
-				"models the entry does not declare; declare the models you use in the sandbox"},
 		},
 		"an image model entered": {
 			document: `{"providers":{"corp":{"models":[{"id":"irq","type":"image"}]}}}`,
@@ -165,10 +158,10 @@ func TestPiModelSeedRefusesTheValuesItDoesNotReview(t *testing.T) {
 			refusals: []string{"providers.corp.models.baseUrl: value-outside-domain: routes that one model " +
 				"to a URL nobody reviewed; give it a provider of its own"},
 		},
-		"a per-model headers table": {
-			document: `{"providers":{"corp":{"models":[{"id":"m","headers":{"Authorization":"Bearer x"}}]}}}`,
-			refusals: []string{"providers.corp.models.headers: value-outside-domain: sends request headers " +
-				"for that model; configure them in the sandbox"},
+		"a per-model baseUrl on an override": {
+			document: `{"providers":{"corp":{"modelOverrides":{"m":{"baseUrl":"https://other.example.net"}}}}}`,
+			refusals: []string{"providers.corp.modelOverrides.m.baseUrl: value-outside-domain: routes that one " +
+				"model to a URL nobody reviewed; give it a provider of its own"},
 		},
 		"a per-model compat": {
 			document: `{"providers":{"corp":{"models":[{"id":"m","compat":{"supportsStrictMode":true}}]}}}`,
@@ -1287,7 +1280,475 @@ func TestPiPortRefusalLeavesANonSeedReferenceToTheWriteBack(t *testing.T) {
 	reference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "$CORP_API_KEY"}
 	decision, refused := piPortRefusal(
 		&PolicyContext{Direction: TransferWriteBack, Document: document},
-		[]string{"providers", "corp", "apiKey"}, reference)
+		[]string{"providers", "corp", "apiKey"}, reference, nil)
 	require.False(t, refused)
 	require.Equal(t, Decision{}, decision)
+}
+
+// piHeaderDocument is a provider on a remote endpoint that spells the headers
+// given, beside the apiKey value the test renders when it needs one.
+func piHeaderDocument(headers string) string {
+	return `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","headers":` + headers + `}}}`
+}
+
+// piHeaderKeyDocument renders that provider with its apiKey member too, so a
+// key and its headers stand beside each other.
+func piHeaderKeyDocument(headers, apiKey string) string {
+	return `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","apiKey":"` + apiKey +
+		`","headers":` + headers + `}}}`
+}
+
+// TestPiModelSeedKeepsTheHeadersThatCarryNoCredential pins the reviewed plain
+// headers: they travel as written, on a provider, its models and its overrides.
+func TestPiModelSeedKeepsTheHeadersThatCarryNoCredential(t *testing.T) {
+	t.Parallel()
+	const headers = `{"X-Title":"journeys","HTTP-Referer":"https://example.net","anthropic-beta":"tools-2024"}`
+	document := `{"providers":{"corp":{"baseUrl":"https://llm.example.net/v1","headers":` + headers + `,` +
+		`"models":[{"id":"m","headers":` + headers + `}],"modelOverrides":{"m":{"headers":` + headers + `}}}}}`
+
+	result := piModelSeed(t, document)
+
+	require.Empty(t, piRefusalTexts(result))
+	require.JSONEq(t, document, string(result.Content))
+	require.Empty(t, result.Credentials)
+}
+
+// TestPiModelSeedStoresACredentialHeaderForItsHostAndName pins every other
+// literal provider header: a secret limited to the endpoint host and that one
+// header under the name its own pair derives, with a leading auth scheme kept
+// beside the placeholder.
+func TestPiModelSeedStoresACredentialHeaderForItsHostAndName(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		header, value, envVar, secret, installed string
+	}{
+		// A bang starts a command at the first character of a whole value only, so
+		// the token behind the kept scheme is template text pi sends as written.
+		"a bang behind the scheme": {
+			"Authorization", "Bearer !abc123", "CORP_AUTHORIZATION_1DD0AEA0", "!abc123",
+			"Bearer ${CORP_AUTHORIZATION_1DD0AEA0}",
+		},
+		"a bearer token": {
+			"Authorization", "Bearer t0k3n", "CORP_AUTHORIZATION_1DD0AEA0", "t0k3n",
+			"Bearer ${CORP_AUTHORIZATION_1DD0AEA0}",
+		},
+		"a key header":       {"x-api-key", "k3y", "CORP_X_API_KEY_9798778E", "k3y", "${CORP_X_API_KEY_9798778E}"},
+		"an escaped literal": {"X-Tenant", "$$acme", "CORP_X_TENANT_6EDCD338", "$acme", "${CORP_X_TENANT_6EDCD338}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, piHeaderDocument(`{"`+test.header+`":"`+test.value+`"}`))
+
+			require.Empty(t, piRefusalTexts(result))
+			require.JSONEq(t, piHeaderDocument(`{"`+test.header+`":"`+test.installed+`"}`), string(result.Content))
+			require.Len(t, result.Credentials, 1)
+			credential := result.Credentials[0]
+			require.Equal(t, test.envVar, credential.EnvVar)
+			require.Equal(t, test.secret, credential.Value)
+			require.Equal(t, []string{"llm.example.net"}, credential.Hosts)
+			require.Equal(t, []string{strings.ToLower(test.header)}, credential.HeaderFields)
+		})
+	}
+}
+
+// TestPiModelSeedScopesABuiltinProvidersHeaderToItsDefaultHost pins a header of
+// a built-in provider that spells no baseUrl.
+func TestPiModelSeedScopesABuiltinProvidersHeaderToItsDefaultHost(t *testing.T) {
+	t.Parallel()
+	result := piModelSeed(t, `{"providers":{"anthropic":{"headers":{"X-Tenant":"acme"}}}}`)
+
+	require.Empty(t, piRefusalTexts(result))
+	require.Equal(t, []string{"api.anthropic.com"}, result.Credentials[0].Hosts)
+}
+
+// TestPiModelSeedAuthorizesAHeaderReference pins pi's two interpolations in a
+// header: a declaration reaching the host and header keeps the value as
+// written, and an undeclared name offers a secret limited to that header.
+func TestPiModelSeedAuthorizesAHeaderReference(t *testing.T) {
+	t.Parallel()
+	for name, value := range map[string]string{
+		"bare":                   "$CORP_TOKEN",
+		"braced behind a scheme": "Bearer ${CORP_TOKEN}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := piHeaderDocument(`{"Authorization":"` + value + `"}`)
+
+			declared := Transfer(TransferRequest{
+				Path: piModelsPath, Content: []byte(document), Policy: piTransferPolicy(), Direction: TransferSeed,
+				HeaderScopes: map[string]envsecret.HeaderScope{
+					"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"authorization"}},
+				},
+			})
+			require.Empty(t, piRefusalTexts(declared))
+			require.JSONEq(t, document, string(declared.Content))
+
+			undeclared := piModelSeed(t, document)
+			require.Equal(t, []string{"providers.corp.headers.Authorization: dependency-missing"},
+				piRefusalTexts(undeclared))
+			require.Len(t, undeclared.Missing, 1)
+			require.Equal(t, "CORP_TOKEN", undeclared.Missing[0].EnvVar)
+			require.Equal(t, []string{"authorization"}, undeclared.Missing[0].HeaderFields)
+		})
+	}
+}
+
+// TestPiModelSeedNamesTheHeaderADeclarationMustCover pins a declaration limited
+// to another header.
+func TestPiModelSeedNamesTheHeaderADeclarationMustCover(t *testing.T) {
+	t.Parallel()
+	result := Transfer(TransferRequest{
+		Path: piModelsPath, Content: []byte(piHeaderDocument(`{"X-Token":"$CORP_TOKEN"}`)),
+		Policy: piTransferPolicy(), Direction: TransferSeed,
+		HeaderScopes: map[string]envsecret.HeaderScope{
+			"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"authorization"}},
+		},
+	})
+
+	require.Equal(t, []string{"providers.corp.headers.X-Token: dependency-missing: " +
+		"it references a secret whose `header_fields` must cover `x-token`, or be removed"},
+		piRefusalTexts(result))
+}
+
+// piPlainHeaderToken is a token no shape rule recognises, so only its plain
+// header can mark whose value it is.
+const piPlainHeaderToken = "q7Rk2mVx9TzLp4Ws"
+
+// TestPiModelSeedRefusesTheHeadersItCannotHold pins every header the transfer
+// never takes over, by host, port, name and value.
+func TestPiModelSeedRefusesTheHeadersItCannotHold(t *testing.T) {
+	t.Parallel()
+	const (
+		key     = "providers.corp.headers.X-Token: "
+		outside = "value-outside-domain"
+	)
+	remote := func(value string) string { return piHeaderDocument(`{"X-Token":` + value + `}`) }
+	at := func(baseURL, value string) string {
+		return `{"providers":{"corp":{"baseUrl":"` + baseURL + `","headers":{"X-Token":"` + value + `"}}}}`
+	}
+	for name, test := range map[string]struct {
+		document string
+		refusal  string
+	}{
+		"a cookie": {
+			piHeaderDocument(`{"Cookie":"a=b"}`),
+			"providers.corp.headers.Cookie: " + outside + ": " + piNeverCopiedHeader,
+		},
+		"a host override": {
+			piHeaderDocument(`{"Host":"x.example"}`),
+			"providers.corp.headers.Host: " + outside + ": " + piNeverCopiedHeader,
+		},
+		"a proxy credential": {
+			piHeaderDocument(`{"Proxy-Authorization":"Basic x"}`),
+			"providers.corp.headers.Proxy-Authorization: " + outside + ": " + piNeverCopiedHeader,
+		},
+		"a set-cookie": {
+			piHeaderDocument(`{"Set-Cookie":"a=b"}`),
+			"providers.corp.headers.Set-Cookie: " + outside + ": " + piNeverCopiedHeader,
+		},
+		"a name that is no token": {
+			piHeaderDocument(`{"X Token":"a"}`),
+			"providers.corp.headers.<key 1>: " + outside + ": " + piNeverCopiedHeader,
+		},
+		"a number": {remote(`7`), key + outside},
+		"a secret in a plain header": {
+			piHeaderDocument(`{"X-Title":"sk-0123456789abcdef0123456789abcdef"}`),
+			"providers.corp.headers.X-Title: " + outside + ": " + piHeaderPlaintextToken,
+		},
+		"a token in a plain header": {
+			piHeaderDocument(`{"Referer":"https://app.example/callback?code=0a1b2c3d4e5f6a1b2"}`),
+			"providers.corp.headers.Referer: " + outside + ": " + piHeaderPlaintextToken,
+		},
+		"no value":                     {remote(`""`), key + outside},
+		"a command":                    {remote(`"!pass show x"`), key + outside + ": " + piRunsCommandMeaning},
+		"two words":                    {remote(`"a b"`), key + outside + ": " + piHeaderShape},
+		"a scheme without a token":     {remote(`"Bearer "`), key + outside + ": " + piHeaderShape},
+		"a literal beside a reference": {remote(`"x-$CORP"`), key + outside + ": " + piHeaderShape},
+		"two variables":                {remote(`"$A$B"`), key + outside + ": " + piSeveralVariables},
+		"no endpoint": {
+			`{"providers":{"corp":{"headers":{"X-Token":"a"}}}}`,
+			key + "credential-unclassified: " + piHostlessKey,
+		},
+		"an unpinned built-in": {
+			`{"providers":{"openrouter":{"headers":{"X-Token":"a"}}}}`,
+			"providers.openrouter.headers.X-Token: " + outside + ": " + piUnpinnedBuiltin,
+		},
+		"the host gateway": {
+			at("http://host.microsandbox.internal:11434/v1", "a"),
+			key + outside + ": " + piLocalKey,
+		},
+		"another port": {at("https://llm.example.net:8443/v1", "a"), key + "credential-endpoint-port"},
+		"an undeclared reference on another port": {
+			at("https://llm.example.net:8443/v1", "$CORP"),
+			key + "credential-endpoint-port",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			require.Equal(t, []string{test.refusal}, piRefusalTexts(result))
+			require.Empty(t, result.Content)
+		})
+	}
+}
+
+// TestPiModelSeedRefusesEveryHeaderOfARefusedEndpoint pins that a header goes
+// nowhere when the endpoint rules refuse the provider's baseUrl.
+func TestPiModelSeedRefusesEveryHeaderOfARefusedEndpoint(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ document, meaning string }{
+		"loopback": {
+			`{"providers":{"corp":{"baseUrl":"http://localhost:1/v1","headers":{"X-Token":"a"}}}}`,
+			piLoopbackKey,
+		},
+		"plaintext": {
+			`{"providers":{"corp":{"baseUrl":"http://llm.example.net/v1","headers":{"X-Token":"a"}}}}`,
+			piPlaintext,
+		},
+		"another scheme": {
+			`{"providers":{"corp":{"baseUrl":"ftp://llm.example.net","headers":{"X-Token":"a"}}}}`,
+			piUnreadableEndpoint,
+		},
+		"a rerouted built-in": {`{"providers":{"anthropic":{"baseUrl":"https://other.example.net",` +
+			`"headers":{"X-Token":"a"}}}}`, piReroutedBuiltin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			texts := piRefusalTexts(result)
+			require.Len(t, texts, 2, texts)
+			require.Contains(t, texts[1], ".headers.X-Token: value-outside-domain: "+test.meaning)
+		})
+	}
+}
+
+// TestPiModelSeedStoresTheKeyAndItsHeadersBesideEachOther pins an entry that
+// carries both: the key's secret keeps its conventional name and the header's
+// takes the name its own pair derives, so an api-key header stores beside an
+// ordinary and an escaped key without either claiming the other's name.
+func TestPiModelSeedStoresTheKeyAndItsHeadersBesideEachOther(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		apiKey, keyValue string
+	}{
+		"a literal key":  {apiKey: "sk-corp-host-key", keyValue: "sk-corp-host-key"},
+		"an escaped key": {apiKey: "$$OTHER", keyValue: "$OTHER"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, piHeaderKeyDocument(`{"api-key":"host-token"}`, test.apiKey))
+
+			require.Empty(t, piRefusalTexts(result))
+			require.JSONEq(t, piHeaderKeyDocument(
+				`{"api-key":"${CORP_API_KEY_7A907E5F}"}`, `${CORP_API_KEY}`), string(result.Content))
+			require.NotContains(t, string(result.Content), "$$OTHER")
+
+			// Each side stores under its own name: the key's unlimited secret
+			// holds what pi composes of its value, the header's holds its token
+			// and is limited to api-key.
+			values := map[string]string{}
+			fields := map[string][]string{}
+			for _, credential := range result.Credentials {
+				values[credential.EnvVar] = credential.Value
+				fields[credential.EnvVar] = credential.HeaderFields
+			}
+			want := map[string]string{"CORP_API_KEY": test.keyValue, "CORP_API_KEY_7A907E5F": "host-token"}
+			if diff := cmp.Diff(want, values); diff != "" {
+				t.Errorf("stored secrets (-want +got):\n%s", diff)
+			}
+			require.Nil(t, fields["CORP_API_KEY"], "pi sends its key on any header")
+			require.Equal(t, []string{"api-key"}, fields["CORP_API_KEY_7A907E5F"])
+		})
+	}
+}
+
+// TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes pins that only a
+// provider's own headers hold credentials.
+func TestPiModelSeedHoldsModelAndOverrideHeadersToThePlainOnes(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ member, path, header, value, meaning string }{
+		"a model credential": {
+			`"models":[{"id":"m","headers":%s}]`, "models.headers.X-Token",
+			"X-Token", "a", piModelHeaderCredential,
+		},
+		"an override credential": {
+			`"modelOverrides":{"m":{"headers":%s}}`, "modelOverrides.m.headers.X-Token",
+			"X-Token", "a", piModelHeaderCredential,
+		},
+		"a model cookie": {
+			`"models":[{"id":"m","headers":%s}]`, "models.headers.Cookie",
+			"Cookie", "a=b", piNeverCopiedHeader,
+		},
+		"a reference in a plain header": {
+			`"models":[{"id":"m","headers":%s}]`, "models.headers.X-Title",
+			"X-Title", "$CORP", piModelHeaderCredential,
+		},
+		"a token in a model header": {
+			`"models":[{"id":"m","headers":%s}]`, "models.headers.X-Title",
+			"X-Title", piPlainHeaderToken, piHeaderPlaintextToken,
+		},
+		"a token in an override header": {
+			`"modelOverrides":{"m":{"headers":%s}}`, "modelOverrides.m.headers.Referer",
+			"Referer", "https://app.example/callback?code=0a1b2c3d4e5f6a1b2", piHeaderPlaintextToken,
+		},
+		"a command in a plain header": {
+			`"modelOverrides":{"m":{"headers":%s}}`, "modelOverrides.m.headers.X-Title",
+			"X-Title", "!id", piRunsCommandMeaning,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			member := fmt.Sprintf(test.member, `{"`+test.header+`":"`+test.value+`"}`)
+			result := piModelSeed(t, `{"providers":{"corp":{`+member+`}}}`)
+
+			require.Equal(t, []string{"providers.corp." + test.path + ": value-outside-domain: " + test.meaning},
+				piRefusalTexts(result))
+		})
+	}
+}
+
+// TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference pins a folding
+// header pair: one whose value references an existing secret keeps the name it
+// declares and claims none of the folding name, so the literal header folding
+// beside it stores its secret under the name its own pair derives.
+func TestPiModelSeedStoresALiteralHeaderBesideAFoldedReference(t *testing.T) {
+	t.Parallel()
+	document := piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"left"}`)
+
+	result := piModelSeedDeclared(t, document, map[string][]string{"OTHER": {"llm.example.net"}})
+
+	require.Empty(t, piRefusalTexts(result))
+	require.JSONEq(t, piHeaderDocument(`{"X-Token":"$OTHER","X_Token":"${CORP_X_TOKEN_81A2B5D3}"}`),
+		string(result.Content))
+	require.Len(t, result.References, 1)
+	require.Equal(t, "OTHER", result.References[0].EnvVar)
+	require.Equal(t, []string{"x-token"}, result.References[0].HeaderFields)
+	literal := slices.IndexFunc(result.Credentials, func(c readback.Credential) bool {
+		return c.EnvVar == "CORP_X_TOKEN_81A2B5D3"
+	})
+	require.NotEqual(t, -1, literal)
+	require.Equal(t, "left", result.Credentials[literal].Value)
+	require.Equal(t, []string{"x_token"}, result.Credentials[literal].HeaderFields)
+}
+
+// TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers pins the port
+// rule of a header reference: a declaration limited to the header it is sent
+// in covers it on a port the runtime substitutes on nothing else, and one
+// limited to another header or leaving the host names what refuses.
+func TestPiModelSeedPortsAReferenceOnTheHeaderItsDeclarationCovers(t *testing.T) {
+	t.Parallel()
+	document := `{"providers":{"corp":{"baseUrl":"https://llm.example.net:8443/v1",` +
+		`"headers":{"Authorization":"$CORP_TOKEN"}}}}`
+	walk := func(scopes map[string]envsecret.HeaderScope) TransferResult {
+		return Transfer(TransferRequest{
+			Path: piModelsPath, Content: []byte(document), Policy: piTransferPolicy(), Direction: TransferSeed,
+			HeaderScopes: scopes,
+		})
+	}
+
+	covered := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"authorization"}},
+	})
+	require.Empty(t, piRefusalTexts(covered))
+	require.JSONEq(t, document, string(covered.Content))
+
+	elsewhere := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"llm.example.net"}, Fields: []string{"x-token"}},
+	})
+	require.Empty(t, elsewhere.Content)
+	require.Equal(t, []string{"providers.corp.headers.Authorization: credential-endpoint-port"},
+		piRefusalTexts(elsewhere))
+
+	anotherHost := walk(map[string]envsecret.HeaderScope{
+		"CORP_TOKEN": {Hosts: []string{"other.example.net"}, Fields: []string{"authorization"}},
+	})
+	require.Equal(t, []string{"providers.corp.headers.Authorization: credential-conflict"},
+		piRefusalTexts(anotherHost))
+}
+
+// TestPiModelSeedImportsTheReviewedModelOverrides pins the plain metadata of a
+// modelOverrides entry, on a built-in provider with its own model ids.
+func TestPiModelSeedImportsTheReviewedModelOverrides(t *testing.T) {
+	t.Parallel()
+	const document = `{"providers":{"openrouter":{"modelOverrides":{"anthropic/claude-sonnet":{
+		"name":"Mine","reasoning":true,"input":["text","image"],
+		"cost":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0},
+		"contextWindow":1000,"maxTokens":100,"thinkingLevelMap":{"high":"max","off":null},
+		"promptCache":{"short":300},
+		"inputLimits":{"maxRequestBytes":5,"images":{"maxPerRequest":2,"resize":{"maxWidth":10,"jpegQuality":80}}}
+	}}}}}`
+
+	result := piModelSeed(t, document)
+
+	require.Empty(t, piRefusalTexts(result))
+	require.JSONEq(t, document, string(result.Content))
+}
+
+// TestPiModelSeedRefusesTheOverridesItDoesNotReview pins what stays out of a
+// modelOverrides entry, and the other two override maps.
+func TestPiModelSeedRefusesTheOverridesItDoesNotReview(t *testing.T) {
+	t.Parallel()
+	override := func(body string) string {
+		return `{"providers":{"corp":{"modelOverrides":{"m":` + body + `}}}}`
+	}
+	const outside = "value-outside-domain"
+	for name, test := range map[string]struct{ document, refusal string }{
+		"compat": {
+			override(`{"compat":{"openRouterRouting":{}}}`),
+			"providers.corp.modelOverrides.m.compat: " + outside +
+				": compatibility overrides nobody reviewed; add them in the sandbox",
+		},
+		"samplingParams": {
+			override(`{"samplingParams":{"temperature":1}}`),
+			"providers.corp.modelOverrides.m.samplingParams: " + outside +
+				": sets sampling values nobody reviewed; configure the model in the sandbox",
+		},
+		"price tiers": {
+			override(`{"cost":{"tiers":[]}}`),
+			"providers.corp.modelOverrides.m.cost.tiers: " + outside +
+				": prices each request size; agents-sandbox copies one price",
+		},
+		"a wrong input kind": {override(`{"input":"text"}`), "providers.corp.modelOverrides.m.input: " + outside},
+		"an input pi does not read": {
+			override(`{"input":["audio"]}`),
+			"providers.corp.modelOverrides.m.input: " + outside,
+		},
+		"an entry that is no object": {override(`7`), "providers.corp.modelOverrides.m: " + outside},
+		"image overrides": {
+			`{"providers":{"corp":{"imageModelOverrides":{"m":{"name":"M"}}}}}`,
+			"providers.corp.imageModelOverrides: " + outside + ": " + piOtherModelOverrides,
+		},
+		"classifier overrides": {
+			`{"providers":{"corp":{"classifierModelOverrides":{"m":{"name":"M"}}}}}`,
+			"providers.corp.classifierModelOverrides: " + outside + ": " + piOtherModelOverrides,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, test.document)
+
+			require.Equal(t, []string{test.refusal}, piRefusalTexts(result))
+		})
+	}
+}
+
+// TestPiModelSeedAsksAboutAnOverrideNobodyReviewed pins an unknown field and a
+// model id outside pi's grammar.
+func TestPiModelSeedAsksAboutAnOverrideNobodyReviewed(t *testing.T) {
+	t.Parallel()
+	for name, overrides := range map[string]string{
+		"an unknown field":               `{"m":{"mystery":1}}`,
+		"a token-shaped model":           `{"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4":{"name":"M"}}`,
+		"a model id outside the grammar": `{"bad model":{"name":"M"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := piModelSeed(t, `{"providers":{"corp":{"modelOverrides":`+overrides+`}}}`)
+
+			require.Len(t, result.Refusals, 1, piRefusalTexts(result))
+			require.Equal(t, ReasonUnsupportedPath, result.Refusals[0].Reason)
+		})
+	}
 }
